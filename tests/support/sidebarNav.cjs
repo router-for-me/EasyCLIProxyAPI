@@ -25,6 +25,17 @@ function navButton(page, name) {
 }
 
 async function openNav(page, name) {
+  await page.locator('.app-shell').waitFor();
+  const drawerTrigger = page.locator('.sidebar-drawer-trigger');
+  if ((await drawerTrigger.count()) > 0 && (await drawerTrigger.first().isVisible())) {
+    if ((await drawerTrigger.first().getAttribute('aria-expanded')) !== 'true') {
+      await drawerTrigger.first().click();
+      await page.waitForFunction(() => {
+        const sidebar = document.querySelector('.app-shell.app-shell-drawer-open .sidebar');
+        return Boolean(sidebar && !sidebar.hasAttribute('inert') && sidebar.getBoundingClientRect().left >= -1);
+      });
+    }
+  }
   // Wait for the sidebar to render before deciding whether the row is on screen.
   await page.locator('.nav-section button').first().waitFor();
   const direct = navButton(page, name);
@@ -38,6 +49,7 @@ async function openNav(page, name) {
     }
   }
   await direct.first().click();
+  await page.locator('.ui-skeleton-page').waitFor({ state: 'detached' });
 }
 
 function escapeRegExp(value) {

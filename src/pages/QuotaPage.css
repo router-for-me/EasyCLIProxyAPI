@@ -1,22 +1,33 @@
 @layer components {
+.quota-page > .oauth-page-toolbar {
+  padding: 2px 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
+}
 .quota-page .quota-category-filter {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   min-width: 0;
-  overflow-x: auto;
-  padding: 2px 2px 4px;
-  scrollbar-width: thin;
+  overflow-x: visible;
+  padding: 2px;
+  scrollbar-width: none;
+}
+.quota-page .quota-category-filter::-webkit-scrollbar {
+  display: none;
 }
 .quota-page .quota-category-filter button {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 7px;
-  height: 36px;
+  height: 34px;
   margin: 0;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-full);
   background: var(--bg-card);
@@ -54,7 +65,7 @@
   border-radius: var(--radius-full);
   background: var(--count-badge-bg);
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   font-weight: var(--font-weight-semibold);
   line-height: 1.3;
@@ -95,8 +106,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-tertiary);
-  font-size: 11px;
-  line-height: 1.3;
+  font-size: 12px;
+  line-height: 1.35;
 }
 .quota-page .quota-note-editor {
   display: flex;
@@ -113,6 +124,11 @@
 }
 .quota-page .quota-note-editor:focus-within {
   border-bottom-color: var(--color-accent);
+}
+.quota-page .quota-note-editor:has(input:focus-visible) {
+  outline: 2px solid var(--ui-focus-ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-sm);
 }
 .quota-page .quota-note-editor input {
   flex: 1 1 auto;
@@ -165,10 +181,28 @@
 .quota-page .quota-reset-credit-summary { order: 2; gap: 5px 10px; padding: 8px; background: var(--bg-tertiary); }
 .quota-page .quota-reset-credit-summary span { white-space: normal; overflow-wrap: anywhere; }
 .quota-page .quota-reset-footer { margin-right: auto; }
-.quota-page .quota-card-message, .quota-page .quota-card-error { min-height: 36px; flex-wrap: wrap; }
+.quota-page .quota-card-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  flex-wrap: wrap;
+  padding: 6px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 60%, transparent);
+  border-radius: var(--radius-none);
+  background: transparent;
+}
+.quota-page .quota-card-error { min-height: 36px; flex-wrap: wrap; }
 .quota-page .quota-card-error .notice-body { display: grid; gap: 4px; min-width: 0; }
-.quota-page .quota-card-error small { overflow-wrap: anywhere; font-size: 11px; }
-.quota-page .quota-card-signin .notice-main { align-items: flex-start; }
+.quota-page .quota-card-error small { overflow-wrap: anywhere; font-size: 12px; line-height: 1.45; }
+.quota-page .quota-card-signin {
+  padding: 10px 12px;
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-md);
+  background: var(--color-danger-subtle);
+}
+.quota-page .quota-card-signin .notice-main { align-items: flex-start; gap: 10px; }
 .quota-page .quota-card-signin small { color: var(--text-secondary); }
 .quota-page .quota-card-signin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
@@ -199,8 +233,10 @@
 .quota-page .quota-card-actions { display: flex; order: 4; align-items: center; justify-content: flex-end; gap: 16px; margin-top: auto; }
 
 /* Card layouts come from components/CardLayout; this page adds the view bar and the Compact glance card. */
-.quota-page .quota-view-bar { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.quota-page .quota-view-bar { display: flex; align-items: flex-start; gap: 10px 12px; min-width: 0; }
 .quota-page .quota-view-bar .quota-category-filter { flex: 1 1 auto; }
+.quota-page .quota-layout-control { flex: none; margin-top: 2px; height: 34px; padding: 2px; }
+.quota-page .quota-layout-control button { height: 30px; }
 .quota-page .quota-glance-plan { flex: none; max-width: 8em; overflow: hidden; color: var(--text-tertiary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .quota-page .quota-glance-toggle { flex: none; width: auto; margin-left: auto; }
 .quota-page .quota-glance-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }

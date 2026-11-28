@@ -7,11 +7,17 @@
 .config-settings-search input { width: 100%; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; }
 .config-settings-search input::-webkit-search-cancel-button { display: none; }
 .config-settings-search button { flex: none; }
-.config-settings-search > kbd { flex: none; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-tertiary); font-size: 11px; line-height: 1.4; }
+.config-settings-search > kbd { flex: none; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-tertiary); font-size: 11.5px; line-height: 1.4; }
 .config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
 .config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; flex-wrap: wrap; background: var(--bg-primary); }
 .config-page .tabs-control.config-subpage-tabs { gap: 2px; }
 .config-page .tabs-control.config-subpage-tabs > button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 34px; min-height: 34px; min-width: 0; padding-inline: 9px; font-size: 13px; }
+@media (max-width: 1180px) {
+  .config-page > .config-settings-layout > .config-settings-topnav { gap: 8px 12px; }
+  .config-page .tabs-control.config-subpage-tabs { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; -webkit-mask-image: none; mask-image: none; row-gap: 2px; }
+  .config-page .tabs-control.config-subpage-tabs > button { padding-inline: 8px; }
+  .config-page .config-settings-search.search-control[data-size] { margin-left: auto; }
+}
 .config-nav-dirty { flex: none; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--primary-color); }
 .config-settings-content { min-width: 0; }
 /* Only flatten page sections. Dialogs may be rendered inside these sections. */
@@ -60,9 +66,10 @@
 .config-settings-content .config-network-field { height: auto; min-height: 86px; gap: 10px; padding: 0; border: 0; background: transparent; }
 .config-settings-content .config-proxy-field { grid-column: 1 / -1; }
 .config-settings-content .config-network-routing-field { grid-column: 1 / -1; min-height: 0; }
-.config-settings-content .routing-segmented { grid-template-columns: repeat(3, minmax(0, 1fr)); height: auto; background: var(--bg-secondary); }
+.config-settings-content .routing-segmented { grid-template-columns: repeat(3, minmax(0, 1fr)); height: auto; background: var(--bg-tertiary); border: 1px solid var(--border-color); }
 .config-settings-content .routing-segmented button { min-height: 38px; padding: 8px 10px; overflow: visible; white-space: normal; text-overflow: clip; line-height: 1.5; }
-.config-settings-content .routing-segmented button.active { background: var(--bg-card); color: var(--primary-color); box-shadow: 0 0 0 1px var(--border-color); }
+.config-settings-content .routing-segmented button.active { background: var(--bg-card); color: var(--primary-color); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color) 38%, var(--border-color)), var(--shadow-sm); }
+:root[data-theme='dark'] .config-settings-content .routing-segmented button.active { background: var(--bg-hover); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color) 48%, var(--border-hover)), var(--shadow-sm); }
 .config-settings-content .config-network-section { padding: 20px; }
 .config-settings-content .config-panel-heading { flex-wrap: wrap; gap: 12px; }
 .config-settings-content .config-network-section-heading { flex-wrap: wrap; gap: 10px; }
@@ -108,7 +115,7 @@
 .config-settings-content .config-software-setting-row { min-height: 66px; padding: 14px 16px; gap: 16px; }
 .settings-help { display: inline-flex; flex: none; vertical-align: middle; }
 .settings-help-trigger { flex: none; }
-.settings-help-popover { position: fixed; z-index: 1000; display: block; width: min(320px, calc(100vw - 24px)); max-height: min(360px, calc(100vh - 24px)); overflow-y: auto; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--settings-help-shadow); color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.7; overflow-wrap: anywhere; }
+.settings-help-popover { position: fixed; z-index: var(--z-drawer, 1000); display: block; width: min(320px, calc(100vw - 24px)); max-height: min(360px, calc(100vh - 24px)); overflow-y: auto; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--settings-help-shadow); color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.7; overflow-wrap: anywhere; }
 
 @media (max-width: 1150px) {
   .config-settings-layout { gap: 20px; }
@@ -400,8 +407,9 @@ input::-ms-clear {
   background: color-mix(in srgb, var(--primary-color) 10%, transparent);
 }
 
-.config-page [hidden] {
-  display: none !important;
+.config-page .config-settings-content [hidden],
+.config-page [hidden][hidden] {
+  display: none;
 }
 
 .config-page .config-settings-content .config-keys-panel:not([hidden]) {
@@ -706,7 +714,7 @@ input::-ms-clear {
   border-radius: var(--radius-full);
   background: var(--bg-card);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 1.4;
@@ -1389,8 +1397,21 @@ input::-ms-clear {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px 12px;
+}
+.config-page .sw-inline-row > .secondary-button.ghost {
+  height: 38px;
+  min-height: 38px;
+  margin: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+.config-page .sw-inline-row > .secondary-button.ghost:hover:not(:disabled) {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-subtle);
+  color: var(--color-danger-text);
 }
 .config-page .sw-empty-hint {
   font-size: 12px;

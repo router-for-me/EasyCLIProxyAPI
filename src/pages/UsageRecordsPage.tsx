@@ -1154,9 +1154,11 @@ function UsageTrend({
       const left = trendTimePosition(point.start, start, end) * VIEWBOX_W;
       const right = trendTimePosition(point.end, start, end) * VIEWBOX_W;
       const gap = Math.min((right - left) * 0.2, 6);
+      const barWidth = Math.max(1, right - left - gap);
+      const x = Math.max(0, Math.min(VIEWBOX_W - barWidth, left + gap / 2));
       return {
-        x: left + gap / 2,
-        width: right - left - gap,
+        x,
+        width: barWidth,
         center: (left + right) / 2,
         layers: stacked[index].filter((layer) => layer.tokens > 0).map((layer) => ({
           ...layer,
@@ -1168,7 +1170,8 @@ function UsageTrend({
     });
     const yTicks = trendAxisTicks(maxTokens);
     const compactSameDay = start.toDateString() === end.toDateString();
-    const timeTicks = trendTimeAxisTicks(start, end, plotWidth, compactSameDay ? 64 : 112);
+    // Edge labels are anchored inward, so space ticks by 1.5 label widths to avoid colliding with neighbors.
+    const timeTicks = trendTimeAxisTicks(start, end, plotWidth, (compactSameDay ? 68 : 112) * 1.5);
     const showAxisTime = timeTicks.length > 1 && timeTicks[1].getTime() - timeTicks[0].getTime() < 24 * 60 * 60 * 1000;
 
     return {

@@ -19,12 +19,31 @@ export function usePluginList(): PluginListEntry[] {
 
 type ProviderLogoProps = { src?: string; size: number; className?: string; };
 
-/** Remote plugin logo with a generic icon when it is missing, unsafe or fails to load. */
+/** Remote plugin logo with a generic icon while loading or when it is missing, unsafe or fails to load. */
 export function PluginLogo({ src, size, className = 'provider-logo' }: ProviderLogoProps) {
   const safe = safePluginLogoUrl(src);
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [safe]);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+    setLoaded(false);
+  }, [safe]);
   if (!safe || failed) return <Puzzle className={className} size={size} aria-hidden="true" />;
-  return <img src={safe} alt="" className={className} width={size} height={size}
-    referrerPolicy="no-referrer" loading="lazy" onError={() => setFailed(true)} />;
+  return (
+    <>
+      {!loaded ? <Puzzle className={className} size={size} aria-hidden="true" /> : null}
+      <img
+        src={safe}
+        alt=""
+        className={className}
+        width={size}
+        height={size}
+        referrerPolicy="no-referrer"
+        decoding="async"
+        style={loaded ? undefined : { position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+      />
+    </>
+  );
 }

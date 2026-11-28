@@ -11,7 +11,7 @@ import {
   EyeOff,
   KeyRound,
   Link2,
-  Loader2,
+  LoaderCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,7 +21,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Checkbox } from '../../components/Checkbox';
 import { Dialog } from '../../components/Dialog';
+import { Select } from '../../components/Select';
 import { Tabs, type TabItem } from '../../components/Tabs';
 import { Switch } from '../../components/Switch';
 import { useI18n } from '../../i18n';
@@ -310,7 +312,7 @@ export function AddAccountDialog({
                 onClick={() => void handleImportLocal()}
               >
                 {busy ? (
-                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                  <LoaderCircle size={15} className="spin" aria-hidden="true" />
                 ) : (
                   <Download size={15} aria-hidden="true" />
                 )}
@@ -340,7 +342,7 @@ export function AddAccountDialog({
                   onClick={() => void handleStartOauth()}
                 >
                   {busy ? (
-                    <Loader2 size={15} className="spin" aria-hidden="true" />
+                    <LoaderCircle size={15} className="spin" aria-hidden="true" />
                   ) : (
                     <Sparkles size={15} aria-hidden="true" />
                   )}
@@ -350,7 +352,7 @@ export function AddAccountDialog({
             ) : (
               <div className="as-oauth-pending-box">
                 <div className="as-oauth-status-row">
-                  <Loader2 size={16} className="spin" aria-hidden="true" />
+                  <LoaderCircle size={16} className="spin" aria-hidden="true" />
                   <span>{t('accountSwitch.addDialog.oauthWaiting')}</span>
                 </div>
                 {oauthSession.userCode ? (
@@ -417,8 +419,7 @@ export function AddAccountDialog({
                   const checked = selectedPaths.has(item.filePath);
                   return (
                     <label key={item.filePath} className="as-cpa-row">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={checked}
                         onChange={() => {
                           setSelectedPaths((prev) => {
@@ -457,7 +458,7 @@ export function AddAccountDialog({
                 onClick={() => void handleImportCpaSelected()}
               >
                 {busy ? (
-                  <Loader2 size={14} className="spin" aria-hidden="true" />
+                  <LoaderCircle size={14} className="spin" aria-hidden="true" />
                 ) : (
                   <Download size={14} aria-hidden="true" />
                 )}
@@ -487,7 +488,7 @@ export function AddAccountDialog({
                 disabled={busy || !jsonText.trim()}
                 onClick={() => void handleImportJson()}
               >
-                {busy ? <Loader2 size={14} className="spin" aria-hidden="true" /> : null}
+                {busy ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : null}
                 <span>{t('accountSwitch.addDialog.jsonImport')}</span>
               </button>
             </div>
@@ -569,7 +570,7 @@ export function SwitchAccountDialog({
             }
           >
             {busy ? (
-              <Loader2 size={14} className="spin" aria-hidden="true" />
+              <LoaderCircle size={14} className="spin" aria-hidden="true" />
             ) : null}
             <span>
               {t(
@@ -631,8 +632,7 @@ export function SwitchAccountDialog({
                 const checked = syncTargets.includes(target.id);
                 return (
                   <label key={target.id} className="as-sync-item">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={checked}
                       onChange={() => toggleSync(target.id)}
                     />
@@ -794,14 +794,14 @@ export function EditAccountMetaDialog({
         </label>
         <label className="as-field">
           <span>{t('accountSwitch.metaDialog.group')}</span>
-          <select value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+          <Select value={groupId} onChange={(e) => setGroupId(e.target.value)}>
             <option value="">{t('accountSwitch.filter.ungrouped')}</option>
             {groups.map((group) => (
               <option key={group.id} value={group.id}>
                 {group.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
 
         {/* Cockpit-style interactive Tag Chip Editor */}
@@ -1199,7 +1199,7 @@ export function DeleteConfirmDialog({
             onClick={onConfirm}
           >
             {busy ? (
-              <Loader2 size={14} className="spin" aria-hidden="true" />
+              <LoaderCircle size={14} className="spin" aria-hidden="true" />
             ) : (
               <Trash2 size={14} aria-hidden="true" />
             )}
@@ -1286,7 +1286,7 @@ export function AssignGroupDialog({
             {t('common.cancel')}
           </button>
           <button type="submit" className="primary-button" disabled={busy}>
-            {busy ? <Loader2 size={14} className="spin" aria-hidden="true" /> : null}
+            {busy ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : null}
             <span>{t('accountSwitch.assignGroup.confirm')}</span>
           </button>
         </>

@@ -4,7 +4,7 @@ import { restartCoreProcess, startCoreProcess, stopCoreProcess } from '../servic
 import { getCoreConfigSettings, getCoreTlsSettings } from '../services/coreSettings';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { getGuiSettings } from '../services/appSettings';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { getVersion } from '../services/platform';
 import { Download, LoaderCircle, Play, RefreshCw, RotateCw, Square } from 'lucide-react';
 import { useCoreRuntime } from '../coreRuntime';
@@ -12,7 +12,6 @@ import { clientApiProfiles } from '../services/clientAccess';
 import { useI18n } from '../i18n';
 import { useAppUpdate } from '../appUpdate';
 import { FloatingNotice, useAppNotice } from '../appNotice';
-import { VersionManagementPage, displayAppVersion } from './VersionManagementPage';
 import { HomeAccessPanel } from './HomeAccessPanel';
 import { HomeOverviewCards } from './HomeOverviewCards';
 import { RoutingPanel } from '../components/routing/RoutingPanel';
@@ -21,13 +20,31 @@ import { ModelCatalogRefreshButton } from '../components/ModelCatalogRefreshButt
 import { useHomeOverview } from './useHomeOverview';
 import './HomeDashboard.css';
 
+const VersionManagementPage = lazy(() =>
+  import('./VersionManagementPage').then((m) => ({ default: m.VersionManagementPage })),
+);
+
+function formatAppVersion(version: string) {
+  const resolvedVersion = version.trim();
+  return resolvedVersion.startsWith('v') ? resolvedVersion : `v${resolvedVersion}`;
+}
+
 type CoreProcessCommand = 'start_core_process' | 'stop_core_process' | 'restart_core_process';
 
 export type KernelView = 'home' | 'versions';
 
+function VersionLoadingFallback() {
+  const { t } = useI18n();
+  return <p role="status">{t('common.loading')}</p>;
+}
+
 export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   if (view === 'versions') {
-    return <VersionManagementPage />;
+    return (
+      <Suspense fallback={<VersionLoadingFallback />}>
+        <VersionManagementPage />
+      </Suspense>
+    );
   }
 
   const { t } = useI18n();
@@ -196,7 +213,7 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
 
   const resolvedAppVersion = appUpdate?.currentVersion || installedAppVersion;
   const currentAppVersion = resolvedAppVersion
-    ? displayAppVersion(resolvedAppVersion)
+    ? formatAppVersion(resolvedAppVersion)
     : t('common.detecting');
 
   const apiPort = Number(customPort);

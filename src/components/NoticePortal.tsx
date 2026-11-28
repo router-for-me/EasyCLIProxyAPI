@@ -10,9 +10,13 @@ function acquireHost(doc: Document) {
     const element = doc.createElement('div');
     element.className = 'app-notice-stack';
     let observedDialog: Element | undefined;
-    const resizeObserver = new ResizeObserver(() => placeHost());
+    let frame = 0;
+    const dialogSelector = '[role="dialog"], [role="alertdialog"]';
+    const mayAffectDialog = (node: Node) =>
+      node instanceof Element && (node.matches(dialogSelector) || node.querySelector(dialogSelector) !== null);
     const placeHost = () => {
-      const dialogs = Array.from(doc.querySelectorAll('[role="dialog"], [role="alertdialog"]'))
+      frame = 0;
+      const dialogs = Array.from(doc.querySelectorAll(dialogSelector))
         .filter(dialog => dialog.getBoundingClientRect().height > 0);
       const dialog = dialogs[dialogs.length - 1];
       const parent = dialog ?? doc.body;
@@ -40,19 +44,42 @@ function acquireHost(doc: Document) {
         element.style.setProperty('--notice-bottom', value);
       }
     };
-    const onDialogAnimationEnd = (event: AnimationEvent) => {
-      if (event.target === observedDialog) placeHost();
+    const schedulePlace = () => {
+      if (!frame) frame = doc.defaultView?.requestAnimationFrame(placeHost) ?? 0;
+      if (!frame) placeHost();
     };
-    const observer = new MutationObserver(placeHost);
+    const resizeObserver = new ResizeObserver(schedulePlace);
+    const onDialogAnimationEnd = (event: AnimationEvent) => {
+      if (event.target === observedDialog) schedulePlace();
+    };
+    const observer = new MutationObserver((records) => {
+      if (observedDialog) {
+        schedulePlace();
+        return;
+      }
+      for (const record of records) {
+        if (record.type === 'attributes') {
+          if (mayAffectDialog(record.target)) { schedulePlace(); return; }
+          continue;
+        }
+        for (const node of record.addedNodes) {
+          if (mayAffectDialog(node)) { schedulePlace(); return; }
+        }
+        for (const node of record.removedNodes) {
+          if (mayAffectDialog(node)) { schedulePlace(); return; }
+        }
+      }
+    });
     placeHost();
-    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'class', 'hidden'] });
+    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'role'] });
     resizeObserver.observe(element);
-    doc.defaultView?.addEventListener('resize', placeHost);
+    doc.defaultView?.addEventListener('resize', schedulePlace);
     doc.addEventListener('animationend', onDialogAnimationEnd, true);
     host = { element, users: 0, dispose() {
+      if (frame) doc.defaultView?.cancelAnimationFrame(frame);
       observer.disconnect();
       resizeObserver.disconnect();
-      doc.defaultView?.removeEventListener('resize', placeHost);
+      doc.defaultView?.removeEventListener('resize', schedulePlace);
       doc.removeEventListener('animationend', onDialogAnimationEnd, true);
       element.remove();
     } };

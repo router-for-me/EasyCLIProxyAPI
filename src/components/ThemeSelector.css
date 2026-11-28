@@ -59,22 +59,23 @@
 .theme-selector-search { position: relative; min-width: 0; }
 .theme-selector-search > svg { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: var(--color-text-tertiary); pointer-events: none; }
 .theme-selector-search input { box-sizing: border-box; width: 100%; height: 42px; padding-left: 36px; }
+.theme-selector-search input:focus-visible { outline: none; border-color: var(--color-border-focus); box-shadow: 0 0 0 3px var(--ui-focus-ring); }
 .theme-selector-filters .select-control { width: 100%; min-width: 0; }
-.theme-selector-results { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 2px 4px 4px 2px; }
+.theme-selector-results { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 4px 6px 14px 2px; }
 .theme-selector-group + .theme-selector-group { margin-top: 18px; }
 .theme-selector-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-weight: 600; }
 .theme-selector-heading > span { color: var(--color-text-tertiary); font-size: var(--font-size-meta); font-weight: 400; }
 .theme-selector-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 10px; }
-.theme-selector-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; height: auto; padding: 12px; color: var(--color-text-primary); font: inherit; text-align: start; white-space: normal; font-weight: 400; }
+.theme-selector-card { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; height: auto; padding: 12px; color: var(--color-text-primary); font: inherit; text-align: start; white-space: normal; font-weight: 400; transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease; }
 .theme-selector-card:hover { background: var(--color-surface-hover); }
 .theme-selector-card.selected { border-color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 8%, var(--color-surface)); }
 .theme-selector-card .theme-thumbnail { width: 100%; height: 76px; margin-bottom: 4px; }
 .theme-selector-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .theme-selector-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: 2.8em; overflow: hidden; overflow-wrap: anywhere; color: var(--color-text-secondary); font-size: var(--font-size-meta); line-height: 1.4; }
-.theme-selector-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-tertiary); font-size: var(--font-size-meta); }
+.theme-selector-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-tertiary); font-family: var(--font-mono); font-size: 11.5px; }
 .theme-selector-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; margin-top: auto; color: var(--color-text-secondary); font-size: var(--font-size-meta); }
-.theme-selector-active { color: var(--ui-accent-strong); }
-.theme-selector-check { position: absolute; top: 16px; right: 16px; padding: 3px; border-radius: var(--radius-full); background: var(--ui-accent); color: var(--primary-contrast); }
+.theme-selector-active { color: var(--ui-accent-strong); font-weight: 500; }
+.theme-selector-check { position: absolute; top: 14px; right: 14px; padding: 3px; border: 1px solid color-mix(in srgb, var(--color-text-on-accent) 24%, transparent); border-radius: var(--radius-full); background: var(--ui-accent); color: var(--color-text-on-accent); box-shadow: var(--shadow-sm); }
 .theme-selector-anime-backdrop { display: grid; gap: 10px; margin-top: 12px; padding: 12px 14px; }
 .theme-selector-anime-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .theme-selector-anime-header strong { color: var(--color-text-primary); font-size: var(--font-size-label); font-weight: 600; }

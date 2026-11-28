@@ -1,4 +1,5 @@
 import { EmptyState } from './EmptyState';
+import { registerOverlay } from './overlayStack';
 import {
   useCallback,
   useEffect,
@@ -166,23 +167,24 @@ export function AgentModelPicker({
 
   useEffect(() => {
     if (!open) return undefined;
+    const unregisterOverlay = registerOverlay({
+      kind: 'listbox',
+      element: () => menuRef.current,
+      onEscape: () => {
+        setOpen(false);
+        (editable ? valueRef.current : rootRef.current?.querySelector<HTMLButtonElement>('.agent-model-trigger'))?.focus();
+      },
+    });
     const close = (event: MouseEvent) => {
       const target = event.target as Node;
       if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
-    const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape' || !rootRef.current?.contains(event.target as Node)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-    };
     document.addEventListener('mousedown', close);
-    window.addEventListener('keydown', escape, true);
     return () => {
+      unregisterOverlay();
       document.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', escape, true);
     };
-  }, [open]);
+  }, [open, editable]);
 
   useEffect(() => {
     if (!open) return;

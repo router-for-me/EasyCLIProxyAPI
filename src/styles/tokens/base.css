@@ -35,6 +35,22 @@
   --line-height-tight: 1.35;
   --line-height-body: 1.6;
   --line-height-relaxed: 1.7;
+
+  --z-scrollbar: 8;
+  --z-sidebar: 20;
+  --z-titlebar: 40;
+  --z-sidebar-toggle: 45;
+  --z-popover: 65;
+  --z-dialog: 70;
+  --z-dialog-nested: 90;
+  --z-sidebar-popover: 120;
+  --z-confirm: 160;
+  --z-overlay-menu: 220;
+  --z-drawer: 1000;
+  --z-floating-picker: 1200;
+  --z-guide-backdrop: 8990;
+  --z-guide: 9000;
+  --z-toast: 10000;
 }
 
 :root[data-theme='dark'] {

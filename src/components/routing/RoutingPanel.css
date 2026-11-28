@@ -1,9 +1,10 @@
+@layer components {
 .live-routing-panel {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   align-content: start;
   min-width: 0;
-  padding: 16px 18px 12px;
+  padding: 14px 18px 12px;
   container-type: inline-size;
 }
 
@@ -155,10 +156,10 @@
 
 .routing-map-frame {
   min-width: 0;
-  padding: 12px clamp(9px, 2cqi, 18px);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-surface-subtle) 58%, var(--bg-card));
+  padding: 6px 0;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
 }
 
 .routing-empty {
@@ -190,13 +191,13 @@
 .routing-unobserved-cooling {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 14px;
-  margin: 10px 0 0;
-  padding: 9px 0 0;
+  gap: 6px 10px;
+  margin: 12px 0 0;
+  padding: 10px 0 0;
   border-top: 1px solid var(--color-border-subtle);
   list-style: none;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .routing-empty .routing-unobserved-cooling {
@@ -204,17 +205,22 @@
 }
 
 .routing-unobserved-cooling li {
-  display: flex;
-  align-items: baseline;
+  display: inline-flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 2px 6px;
+  gap: 4px 7px;
   min-width: 0;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 26%, var(--color-border-subtle));
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--warning-color) 8%, var(--bg-card));
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
 
 .routing-unobserved-cooling li span:last-child {
   color: var(--warning-color);
+  font-weight: 500;
 }
 
 .live-routing-map {
@@ -223,7 +229,7 @@
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: start;
+  align-items: stretch;
   gap: 8px clamp(22px, 4.8cqi, 58px);
   max-width: 1040px;
   margin-inline: auto;
@@ -270,9 +276,17 @@
   pointer-events: none;
 }
 
-.routing-map-column,
+.routing-map-column {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .routing-map-center {
   position: relative;
+  display: flex;
+  align-items: center;
   min-width: 0;
 }
 
@@ -283,7 +297,7 @@
   min-height: var(--route-heading-height);
   padding: 0 2px 4px;
   color: var(--text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   line-height: 1.4;
 }
@@ -298,8 +312,13 @@
 .routing-agent-routes,
 .routing-group-children {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+}
+
+.routing-map-column > .routing-node-list {
+  flex: 1 1 auto;
+  align-content: center;
 }
 
 .routing-group {
@@ -596,8 +615,13 @@
 
 .routing-request-context {
   display: grid;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-none);
+  background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.5;
@@ -621,11 +645,11 @@
 
 .routing-request-identity strong {
   color: var(--text-primary);
-  font-weight: 550;
+  font-weight: 600;
 }
 
 .routing-request-facts {
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -636,9 +660,9 @@
 
 .live-routing-panel footer {
   justify-content: space-between;
-  padding-top: 7px;
+  padding-top: 8px;
   border-top: 1px solid var(--color-border-subtle);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -712,4 +736,5 @@
   .routing-group-toggle svg {
     transition: none;
   }
+}
 }

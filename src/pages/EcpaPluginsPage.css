@@ -259,7 +259,7 @@
 /* Floating multi-select panel: portalled to the body so the grid never reflows. */
 .ecpa-tag-picker-panel {
   position: fixed;
-  z-index: 1200;
+  z-index: var(--z-floating-picker, 1200);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -481,6 +481,7 @@
 }
 
 .ecpa-plugin-icon {
+  position: relative;
   display: grid;
   place-items: center;
   width: 40px;

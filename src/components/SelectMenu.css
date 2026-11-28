@@ -48,6 +48,11 @@
   font-weight: var(--font-weight-medium);
 }
 
+.select-menu-trigger strong.is-placeholder {
+  color: var(--text-placeholder);
+  font-weight: var(--font-weight-regular);
+}
+
 .select-menu-trigger > svg {
   color: var(--text-tertiary);
   transition: transform 0.16s ease;
@@ -63,7 +68,7 @@
 
 .select-menu-dropdown {
   position: fixed;
-  z-index: 45;
+  z-index: var(--z-overlay-menu, 220);
   display: grid;
   box-sizing: border-box;
   width: max-content;
@@ -139,6 +144,13 @@
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
   font-weight: 600;
+}
+
+.select-menu-no-options {
+  padding: 10px 12px;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-meta);
+  text-align: center;
 }
 
 @media (prefers-reduced-motion: reduce) {

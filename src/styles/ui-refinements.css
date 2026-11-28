@@ -61,7 +61,7 @@ body, html, #root {
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-/* 5. Home Page Layout & Quick Navigation */
+/* 5. Home Page Layout & Runtime Control */
 .home-page-header,
 .config-page-header,
 .version-page-header {
@@ -70,24 +70,6 @@ body, html, #root {
 
 .home-page-header {
   grid-column: 1 / -1;
-}
-
-@container workspace (min-width: 840px) {
-  .home-page > .home-layout,
-  .home-page > .client-api-panel {
-    grid-row: 1;
-  }
-
-  .home-page > .home-quick-actions {
-    grid-row: 2;
-    grid-column: 1 / -1;
-  }
-}
-
-@container workspace (max-width: 1080px) {
-  .home-quick-actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 /* Home Page Runtime Control & Detail Grid */
@@ -131,110 +113,11 @@ body, html, #root {
   font-size: var(--font-size-meta);
 }
 
-/* Home Page API Access Panel */
-.client-api-panel .client-api-key-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 6px 12px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.client-api-panel .client-api-meta {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.client-api-card-heading {
-  min-width: 144px;
-  width: auto;
-  flex: 0 1 auto;
-}
-
-.client-api-card-heading .client-api-format-tag,
-.client-api-card-heading span {
-  font-size: var(--font-size-caption);
-  white-space: nowrap;
-  overflow: visible;
-}
-
-.client-api-card-heading .client-api-format-tag,
-.client-api-card-heading span {
-  font-size: var(--font-size-caption);
-}
-
 .client-api-value-row code {
   background: var(--theme-surface, var(--color-surface));
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   cursor: text;
-}
-
-/* Home Quick Actions Grid */
-.home-quick-actions {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 8px;
-}
-
-.home-quick-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  min-height: 92px;
-  padding: 16px 18px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  background: var(--bg-card);
-  text-align: left;
-  cursor: pointer;
-  box-shadow: var(--ui-panel-shadow);
-  transition: all 0.2s ease;
-}
-
-.home-quick-card:hover {
-  border-color: var(--ui-accent);
-  background: var(--theme-hover-background, var(--color-surface));
-  transform: translateY(-2px);
-  box-shadow: var(--ui-card-hover-shadow);
-}
-
-.home-quick-icon {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-  flex: none;
-}
-
-.home-quick-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.home-quick-info strong {
-  color: var(--text-primary);
-  font-size: var(--font-size-label);
-  font-weight: 600;
-}
-
-.home-quick-info p {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-caption);
-  line-height: 1.45;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 /* 6. Subpage navigation */
@@ -309,6 +192,22 @@ body, html, #root {
   justify-self: end;
 }
 
+.oauth-login-page > .management-header > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+:root[data-theme='dark'] img[data-monochrome='true'] {
+  filter: invert(1);
+}
+
+:root[data-theme='dark'] .oauth-card .provider-logo:is(.devin-logo, [data-monochrome='true']) {
+  background: transparent;
+  border-color: transparent;
+}
+
 .oauth-login-page > .oauth-intro {
   grid-column: 1 / -1;
   grid-row: 2;
@@ -350,23 +249,28 @@ body, html, #root {
 }
 
 .oauth-intro {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .oauth-intro.notice {
   flex-wrap: nowrap;
   align-items: center;
-  padding: 12px 16px;
+  padding: 6px 2px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-color);
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
 }
 
 .oauth-intro .notice-main {
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .oauth-intro .notice-icon svg {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
 }
 
 .oauth-intro .oauth-intro-action {
@@ -374,13 +278,22 @@ body, html, #root {
   flex-shrink: 0;
   margin-left: 16px;
 }
+
+.oauth-card .provider-title-row > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
 .oauth-card .provider-title-row .oauth-account-count {
   display: inline-flex;
   width: auto;
   max-width: 100%;
   align-items: center;
   gap: 4px;
-  margin-top: 5px;
+  margin-top: 0;
   padding: 2px 8px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-full);
@@ -780,6 +693,14 @@ button.oauth-account-count:focus-visible {
   color: var(--usage-tone);
 }
 
+:root:not([data-theme='dark']) .usage-stat-card.tone-success .usage-stat-card-value {
+  color: var(--usage-result-success-text);
+}
+
+:root:not([data-theme='dark']) .usage-stat-card.tone-cache .usage-stat-card-value {
+  color: color-mix(in srgb, var(--usage-tone-cache) 64%, var(--text-primary));
+}
+
 .usage-metrics-grid .metric-card {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
@@ -831,10 +752,11 @@ button.oauth-account-count:focus-visible {
   font-weight: 500;
 }
 
-.state-pill.warn {
-  background: var(--color-surface-subtle);
-  color: var(--color-text-secondary);
-  border: 1px solid var(--color-border-default);
+.state-pill.warn,
+.state-pill.warning {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning-text);
+  border: 1px solid var(--color-warning-border);
   font-weight: 500;
 }
 
@@ -920,6 +842,14 @@ button.oauth-account-count:focus-visible {
 /* Agent List & Config Scrollbar Polish */
 .agent-list-items::-webkit-scrollbar {
   width: 6px;
+}
+
+.agents-page .panel.agent-config-panel {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
 }
 
 .agent-config-scroll-region {
@@ -1089,14 +1019,22 @@ button.oauth-account-count:focus-visible {
   max-width: 100%;
 }
 
-:where(*) {
-  scrollbar-width: thin;
-  scrollbar-color: var(--theme-scrollbar-thumb) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  :where(*) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--theme-scrollbar-thumb) transparent;
+  }
 }
 
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 ::-webkit-scrollbar-track,
