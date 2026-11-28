@@ -575,7 +575,12 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
           return (
             <section className={`panel surface-panel oauth-card${state.polling ? ' is-waiting' : ''}`} key={provider.id}>
               <div className="provider-title-row">
-                <img src={provider.icon} alt="" className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
+                <img
+                  src={provider.icon}
+                  alt=""
+                  className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
+                  data-monochrome={provider.id === 'kimi' || provider.id === 'xai' ? 'true' : undefined}
+                />
                 <div>
                   <h2>{provider.name}</h2>
                   {accounts === null ? null : hasAccounts ? (

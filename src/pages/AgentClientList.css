@@ -3,6 +3,11 @@
   contain: size;
 }
 
+.agent-client-quick-search {
+  flex: none;
+  margin-bottom: 6px;
+}
+
 .agents-page .agent-client-list .agent-list-items {
   gap: 4px;
   flex: 1 1 auto;

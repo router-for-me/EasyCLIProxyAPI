@@ -17,26 +17,8 @@ type PendingRequest = {
   resolve: (value: string | null) => void;
 };
 
-function pickerText(locale: string, key: string): string {
-  const zh = locale.startsWith('zh');
-  const map: Record<string, [string, string]> = {
-    defaultDirTitle: ['选择服务器目录', 'Select Server Directory'],
-    defaultFileTitle: ['选择服务器文件', 'Select Server File'],
-    go: ['前往', 'Go'],
-    up: ['上级目录', 'Parent Directory'],
-    loading: ['正在读取服务器目录…', 'Loading server directory…'],
-    empty: ['此目录为空', 'This directory is empty'],
-    selectCurrentDir: ['选择当前目录', 'Select Current Directory'],
-    selectPath: ['确定选择', 'Select'],
-    cancel: ['取消', 'Cancel'],
-    pathPlaceholder: ['输入服务器绝对路径，例如 /etc/ssl', 'Enter server path, e.g. /etc/ssl'],
-  };
-  const pair = map[key];
-  return pair ? (zh ? pair[0] : pair[1]) : key;
-}
-
 export function ServerPathPickerHost() {
-  const { locale } = useI18n();
+  const { t } = useI18n();
   const [request, setRequest] = useState<PendingRequest | null>(null);
   const [listing, setListing] = useState<ServerPathListing | null>(null);
   const [pathInput, setPathInput] = useState('');
@@ -110,7 +92,7 @@ export function ServerPathPickerHost() {
   }
 
   const title = request.options.title
-    || pickerText(locale, directoriesOnly ? 'defaultDirTitle' : 'defaultFileTitle');
+    || t(directoriesOnly ? 'ui.pathPicker.defaultDirTitle' : 'ui.pathPicker.defaultFileTitle');
 
   const handleGoSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -153,7 +135,7 @@ export function ServerPathPickerHost() {
         <button
           type="button"
           className="icon-button quiet ghost small-button"
-          aria-label={pickerText(locale, 'cancel')}
+          aria-label={t('ui.pathPicker.cancel')}
           onClick={() => finish(null)}
         >
           <X size={16} aria-hidden="true" />
@@ -165,8 +147,8 @@ export function ServerPathPickerHost() {
           type="button"
           className="secondary-button compact-button"
           disabled={loading || !listing?.parentPath}
-          title={pickerText(locale, 'up')}
-          aria-label={pickerText(locale, 'up')}
+          title={t('ui.pathPicker.up')}
+          aria-label={t('ui.pathPicker.up')}
           onClick={() => {
             if (listing?.parentPath) {
               void loadDirectory(listing.parentPath, directoriesOnly, extensions);
@@ -178,12 +160,12 @@ export function ServerPathPickerHost() {
         <input
           type="text"
           className="server-path-picker-input"
-          placeholder={pickerText(locale, 'pathPlaceholder')}
+          placeholder={t('ui.pathPicker.pathPlaceholder')}
           value={pathInput}
           onChange={(event) => setPathInput(event.target.value)}
         />
         <button type="submit" className="secondary-button compact-button" disabled={loading}>
-          {pickerText(locale, 'go')}
+          {t('ui.pathPicker.go')}
         </button>
       </form>
 
@@ -191,7 +173,7 @@ export function ServerPathPickerHost() {
 
       <div className="server-path-picker-list" role="listbox" aria-label={title}>
         {loading ? (
-          <p className="server-path-picker-empty">{pickerText(locale, 'loading')}</p>
+          <p className="server-path-picker-empty">{t('ui.pathPicker.loading')}</p>
         ) : listing && listing.entries.length > 0 ? (
           listing.entries.map((entry) => {
             const isSelected = selectedPath === entry.path;
@@ -213,7 +195,7 @@ export function ServerPathPickerHost() {
             );
           })
         ) : (
-          <p className="server-path-picker-empty">{pickerText(locale, 'empty')}</p>
+          <p className="server-path-picker-empty">{t('ui.pathPicker.empty')}</p>
         )}
       </div>
 
@@ -223,7 +205,7 @@ export function ServerPathPickerHost() {
         </span>
         <div className="server-path-picker-actions">
           <button type="button" className="secondary-button" onClick={() => finish(null)}>
-            {pickerText(locale, 'cancel')}
+            {t('ui.pathPicker.cancel')}
           </button>
           <button
             type="button"
@@ -231,7 +213,7 @@ export function ServerPathPickerHost() {
             disabled={!effectiveSelection}
             onClick={() => finish(effectiveSelection)}
           >
-            {pickerText(locale, directoriesOnly ? 'selectCurrentDir' : 'selectPath')}
+            {t(directoriesOnly ? 'ui.pathPicker.selectCurrentDir' : 'ui.pathPicker.selectPath')}
           </button>
         </div>
       </div>

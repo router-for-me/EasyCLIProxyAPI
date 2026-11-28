@@ -324,7 +324,7 @@
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    z-index: 95;
+    z-index: var(--z-popover, 65);
     width: min(356px, calc(100vw - 32px));
     max-height: min(520px, calc(100vh - 100px));
     overflow-y: auto;

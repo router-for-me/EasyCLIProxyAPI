@@ -64,7 +64,7 @@
 ),
 :root .app-dialog.usage-price-sync-dialog :is(input:not([type='checkbox']):not([type='radio']), .secondary-button),
 :root .app-dialog.usage-column-dialog :is(input:not([type='checkbox']):not([type='radio']), select, .secondary-button) {
-  background: var(--bg-card);
+  background-color: var(--bg-card);
   color: var(--usage-page-text);
   border-color: var(--usage-page-border);
 }
@@ -186,7 +186,7 @@
 
 .usage-records-page .usage-request-log .usage-events-table th .usage-th-content {
   justify-content: center;
-  padding: 0 16px;
+  padding: 0 10px;
   text-align: center;
 }
 
@@ -208,7 +208,7 @@
 .usage-records-page .usage-request-log .usage-events-table td {
   height: 78px;
   vertical-align: middle;
-  padding: 14px 16px;
+  padding: 12px 10px;
   border: 0;
   background: var(--bg-card);
   color: var(--usage-log-text);
@@ -276,16 +276,16 @@ body.table-col-resizing .usage-records-page .usage-request-log .usage-events-tab
   border-radius: var(--radius-full);
   background: var(--ui-accent-soft);
   color: var(--ui-accent-strong);
-  font-size: 11px;
-  font-weight: 650;
+  font-size: 11.5px;
+  font-weight: 600;
   line-height: 1.45;
 }
 
 .usage-records-page .usage-request-log .usage-model-badges > .usage-model-effort,
 .usage-records-page .usage-request-log .usage-model-badges > .usage-model-fast {
   margin: 0;
-  font-size: 11px;
-  font-weight: 650;
+  font-size: 11.5px;
+  font-weight: 600;
   line-height: 1.45;
 }
 

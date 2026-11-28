@@ -231,6 +231,7 @@ type AgentDefinition = {
   id: AgentClientId;
   name: string;
   icon?: string;
+  monochromeIcon?: boolean;
   Icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
   descriptionKey: 'agents.description.copilotCli' | 'agents.description.vscodeCopilot' | 'agents.description.claudeCode' | 'agents.description.claudeDesktop' | 'agents.description.codex' | 'agents.description.opencode' | 'agents.description.openclaw' | 'agents.description.hermes' | 'agents.description.deepseekHarness' | 'agents.description.zcode' | 'agents.description.workbuddy' | 'agents.description.antigravityCli' | 'agents.description.kimiCode' | 'agents.description.grokBuild' | 'agents.description.omp' | 'agents.description.pi';
 };
@@ -278,22 +279,25 @@ export const agentDefinitions: AgentDefinition[] = [
     id: 'omp',
     name: 'Oh My Pi',
     icon: piIcon,
+    monochromeIcon: true,
     descriptionKey: 'agents.description.omp',
   },
   {
     id: 'pi',
     name: 'Pi',
     icon: piIcon,
+    monochromeIcon: true,
     descriptionKey: 'agents.description.pi',
   },
   {
     id: 'grok-build',
     name: 'Grok Build',
     icon: grokIcon,
+    monochromeIcon: true,
     descriptionKey: 'agents.description.grokBuild',
   },
   { id: 'copilot-cli', name: 'Copilot CLI', Icon: Bot, descriptionKey: 'agents.description.copilotCli' },
-  { id: 'vscode-copilot', name: 'VSCode Copilot', icon: copilotIcon, descriptionKey: 'agents.description.vscodeCopilot' },
+  { id: 'vscode-copilot', name: 'VSCode Copilot', icon: copilotIcon, monochromeIcon: true, descriptionKey: 'agents.description.vscodeCopilot' },
   { id: 'antigravity-cli', name: 'Antigravity CLI', icon: antigravityIcon, descriptionKey: 'agents.description.antigravityCli' },
   {
     id: 'workbuddy',
@@ -311,6 +315,7 @@ export const agentDefinitions: AgentDefinition[] = [
     id: 'kimi-code',
     name: 'Kimi Code',
     icon: kimiIcon,
+    monochromeIcon: true,
     descriptionKey: 'agents.description.kimiCode',
   },
   {
@@ -521,7 +526,14 @@ const writeAgentLaunchDirectoryHistory = (history: AgentLaunchDirectoryHistory) 
 
 export function AgentMark({ definition, size = 26 }: { definition: AgentDefinition; size?: number }) {
   if (definition.icon) {
-    return <img src={definition.icon} alt="" className="provider-logo" />;
+    return (
+      <img
+        src={definition.icon}
+        data-monochrome={definition.monochromeIcon ? 'true' : undefined}
+        alt=""
+        className="provider-logo"
+      />
+    );
   }
   const Icon = definition.Icon ?? Bot;
   return <Icon size={size} aria-hidden />;

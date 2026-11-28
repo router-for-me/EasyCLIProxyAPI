@@ -1,6 +1,6 @@
 import { SegmentedControl } from './SegmentedControl';
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import { Check, FileArchive, FolderInput, FolderOpen, ImagePlus, Monitor, Moon, Palette, RefreshCw, Search, Sun, SunMoon, Trash2, Upload } from 'lucide-react';
+import { Check, FileArchive, FolderInput, FolderOpen, ImagePlus, Monitor, Moon, Palette, RefreshCw, Search, Sun, SunMoon, Trash2, Upload, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { open as openFileDialog, pickBrowserFile, uploadTempFile, useRuntimeCapabilities } from '../services/platform';
 import {
@@ -15,6 +15,7 @@ import type { CustomThemeSkipReason } from '../themes/customThemes';
 import type { MessageKey } from '../i18n/resources';
 import { useConfirmation } from './ConfirmationDialog';
 import { Dialog } from './Dialog';
+import { DropdownMenu } from './DropdownMenu';
 import { EmptyState } from './EmptyState';
 import { Notice } from './Notice';
 import { Select } from './Select';
@@ -140,16 +141,6 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
       setImportFeedback(null);
     }
   }, [open]);
-
-  useEffect(() => {
-    if (!importMenuOpen) return undefined;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (importMenuRef.current?.contains(event.target as Node)) return;
-      setImportMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [importMenuOpen]);
 
   const chooseMode = (next: Mode) => {
     if (fixed) setSystemTheme(fixed.id);
@@ -289,14 +280,7 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
         {issueText ? <i className="theme-selector-warning" aria-hidden="true" /> : null}
       </button>
       {open ? <Dialog className="theme-selector-menu surface-panel" title={t('app.theme.catalog.title')}
-        onClose={() => {
-          if (importMenuOpen) {
-            setImportMenuOpen(false);
-            importButtonRef.current?.focus();
-          } else {
-            onOpenChange(false);
-          }
-        }}
+        onClose={() => onOpenChange(false)}
         onBackdropClose={() => onOpenChange(false)} dismissOnBackdrop initialFocusRef={search}>
         {issueText ? <Notice className="theme-selector-notice" tone="warn" variant="text"
           action={issue === 'save' ? <button type="button" className="link-button"
@@ -315,7 +299,25 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
             <Search size={16} aria-hidden="true" />
             <input ref={search} type="search" className="config-dialog-text-input"
               aria-label={t('app.theme.catalog.search')} placeholder={t('app.theme.catalog.searchHint')}
-              value={query} onChange={event => setQuery(event.target.value)} />
+              value={query} onChange={event => setQuery(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setQuery('');
+                }
+              }} />
+            {query ? (
+              <button
+                type="button"
+                className="icon-button quiet ghost tiny-button"
+                aria-label={t('ui.search.clear')}
+                title={t('ui.search.clear')}
+                onClick={() => { setQuery(''); search.current?.focus(); }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            ) : null}
           </label>
           <Select className="config-dialog-text-input" aria-label={t('app.theme.catalog.source')} value={source}
             onChange={event => setSource(event.target.value as Source)}>
@@ -435,35 +437,48 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
                   type="button"
                   className="secondary-button compact-button"
                   data-action="import-theme"
+                  aria-haspopup="menu"
                   aria-expanded={importMenuOpen}
                   disabled={importing || custom.loading}
                   onClick={() => setImportMenuOpen(currentOpen => !currentOpen)}
+                  onKeyDown={(event) => {
+                    if (!importMenuOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                      event.preventDefault();
+                      setImportMenuOpen(true);
+                    }
+                  }}
                 >
                   <Upload size={15} aria-hidden="true" />
                   {importing ? t('app.theme.custom.importing') : t('app.theme.custom.import')}
                 </button>
-                {importMenuOpen ? (
-                  <div className="theme-selector-import-menu">
-                    <button
-                      type="button"
-                      className="theme-selector-import-option"
-                      data-action="import-theme-zip"
-                      onClick={() => void handleImport('zip')}
-                    >
-                      <FileArchive size={15} aria-hidden="true" />
-                      <span>{t('app.theme.custom.importZip')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="theme-selector-import-option"
-                      data-action="import-theme-folder"
-                      onClick={() => void handleImport('folder')}
-                    >
-                      <FolderInput size={15} aria-hidden="true" />
-                      <span>{t('app.theme.custom.importFolder')}</span>
-                    </button>
-                  </div>
-                ) : null}
+                <DropdownMenu
+                  open={importMenuOpen}
+                  onClose={(restore) => {
+                    setImportMenuOpen(false);
+                    if (restore) importButtonRef.current?.focus();
+                  }}
+                  triggerRef={importButtonRef}
+                  containerRef={importMenuRef}
+                  ariaLabel={t('app.theme.custom.import')}
+                  className="theme-selector-import-menu"
+                  itemClassName="theme-selector-import-option"
+                  items={[
+                    {
+                      key: 'zip',
+                      label: t('app.theme.custom.importZip'),
+                      icon: <FileArchive size={15} aria-hidden="true" />,
+                      dataAction: 'import-theme-zip',
+                      onSelect: () => void handleImport('zip'),
+                    },
+                    {
+                      key: 'folder',
+                      label: t('app.theme.custom.importFolder'),
+                      icon: <FolderInput size={15} aria-hidden="true" />,
+                      dataAction: 'import-theme-folder',
+                      onSelect: () => void handleImport('folder'),
+                    },
+                  ]}
+                />
               </div>
               {capabilities.canOpenFileManager ? (
                 <button type="button" className="secondary-button compact-button" data-action="open-themes" onClick={openDirectory}>

@@ -1680,7 +1680,12 @@ export function ApiAccessPage() {
                 }}
                 disabled={busy}
               >
-                <img src={definition.icon} alt="" className="provider-logo" />
+                <img
+                  src={definition.icon}
+                  alt=""
+                  className="provider-logo"
+                  data-monochrome={definition.id === 'openai-compatibility' || definition.id === 'xai-api-key' ? 'true' : undefined}
+                />
                 <span title={providerLabel(definition)}>{providerLabel(definition)}</span>
                 <strong>{count}</strong>
               </button>

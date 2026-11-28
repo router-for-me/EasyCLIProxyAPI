@@ -162,8 +162,6 @@
   color: var(--primary-color);
 }
 
-}
-
 .credential-settings-sync-checkbox {
   display: flex;
   align-items: center;
@@ -176,4 +174,6 @@
 .credential-settings-models .rule-hint {
   color: var(--text-tertiary);
   margin-left: 6px;
+}
+
 }
