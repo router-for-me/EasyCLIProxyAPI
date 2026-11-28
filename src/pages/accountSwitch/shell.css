@@ -75,8 +75,8 @@
   }
 
   .fd-topbar-actions .primary-button {
-    border-radius: var(--radius-full);
-    padding-inline: 16px;
+    border-radius: var(--radius-md);
+    padding-inline: 14px;
     transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease,
       box-shadow 180ms ease;
   }
@@ -213,6 +213,26 @@
     background: var(--color-text-primary);
   }
 
+  @media (max-width: 1120px) {
+    .as-platform-strip {
+      align-items: flex-end;
+      gap: 8px;
+    }
+
+    .as-platform-pills {
+      flex-wrap: wrap;
+      overflow-x: visible;
+      row-gap: 2px;
+    }
+
+    .as-plat-pill {
+      height: 36px;
+      padding: 0 10px 2px;
+      gap: 5px;
+      font-size: 13px;
+    }
+  }
+
   .fd-switcher {
     position: relative;
     flex: none;
@@ -262,7 +282,7 @@
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    z-index: 65;
+    z-index: var(--z-popover, 65);
     width: min(332px, calc(100vw - 32px));
     max-height: min(500px, calc(100vh - 150px));
     overflow-y: auto;
@@ -464,7 +484,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    width: 196px;
+    width: 226px;
     height: 32px;
     padding: 0 10px;
     border: 1px solid var(--color-border-default);
@@ -477,7 +497,7 @@
   .fd-search:focus-within {
     border-color: var(--ui-accent);
     background: var(--color-surface);
-    width: 216px;
+    width: 246px;
   }
 
   .fd-search input {
@@ -511,7 +531,7 @@
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    z-index: 60;
+    z-index: var(--z-popover, 65);
     min-width: 224px;
     padding: 10px;
     border: 1px solid var(--color-border-strong);
@@ -687,9 +707,9 @@
     align-items: center;
     gap: 6px;
     height: 32px;
-    padding: 0 14px;
+    padding: 0 13px;
     border: 1px solid var(--color-border-strong);
-    border-radius: var(--radius-full);
+    border-radius: var(--radius-md);
     background: var(--color-workspace);
     color: var(--color-text-primary);
     font-size: 13px;
@@ -714,7 +734,7 @@
     position: fixed;
     right: 24px;
     bottom: 62px;
-    z-index: 92;
+    z-index: var(--z-sidebar-popover, 120);
     display: inline-flex;
     align-items: center;
     gap: 9px;
@@ -770,7 +790,7 @@
     left: 50%;
     bottom: 24px;
     transform: translateX(-50%);
-    z-index: 88;
+    z-index: var(--z-dialog-nested, 90);
     display: inline-flex;
     align-items: center;
     gap: 8px;

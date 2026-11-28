@@ -34,7 +34,7 @@ const removed = [
 const exceptions: Record<string, string[]> = {
   'Native window caption controls use OS-sized chrome': ['window-controls', 'window-close'],
   'Tabs and SegmentedControl choices (1.3)': [
-    'tabs-control', 'routing-segmented', 'agent-subpage-tabs', 'oauth-subpage-tabs', 'config-subpage-tabs', 'usage-tabs', 'plugin-tabs', 'home-protocol-tabs', 'usage-analysis-metric',
+    'tabs-control', 'segmented-control', 'routing-segmented', 'agent-subpage-tabs', 'oauth-subpage-tabs', 'config-subpage-tabs', 'usage-tabs', 'plugin-tabs', 'home-protocol-tabs', 'usage-analysis-metric',
     'quota-category-filter', 'thinking-effort-options', 'agent-auth-segmented', 'agent-auth-segmented-button', 'simple-mode-api-platforms', 'simple-mode-api-platform',
     'theme-selector-modes',
   ],
@@ -45,6 +45,7 @@ const exceptions: Record<string, string[]> = {
   ],
   'Dropdown triggers and options (1.4)': [
     'select-menu-trigger', 'select-menu-option', 'agent-model-trigger', 'agent-model-option', 'agent-model-editable-trigger',
+    'dropdown-menu-item',
   ],
   'Clickable cards and list rows: the row itself is the control': [
     'simple-mode-choice', 'simple-mode-step-status-item', 'provider-category-panel', 'agent-list-items', 'agent-backup-columns', 'codex-catalog-models',
@@ -147,7 +148,7 @@ describe('shared button controls', () => {
     expect(found).toEqual([]);
   });
   it('requires a shared button class on every <button> and rejects retired private classes', () => {
-    const checked = sources.filter(item => !['components/SegmentedControl.tsx', 'components/Tabs.tsx'].includes(item.file));
+    const checked = sources.filter(item => !['components/SegmentedControl.tsx', 'components/Tabs.tsx', 'components/Button.tsx'].includes(item.file));
     expect(checked.flatMap(item => jsxViolations(item.file, item.elements).filter(issue => !issue.includes('has no shared button class')))).toEqual([]);
     const counts = Object.fromEntries(checked.map(item => [item.file, unstyled(jsxViolations(item.file, item.elements)).length]).filter(([, count]) => count));
     expect(counts).toEqual(Object.fromEntries(Object.entries(rowButtons).map(([file, [count]]) => [file, count])));

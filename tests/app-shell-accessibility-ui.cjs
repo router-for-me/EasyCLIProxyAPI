@@ -128,11 +128,16 @@ const { openNav } = require('./support/sidebarNav.cjs');
 
     await page.setViewportSize({ width: 640, height: 600 });
     await openNav(page, '首页');
-    const sidebarHeight = await page.locator('.sidebar').evaluate((element) => element.getBoundingClientRect().height);
-    assert.ok(sidebarHeight < 150, `compact sidebar is too tall: ${sidebarHeight}px`);
+    const topbarHeight = await page.locator('.mobile-topbar').evaluate((element) => element.getBoundingClientRect().height);
+    assert.ok(topbarHeight > 0 && topbarHeight <= 60, `mobile topbar is too tall: ${topbarHeight}px`);
+    await page.locator('.sidebar-drawer-trigger').click();
+    await page.locator('.app-shell.app-shell-drawer-open').waitFor();
+    const drawerBounds = await page.locator('.sidebar').evaluate((element) => element.getBoundingClientRect());
+    assert.ok(drawerBounds.left <= 1 && drawerBounds.width >= 200 && drawerBounds.width <= 320, `left drawer bounds invalid: ${JSON.stringify(drawerBounds)}`);
 
     await page.locator('.sidebar-easy-entry').click();
     const steps = page.locator('.simple-mode-step-status-item');
+    await steps.first().waitFor();
     assert.equal(await steps.count(), 2);
     assert.equal(await steps.first().evaluate((element) => element.tagName), 'BUTTON');
 

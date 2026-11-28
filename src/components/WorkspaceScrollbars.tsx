@@ -64,8 +64,10 @@ function useScrollMetrics(viewportRef: RefObject<HTMLDivElement | null>) {
       if (content) resize.observe(content);
     };
     const changes = new MutationObserver(() => { observeContent(); schedule(); });
-    changes.observe(viewport, { subtree: true, childList: true, characterData: true,
-      attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden'] });
+    // ResizeObserver already tracks text and class-driven height changes; only watch
+    // structural, visibility, and inline-size mutations that can change scrollWidth.
+    changes.observe(viewport, { subtree: true, childList: true,
+      attributes: true, attributeFilter: ['style', 'open', 'hidden'] });
     resize.observe(viewport);
     observeContent();
     viewport.addEventListener('scroll', schedule, { passive: true });

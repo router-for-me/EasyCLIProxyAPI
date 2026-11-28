@@ -73,11 +73,15 @@ const path = require('node:path');
 
     const settingsHub = nav.getByRole('button', { name: '设置', exact: true });
     await settingsHub.click();
-    assert.equal(await stoppedPage.locator('.nav-hub-children').count(), 1, 'Only the open hub shows its pages');
+    assert.equal(await stoppedPage.locator('.nav-hub-children').count(), 2, 'Expanding a new hub keeps previously expanded hubs open');
+    assert.equal(await usageHub.getAttribute('aria-expanded'), 'true', 'Previously expanded hub remains expanded');
     assert.deepEqual(
       await stoppedPage.locator('[data-nav-hub-children="settings"] button').allInnerTexts(),
       ['快捷配置', '配置面板', '版本管理'],
     );
+    await usageHub.click();
+    assert.equal(await usageHub.getAttribute('aria-expanded'), 'false', 'Clicking an expanded hub collapses only itself');
+    assert.equal(await settingsHub.getAttribute('aria-expanded'), 'true', 'Other expanded hubs stay open when one is collapsed');
 
     // 2. Open Account Switching -> Overview + Persistent Native Pill Platform Strip + Cross-Platform "全部账号"
     await nav.getByRole('button', { name: '账号切换', exact: true }).click();

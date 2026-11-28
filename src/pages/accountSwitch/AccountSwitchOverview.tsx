@@ -7,7 +7,7 @@ import {
   CheckCircle2,
   Copy,
   KeyRound,
-  Loader2,
+  LoaderCircle,
   Plus,
   RotateCw,
   Search,
@@ -17,6 +17,7 @@ import { useI18n } from '../../i18n';
 import { usePrivacyMask } from '../../privacy';
 import type { AccountSwitchCategoryFilter } from '../../navigation';
 import { BrandIcon } from '../../components/BrandIcon';
+import { Tabs, type TabItem } from '../../components/Tabs';
 import {
   PLATFORM_VISUAL_META,
   platformsInCategory,
@@ -183,12 +184,13 @@ export function AccountSwitchOverview({
           ) : null}
         </div>
 
-        <div
+        <Tabs
           className="fd-underline-tabs"
-          role="tablist"
+          buttonClassName="fd-utab"
           aria-label={t('app.nav.accountSwitching.subpages')}
-        >
-          {(
+          value={activeTab}
+          onChange={handleSelectTab}
+          items={(
             [
               ['all', t('accountSwitch.category.all'), categoryCounts.all],
               ['official-cli', t('accountSwitch.category.officialCli'), categoryCounts.cli],
@@ -199,22 +201,17 @@ export function AccountSwitchOverview({
                 totalAccounts,
               ],
             ] as const
-          ).map(([tabId, label, count]) => (
-            <button
-              key={tabId}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tabId}
-              className={['fd-utab', activeTab === tabId ? 'active' : '']
-                .filter(Boolean)
-                .join(' ')}
-              onClick={() => handleSelectTab(tabId)}
-            >
-              <span>{label}</span>
-              <em>{count}</em>
-            </button>
-          ))}
-        </div>
+          ).map(([tabId, label, count]): TabItem<typeof activeTab> => ({
+            value: tabId,
+            id: `as-overview-tab-${tabId}`,
+            label: (
+              <>
+                <span>{label}</span>
+                <em>{count}</em>
+              </>
+            ),
+          }))}
+        />
       </div>
 
       {/* 2A. Cockpit-Style Cross-Platform All-Accounts Quick Switch View */}
@@ -364,7 +361,7 @@ export function AccountSwitchOverview({
                           }
                         >
                           {isSwitching ? (
-                            <Loader2 size={12} className="spin" aria-hidden="true" />
+                            <LoaderCircle size={12} className="spin" aria-hidden="true" />
                           ) : null}
                           <span>
                             {t(
@@ -656,7 +653,7 @@ export function AccountSwitchOverview({
                                     }
                                   >
                                     {isSwitching ? (
-                                      <Loader2
+                                      <LoaderCircle
                                         size={12}
                                         className="spin"
                                         aria-hidden="true"

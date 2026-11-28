@@ -32,6 +32,7 @@ import {
   Languages,
   Lock,
   LogIn,
+  Menu,
   MessageCircle,
   Network,
   PackageOpen,
@@ -47,21 +48,7 @@ import {
 import appLogo from './assets/logo.jpg';
 import { CoreRuntimeProvider, useCoreRuntime } from './coreRuntime';
 import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
-import { ConfigPanelPage } from './pages/ConfigPanel';
-import { ApiAccessPage } from './pages/ApiAccessPage';
 import { KernelPage } from './pages/Kernel';
-import { VersionManagementPage } from './pages/VersionManagementPage';
-import { OAuthManagementPage } from './pages/ManagementPages';
-import { QuotaPage } from './pages/QuotaPage';
-import { AgentsPage } from './pages/AgentsPage';
-import { AccountSwitchPage } from './pages/AccountSwitchPage';
-import { AgentUsagePage } from './pages/AgentUsagePage';
-import { EasyModePage } from './pages/EasyModePage';
-import { UsageRecordsPage } from './pages/UsageRecordsPage';
-import { RoutingPage } from './pages/routing/RoutingPage';
-import { PluginsPage } from './pages/PluginsPage';
-import { McpSkillsPage } from './pages/McpSkillsPage';
-import { PluginResourcePage } from './pages/PluginResourcePage';
 import { PluginNavChildren, PluginNavToggle } from './components/SidebarPluginNav';
 import {
   findHubForPage,
@@ -70,14 +57,12 @@ import {
   writeSidebarRailCollapsed,
   type SidebarHubId,
 } from './components/SidebarNavConfig';
-import { usePluginNavLayout } from './components/usePluginNavLayout';
 import { usePluginNavEntries } from './usePluginNavEntries';
 import { useCredentialSignInWatch, useSignInAlerts } from './components/useCredentialSignIn';
 import {
   findPluginNavEntry,
   isPluginRoute,
-  resolvePluginNavLayout,
-  type PluginNavOverride,
+  type PluginNavLayout,
 } from './services/pluginNavigation';
 import { languageOptions, useI18n } from './i18n';
 import type { AppVersionSeries } from './services/appUpdates';
@@ -90,9 +75,12 @@ import {
 } from './navigation';
 import { useThemePreference } from './theme';
 import { usePrivacyMode } from './privacy';
+import { ConfirmationProvider } from './components/ConfirmationDialog';
 import { Dialog } from './components/Dialog';
+import { registerOverlay } from './components/overlayStack';
 import { WorkspaceScrollbars } from './components/WorkspaceScrollbars';
 import { EmptyState } from './components/EmptyState';
+import { PageLoadingSkeleton } from './components/Skeleton';
 import { CpaConnectionDialog, CpaWorkspaceTarget } from './pages/RemoteCpaPage';
 import { getCpaConnection, type CpaConnection } from './services/remoteCpa';
 import { hasBackend } from './services/platform';
@@ -101,6 +89,20 @@ import { ServerPathPickerHost } from './components/ServerPathPickerModal';
 
 const QQ_CONTACT_URL = 'https://qm.qq.com/q/3queDaIG';
 const DISCORD_SERVER_URL = 'https://discord.gg/PxvX4D9kgs';
+const ConfigPanelPage = lazy(() => import('./pages/ConfigPanel').then((m) => ({ default: m.ConfigPanelPage })));
+const ApiAccessPage = lazy(() => import('./pages/ApiAccessPage').then((m) => ({ default: m.ApiAccessPage })));
+const VersionManagementPage = lazy(() => import('./pages/VersionManagementPage').then((m) => ({ default: m.VersionManagementPage })));
+const OAuthManagementPage = lazy(() => import('./pages/ManagementPages').then((m) => ({ default: m.OAuthManagementPage })));
+const QuotaPage = lazy(() => import('./pages/QuotaPage').then((m) => ({ default: m.QuotaPage })));
+const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
+const AccountSwitchPage = lazy(() => import('./pages/AccountSwitchPage').then((m) => ({ default: m.AccountSwitchPage })));
+const AgentUsagePage = lazy(() => import('./pages/AgentUsagePage').then((m) => ({ default: m.AgentUsagePage })));
+const EasyModePage = lazy(() => import('./pages/EasyModePage').then((m) => ({ default: m.EasyModePage })));
+const UsageRecordsPage = lazy(() => import('./pages/UsageRecordsPage').then((m) => ({ default: m.UsageRecordsPage })));
+const RoutingPage = lazy(() => import('./pages/routing/RoutingPage').then((m) => ({ default: m.RoutingPage })));
+const PluginsPage = lazy(() => import('./pages/PluginsPage').then((m) => ({ default: m.PluginsPage })));
+const McpSkillsPage = lazy(() => import('./pages/McpSkillsPage').then((m) => ({ default: m.McpSkillsPage })));
+const PluginResourcePage = lazy(() => import('./pages/PluginResourcePage').then((m) => ({ default: m.PluginResourcePage })));
 const ConfigManagementPage = lazy(() => import('./pages/configManagement/ConfigManagementPage'));
 
 const pages = [
@@ -241,15 +243,17 @@ function App({ initialConnection, browserMockEnabled = false }: { initialConnect
           {failed ? <button type="button" className="secondary-button" onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>{t('remote.retry')}</button> : null}
         </main>
       ) : (
-        <AppUpdateProvider enabled={!connection.remoteActive}>
-          <CoreRuntimeProvider targetRevision={connection.remoteActive ? connection.revision : undefined}>
-            <CoreUpdateProvider enabled={!connection.remoteActive}>
-              <CpaWorkspaceTarget connection={connection} openConnection={openConnection} onChange={setConnection}>
-                {switcher => <AppContent connection={connection} switcher={switcher} browserMockEnabled={browserMockEnabled} openConnection={openConnection} />}
-              </CpaWorkspaceTarget>
-            </CoreUpdateProvider>
-          </CoreRuntimeProvider>
-        </AppUpdateProvider>
+        <ConfirmationProvider>
+          <AppUpdateProvider enabled={!connection.remoteActive}>
+            <CoreRuntimeProvider targetRevision={connection.remoteActive ? connection.revision : undefined}>
+              <CoreUpdateProvider enabled={!connection.remoteActive}>
+                <CpaWorkspaceTarget connection={connection} openConnection={openConnection} onChange={setConnection}>
+                  {switcher => <AppContent connection={connection} switcher={switcher} browserMockEnabled={browserMockEnabled} openConnection={openConnection} />}
+                </CpaWorkspaceTarget>
+              </CoreUpdateProvider>
+            </CoreRuntimeProvider>
+          </AppUpdateProvider>
+        </ConfirmationProvider>
       )}
       {connection && !connection.remoteActive ? <LocalWindowClose /> : null}
       {connection && connectionDraft !== null ? (
@@ -270,6 +274,18 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const [sidebarRailCollapsed, setSidebarRailCollapsed] = useState<boolean>(
     readSidebarRailCollapsed,
   );
+  const [sidebarViewport, setSidebarViewport] = useState<'wide' | 'rail' | 'compact'>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return 'wide';
+    if (window.matchMedia('(max-width: 900px)').matches) return 'compact';
+    if (window.matchMedia('(max-width: 1100px)').matches) return 'rail';
+    return 'wide';
+  });
+  const isDrawerMode = sidebarViewport === 'compact';
+  const isRailMode =
+    sidebarViewport === 'rail' || (sidebarViewport === 'wide' && sidebarRailCollapsed);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
   const [railTooltip, setRailTooltip] = useState<{
     targetId: string;
     label: string;
@@ -277,6 +293,25 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     top: number;
   } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const compactQuery = window.matchMedia('(max-width: 900px)');
+    const railQuery = window.matchMedia('(max-width: 1100px)');
+    const update = () => {
+      const next = compactQuery.matches ? 'compact' : railQuery.matches ? 'rail' : 'wide';
+      setSidebarViewport(next);
+      if (next === 'compact') setRailTooltip(null);
+      else setMobileDrawerOpen(false);
+    };
+    update();
+    compactQuery.addEventListener('change', update);
+    railQuery.addEventListener('change', update);
+    return () => {
+      compactQuery.removeEventListener('change', update);
+      railQuery.removeEventListener('change', update);
+    };
+  }, []);
 
   const isMac = useMemo(() => {
     if (typeof navigator === 'undefined') return false;
@@ -300,12 +335,16 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
   const toggleSidebarRail = useCallback(() => {
     setRailTooltip(null);
+    if (isDrawerMode) {
+      setMobileDrawerOpen((current) => !current);
+      return;
+    }
     setSidebarRailCollapsed((current) => {
       const next = !current;
       writeSidebarRailCollapsed(next);
       return next;
     });
-  }, []);
+  }, [isDrawerMode]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -348,20 +387,28 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       .filter((page): page is NavPage => Boolean(page)),
   })).filter((entry) => entry.pages.length > 0);
   const activeHubId = findHubForPage(active)?.id;
-  // Rows the sidebar shows right now: one per hub, plus the pages of the open hub.
-  const visibleNavRows = hubEntries.reduce(
-    (total, entry) => total + 1 + (entry.hub.id === activeHubId && entry.pages.length > 1 ? entry.pages.length : 0),
-    0,
-  );
-  const { layout: autoPluginLayout, compact: navCompact } = usePluginNavLayout(navElement, visibleNavRows, pluginEntries.length);
+  const [expandedHubIds, setExpandedHubIds] = useState<Set<SidebarHubId>>(() => new Set());
+  useEffect(() => {
+    if (!activeHubId) return;
+    const hub = SIDEBAR_HUBS.find((item) => item.id === activeHubId);
+    if (!hub || hub.pageIds.length <= 1) return;
+    setExpandedHubIds((current) => {
+      if (current.has(activeHubId)) return current;
+      const next = new Set(current);
+      next.add(activeHubId);
+      return next;
+    });
+  }, [activeHubId]);
   const [pluginReload, setPluginReload] = useState(0);
-  const [pluginNavOverride, setPluginNavOverride] = useState<PluginNavOverride | null>(null);
-  useEffect(() => setPluginNavOverride(null), [autoPluginLayout, pluginEntries.length]);
-  const pluginNavLayout = navCompact
-    ? 'expanded'
-    : resolvePluginNavLayout(autoPluginLayout, pluginEntries.length, pluginNavOverride);
-  const pluginNavExpanded = pluginNavLayout === 'expanded';
   const pluginChildActive = pluginEntries.some((entry) => entry.route === active);
+  const [pluginNavExpanded, setPluginNavExpanded] = useState(false);
+  useEffect(() => {
+    if (pluginEntries.length === 0) setPluginNavExpanded(false);
+  }, [pluginEntries.length]);
+  useEffect(() => {
+    if (pluginChildActive) setPluginNavExpanded(true);
+  }, [pluginChildActive]);
+  const pluginNavLayout: PluginNavLayout = pluginNavExpanded ? 'expanded' : 'collapsed';
   // The top bar's nav row scrolls sideways on phones: keep the active item inside it.
   useLayoutEffect(() => {
     const row = navElement?.querySelector<HTMLElement>('button.active');
@@ -403,21 +450,23 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
   useEffect(() => {
     if (!languageMenuOpen) return undefined;
+    const unregisterOverlay = registerOverlay({
+      kind: 'listbox',
+      element: () => languageMenuRef.current?.querySelector<HTMLElement>('#sidebar-language-list') ?? null,
+      onEscape: () => {
+        setLanguageMenuOpen(false);
+        languageButtonRef.current?.focus();
+      },
+    });
     const closeFromOutside = (event: PointerEvent) => {
       if (!languageMenuRef.current?.contains(event.target as Node)) {
         setLanguageMenuOpen(false);
       }
     };
-    const closeFromKeyboard = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setLanguageMenuOpen(false);
-      languageButtonRef.current?.focus();
-    };
     document.addEventListener('pointerdown', closeFromOutside);
-    document.addEventListener('keydown', closeFromKeyboard);
     return () => {
+      unregisterOverlay();
       document.removeEventListener('pointerdown', closeFromOutside);
-      document.removeEventListener('keydown', closeFromKeyboard);
     };
   }, [languageMenuOpen]);
 
@@ -437,10 +486,37 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     options[next]?.focus();
   };
 
+  const closeMobileDrawer = useCallback((restoreFocus = false) => {
+    setMobileDrawerOpen(false);
+    setLanguageMenuOpen(false);
+    setThemeMenuOpen(false);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => drawerTriggerRef.current?.focus({ preventScroll: true }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isDrawerMode || !mobileDrawerOpen) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      const target = sidebarRef.current?.querySelector<HTMLElement>('button.active, .sidebar-drawer-close');
+      target?.focus({ preventScroll: true });
+    });
+    const unregisterOverlay = registerOverlay({
+      kind: 'modal',
+      element: () => sidebarRef.current,
+      onEscape: () => closeMobileDrawer(true),
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      unregisterOverlay();
+    };
+  }, [isDrawerMode, mobileDrawerOpen, closeMobileDrawer]);
+
   const select = useCallback((pageId: AppPageId) => {
     if ((pageId === 'config-management' && !configManagementAvailable) || !canOpenAppPage(pageId, coreReady)) {
       return;
     }
+    setMobileDrawerOpen(false);
     if (pageId !== active) requestAppNavigation(() => setActive(pageId));
     else if (isPluginRoute(pageId)) setPluginReload((value) => value + 1);
   }, [active, coreReady, configManagementAvailable]);
@@ -497,7 +573,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     ) : null;
 
   const rowTitle = (label: string, lockedHint?: string, indicator?: ReturnType<typeof pageIndicator>) =>
-    sidebarRailCollapsed
+    isRailMode
       ? undefined
       : lockedHint
         ? `${label} — ${lockedHint}`
@@ -506,7 +582,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           : label;
 
   const railTooltipHandlers = (targetId: string, label: string, meta?: string) =>
-    sidebarRailCollapsed
+    isRailMode
       ? {
           onMouseEnter: (event: SyntheticEvent<HTMLElement>) => showRailTooltip(event, targetId, label, meta),
           onMouseLeave: hideRailTooltip,
@@ -534,6 +610,10 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         title={rowTitle(labelText, lockedHint, indicator)}
         onClick={() => {
           hideRailTooltip();
+          if (hasPluginChildren && page.id === active) {
+            setPluginNavExpanded((current) => !current);
+            return;
+          }
           select(page.id);
         }}
         {...railTooltipHandlers(`nav-${page.id}`, labelText, lockedHint ?? (indicator.state ? indicator.label : undefined))}
@@ -554,13 +634,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           {row}
           <PluginNavToggle
             expanded={pluginNavExpanded}
-            onToggle={() =>
-              setPluginNavOverride({
-                layout: pluginNavExpanded ? 'collapsed' : 'expanded',
-                auto: autoPluginLayout,
-                count: pluginEntries.length,
-              })
-            }
+            onToggle={() => setPluginNavExpanded((current) => !current)}
           />
         </div>
         {pluginNavExpanded ? (
@@ -584,7 +658,8 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     if (hubPages.length === 1 || !hub.labelKey) return renderNavPageRow(hubPages[0]);
     const HubIcon = HUB_ICONS[hub.id] ?? hubPages[0].icon;
     const label = t(hub.labelKey);
-    const expanded = hub.id === activeHubId;
+    const hasActiveChild = hub.id === activeHubId;
+    const expanded = expandedHubIds.has(hub.id);
     const locked = hubPages.every((page) => !canOpenAppPage(page.id, coreReady));
     const lockedHint = locked ? t('app.nav.lockedHint') : undefined;
     const indicator = expanded
@@ -596,7 +671,12 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       <Fragment key={hub.id}>
         <button
           type="button"
-          className={['nav-hub-toggle', expanded ? 'has-active-child' : '', locked ? 'locked' : '']
+          className={[
+            'nav-hub-toggle',
+            hasActiveChild ? 'has-active-child' : '',
+            hasActiveChild && !expanded ? 'active' : '',
+            locked ? 'locked' : '',
+          ]
             .filter(Boolean)
             .join(' ')}
           data-nav-hub={hub.id}
@@ -606,7 +686,24 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           title={rowTitle(label, lockedHint, indicator)}
           onClick={() => {
             hideRailTooltip();
-            openHub(hubPages);
+            if (expanded) {
+              setExpandedHubIds((current) => {
+                if (!current.has(hub.id)) return current;
+                const next = new Set(current);
+                next.delete(hub.id);
+                return next;
+              });
+              return;
+            }
+            setExpandedHubIds((current) => {
+              if (current.has(hub.id)) return current;
+              const next = new Set(current);
+              next.add(hub.id);
+              return next;
+            });
+            if (!isDrawerMode && !hasActiveChild) {
+              openHub(hubPages);
+            }
           }}
           {...railTooltipHandlers(`hub-${hub.id}`, label, tooltipMeta)}
         >
@@ -633,6 +730,15 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const mainHubEntries = hubEntries.filter((entry) => !entry.hub.footer);
   const footerHubEntries = hubEntries.filter((entry) => entry.hub.footer);
   const sidebarToggleLabel = t(sidebarRailCollapsed ? 'app.nav.sidebarExpand' : 'app.nav.sidebarCollapse');
+  const currentPageLabel = pluginEntry
+    ? pluginEntry.label
+    : activePage
+      ? t(activePage.labelKey)
+      : 'EasyCLIProxyAPI';
+  const hasAnyNavIndicator = Boolean(
+    hasUpdate || coreHasUpdate || Object.keys(pluginUpdates).length > 0 || signInAlerts.length > 0,
+  );
+  const sidebarHiddenInDrawer = isDrawerMode && !mobileDrawerOpen;
 
   return (
     <>
@@ -641,13 +747,43 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           'app-shell',
           active === 'easy' ? 'app-shell-easy-mode' : '',
           sidebarRailCollapsed ? 'app-shell-sidebar-collapsed' : '',
+          isDrawerMode && mobileDrawerOpen ? 'app-shell-drawer-open' : '',
         ]
           .filter(Boolean)
           .join(' ')}
       >
         {active !== 'easy' ? (
           <>
-          <aside className="sidebar">
+          <header className="mobile-topbar">
+            <button
+              ref={drawerTriggerRef}
+              type="button"
+              className="icon-button quiet sidebar-drawer-trigger"
+              aria-label={t('ui.nav.openMenu')}
+              aria-expanded={mobileDrawerOpen}
+              aria-controls="app-sidebar"
+              onClick={() => setMobileDrawerOpen(true)}
+            >
+              <Menu size={18} strokeWidth={1.9} aria-hidden="true" />
+              {hasAnyNavIndicator ? <i className="mobile-topbar-indicator" aria-hidden="true" /> : null}
+            </button>
+            <img src={appLogo} alt="" className="brand-mark mobile-topbar-logo" />
+            <span className="mobile-topbar-title">{currentPageLabel}</span>
+          </header>
+          {isDrawerMode && mobileDrawerOpen ? (
+            <div
+              className="sidebar-drawer-backdrop"
+              aria-hidden="true"
+              onClick={() => closeMobileDrawer(true)}
+            />
+          ) : null}
+          <aside
+            id="app-sidebar"
+            ref={sidebarRef}
+            className="sidebar"
+            aria-hidden={sidebarHiddenInDrawer || undefined}
+            inert={sidebarHiddenInDrawer ? true : undefined}
+          >
             <div className="sidebar-header">
               <div className="sidebar-brand" title="EasyCLIProxyAPI">
                 <button
@@ -663,6 +799,14 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                   <strong>EasyCLIProxyAPI</strong>
                 </div>
               </div>
+              <button
+                type="button"
+                className="icon-button quiet sidebar-drawer-close"
+                aria-label={t('ui.nav.closeMenu')}
+                onClick={() => closeMobileDrawer(true)}
+              >
+                <X size={16} strokeWidth={2} aria-hidden="true" />
+              </button>
             </div>
 
             {switcher}
@@ -687,23 +831,12 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                 <button
                   type="button"
                   className="sidebar-link sidebar-easy-entry"
-                  title={sidebarRailCollapsed ? undefined : t('app.nav.easy')}
+                  title={isRailMode ? undefined : t('app.nav.easy')}
                   onClick={() => {
                     hideRailTooltip();
                     select('easy');
                   }}
-                  onMouseEnter={
-                    sidebarRailCollapsed
-                      ? (event) => showRailTooltip(event, 'footer-easy', t('app.nav.easy'))
-                      : undefined
-                  }
-                  onMouseLeave={sidebarRailCollapsed ? hideRailTooltip : undefined}
-                  onFocus={
-                    sidebarRailCollapsed
-                      ? (event) => showRailTooltip(event, 'footer-easy', t('app.nav.easy'))
-                      : undefined
-                  }
-                  onBlur={sidebarRailCollapsed ? hideRailTooltip : undefined}
+                  {...railTooltipHandlers('footer-easy', t('app.nav.easy'))}
                 >
                   <Sprout size={14} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t('app.nav.easy')}</span>
@@ -711,20 +844,9 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                 <button
                   type="button"
                   className="sidebar-link sidebar-contact"
-                  title={sidebarRailCollapsed ? undefined : t('app.contact.title')}
+                  title={isRailMode ? undefined : t('app.contact.title')}
                   onClick={() => void openContact()}
-                  onMouseEnter={
-                    sidebarRailCollapsed
-                      ? (event) => showRailTooltip(event, 'footer-contact', t('app.contact.label'))
-                      : undefined
-                  }
-                  onMouseLeave={sidebarRailCollapsed ? hideRailTooltip : undefined}
-                  onFocus={
-                    sidebarRailCollapsed
-                      ? (event) => showRailTooltip(event, 'footer-contact', t('app.contact.label'))
-                      : undefined
-                  }
-                  onBlur={sidebarRailCollapsed ? hideRailTooltip : undefined}
+                  {...railTooltipHandlers('footer-contact', t('app.contact.label'))}
                 >
                   <MessageCircle size={14} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t('app.contact.label')}</span>
@@ -841,38 +963,38 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
         <div id="app-workspace" className="workspace" ref={workspaceRef} data-overlay-scrollbars>
           <main className="content" key={`${connection.remoteActive}:${connection.revision}`}>
-            {active === 'config-management' && configManagementAvailable ? (
-              <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
+            <Suspense fallback={<PageLoadingSkeleton label={t('common.loading')} />}>
+              {active === 'config-management' && configManagementAvailable ? (
                 <ConfigManagementPage revision={connection.revision} remote={remote || connection.remoteSelected || connection.needsRepair} preview={browserMockEnabled}
                   reconnect={() => openConnection(connection.endpoint ?? '')} />
-              </Suspense>
-            ) : connection.needsRepair ? <p role="alert">{t('remote.error.profileInvalid')}</p> : !canOpenAppPage(active, coreReady) ? (
-              <CoreLockedPage />
-            ) : pluginEntry ? (
-              <PluginResourcePage key={pluginEntry.route} entry={pluginEntry} reloadToken={pluginReload} />
-            ) : ActivePage ? (
-              active === 'easy' ? (
-                <EasyModePage
-                  onExit={() => select('home')}
-                  theme={theme}
-                  setTheme={setTheme}
-                  locale={locale}
-                  setLocale={setLocale}
-                />
-              ) : active === 'account-switching' ? (
-                <AccountSwitchPage remoteCpaActive={remote} />
-              ) : active === 'versions' ? (
-                <VersionManagementPage displaySeries={appVersionDisplay} />
-              ) : ActivePage === PluginsPage ? (
-                <PluginsPage
-                  discoveredPlugins={installedPluginList}
-                  discoveredUpdates={pluginUpdates}
-                  onPluginUpdatesResolved={forgetUpdatedPlugins}
-                />
-              ) : (
-                <ActivePage />
-              )
-            ) : null}
+              ) : connection.needsRepair ? <p role="alert">{t('remote.error.profileInvalid')}</p> : !canOpenAppPage(active, coreReady) ? (
+                <CoreLockedPage />
+              ) : pluginEntry ? (
+                <PluginResourcePage key={pluginEntry.route} entry={pluginEntry} reloadToken={pluginReload} />
+              ) : ActivePage ? (
+                active === 'easy' ? (
+                  <EasyModePage
+                    onExit={() => select('home')}
+                    theme={theme}
+                    setTheme={setTheme}
+                    locale={locale}
+                    setLocale={setLocale}
+                  />
+                ) : active === 'account-switching' ? (
+                  <AccountSwitchPage remoteCpaActive={remote} />
+                ) : active === 'versions' ? (
+                  <VersionManagementPage displaySeries={appVersionDisplay} />
+                ) : active === 'plugins' ? (
+                  <PluginsPage
+                    discoveredPlugins={installedPluginList}
+                    discoveredUpdates={pluginUpdates}
+                    onPluginUpdatesResolved={forgetUpdatedPlugins}
+                  />
+                ) : (
+                  <ActivePage />
+                )
+              ) : null}
+            </Suspense>
           </main>
         </div>
       </div>

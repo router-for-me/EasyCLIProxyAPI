@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, CircleCheck, Code2, Copy, ExternalLink, LoaderCircle, LockKeyhole, LogIn, LogOut, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Terminal, Trash2, Unplug, Users, X, Zap } from 'lucide-react';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import { Dialog } from '../components/Dialog';
+import { DropdownMenu, type DropdownMenuItem } from '../components/DropdownMenu';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { Notice } from '../components/Notice';
 import { Select } from '../components/Select';
@@ -23,8 +24,8 @@ import { openExternalUrl } from '../services/appSettings';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import './AcpAccessPage.css';
 
-// Same anchored button/dropdown pattern used by MCP management. Keep it in
-// the dialog DOM for its focus trap; opening it never changes the row height.
+// Anchored action menu backed by the shared DropdownMenu primitive; kept in
+// the dialog DOM so the dialog focus trap includes menu items without row reflow.
 function AccountMoreActions({
   busy,
   hasCli,
@@ -42,9 +43,8 @@ function AccountMoreActions({
   const menuId = useId();
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
   const focusLast = useRef(false);
-  const close = (restoreFocus: boolean) => {
+  const close = (restoreFocus = false) => {
     setOpen(false);
     if (restoreFocus) trigger.current?.focus();
   };
@@ -56,61 +56,53 @@ function AccountMoreActions({
     setUpward(Boolean(button && dialog && dialog.bottom - button.bottom < 190));
     setOpen(true);
   };
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      const items = menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
-      (focusLast.current ? items?.[items.length - 1] : items?.[0])?.focus();
-    });
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !wrap.current?.contains(event.target)) setOpen(false);
-    };
-    // Capture at window before the shared dialog's document Escape listener:
-    // one Escape dismisses only this menu, a later Escape closes the dialog.
-    const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation();
-      setOpen(false); trigger.current?.focus();
-    };
-    document.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape, true);
-    return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', escape, true);
-    };
-  }, [open]);
   useEffect(() => { if (busy) setOpen(false); }, [busy]);
-  return <div className="acp-account-more" ref={wrap} onBlur={event => {
-    if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-  }}>
-    <button ref={trigger} type="button" className="secondary-button acp-more-trigger" disabled={busy} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
-      onClick={() => open ? close(false) : show()} onKeyDown={event => {
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); show(event.key === 'ArrowUp'); }
-      }}>{t('acp.moreActions')}<ChevronDown size={12} aria-hidden="true" /></button>
-    {open ? <div ref={menu} id={menuId} className="acp-account-menu surface-panel" data-upward={upward} role="menu" aria-label={t('acp.moreActions')} onKeyDown={event => {
-      const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-      const index = items.indexOf(document.activeElement as HTMLButtonElement);
-      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-        : event.key === 'ArrowDown' ? (index + 1) % items.length
-        : event.key === 'ArrowUp' ? (index + items.length - 1) % items.length : -1;
-      if (next >= 0 && items[next]) { event.preventDefault(); items[next].focus(); }
-      if (event.key === 'Tab') {
-        event.preventDefault();
-        const dialog = wrap.current?.closest('[role="dialog"]');
-        const controls = Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [href], [tabindex="0"]') || [])
-          .filter(element => !menu.current?.contains(element) && element.getClientRects().length > 0);
-        const triggerIndex = controls.indexOf(trigger.current as HTMLButtonElement);
-        close(false);
-        (event.shiftKey ? trigger.current : controls[triggerIndex + 1] || controls[0])?.focus();
-      }
-    }}>
-      <button type="button" role="menuitem" className="acp-account-menu-item" disabled={!hasCli} onClick={() => { close(true); onAction('verify'); }}><ShieldCheck size={14} aria-hidden="true" />{t('acp.verifyNow')}</button>
-      {hasIssue ? <button type="button" role="menuitem" className="acp-account-menu-item" onClick={() => { close(true); onAction('resetCooldown'); }}><RotateCcw size={14} aria-hidden="true" />{t('acp.resetCooldown')}</button> : null}
-      <button type="button" role="menuitem" className="acp-account-menu-item" disabled={!hasCli} onClick={() => { close(true); onAction('logout'); }}><LogOut size={14} aria-hidden="true" />{t('acp.logout')}</button>
-      <button type="button" role="menuitem" className="acp-account-menu-item acp-remove-action" onClick={() => { close(true); onAction('remove'); }}><Trash2 size={14} aria-hidden="true" />{t('acp.removeLocal')}</button>
-    </div> : null}
-  </div>;
+  const items: DropdownMenuItem[] = [
+    { key: 'verify', label: t('acp.verifyNow'), icon: <ShieldCheck size={14} aria-hidden="true" />, disabled: !hasCli, onSelect: () => onAction('verify') },
+    ...(hasIssue ? [{ key: 'resetCooldown', label: t('acp.resetCooldown'), icon: <RotateCcw size={14} aria-hidden="true" />, onSelect: () => onAction('resetCooldown') }] : []),
+    { key: 'logout', label: t('acp.logout'), icon: <LogOut size={14} aria-hidden="true" />, disabled: !hasCli, onSelect: () => onAction('logout') },
+    { key: 'remove', label: t('acp.removeLocal'), icon: <Trash2 size={14} aria-hidden="true" />, tone: 'danger', className: 'acp-remove-action', onSelect: () => onAction('remove') },
+  ];
+  return (
+    <div className="acp-account-more" ref={wrap}>
+      <button
+        ref={trigger}
+        type="button"
+        className="secondary-button acp-more-trigger"
+        disabled={busy}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => (open ? close(false) : show())}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); show(event.key === 'ArrowUp'); }
+        }}
+      >
+        {t('acp.moreActions')}<ChevronDown size={12} aria-hidden="true" />
+      </button>
+      <DropdownMenu
+        open={open}
+        onClose={close}
+        triggerRef={trigger}
+        containerRef={wrap}
+        id={menuId}
+        ariaLabel={t('acp.moreActions')}
+        className="acp-account-menu surface-panel"
+        itemClassName="acp-account-menu-item"
+        upward={upward}
+        focusLast={focusLast.current}
+        items={items}
+        onTabOut={(shiftKey) => {
+          const dialog = wrap.current?.closest('[role="dialog"]');
+          const controls = Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [href], [tabindex="0"]') || [])
+            .filter(element => !element.closest('[role="menu"]') && element.getClientRects().length > 0);
+          const triggerIndex = controls.indexOf(trigger.current as HTMLButtonElement);
+          close(false);
+          (shiftKey ? trigger.current : controls[triggerIndex + 1] || controls[0])?.focus();
+        }}
+      />
+    </div>
+  );
 }
 
 export function AcpAccessPage() {

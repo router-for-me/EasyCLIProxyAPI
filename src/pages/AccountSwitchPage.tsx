@@ -19,7 +19,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   List,
-  Loader2,
+  LoaderCircle,
   Plus,
   RefreshCw,
   RotateCw,
@@ -36,8 +36,12 @@ import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
 import type { AccountSwitchCategoryFilter } from '../navigation';
 import { BrandIcon } from '../components/BrandIcon';
+import { Checkbox } from '../components/Checkbox';
 import { Notice } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
+import { registerOverlay } from '../components/overlayStack';
+import { Select } from '../components/Select';
+import { Tabs, type TabItem } from '../components/Tabs';
 import {
   accountSwitchApi,
   PLATFORM_VISUAL_META,
@@ -233,9 +237,16 @@ export function AccountSwitchPage({
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Outside-click & Esc closing for popovers
+  // Outside-click & Esc closing for popovers via shared overlay stack
   useEffect(() => {
     if (!platformMenuOpen && !filterPopoverOpen) return;
+    const unregister = registerOverlay({
+      kind: 'popover',
+      onEscape: () => {
+        setPlatformMenuOpen(false);
+        setFilterPopoverOpen(false);
+      },
+    });
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (platformMenuOpen && !platformMenuRef.current?.contains(target)) {
@@ -245,17 +256,10 @@ export function AccountSwitchPage({
         setFilterPopoverOpen(false);
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setPlatformMenuOpen(false);
-        setFilterPopoverOpen(false);
-      }
-    };
     document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
     return () => {
+      unregister();
       document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [platformMenuOpen, filterPopoverOpen]);
 
@@ -1076,7 +1080,7 @@ export function AccountSwitchPage({
         }
       >
         {isSwitching ? (
-          <Loader2 size={12} className="spin" aria-hidden="true" />
+          <LoaderCircle size={12} className="spin" aria-hidden="true" />
         ) : null}
         <span>
           {t(
@@ -1120,8 +1124,7 @@ export function AccountSwitchPage({
                   .join(' ')}
               >
                 <div className="fd-card-head">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     className="fd-check"
                     checked={isSelected}
                     onChange={() => toggleSelectAccount(account.id)}
@@ -1261,10 +1264,10 @@ export function AccountSwitchPage({
             <thead>
               <tr>
                 <th style={{ width: 38 }}>
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     className="fd-check"
                     checked={allFilteredSelected}
+                    indeterminate={filteredAccounts.some((acc) => selectedIds.has(acc.id)) && !allFilteredSelected}
                     onChange={toggleSelectAll}
                     aria-label={t('accountSwitch.selection.selectAll')}
                   />
@@ -1298,8 +1301,7 @@ export function AccountSwitchPage({
                       .join(' ')}
                   >
                     <td>
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         className="fd-check"
                         checked={isSelected}
                         onChange={() => toggleSelectAccount(account.id)}
@@ -1418,8 +1420,7 @@ export function AccountSwitchPage({
                 .filter(Boolean)
                 .join(' ')}
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 className="fd-check"
                 checked={isSelected}
                 onChange={() => toggleSelectAccount(account.id)}
@@ -1694,59 +1695,55 @@ export function AccountSwitchPage({
       {/* ZONE 1B: Native EasyCLIProxyAPI Pill Platform Strip (Consistent Across Overview & Platforms!) */}
       {catalog ? (
         <div className="as-platform-strip">
-          <div className="as-platform-pills" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === 'overview'}
-              data-nav-view="overview"
-              className={[
-                'as-plat-pill',
-                activeView === 'overview' ? 'is-active' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')}
-              onClick={() => navigateToView('overview')}
-            >
-              <LayoutDashboard size={14} aria-hidden="true" />
-              <span>{t('accountSwitch.nav.overview')}</span>
-            </button>
-
-            {quickNavPlatforms.map((item) => {
-              const isActive = activeView === item.platform;
-              const isProxy = item.proxy.mode === 'cpa_proxy';
-              return (
-                <button
-                  key={item.platform}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  data-platform-id={item.platform}
-                  className={['as-plat-pill', isActive ? 'is-active' : '']
-                    .filter(Boolean)
-                    .join(' ')}
-                  title={PLATFORM_VISUAL_META[item.platform].clientHint}
-                  onClick={() => navigateToView(item.platform)}
-                >
-                  <span
-                    className={[
-                      'fd-icon-slot',
-                      isMonoDarkIcon(item.platform) ? 'fd-mono-icon' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                  >
-                    <BrandIcon name={BRAND_ICON_KEY[item.platform]} size={15} />
-                  </span>
-                  <span>{item.displayName}</span>
-                  {item.accountCount > 0 ? (
-                    <span className="as-plat-count">{item.accountCount}</span>
-                  ) : null}
-                  {isProxy ? <i className="fd-amber-dot" /> : null}
-                </button>
-              );
-            })}
-          </div>
+          <Tabs
+            className="as-platform-pills"
+            buttonClassName="as-plat-pill"
+            selectedClassName="is-active"
+            aria-label={t('accountSwitch.nav.morePlatforms')}
+            value={activeView}
+            onChange={(next) => navigateToView(next)}
+            items={[
+              {
+                value: 'overview' as ActiveView,
+                id: 'as-platform-tab-overview',
+                dataAttrs: { 'data-nav-view': 'overview' },
+                label: (
+                  <>
+                    <LayoutDashboard size={14} aria-hidden="true" />
+                    <span>{t('accountSwitch.nav.overview')}</span>
+                  </>
+                ),
+              },
+              ...quickNavPlatforms.map((item): TabItem<ActiveView> => {
+                const isProxy = item.proxy.mode === 'cpa_proxy';
+                return {
+                  value: item.platform,
+                  id: `as-platform-tab-${item.platform}`,
+                  title: PLATFORM_VISUAL_META[item.platform].clientHint,
+                  dataAttrs: { 'data-platform-id': item.platform },
+                  label: (
+                    <>
+                      <span
+                        className={[
+                          'fd-icon-slot',
+                          isMonoDarkIcon(item.platform) ? 'fd-mono-icon' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        <BrandIcon name={BRAND_ICON_KEY[item.platform]} size={15} />
+                      </span>
+                      <span>{item.displayName}</span>
+                      {item.accountCount > 0 ? (
+                        <span className="as-plat-count">{item.accountCount}</span>
+                      ) : null}
+                      {isProxy ? <i className="fd-amber-dot" /> : null}
+                    </>
+                  ),
+                };
+              }),
+            ]}
+          />
 
           {renderPlatformSwitcherPopover()}
         </div>
@@ -1759,7 +1756,7 @@ export function AccountSwitchPage({
       {/* Main Content Stage */}
       {loading && !catalog ? (
         <div className="fd-loading">
-          <Loader2 size={22} className="spin" aria-hidden="true" />
+          <LoaderCircle size={22} className="spin" aria-hidden="true" />
         </div>
       ) : activeView === 'overview' && catalog ? (
         <AccountSwitchOverview
@@ -1787,60 +1784,61 @@ export function AccountSwitchPage({
           {/* ZONE 2: Borderless Unified Toolbar sitting directly on the calm paper canvas */}
           <div className="as-toolbar">
             <div className="as-toolbar-left">
-              <input
-                type="checkbox"
+              <Checkbox
                 className="fd-check"
                 checked={allFilteredSelected}
+                indeterminate={filteredAccounts.some((acc) => selectedIds.has(acc.id)) && !allFilteredSelected}
                 disabled={filteredAccounts.length === 0}
                 onChange={toggleSelectAll}
                 aria-label={t('accountSwitch.selection.selectAll')}
                 title={t('accountSwitch.selection.selectAll')}
               />
 
-              <div className="fd-group-pills" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={groupFilter === 'all'}
-                  className={['fd-gpill', groupFilter === 'all' ? 'active' : '']
-                    .filter(Boolean)
-                    .join(' ')}
-                  onClick={() => setGroupFilter('all')}
-                >
-                  <span>{t('accountSwitch.filter.allGroups')}</span>
-                  <em>{currentAccounts.length}</em>
-                </button>
-                {groups.map((group) => {
-                  const count = currentAccounts.filter(
-                    (acc) => acc.groupId === group.id,
-                  ).length;
-                  const active = groupFilter === group.id;
-                  return (
-                    <button
-                      key={group.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      className={['fd-gpill', active ? 'active' : '']
-                        .filter(Boolean)
-                        .join(' ')}
-                      onClick={() => setGroupFilter(group.id)}
-                    >
-                      <span>{group.name}</span>
-                      <em>{count}</em>
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  className="fd-gpill-add"
-                  title={t('accountSwitch.actions.manageGroups')}
-                  aria-label={t('accountSwitch.actions.manageGroups')}
-                  onClick={() => setGroupsDialogOpen(true)}
-                >
-                  <Plus size={13} aria-hidden="true" />
-                </button>
-              </div>
+              <Tabs
+                className="fd-group-pills"
+                buttonClassName="fd-gpill"
+                aria-label={t('accountSwitch.actions.manageGroups')}
+                value={groupFilter}
+                onChange={setGroupFilter}
+                items={[
+                  {
+                    value: 'all',
+                    id: 'as-group-tab-all',
+                    label: (
+                      <>
+                        <span>{t('accountSwitch.filter.allGroups')}</span>
+                        <em>{currentAccounts.length}</em>
+                      </>
+                    ),
+                  },
+                  ...groups.map((group): TabItem<string> => {
+                    const count = currentAccounts.filter(
+                      (acc) => acc.groupId === group.id,
+                    ).length;
+                    return {
+                      value: group.id,
+                      id: `as-group-tab-${group.id}`,
+                      label: (
+                        <>
+                          <span>{group.name}</span>
+                          <em>{count}</em>
+                        </>
+                      ),
+                    };
+                  }),
+                ]}
+                trailing={
+                  <button
+                    type="button"
+                    className="fd-gpill-add"
+                    title={t('accountSwitch.actions.manageGroups')}
+                    aria-label={t('accountSwitch.actions.manageGroups')}
+                    onClick={() => setGroupsDialogOpen(true)}
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                  </button>
+                }
+              />
             </div>
 
             <div className="as-toolbar-right">
@@ -1939,8 +1937,7 @@ export function AccountSwitchPage({
                         <>
                           <div className="fd-tag-sep" />
                           <label className="fd-tag-option fd-tag-group-toggle">
-                            <input
-                              type="checkbox"
+                            <Checkbox
                               className="fd-check"
                               checked={groupByTag}
                               onChange={(e) => {
@@ -1972,7 +1969,7 @@ export function AccountSwitchPage({
               ) : null}
 
               <div className="fd-sort-wrap">
-                <select
+                <Select
                   className="fd-sort-select"
                   value={sortBy}
                   onChange={(event) => setSortBy(event.target.value as SortBy)}
@@ -1983,7 +1980,7 @@ export function AccountSwitchPage({
                   <option value="expires_at">{t('accountSwitch.sort.expiresAt')}</option>
                   <option value="last_used">{t('accountSwitch.sort.lastUsed')}</option>
                   <option value="label">{t('accountSwitch.sort.label')}</option>
-                </select>
+                </Select>
                 <button
                   type="button"
                   className="fd-ghost-icon"

@@ -395,17 +395,16 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     {document?.remarksUnavailable && <p role="status">{messages.remarksUnavailable}</p>}
     {!document && validationNotice}
     {document && (mode === 'source' ? <ConfigSourceEditor value={source} onChange={setSourceDraft} modeSwitch={modeSwitch} validationNotice={validationNotice} readOnly={readOnly} /> : <>
-      <div className="mock-config-toolbar"><ConfigSearch onJump={jumpToField} />{modeSwitch}</div>
+      <div className="mock-config-navrow">
+        <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
+          items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
+            {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
+              : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
+          </> }))} />
+        <div className="mock-config-toolbar"><ConfigSearch onJump={jumpToField} />{modeSwitch}</div>
+      </div>
       {validationNotice}
-      <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
-        items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
-          {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
-            : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
-        </> }))} />
       <div id={panelId} role="tabpanel" aria-labelledby={tabId(section)}>
-        {section === 'advanced' && <button type="button" className="secondary-button compact-button" disabled={readOnly || verify} onClick={() => void importCloudRules()}>
-          {templateText(sensitiveWordsMessages.addLatest, locale)}
-        </button>}
         <KeyRemarksContext.Provider value={{
           get: (key) => remarkDraft.get(key) ?? notes.get(key),
           set: (key, remark) => setRemarkDraft(previous => {
@@ -415,8 +414,17 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
             return next;
           }),
         }}>
-          <ActiveSection values={visualValues} validationErrors={visualValidationErrors} disabled={readOnly}
-            onChange={(changes) => { setVisualValues(changes); setNotice(''); setError(''); }} />
+          <ActiveSection
+            values={visualValues}
+            validationErrors={visualValidationErrors}
+            disabled={readOnly}
+            headerAction={section === 'advanced' ? (
+              <button type="button" className="secondary-button compact-button" disabled={readOnly || verify} onClick={() => void importCloudRules()}>
+                {templateText(sensitiveWordsMessages.addLatest, locale)}
+              </button>
+            ) : undefined}
+            onChange={(changes) => { setVisualValues(changes); setNotice(''); setError(''); }}
+          />
         </KeyRemarksContext.Provider>
       </div>
     </>)}

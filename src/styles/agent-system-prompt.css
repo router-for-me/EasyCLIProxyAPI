@@ -182,6 +182,10 @@
 .agent-system-prompt-setting > button,
 .agent-prompt-footer button,
 .agent-prompt-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: auto;
   max-width: 100%;
   white-space: normal;

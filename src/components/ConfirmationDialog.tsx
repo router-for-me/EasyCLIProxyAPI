@@ -1,27 +1,75 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
 import { Dialog } from './Dialog';
+import { Notice } from './Notice';
 
 export type ConfirmationOptions = {
   title: string;
   message: string;
   confirmText?: string;
   cancelText?: string;
+  busyText?: string;
   warning?: string;
   details?: { label: string; value: string }[];
   variant?: 'primary' | 'danger';
+  /** Optional async action executed while keeping the dialog open and busy; throws display inline error. */
+  onConfirm?: () => Promise<void> | void;
 };
 
-type ConfirmationDialogProps = ConfirmationOptions & { onDecision: (confirmed: boolean) => void };
+type ConfirmationDialogProps = ConfirmationOptions & {
+  onDecision: (confirmed: boolean) => void;
+  busy?: boolean;
+  error?: string | null;
+};
 
-export function ConfirmationDialog({ title, message, confirmText, cancelText, warning, details, variant = 'primary', onDecision }: ConfirmationDialogProps) {
+export function ConfirmationDialog({
+  title,
+  message,
+  confirmText,
+  cancelText,
+  busyText,
+  warning,
+  details,
+  variant = 'primary',
+  busy = false,
+  error,
+  onConfirm,
+  onDecision,
+}: ConfirmationDialogProps) {
   const { t } = useI18n();
   const privacy = usePrivacyMask();
   const descriptionId = useId();
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const cancel = () => onDecision(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const isBusy = busy || submitting;
+  const shownError = error ?? localError;
+
+  const cancel = () => {
+    if (isBusy) return;
+    onDecision(false);
+  };
+
+  const confirm = async () => {
+    if (isBusy) return;
+    if (!onConfirm) {
+      onDecision(true);
+      return;
+    }
+    setSubmitting(true);
+    setLocalError(null);
+    try {
+      await onConfirm();
+      onDecision(true);
+    } catch (cause) {
+      setLocalError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <Dialog
       alert
@@ -33,17 +81,23 @@ export function ConfirmationDialog({ title, message, confirmText, cancelText, wa
       icon={<AlertTriangle size={20} aria-hidden="true" />}
       describedBy={descriptionId}
       initialFocusRef={cancelRef}
+      busy={isBusy || undefined}
+      closeDisabled={isBusy}
       onClose={cancel}
-      dismissOnBackdrop
+      dismissOnBackdrop={!isBusy}
       actionsClassName="two-actions"
       actions={<>
-        <button ref={cancelRef} type="button" className="secondary-button" onClick={cancel}>{cancelText ?? t('common.cancel')}</button>
-        <button type="button" className={variant === 'danger' ? 'danger-button' : 'primary-button'} onClick={() => onDecision(true)}>{confirmText ?? t('common.confirm')}</button>
+        <button ref={cancelRef} type="button" className="secondary-button" disabled={isBusy} onClick={cancel}>{cancelText ?? t('common.cancel')}</button>
+        <button type="button" className={variant === 'danger' ? 'danger-button' : 'primary-button'} disabled={isBusy} onClick={() => void confirm()}>
+          {isBusy ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : null}
+          {isBusy ? (busyText ?? confirmText ?? t('common.confirm')) : (confirmText ?? t('common.confirm'))}
+        </button>
       </>}
     >
       <p id={descriptionId}>{privacy.text(message)}</p>
       {details?.length ? <dl className="app-confirm-details">{details.map((detail) => <div key={detail.label}><dt>{detail.label}</dt><dd>{privacy.text(detail.value)}</dd></div>)}</dl> : null}
       {warning ? <p className="app-confirm-warning">{privacy.text(warning)}</p> : null}
+      {shownError ? <Notice tone="error">{privacy.text(shownError)}</Notice> : null}
     </Dialog>
   );
 }
@@ -81,4 +135,22 @@ export function useConfirmation() {
     askConfirmation,
     confirmationDialog: pending ? <ConfirmationDialog {...pending.options} onDecision={decide} /> : null,
   };
+}
+
+const ConfirmationContext = createContext<((options: ConfirmationOptions) => Promise<boolean>) | null>(null);
+
+export function ConfirmationProvider({ children }: { children: ReactNode }) {
+  const { askConfirmation, confirmationDialog } = useConfirmation();
+  return (
+    <ConfirmationContext.Provider value={askConfirmation}>
+      {children}
+      {confirmationDialog}
+    </ConfirmationContext.Provider>
+  );
+}
+
+export function useGlobalConfirmation() {
+  const ask = useContext(ConfirmationContext);
+  if (!ask) throw new Error('useGlobalConfirmation must be used inside ConfirmationProvider');
+  return ask;
 }

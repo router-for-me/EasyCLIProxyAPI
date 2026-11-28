@@ -14,6 +14,8 @@ export type SectionCardProps = {
   keepDescriptionVisible?: boolean;
   /** 仅首载入场为 true（页面挂载时用 useState 捕获），tab 切换零动画不重播。 */
   animateIn?: boolean;
+  /** 可选头部右侧操作区。 */
+  actions?: ReactNode;
   children: ReactNode;
 };
 
@@ -28,6 +30,7 @@ export function SectionCard({
   description,
   keepDescriptionVisible = false,
   animateIn = false,
+  actions,
   children,
 }: SectionCardProps) {
   return (
@@ -57,6 +60,7 @@ export function SectionCard({
             <p className={styles.description}>{description}</p>
           ) : null}
         </div>
+        {actions ? <div className={styles.actions}>{actions}</div> : null}
       </header>
       <div className={`${styles.content} ${FIELDS_ROOT_CLASS}`}>{children}</div>
     </section>

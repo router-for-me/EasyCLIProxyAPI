@@ -10,12 +10,14 @@ import { themeDiyEn } from '../themeDiy';
 import { acpEn } from '../acp';
 import { agentSystemPromptsEn } from '../agentSystemPrompts';
 import { accountSwitchEn } from '../accountSwitch';
+import { uiPrimitivesEn } from '../uiPrimitives';
 export const en: Record<MessageKey, string> = {
   ...remoteCpaEn,
   ...autoUpdateEn,
   ...acpEn,
   ...agentSystemPromptsEn,
   ...accountSwitchEn,
+  ...uiPrimitivesEn,
   'agents.responseLanguage.label': 'Response language',
   'agents.responseLanguage.unmanaged': 'Keep existing setting (unmanaged)',
   'agents.responseLanguage.default': 'Claude default (remove override)',

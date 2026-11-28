@@ -1,5 +1,6 @@
 import type { HTMLAttributes, ReactNode } from 'react';
 import { useChoiceNavigation } from './useChoiceNavigation';
+import './SegmentedControl.css';
 
 type Segment<T extends string> = {
   value: T;
@@ -18,11 +19,11 @@ type SegmentedControlProps<T extends string> = Omit<HTMLAttributes<HTMLDivElemen
   selectedClassName?: string;
 };
 
-export function SegmentedControl<T extends string>({ items, value, onChange, disabled, buttonClassName = '', selectedClassName = 'active', ...props }: SegmentedControlProps<T>) {
+export function SegmentedControl<T extends string>({ items, value, onChange, disabled, className, buttonClassName = '', selectedClassName = 'active', ...props }: SegmentedControlProps<T>) {
   const available = items.filter(item => !disabled && !item.disabled).map(item => item.value);
   const stop = available.includes(value) ? value : available[0];
   const navigation = useChoiceNavigation(value, available, onChange, true);
-  return <div {...props} role="radiogroup">
+  return <div {...props} className={['segmented-control', className].filter(Boolean).join(' ')} role="radiogroup">
     {items.map(item => <button key={item.value} type="button" role="radio" aria-checked={value === item.value}
       aria-label={item['aria-label']} title={item.title} data-value={item.value}
       tabIndex={stop === item.value ? 0 : -1} className={[buttonClassName, value === item.value ? selectedClassName : ''].filter(Boolean).join(' ')}

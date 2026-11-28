@@ -7,39 +7,8 @@ import { Dialog } from './Dialog';
 import { Notice } from './Notice';
 import './WebLoginScreen.css';
 
-function webText(locale: string, key: string): string {
-  const zh = locale.startsWith('zh');
-  const map: Record<string, [string, string]> = {
-    subtitle: ['无头 WebUI 控制台', 'Headless WebUI Console'],
-    passwordLabel: ['访问密码', 'Access Password'],
-    passwordPlaceholder: ['请输入 WebUI 访问密码', 'Enter WebUI access password'],
-    signIn: ['登录', 'Sign In'],
-    signingIn: ['正在验证…', 'Signing in…'],
-    firstRunHint: [
-      '首次启动如未指定密码，系统会在服务端终端日志打印一次随机密码，密码哈希保存在数据目录的 webui.toml 中。',
-      'On first run without a configured password, the server prints a one-time random password to stdout and stores its hash in webui.toml.',
-    ],
-    emptyPassword: ['请输入访问密码', 'Please enter the access password'],
-    changePassword: ['修改 WebUI 密码', 'Change WebUI Password'],
-    currentPassword: ['当前密码', 'Current Password'],
-    newPassword: ['新密码（至少 8 位）', 'New Password (at least 8 characters)'],
-    confirmPassword: ['确认新密码', 'Confirm New Password'],
-    mismatch: ['两次输入的新密码不一致', 'New passwords do not match'],
-    tooShort: ['新密码至少需要 8 个字符', 'New password must be at least 8 characters'],
-    updated: ['WebUI 密码已更新', 'WebUI password updated'],
-    save: ['保存密码', 'Save Password'],
-    saving: ['保存中…', 'Saving…'],
-    cancel: ['取消', 'Cancel'],
-    logout: ['退出登录', 'Sign Out'],
-    showPassword: ['显示密码', 'Show password'],
-    hidePassword: ['隐藏密码', 'Hide password'],
-  };
-  const pair = map[key];
-  return pair ? (zh ? pair[0] : pair[1]) : key;
-}
-
 export function WebLoginScreen({ version }: { version?: string }) {
-  const { locale } = useI18n();
+  const { t } = useI18n();
   const [password, setPassword] = useState('');
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -48,7 +17,7 @@ export function WebLoginScreen({ version }: { version?: string }) {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!password.trim()) {
-      setError(webText(locale, 'emptyPassword'));
+      setError(t('ui.webLogin.emptyPassword'));
       return;
     }
     setSubmitting(true);
@@ -71,7 +40,7 @@ export function WebLoginScreen({ version }: { version?: string }) {
           <div>
             <h1 className="web-login-title">EasyCLIProxyAPI</h1>
             <p className="web-login-subtitle">
-              {webText(locale, 'subtitle')}
+              {t('ui.webLogin.subtitle')}
               {version ? ` · v${version}` : ''}
             </p>
           </div>
@@ -81,7 +50,7 @@ export function WebLoginScreen({ version }: { version?: string }) {
 
         <form className="web-login-form" onSubmit={(e) => void handleSubmit(e)}>
           <label className="web-login-field">
-            <span className="web-login-label">{webText(locale, 'passwordLabel')}</span>
+            <span className="web-login-label">{t('ui.webLogin.passwordLabel')}</span>
             <span className="web-login-input-wrap">
               <input
                 type={visible ? 'text' : 'password'}
@@ -89,14 +58,14 @@ export function WebLoginScreen({ version }: { version?: string }) {
                 autoComplete="current-password"
                 autoFocus
                 disabled={submitting}
-                placeholder={webText(locale, 'passwordPlaceholder')}
+                placeholder={t('ui.webLogin.passwordPlaceholder')}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
               />
               <button
                 type="button"
-                className="web-login-toggle-visibility"
-                aria-label={webText(locale, visible ? 'hidePassword' : 'showPassword')}
+                className="icon-button quiet ghost tiny-button web-login-toggle-visibility"
+                aria-label={t(visible ? 'ui.webLogin.hidePassword' : 'ui.webLogin.showPassword')}
                 onClick={() => setVisible((v) => !v)}
               >
                 {visible ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
@@ -110,18 +79,18 @@ export function WebLoginScreen({ version }: { version?: string }) {
             disabled={submitting}
           >
             <Lock size={15} aria-hidden="true" />
-            <span>{webText(locale, submitting ? 'signingIn' : 'signIn')}</span>
+            <span>{t(submitting ? 'ui.webLogin.signingIn' : 'ui.webLogin.signIn')}</span>
           </button>
         </form>
 
-        <p className="web-login-hint">{webText(locale, 'firstRunHint')}</p>
+        <p className="web-login-hint">{t('ui.webLogin.firstRunHint')}</p>
       </div>
     </div>
   );
 }
 
 export function WebAccountControls() {
-  const { locale } = useI18n();
+  const { t } = useI18n();
   const auth = useWebAuthStatus();
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -149,17 +118,17 @@ export function WebAccountControls() {
     setError('');
     setSuccess('');
     if (newPassword.length < 8) {
-      setError(webText(locale, 'tooShort'));
+      setError(t('ui.webLogin.tooShort'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError(webText(locale, 'mismatch'));
+      setError(t('ui.webLogin.mismatch'));
       return;
     }
     setSaving(true);
     try {
       await webAuth.changePassword(currentPassword, newPassword);
-      setSuccess(webText(locale, 'updated'));
+      setSuccess(t('ui.webLogin.updated'));
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -175,22 +144,22 @@ export function WebAccountControls() {
       <button
         type="button"
         className="sidebar-link"
-        aria-label={webText(locale, 'changePassword')}
-        title={webText(locale, 'changePassword')}
+        aria-label={t('ui.webLogin.changePassword')}
+        title={t('ui.webLogin.changePassword')}
         onClick={() => setPasswordDialogOpen(true)}
       >
         <KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />
-        <span>{webText(locale, 'changePassword')}</span>
+        <span>{t('ui.webLogin.changePassword')}</span>
       </button>
       <button
         type="button"
         className="sidebar-link"
-        aria-label={webText(locale, 'logout')}
-        title={webText(locale, 'logout')}
+        aria-label={t('ui.webLogin.logout')}
+        title={t('ui.webLogin.logout')}
         onClick={() => void webAuth.logout()}
       >
         <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
-        <span>{webText(locale, 'logout')}</span>
+        <span>{t('ui.webLogin.logout')}</span>
       </button>
 
       {passwordDialogOpen ? (
@@ -201,13 +170,13 @@ export function WebAccountControls() {
           closeDisabled={saving}
         >
           <h2 id="web-password-dialog-title" className="web-login-title">
-            {webText(locale, 'changePassword')}
+            {t('ui.webLogin.changePassword')}
           </h2>
           {error ? <Notice tone="error">{error}</Notice> : null}
           {success ? <Notice tone="success">{success}</Notice> : null}
           <form className="web-login-form" onSubmit={(e) => void handleSavePassword(e)}>
             <label className="web-login-field">
-              <span className="web-login-label">{webText(locale, 'currentPassword')}</span>
+              <span className="web-login-label">{t('ui.webLogin.currentPassword')}</span>
               <input
                 type="password"
                 className="web-login-input"
@@ -218,7 +187,7 @@ export function WebAccountControls() {
               />
             </label>
             <label className="web-login-field">
-              <span className="web-login-label">{webText(locale, 'newPassword')}</span>
+              <span className="web-login-label">{t('ui.webLogin.newPassword')}</span>
               <input
                 type="password"
                 className="web-login-input"
@@ -229,7 +198,7 @@ export function WebAccountControls() {
               />
             </label>
             <label className="web-login-field">
-              <span className="web-login-label">{webText(locale, 'confirmPassword')}</span>
+              <span className="web-login-label">{t('ui.webLogin.confirmPassword')}</span>
               <input
                 type="password"
                 className="web-login-input"
@@ -246,10 +215,10 @@ export function WebAccountControls() {
                 disabled={saving}
                 onClick={closeDialog}
               >
-                {webText(locale, 'cancel')}
+                {t('ui.webLogin.cancel')}
               </button>
               <button type="submit" className="primary-button" disabled={saving}>
-                {webText(locale, saving ? 'saving' : 'save')}
+                {t(saving ? 'ui.webLogin.saving' : 'ui.webLogin.save')}
               </button>
             </div>
           </form>

@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useId, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n';
 import {
   AGENT_USAGE_PRESETS,
@@ -8,6 +7,7 @@ import {
   type AgentUsageDateRange,
   type AgentUsagePreset,
 } from '../services/agentUsage';
+import { Popover } from './Popover';
 
 export type AgentUsageCustomRange = AgentUsageDateRange & { preset?: AgentUsagePreset };
 
@@ -18,14 +18,9 @@ type AgentUsageRangePopoverProps = {
   onClose: () => void;
 };
 
-const EDGE = 12;
-const GAP = 6;
-
 export function AgentUsageRangePopover({ anchor, initial, onApply, onClose }: AgentUsageRangePopoverProps) {
   const { t } = useI18n();
   const presetsId = useId();
-  const popoverRef = useRef<HTMLFormElement>(null);
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const now = new Date();
   const today = agentUsageDay(now);
   const fallback = agentUsagePresetRange('thisWeek', now);
@@ -33,58 +28,6 @@ export function AgentUsageRangePopover({ anchor, initial, onApply, onClose }: Ag
   const [end, setEnd] = useState(initial?.end ?? fallback.end);
   const reversed = Boolean(start && end && start > end);
   const valid = Boolean(start && end) && !reversed;
-
-  const place = useCallback(() => {
-    const popover = popoverRef.current;
-    if (!popover) return;
-    const trigger = anchor.getBoundingClientRect();
-    const { width, height } = popover.getBoundingClientRect();
-    const left = Math.min(Math.max(EDGE, trigger.right - width), Math.max(EDGE, window.innerWidth - EDGE - width));
-    const below = trigger.bottom + GAP;
-    const above = trigger.top - GAP - height;
-    const preferred = below + height <= window.innerHeight - EDGE || above < EDGE ? below : above;
-    const top = Math.max(EDGE, Math.min(preferred, window.innerHeight - EDGE - height));
-    setPosition({ top, left });
-  }, [anchor]);
-
-  useLayoutEffect(() => {
-    place();
-    const observer = new ResizeObserver(place);
-    if (popoverRef.current) observer.observe(popoverRef.current);
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
-    };
-  }, [place]);
-
-  const placed = position !== null;
-  useEffect(() => {
-    if (placed) popoverRef.current?.focus({ preventScroll: true });
-  }, [placed]);
-
-  useEffect(() => {
-    const close = (event: Event) => {
-      const target = event.target as Node;
-      if (!popoverRef.current?.contains(target) && !anchor.contains(target)) onClose();
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      anchor.focus();
-      onClose();
-    };
-    document.addEventListener('mousedown', close);
-    document.addEventListener('focusin', close);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('focusin', close);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [anchor, onClose]);
 
   const apply = (range: AgentUsageCustomRange) => {
     anchor.focus();
@@ -96,16 +39,18 @@ export function AgentUsageRangePopover({ anchor, initial, onApply, onClose }: Ag
     if (valid) apply({ start, end });
   };
 
-  return createPortal(
-    <form
-      ref={popoverRef}
-      className="agent-usage-range-popover"
-      role="dialog"
-      aria-label={t('usage.agentUsage.customRange.title')}
-      data-theme-surface="overlay"
-      tabIndex={-1}
-      style={position ?? { top: 0, left: 0, visibility: 'hidden' }}
+  return (
+    <Popover
+      open
+      as="form"
+      anchor={anchor}
+      onClose={onClose}
       onSubmit={submit}
+      className="agent-usage-range-popover"
+      ariaLabel={t('usage.agentUsage.customRange.title')}
+      align="end"
+      autoFocus
+      dismissOnFocusOutside
     >
       <div className="agent-usage-range-presets" role="group" aria-labelledby={presetsId}>
         <span id={presetsId}>{t('usage.agentUsage.customRange.presets')}</span>
@@ -136,7 +81,6 @@ export function AgentUsageRangePopover({ anchor, initial, onApply, onClose }: Ag
         }}>{t('common.cancel')}</button>
         <button type="submit" className="primary-button small-button" disabled={!valid}>{t('usage.agentUsage.customRange.apply')}</button>
       </div>
-    </form>,
-    document.body,
+    </Popover>
   );
 }

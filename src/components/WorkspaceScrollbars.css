@@ -1,3 +1,4 @@
+@layer components {
 .workspace[data-overlay-scrollbars] {
   scrollbar-width: none;
 }
@@ -8,7 +9,7 @@
 
 .workspace-scrollbar-layer {
   position: fixed;
-  z-index: 8;
+  z-index: var(--z-scrollbar, 8);
   pointer-events: none;
 }
 
@@ -55,4 +56,5 @@
     forced-color-adjust: none;
     background: ButtonText;
   }
+}
 }

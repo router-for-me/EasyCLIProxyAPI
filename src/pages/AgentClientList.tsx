@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } f
 import { ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { MessageNotice } from '../appNotice';
 import { Dialog } from '../components/Dialog';
+import { EmptyState } from '../components/EmptyState';
 import { useI18n } from '../i18n';
 
 const VISIBLE_CLIENTS_KEY = 'cpa-gui.agent-visible-clients.v1';
@@ -48,16 +49,26 @@ export function AgentClientList<Id extends string>({
   const close = () => setManaging(false);
   const [draftIds, setDraftIds] = useState<Id[] | null>(null);
   const [query, setQuery] = useState('');
+  const [listQuery, setListQuery] = useState('');
+  const listSearchRef = useRef<HTMLInputElement>(null);
   // Stable sorting keeps the existing order within each installation group.
   const orderedClients = [...clients].sort((left, right) => Number(right.installed) - Number(left.installed));
   // Keep the current client reachable even when detection fails or it was uninstalled.
   const automaticIds = orderedClients.filter((client) => client.detected || client.id === selected)
     .map((client) => client.id);
   const visibleClients = orderedClients.filter((client) => (visibleIds ?? automaticIds).includes(client.id));
-  const pageCount = Math.max(1, Math.ceil(visibleClients.length / capacity));
+  const normalizedListQuery = listQuery.trim().toLowerCase();
+  const filteredVisibleClients = normalizedListQuery
+    ? visibleClients.filter((client) =>
+        client.name.toLowerCase().includes(normalizedListQuery)
+        || client.summary.toLowerCase().includes(normalizedListQuery),
+      )
+    : visibleClients;
+  const pageCount = Math.max(1, Math.ceil(filteredVisibleClients.length / capacity));
   const currentPage = Math.min(page, pageCount - 1);
-  const pageClients = visibleClients.slice(currentPage * capacity, (currentPage + 1) * capacity);
-  const selectedIndex = visibleClients.findIndex((client) => client.id === selected);
+  const pageClients = filteredVisibleClients.slice(currentPage * capacity, (currentPage + 1) * capacity);
+  const selectedIndex = filteredVisibleClients.findIndex((client) => client.id === selected);
+  const showQuickSearch = visibleClients.length > capacity || normalizedListQuery.length > 0;
   const draftSelection = draftIds ?? automaticIds;
   const searchRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -113,14 +124,54 @@ export function AgentClientList<Id extends string>({
         </button>
       </div>
       {error ? <MessageNotice message={error} onDismiss={onDismissError} /> : null}
+      {showQuickSearch ? (
+        <div className="agent-client-quick-search search-control" data-size="compact">
+          <Search size={14} aria-hidden="true" />
+          <input
+            ref={listSearchRef}
+            type="search"
+            value={listQuery}
+            disabled={busy}
+            placeholder={t('agents.clients.search')}
+            aria-label={t('agents.clients.search')}
+            onChange={(event) => {
+              setListQuery(event.currentTarget.value);
+              setPage(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && listQuery) {
+                setListQuery('');
+                setPage(0);
+              }
+            }}
+          />
+          {listQuery ? (
+            <button
+              type="button"
+              className="icon-button quiet tiny-button"
+              aria-label={t('quota.search.clear')}
+              title={t('quota.search.clear')}
+              onClick={() => {
+                setListQuery('');
+                setPage(0);
+                listSearchRef.current?.focus();
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="agent-list-items" ref={listRef}>
-        {pageClients.map((client) => <button type="button" key={client.id}
+        {pageClients.length ? pageClients.map((client) => <button type="button" key={client.id}
           className={selected === client.id ? 'active' : ''} aria-pressed={selected === client.id}
           onClick={() => onSelect(client.id)} disabled={busy}>
           <span className="agent-client-icon">{client.icon}</span>
           <span><strong title={client.name}>{client.name}</strong><small title={client.summary}>{client.summary}</small></span>
           {client.installed ? <i className="agent-installed-indicator" title={t('agents.clientDetected')} aria-hidden="true" /> : null}
-        </button>)}
+        </button>) : (
+          <EmptyState variant="compact" title={t('agents.clients.noResults')} />
+        )}
       </div>
       <div className="agent-client-list-footer">
         <nav className="agent-client-pagination" aria-label={t('agents.clients.pages')}>

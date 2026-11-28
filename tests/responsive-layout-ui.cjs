@@ -175,7 +175,7 @@ const viewports = [
       await tab('oauth-subpage-tab-authFiles', '.auth-file-card');
       await assertNoPageOverflow(`${label} OAuth credentials`);
       await open('额度查询', '.quota-page .real-quota-card');
-      assert.equal(await page.locator('.nav-section button.active').innerText(), '额度查询', `${label}: quota activates its sidebar entry`);
+      assert.equal((await page.locator('.nav-section button.active').textContent()).trim(), '额度查询', `${label}: quota activates its sidebar entry`);
       assert.equal(await page.locator('.quota-page').getAttribute('aria-label'), '额度查询', `${label}: standalone quota page has its own accessible label`);
       assert.equal(await page.locator('.oauth-subpage-tabs').count(), 0, `${label}: standalone quota page does not contain OAuth navigation`);
       await assertNoPageOverflow(`${label} quota`);

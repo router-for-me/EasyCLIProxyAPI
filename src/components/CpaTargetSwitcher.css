@@ -27,7 +27,7 @@
   .cpa-target-trigger-text small { color: var(--color-text-secondary); }
   .cpa-target-menu {
     position: absolute;
-    z-index: 65;
+    z-index: var(--z-popover, 65);
     inset-block-start: calc(100% + 5px);
     inset-inline-start: 0;
     display: grid;
@@ -110,12 +110,7 @@
   .cpa-remote-header > .cpa-target-switcher { max-width: min(300px, 100%); margin-inline-start: auto; }
   .cpa-remote-header .cpa-target-menu { inset-inline: auto 0; }
   @media (min-width: 901px) and (max-width: 1100px) {
-    .sidebar .cpa-target-trigger { padding-inline: 5px; gap: 4px; }
+    .sidebar .cpa-target-trigger { justify-content: center; padding-inline: 5px; gap: 4px; }
     .sidebar .cpa-target-trigger-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
-  }
-  @media (max-width: 900px) {
-    .sidebar > .cpa-target-switcher { grid-column: 2; grid-row: 1; justify-self: start; margin: 0; max-width: min(220px, 100%); }
-    .sidebar .cpa-target-trigger { min-height: 30px; padding: 4px 8px; gap: 6px; font-size: 12px; }
-    .sidebar > .cpa-target-switcher + .nav-section { grid-row: 2; }
   }
 }

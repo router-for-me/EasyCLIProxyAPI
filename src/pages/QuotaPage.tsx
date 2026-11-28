@@ -335,7 +335,7 @@ export function QuotaPage() {
               items={([['all', files.length] as const, ...grouped.map(([provider, items]) => [provider, items.length] as const)]).map(([provider, count]) => {
                 const label = provider === 'all' ? t('quota.filter.all') : provider === 'plugin' ? t('quota.pluginCategory') : providerMeta[provider].label;
                 return { value: provider, 'aria-label': `${label}, ${t(count === 1 ? 'quota.credentials.one' : 'quota.credentials.other', { count })}`, label: <>
-                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={18} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />}
+                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={18} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' ? 'true' : undefined} className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />}
                   <span>{label}</span><span className="quota-filter-count">{count}</span>
                 </> };
               })} />
@@ -462,7 +462,7 @@ export function QuotaCard({
       <div className="real-quota-card-header">
         <div className="quota-identity">
           {provider && provider !== 'plugin'
-            ? <img src={providerMeta[provider].icon} alt="" className="quota-account-icon" />
+            ? <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' ? 'true' : undefined} className={provider === 'devin' ? 'quota-account-icon devin-logo' : 'quota-account-icon'} />
             : providerId === 'gemini' ? <img src={geminiIcon} alt="" className="quota-account-icon" />
             : <PluginLogo src={findPluginLogo(plugins, providerId, credentialQuotaPlugin(file))} size={22} className="quota-account-icon" />}
           {glance && quota.plan ? <span className="quota-glance-plan" title={`${t('quota.planLabel')}: ${quota.plan}`}>{quota.plan}</span> : null}
@@ -575,10 +575,12 @@ export function QuotaCard({
           </div>;
         })}
       </section>)}</div> : null}
-      <div className="quota-card-actions">
-        {onReset && ((quota.resetCredits ?? 0) > 0 || hasPendingClaudeReset(file)) ? <button type="button" className="secondary-button tiny-button quota-reset-footer" onClick={onReset} disabled={!canResetQuota(file, quota)} title={t('quota.reset')}>{t(hasPendingClaudeReset(file) ? 'quota.claude.retry' : 'quota.reset')}</button> : null}
-        <button type="button" className="secondary-button tiny-button" onClick={onRefresh} disabled={disabled || quota.status === 'loading'} title={disabled ? t('quota.fileDisabled') : t('quota.refresh')}><RefreshCw size={12} className={quota.status === 'loading' ? 'spin' : ''} aria-hidden="true" />{t('authFiles.quota.refresh')}</button>
-      </div>
+      {quota.status !== 'idle' || (onReset && ((quota.resetCredits ?? 0) > 0 || hasPendingClaudeReset(file))) ? (
+        <div className="quota-card-actions">
+          {onReset && ((quota.resetCredits ?? 0) > 0 || hasPendingClaudeReset(file)) ? <button type="button" className="secondary-button tiny-button quota-reset-footer" onClick={onReset} disabled={!canResetQuota(file, quota)} title={t('quota.reset')}>{t(hasPendingClaudeReset(file) ? 'quota.claude.retry' : 'quota.reset')}</button> : null}
+          {quota.status !== 'idle' ? <button type="button" className="secondary-button tiny-button" onClick={onRefresh} disabled={disabled || quota.status === 'loading'} title={disabled ? t('quota.fileDisabled') : t('quota.refresh')}><RefreshCw size={12} className={quota.status === 'loading' ? 'spin' : ''} aria-hidden="true" />{t('authFiles.quota.refresh')}</button> : null}
+        </div>
+      ) : null}
     </article>
   );
 }

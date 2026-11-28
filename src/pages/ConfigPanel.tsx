@@ -3180,6 +3180,7 @@ export function ConfigPanelPage() {
       {addDialogOpen ? (
         <Dialog
           as="form"
+          className="config-dialog config-api-key-dialog"
           labelledBy="add-api-key-title"
           onSubmit={(event) => void submitApiKey(event)}
           onClose={closeAddDialog}

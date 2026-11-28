@@ -30,6 +30,7 @@ export function SectionAdvanced({
   validationErrors,
   disabled,
   animateIn,
+  headerAction,
   onChange,
 }: ConfigSectionProps) {
   const { t } = useTranslation();
@@ -57,6 +58,7 @@ export function SectionAdvanced({
       icon={<Icon size={16} />}
       title={t('config_management.visual.sections.advanced.title')}
       animateIn={animateIn}
+      actions={headerAction}
     >
       <SectionOAuthBehavior
         values={values}

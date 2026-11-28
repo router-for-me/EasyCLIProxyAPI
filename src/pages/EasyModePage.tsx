@@ -908,7 +908,12 @@ export function EasyModePage({
                     >
                       <div className="simple-mode-provider-card-head">
                         <div className="simple-mode-provider-logo">
-                          <img src={provider.icon} alt="" className={provider.id === "devin" ? "devin-logo" : undefined} />
+                          <img
+                            src={provider.icon}
+                            alt=""
+                            className={provider.id === "devin" ? "devin-logo" : undefined}
+                            data-monochrome={provider.id === "kimi" || provider.id === "xai" ? "true" : undefined}
+                          />
                         </div>
                         <div className="simple-mode-provider-copy">
                           <strong>{provider.name}</strong>
@@ -1003,7 +1008,12 @@ export function EasyModePage({
                   items={apiSectionOptions.map((opt) => ({
                     value: opt.id,
                     label: <>
-                      <img className="simple-mode-api-platform-icon" src={opt.icon} alt="" />
+                      <img
+                        className="simple-mode-api-platform-icon"
+                        src={opt.icon}
+                        data-monochrome={opt.id === "openai-compatibility" || opt.id === "xai" ? "true" : undefined}
+                        alt=""
+                      />
                       {opt.name ?? t(opt.nameKey)}
                     </>,
                   }))}

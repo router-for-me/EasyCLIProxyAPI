@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { registerOverlay } from './overlayStack';
 
 const FOCUSABLE_SELECTOR = [
   'button:not(:disabled)',
@@ -12,16 +13,34 @@ const FOCUSABLE_SELECTOR = [
 
 let bodyLockCount = 0;
 let bodyOverflowBeforeLock = '';
+let lockedWorkspace: HTMLElement | null = null;
+let workspaceOverflowXBeforeLock = '';
+let workspaceOverflowYBeforeLock = '';
 
 function lockBodyScroll() {
   if (bodyLockCount === 0) {
     bodyOverflowBeforeLock = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    const workspace = document.querySelector<HTMLElement>('.workspace');
+    if (workspace) {
+      lockedWorkspace = workspace;
+      workspaceOverflowXBeforeLock = workspace.style.overflowX;
+      workspaceOverflowYBeforeLock = workspace.style.overflowY;
+      workspace.style.overflowX = 'hidden';
+      workspace.style.overflowY = 'hidden';
+    }
   }
   bodyLockCount += 1;
   return () => {
     bodyLockCount = Math.max(0, bodyLockCount - 1);
-    if (bodyLockCount === 0) document.body.style.overflow = bodyOverflowBeforeLock;
+    if (bodyLockCount === 0) {
+      document.body.style.overflow = bodyOverflowBeforeLock;
+      if (lockedWorkspace) {
+        lockedWorkspace.style.overflowX = workspaceOverflowXBeforeLock;
+        lockedWorkspace.style.overflowY = workspaceOverflowYBeforeLock;
+        lockedWorkspace = null;
+      }
+    }
   };
 }
 
@@ -71,8 +90,20 @@ export function useDialogFocusTrap<T extends HTMLElement>({
     if (!dialog) return undefined;
 
     const previousFocus = previousFocusRef.current
-      ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      ?? (document.activeElement instanceof HTMLElement && !dialog.contains(document.activeElement)
+        ? document.activeElement
+        : null);
     const unlockBodyScroll = lockBodyScroll();
+    const unregisterOverlay = registerOverlay({
+      kind: 'modal',
+      element: () => dialogRef.current,
+      get onEscape() {
+        return escapeRef.current;
+      },
+      get preventEscape() {
+        return preventEscapeRef.current;
+      },
+    });
     const frame = window.requestAnimationFrame(() => {
       if (dialog.contains(document.activeElement) && document.activeElement !== dialog) return;
       const requested = initialFocus.current?.current;
@@ -85,13 +116,6 @@ export function useDialogFocusTrap<T extends HTMLElement>({
 
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (topModal() !== dialog) return;
-      if (event.key === 'Escape') {
-        if (!escapeRef.current && !preventEscapeRef.current) return;
-        event.preventDefault();
-        event.stopPropagation();
-        escapeRef.current?.();
-        return;
-      }
       if (event.key !== 'Tab') return;
 
       const controls = focusableElements(dialog);
@@ -116,9 +140,10 @@ export function useDialogFocusTrap<T extends HTMLElement>({
     return () => {
       window.cancelAnimationFrame(frame);
       document.removeEventListener('keydown', handleKeyDown, true);
+      unregisterOverlay();
       unlockBodyScroll();
       if (!dialog.isConnected) {
-        if (previousFocus?.isConnected) previousFocus.focus();
+        if (previousFocus?.isConnected && !dialog.contains(previousFocus)) previousFocus.focus();
         previousFocusRef.current = null;
       }
     };

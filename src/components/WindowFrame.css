@@ -16,7 +16,7 @@
    * layer and cover the titlebar anyway, so div-based modals do the same for consistency. Otherwise
    * a tall dialog's own close button can sit underneath the window close button.
    */
-  z-index: 40;
+  z-index: var(--z-titlebar, 40);
   background: var(--color-workspace);
   display: flex;
   flex: 0 0 var(--window-titlebar-height);

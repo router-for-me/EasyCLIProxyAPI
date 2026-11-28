@@ -11,6 +11,8 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { getCurrentLocale, translate } from '../i18n';
+import { registerOverlay } from './overlayStack';
 import './SelectMenu.css';
 
 export type SelectMenuOption = {
@@ -60,6 +62,17 @@ const measureMenu = (menu: HTMLDivElement) => {
   return { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
 };
 
+function findFirstEnabledIndex(options: readonly SelectMenuOption[]): number {
+  return options.findIndex((option) => !option.disabled);
+}
+
+function findLastEnabledIndex(options: readonly SelectMenuOption[]): number {
+  for (let index = options.length - 1; index >= 0; index -= 1) {
+    if (!options[index]?.disabled) return index;
+  }
+  return -1;
+}
+
 export function SelectMenu({
   value,
   options,
@@ -71,6 +84,8 @@ export function SelectMenu({
   ariaInvalid,
   disabled = false,
   className,
+  placeholder,
+  emptyText,
   maxDropdownHeight = 280,
 }: {
   value: string;
@@ -83,35 +98,52 @@ export function SelectMenu({
   ariaInvalid?: AriaAttributes['aria-invalid'];
   disabled?: boolean;
   className?: string;
+  placeholder?: string;
+  emptyText?: string;
   maxDropdownHeight?: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(-1);
   const [layout, setLayout] = useState<MenuLayout | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const themeScopeRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const measuredRef = useRef<{ width: number; height: number } | null>(null);
+  const typeaheadRef = useRef<{ buffer: string; timer: number }>({ buffer: '', timer: 0 });
   const listboxId = useId();
-  const selected = options.find((option) => option.value === value) ?? options[0];
+  const selected = options.find((option) => option.value === value) ?? (placeholder ? undefined : options[0]);
+  const triggerLabel = selected?.label ?? placeholder ?? '';
+  const isPlaceholder = !selected && Boolean(placeholder);
+  const resolvedEmptyText = emptyText ?? translate(getCurrentLocale(), 'ui.select.empty');
 
-  const updateLayout = useCallback(() => {
+  const syncThemeTokens = useCallback(() => {
     const root = rootRef.current;
     const themeScope = themeScopeRef.current;
+    if (!root || !themeScope) return;
+    // Inherit scoped variables without overriding the overlay's opaque material palette.
+    // Replace the snapshot so tokens removed by the next theme cannot linger.
+    themeScope.style.cssText = '';
+    const style = getComputedStyle(root);
+    for (const name of style) {
+      if (name.startsWith('--')) themeScope.style.setProperty(name, style.getPropertyValue(name));
+    }
+  }, []);
+
+  const updateLayout = useCallback((remeasure = true) => {
+    const root = rootRef.current;
     const menu = menuRef.current;
     if (!root) return;
-    // Inherit scoped variables without overriding the overlay's opaque material palette.
-    if (themeScope) {
-      // Replace the snapshot so tokens removed by the next theme cannot linger.
-      themeScope.style.cssText = '';
-      const style = getComputedStyle(root);
-      for (const name of style) {
-        if (name.startsWith('--')) themeScope.style.setProperty(name, style.getPropertyValue(name));
-      }
-    }
     const rect = root.getBoundingClientRect();
     const edgeGap = 12;
     const triggerGap = 6;
-    const measured = menu ? measureMenu(menu) : null;
+    if (remeasure || !measuredRef.current) {
+      const measured = menu ? measureMenu(menu) : null;
+      if (measured && measured.width > 0 && measured.height > 0) {
+        measuredRef.current = measured;
+      }
+    }
+    const measured = measuredRef.current;
     const contentWidth = Math.max(rect.width, measured && measured.width > 0 ? measured.width : 0);
     const measuredHeight = measured && measured.height > 0
       ? measured.height
@@ -128,35 +160,59 @@ export function SelectMenu({
     const left = Math.min(Math.max(edgeGap, rect.left), maxLeft);
     const desiredTop = placeAbove ? rect.top - triggerGap - height : rect.bottom + triggerGap;
     const top = Math.min(Math.max(edgeGap, desiredTop), Math.max(edgeGap, window.innerHeight - edgeGap - height));
-    setLayout({ top, left, width, height });
+    setLayout((prev) =>
+      prev && prev.top === top && prev.left === left && prev.width === width && prev.height === height
+        ? prev
+        : { top, left, width, height },
+    );
   }, [options.length, maxDropdownHeight]);
 
   useLayoutEffect(() => {
     if (!open) {
       setLayout(null);
+      measuredRef.current = null;
       return undefined;
     }
-    updateLayout();
+    syncThemeTokens();
+    updateLayout(true);
+    let scrollFrame = 0;
     const handleScroll = (event: Event) => {
       if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      updateLayout();
+      if (scrollFrame) return;
+      scrollFrame = window.requestAnimationFrame(() => {
+        scrollFrame = 0;
+        updateLayout(false);
+      });
     };
-    const themeObserver = new MutationObserver(updateLayout);
+    const handleResize = () => updateLayout(true);
+    const themeObserver = new MutationObserver(() => {
+      syncThemeTokens();
+      updateLayout(true);
+    });
     themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['style', 'data-theme', 'data-theme-id'],
     });
-    window.addEventListener('resize', updateLayout);
+    window.addEventListener('resize', handleResize);
     window.addEventListener('scroll', handleScroll, true);
     return () => {
+      if (scrollFrame) window.cancelAnimationFrame(scrollFrame);
       themeObserver.disconnect();
-      window.removeEventListener('resize', updateLayout);
+      window.removeEventListener('resize', handleResize);
       window.removeEventListener('scroll', handleScroll, true);
     };
-  }, [open, updateLayout]);
+  }, [open, syncThemeTokens, updateLayout]);
 
   useEffect(() => {
     if (!open) return undefined;
+    const unregisterOverlay = registerOverlay({
+      kind: 'listbox',
+      element: () => menuRef.current,
+      onEscape: () => {
+        setOpen(false);
+        triggerRef.current?.focus();
+      },
+    });
     const close = (event: Event) => {
       const target = event.target as Node;
       if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
@@ -164,20 +220,27 @@ export function SelectMenu({
     document.addEventListener('mousedown', close);
     document.addEventListener('focusin', close);
     return () => {
+      unregisterOverlay();
       document.removeEventListener('mousedown', close);
       document.removeEventListener('focusin', close);
     };
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
-    const selectedIndex = options.findIndex((option) => option.value === value);
-    setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
-  }, [open, options, value]);
+    return () => {
+      if (typeaheadRef.current.timer) window.clearTimeout(typeaheadRef.current.timer);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
-    const option = menuRef.current?.querySelector<HTMLElement>(`#${listboxId}-option-${activeIndex}`);
+    const selectedIndex = options.findIndex((option) => option.value === value && !option.disabled);
+    setActiveIndex(selectedIndex >= 0 ? selectedIndex : findFirstEnabledIndex(options));
+  }, [open, options, value]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    const option = menuRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`${listboxId}-option-${activeIndex}`)}`);
     option?.scrollIntoView({ block: 'nearest' });
   }, [open, activeIndex, listboxId]);
 
@@ -186,16 +249,36 @@ export function SelectMenu({
     if (target?.disabled) return;
     onChange(next);
     setOpen(false);
-    rootRef.current?.querySelector('button')?.focus();
+    triggerRef.current?.focus();
   };
 
   const moveActive = (offset: number) => {
     if (!options.length) return;
-    let nextIndex = activeIndex;
+    let nextIndex = activeIndex < 0 ? (offset > 0 ? -1 : 0) : activeIndex;
     for (let step = 0; step < options.length; step += 1) {
       nextIndex = (nextIndex + offset + options.length) % options.length;
       if (!options[nextIndex]?.disabled) {
         setActiveIndex(nextIndex);
+        return;
+      }
+    }
+  };
+
+  const handleTypeahead = (char: string) => {
+    if (!options.length) return;
+    if (typeaheadRef.current.timer) window.clearTimeout(typeaheadRef.current.timer);
+    typeaheadRef.current.buffer = (typeaheadRef.current.buffer + char).toLocaleLowerCase();
+    typeaheadRef.current.timer = window.setTimeout(() => {
+      typeaheadRef.current.buffer = '';
+      typeaheadRef.current.timer = 0;
+    }, 500);
+    const query = typeaheadRef.current.buffer;
+    const start = activeIndex >= 0 ? (activeIndex + (query.length === 1 ? 1 : 0)) % options.length : 0;
+    for (let step = 0; step < options.length; step += 1) {
+      const idx = (start + step) % options.length;
+      const opt = options[idx];
+      if (!opt?.disabled && opt.label.toLocaleLowerCase().startsWith(query)) {
+        setActiveIndex(idx);
         return;
       }
     }
@@ -207,24 +290,45 @@ export function SelectMenu({
       setOpen(true);
       return;
     }
+    if (!open) return;
+    if (event.key === 'Tab') {
+      setOpen(false);
+      return;
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveActive(1);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       moveActive(-1);
-    } else if ((event.key === 'Enter' || event.key === ' ') && options[activeIndex] && !options[activeIndex].disabled) {
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      const first = findFirstEnabledIndex(options);
+      if (first >= 0) setActiveIndex(first);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      const last = findLastEnabledIndex(options);
+      if (last >= 0) setActiveIndex(last);
+    } else if ((event.key === 'Enter' || event.key === ' ') && activeIndex >= 0 && options[activeIndex] && !options[activeIndex].disabled) {
       event.preventDefault();
       choose(options[activeIndex].value);
     } else if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       setOpen(false);
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      handleTypeahead(event.key);
     }
   };
+
+  const activeOptionId = open && activeIndex >= 0 && options[activeIndex]
+    ? `${listboxId}-option-${activeIndex}`
+    : undefined;
 
   return (
     <div className={`select-menu ${open ? 'open' : ''}${className ? ` ${className}` : ''}`} ref={rootRef}>
       <button
+        ref={triggerRef}
         id={id}
         type="button"
         className="select-menu-trigger"
@@ -235,13 +339,13 @@ export function SelectMenu({
         aria-invalid={ariaInvalid}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-controls={listboxId}
-        aria-activedescendant={open && options[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={activeOptionId}
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
         onKeyDown={handleKeyDown}
       >
-        <strong title={selected?.label}>{selected?.label ?? ''}</strong>
+        <strong className={isPlaceholder ? 'is-placeholder' : undefined} title={triggerLabel || undefined}>{triggerLabel}</strong>
         <ChevronDown size={16} aria-hidden />
       </button>
       {open ? createPortal(
@@ -255,23 +359,26 @@ export function SelectMenu({
               : { top: 0, left: 0, width: 0, height: 0, visibility: 'hidden' }}
           >
             <div className="select-menu-list" id={listboxId} role="listbox" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}>
-              {options.map((option, index) => {
+              {options.length === 0 ? (
+                <div className="select-menu-no-options" role="presentation">{resolvedEmptyText}</div>
+              ) : options.map((option, index) => {
                 const isSelected = option.value === value;
                 return (
-                  <Fragment key={option.value || option.label}>
+                  <Fragment key={`${option.group ?? ''}\0${option.value}\0${index}`}>
                     {option.group && option.group !== options[index - 1]?.group ? (
                       <div className="select-menu-group-label" role="presentation">{option.group}</div>
                     ) : null}
                     <button
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       id={`${listboxId}-option-${index}`}
                       aria-selected={isSelected}
                       aria-disabled={option.disabled}
                       disabled={option.disabled}
                       aria-label={option.group ? `${option.group}: ${option.label}` : undefined}
                       className={`select-menu-option${isSelected ? ' selected' : ''}${index === activeIndex ? ' active' : ''}${option.disabled ? ' disabled' : ''}`}
-                      key={option.value || option.label}
+                      onMouseDown={(event) => event.preventDefault()}
                       onMouseEnter={() => !option.disabled && setActiveIndex(index)}
                       onClick={() => !option.disabled && choose(option.value)}
                     >
