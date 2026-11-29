@@ -14,8 +14,8 @@ const RUNTIME_DIR = path.join(
   'crates',
   'ecpa-core',
   'src',
-  'antigravity_lab',
-  'lab_runtime',
+  'antigravity_bridge',
+  'bridge_runtime',
 );
 
 function startJsonServer(handler) {
@@ -42,8 +42,8 @@ function startJsonServer(handler) {
   });
 }
 
-test('embedded lab_runtime injects CPA models into fetchAvailableModels and proxies streamGenerateContent', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecpa-agy-lab-node-'));
+test('embedded bridge_runtime injects CPA models into fetchAvailableModels and proxies streamGenerateContent', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecpa-antigravity-node-'));
   const bridgeConfigPath = path.join(tmpDir, 'bridge-config.json');
   const diagnosticsDir = path.join(tmpDir, 'diagnostics');
   fs.mkdirSync(diagnosticsDir, { recursive: true });
@@ -152,15 +152,15 @@ test('embedded lab_runtime injects CPA models into fetchAvailableModels and prox
     assert.equal(catRes.status, 200);
     const catalogue = await catRes.json();
     assert.ok(catalogue.models['gemini-official']);
-    assert.ok(catalogue.models['agy-ext-111111112222-low']);
-    assert.ok(catalogue.models['agy-ext-111111112222-high']);
+    assert.ok(catalogue.models['ecpa-ext-111111112222-low']);
+    assert.ok(catalogue.models['ecpa-ext-111111112222-high']);
     assert.equal(
-      catalogue.models['agy-ext-111111112222-low'].displayName,
+      catalogue.models['ecpa-ext-111111112222-low'].displayName,
       'claude-opus-4-6 · CPA (Low)',
     );
-    assert.equal(catalogue.models['agy-ext-111111112222-low'].supportsImages, true);
+    assert.equal(catalogue.models['ecpa-ext-111111112222-low'].supportsImages, true);
     assert.ok(
-      catalogue.agentModelSorts[0].groups[0].modelIds.includes('agy-ext-111111112222-high'),
+      catalogue.agentModelSorts[0].groups[0].modelIds.includes('ecpa-ext-111111112222-high'),
     );
 
     // B. Stream generation for injected CPA model -> must hit mock CPA and NOT mock Cloud Code!
@@ -171,7 +171,7 @@ test('embedded lab_runtime injects CPA models into fetchAvailableModels and prox
         authorization: 'Bearer google-secret-should-not-leak',
       },
       body: JSON.stringify({
-        model: 'agy-ext-111111112222-high',
+        model: 'ecpa-ext-111111112222-high',
         project: 'google-project-should-not-leak',
         request: {
           contents: [{ role: 'user', parts: [{ text: 'Say hello' }] }],

@@ -146,10 +146,10 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     const value = jsonBody(body, request.headers['content-type']);
     const model = modelOf(value);
     if (external && pathname === GENERATE_PATH && external.matches(model)) {
-      inventory.outline('/agy-lab-external' + pathname, value.request?.contents);
+      inventory.outline('/ecpa-external' + pathname, value.request?.contents);
       const result = await external.handle(value, response);
-      if (result) inventory.externalCall('/agy-lab-external' + pathname, { ...result, model });
-      inventory.record({ method: request.method, url: '/agy-lab-external' + pathname, model, status: response.statusCode });
+      if (result) inventory.externalCall('/ecpa-external' + pathname, { ...result, model });
+      inventory.record({ method: request.method, url: '/ecpa-external' + pathname, model, status: response.statusCode });
       return;
     }
     inventory.sampleRequest(request.method, request.url, body, request.headers['content-type']);

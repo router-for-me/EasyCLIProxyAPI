@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { reasoningVariants } = require('./reasoning.cjs');
 
-const MODEL_PREFIX = 'agy-ext-';
+const MODEL_PREFIX = 'ecpa-ext-';
 const SLOT_FIRST = 1200;
 const SLOT_LAST = 1650;
 const DEFAULT_CONTEXT_TOKENS = 512000;

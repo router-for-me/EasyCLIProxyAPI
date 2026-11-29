@@ -1,4 +1,4 @@
-//! Isolated Antigravity Lab copy detector, Electron runtime manager, and builder.
+//! Isolated Antigravity CPA copy detector, Electron runtime manager, and builder.
 //!
 //! Strictly NEVER modifies the original Antigravity installation or its user profile.
 //! All build operations happen inside a staging directory under the configured output root.
@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use zip::ZipArchive;
 
 pub(crate) const EXPECTED_ELECTRON_VERSION: &str = "44.9.1";
-pub(crate) const DISPLAY_NAME: &str = "Antigravity Lab";
-pub(crate) const BUILD_METADATA_FILE: &str = ".agy-lab-build.json";
+pub(crate) const DISPLAY_NAME: &str = "Antigravity CPA";
+pub(crate) const BUILD_METADATA_FILE: &str = ".ecpa-antigravity-build.json";
 
 #[cfg(target_os = "windows")]
 pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-win32-x64.zip";
@@ -131,14 +131,14 @@ pub(crate) fn default_source_path() -> PathBuf {
     }
 }
 
-pub(crate) fn default_output_dir(lab_root: &Path) -> PathBuf {
+pub(crate) fn default_output_dir(bridge_root: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
-        lab_root.join("dist").join(format!("{DISPLAY_NAME}.app"))
+        bridge_root.join("dist").join(format!("{DISPLAY_NAME}.app"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        lab_root.join("dist").join(DISPLAY_NAME)
+        bridge_root.join("dist").join(DISPLAY_NAME)
     }
 }
 
@@ -584,11 +584,12 @@ pub(crate) struct BuildIsolatedCopyArgs<'a> {
     pub output_dir: &'a Path,
     pub bridge_config_path: &'a Path,
     pub diagnostics_dir: &'a Path,
+    pub profile_dir: &'a Path,
     pub skip_strict_source_hashes: bool,
     pub skip_binary_patch: bool,
 }
 
-/// Builds an isolated Windows x64 Antigravity Lab copy into `output_dir` atomically.
+/// Builds an isolated Windows x64 Antigravity CPA copy into `output_dir` atomically.
 ///
 /// Strictly read-only on `source_dir`; all work happens in a sibling temporary directory.
 pub(crate) fn build_isolated_windows_copy(
@@ -627,7 +628,7 @@ pub(crate) fn build_isolated_windows_copy(
         .map_err(|e| format!("Failed to create output parent directory: {e}"))?;
 
     let staging_root = parent.join(format!(
-        ".agy-lab-build-{}",
+        ".ecpa-antigravity-build-{}",
         uuid::Uuid::new_v4().simple()
     ));
     fs::create_dir_all(&staging_root)
@@ -682,7 +683,12 @@ pub(crate) fn build_isolated_windows_copy(
         fs::copy(&original_server, &staged_server)
             .map_err(|e| format!("Failed to copy language_server.exe to staging: {e}"))?;
 
-        js_patch::install_lab_runtime(&app_root, args.bridge_config_path, args.diagnostics_dir)?;
+        js_patch::install_bridge_runtime(
+            &app_root,
+            args.bridge_config_path,
+            args.diagnostics_dir,
+            args.profile_dir,
+        )?;
 
         let patch_report = if args.skip_binary_patch {
             binary_patch::BinaryPatchReport {
@@ -723,7 +729,7 @@ pub(crate) fn build_isolated_windows_copy(
         if args.output_dir.exists() {
             fs::remove_dir_all(args.output_dir).map_err(|e| {
                 format!(
-                    "Failed to replace existing isolated copy '{}' (make sure Antigravity Lab is closed): {e}",
+                    "Failed to replace existing isolated copy '{}' (make sure Antigravity CPA is closed): {e}",
                     args.output_dir.display()
                 )
             })?;
@@ -737,7 +743,7 @@ pub(crate) fn build_isolated_windows_copy(
     result
 }
 
-/// Checks whether the isolated Antigravity Lab copy executable is currently running.
+/// Checks whether the isolated Antigravity CPA copy executable is currently running.
 /// Strictly matches ONLY the isolated copy's exact executable path — NEVER original Antigravity.
 pub(crate) fn is_isolated_copy_running(executable: &Path) -> bool {
     if !executable.is_file() {
@@ -779,7 +785,7 @@ pub(crate) fn inspect_built_copy(output_dir: &Path) -> BuiltCopyStatus {
 pub(crate) fn launch_isolated_copy(output_dir: &Path) -> Result<(), String> {
     let status = inspect_built_copy(output_dir);
     if !status.built {
-        return Err("Isolated Antigravity Lab copy is not built yet.".to_string());
+        return Err("Isolated Antigravity CPA copy is not built yet.".to_string());
     }
     let exe = PathBuf::from(&status.executable_path);
     #[cfg(target_os = "macos")]
@@ -790,7 +796,7 @@ pub(crate) fn launch_isolated_copy(output_dir: &Path) -> Result<(), String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Failed to launch Antigravity Lab: {e}"))?;
+            .map_err(|e| format!("Failed to launch Antigravity CPA: {e}"))?;
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -812,13 +818,13 @@ pub(crate) fn remove_isolated_copy(output_dir: &Path) -> Result<(), String> {
     // Safety guard: only delete directories carrying our own BUILD_METADATA_FILE marker!
     if !output_dir.join(BUILD_METADATA_FILE).is_file() {
         return Err(
-            "Refusing to remove directory: missing Antigravity Lab build metadata marker."
+            "Refusing to remove directory: missing Antigravity CPA build metadata marker."
                 .to_string(),
         );
     }
     let exe = executable_path_for(output_dir);
     if is_isolated_copy_running(&exe) {
-        return Err("Please close Antigravity Lab before removing its copy.".to_string());
+        return Err("Please close Antigravity CPA before removing its copy.".to_string());
     }
     fs::remove_dir_all(output_dir)
         .map_err(|e| format!("Failed to remove isolated copy: {e}"))
@@ -834,9 +840,10 @@ mod tests {
         let root = crate::unique_test_temp_path("cpa-agy-builder-e2e");
         let source = root.join("mock-source");
         let cache = root.join("cache");
-        let output = root.join("dist/Antigravity Lab");
+        let output = root.join("dist/Antigravity CPA");
         let bridge_cfg = root.join("bridge-config.json");
         let diag_dir = root.join("diagnostics");
+        let profile_dir = root.join("profile");
 
         // 1. Build synthetic Antigravity source tree (NEVER touching real local Antigravity!)
         let app_src = root.join("app-src");
@@ -874,24 +881,31 @@ mod tests {
             output_dir: &output,
             bridge_config_path: &bridge_cfg,
             diagnostics_dir: &diag_dir,
+            profile_dir: &profile_dir,
             skip_strict_source_hashes: true,
             skip_binary_patch: true,
         })
         .unwrap();
 
         assert_eq!(meta.version, "2.36.0");
-        assert!(output.join("Antigravity Lab.exe").is_file());
+        assert!(output.join("Antigravity CPA.exe").is_file());
         assert!(output.join("resources/app.asar").is_file());
         assert!(output.join(BUILD_METADATA_FILE).is_file());
 
-        // Verify embedded lab runtime and bridge-target.json are packed into output app.asar
-        let bridge_target =
-            asar::read_asar_file(&output.join("resources/app.asar"), "dist/lab/bridge-target.json")
-                .unwrap();
+        // Verify embedded bridge runtime and bridge-target.json are packed into output app.asar
+        let bridge_target = asar::read_asar_file(
+            &output.join("resources/app.asar"),
+            "dist/ecpa-bridge/bridge-target.json",
+        )
+        .unwrap();
         let target_json: serde_json::Value = serde_json::from_slice(&bridge_target).unwrap();
         assert_eq!(
             target_json["bridgeConfigPath"].as_str().unwrap(),
             bridge_cfg.to_string_lossy()
+        );
+        assert_eq!(
+            target_json["profileDir"].as_str().unwrap(),
+            profile_dir.to_string_lossy()
         );
 
         // Verify source was NOT modified

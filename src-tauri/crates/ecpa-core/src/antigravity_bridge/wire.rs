@@ -16,7 +16,7 @@ pub(crate) const MAX_CONTEXT_TOKENS: u32 = 10_000_000;
 const OUTPUT_TOKENS: u32 = 32_768;
 const GPT_OUTPUT_TOKENS: u32 = 128_000;
 const HOST_OUTPUT_RESERVE: u32 = 40_000;
-const MODEL_PREFIX: &str = "agy-ext-";
+const MODEL_PREFIX: &str = "ecpa-ext-";
 const SLOT_FIRST: u32 = 1200;
 
 pub(crate) const VALID_REASONING_EFFORTS: &[&str] = &[
@@ -678,7 +678,7 @@ pub(crate) async fn test_connection_chat(
     })
 }
 
-/// Port of `agy-lab/lab/tool-probe.cjs`: verifies full 2-turn tool call + tool result roundtrip.
+/// Verifies a full 2-turn tool call + tool result roundtrip against the target model.
 pub(crate) async fn test_connection_tools(
     base_url: &str,
     api_key: &str,
@@ -696,7 +696,7 @@ pub(crate) async fn test_connection_tools(
     let mut rand_bytes = [0u8; 8];
     getrandom::fill(&mut rand_bytes).map_err(|e| format!("Failed to generate probe token: {e}"))?;
     let hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let sample = format!("agy-probe-{hex}");
+    let sample = format!("ecpa-probe-{hex}");
 
     let prompt = "Call read_sample, then reply with the exact text returned by the tool.";
 
@@ -875,7 +875,7 @@ pub(crate) fn read_diagnostics(
                     let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0);
                     snapshot.total_requests += count;
                     let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
-                    if path.starts_with("/agy-lab-external") {
+                    if path.starts_with("/ecpa-external") {
                         snapshot.external_requests += count;
                         if let Some(cache) = entry.get("cache") {
                             snapshot.prompt_tokens +=
@@ -1061,7 +1061,7 @@ mod tests {
         }];
         let preview = build_catalogue_preview(&conns);
         assert_eq!(preview.len(), 2);
-        assert_eq!(preview[0].id, "agy-ext-111111112222-low");
+        assert_eq!(preview[0].id, "ecpa-ext-111111112222-low");
         assert_eq!(preview[0].placeholder_model, "MODEL_PLACEHOLDER_M1200");
         assert_eq!(preview[0].display_name, "gpt-5.4 · CPA (Low)");
         assert_eq!(preview[0].max_output_tokens, 128_000);

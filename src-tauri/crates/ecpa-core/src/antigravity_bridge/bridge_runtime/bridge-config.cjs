@@ -32,7 +32,7 @@ function readBridgeConfig() {
       diagnosticsDir: parsed.diagnosticsDir || target.diagnosticsDir,
     };
   } catch (error) {
-    console.error('[agy-lab] Failed to read EasyCLIProxyAPI bridge config:', error.message);
+    console.error('[ecpa-antigravity] Failed to read EasyCLIProxyAPI bridge config:', error.message);
     return { connections: [], shareGeminiConfig: true, diagnosticsDir: target.diagnosticsDir };
   }
 }
