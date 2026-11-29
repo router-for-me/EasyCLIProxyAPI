@@ -127,12 +127,13 @@ export type DiagnosticsSnapshot = {
   cataloguePreview: CataloguePreviewEntry[];
 };
 
-export type AntigravityLabStatus = {
+export type AntigravityBridgeStatus = {
   platformSupported: boolean;
   supportedVersions: string[];
-  labRootDir: string;
+  bridgeRootDir: string;
   bridgeConfigPath: string;
   diagnosticsDir: string;
+  profileDir: string;
   shareGeminiConfig: boolean;
   source: SourceInspection;
   electron: ElectronCacheStatus;
@@ -142,7 +143,7 @@ export type AntigravityLabStatus = {
   diagnostics: DiagnosticsSnapshot;
 };
 
-export type SaveLabSettingsInput = {
+export type SaveBridgeSettingsInput = {
   sourcePath?: string;
   outputDir?: string;
   electronArchivePath?: string;
@@ -193,69 +194,69 @@ export const REASONING_EFFORT_OPTIONS = [
   'max',
 ] as const;
 
-export async function getAntigravityLabStatus(): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_get_status');
+export async function getAntigravityBridgeStatus(): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_get_status');
 }
 
-export async function saveAntigravityLabSettings(
-  settings: SaveLabSettingsInput,
-): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_save_settings', { settings });
+export async function saveAntigravityBridgeSettings(
+  settings: SaveBridgeSettingsInput,
+): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_save_settings', { settings });
 }
 
 export async function discoverAntigravityModels(
   input: DiscoverModelsInput,
 ): Promise<DiscoveredModel[]> {
-  return invoke<DiscoveredModel[]>('antigravity_lab_discover_models', { input });
+  return invoke<DiscoveredModel[]>('antigravity_bridge_discover_models', { input });
 }
 
 export async function addAntigravityModels(
   input: AddModelsInput,
-): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_add_models', { input });
+): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_add_models', { input });
 }
 
 export async function updateAntigravityModel(
   input: UpdateModelInput,
-): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_update_model', { input });
+): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_update_model', { input });
 }
 
 export async function removeAntigravityModel(
   id: string,
-): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_remove_model', { id });
+): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_remove_model', { id });
 }
 
 export async function testAntigravityModel(
   id: string,
   mode: 'chat' | 'tools',
 ): Promise<ModelTestResult> {
-  return invoke<ModelTestResult>('antigravity_lab_test_model', { id, mode });
+  return invoke<ModelTestResult>('antigravity_bridge_test_model', { id, mode });
 }
 
-export async function downloadAntigravityElectron(): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_download_electron');
+export async function downloadAntigravityElectron(): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_download_electron');
 }
 
-export async function buildAntigravityCopy(): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_build_copy');
+export async function buildAntigravityCopy(): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_build_copy');
 }
 
-export async function removeAntigravityCopy(): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_remove_copy');
+export async function removeAntigravityCopy(): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_remove_copy');
 }
 
-export async function launchAntigravityCopy(): Promise<AntigravityLabStatus> {
-  return invoke<AntigravityLabStatus>('antigravity_lab_launch_copy');
+export async function launchAntigravityCopy(): Promise<AntigravityBridgeStatus> {
+  return invoke<AntigravityBridgeStatus>('antigravity_bridge_launch_copy');
 }
 
 export async function openAntigravityDirectory(
-  target: 'root' | 'copy' | 'diagnostics' | 'cache',
+  target: 'root' | 'copy' | 'diagnostics' | 'cache' | 'profile',
 ): Promise<void> {
-  return invoke<void>('antigravity_lab_open_directory', { target });
+  return invoke<void>('antigravity_bridge_open_directory', { target });
 }
 
 export async function getAntigravityDiagnostics(): Promise<DiagnosticsSnapshot> {
-  return invoke<DiagnosticsSnapshot>('antigravity_lab_get_diagnostics');
+  return invoke<DiagnosticsSnapshot>('antigravity_bridge_get_diagnostics');
 }

@@ -2749,15 +2749,15 @@ export function createBrowserMockRuntime(
         if (skill) skill.enabled = Boolean(payload.enabled);
         return null;
       }
-      case 'antigravity_lab_get_status':
-      case 'antigravity_lab_save_settings':
-      case 'antigravity_lab_add_models':
-      case 'antigravity_lab_update_model':
-      case 'antigravity_lab_remove_model':
-      case 'antigravity_lab_download_electron':
-      case 'antigravity_lab_build_copy':
-      case 'antigravity_lab_remove_copy':
-      case 'antigravity_lab_launch_copy': {
+      case 'antigravity_bridge_get_status':
+      case 'antigravity_bridge_save_settings':
+      case 'antigravity_bridge_add_models':
+      case 'antigravity_bridge_update_model':
+      case 'antigravity_bridge_remove_model':
+      case 'antigravity_bridge_download_electron':
+      case 'antigravity_bridge_build_copy':
+      case 'antigravity_bridge_remove_copy':
+      case 'antigravity_bridge_launch_copy': {
         const mockPort = state.guiSettings.port || 8317;
         const mockApiKeys = state.coreConfig.apiKeys.length
           ? state.coreConfig.apiKeys
@@ -2781,9 +2781,10 @@ export function createBrowserMockRuntime(
         return {
           platformSupported: true,
           supportedVersions: ['2.35.1', '2.35.2', '2.36.0'],
-          labRootDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab',
-          bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\bridge-config.json',
-          diagnosticsDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics',
+          bridgeRootDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge',
+          bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\bridge-config.json',
+          diagnosticsDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics',
+          profileDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\profile',
           shareGeminiConfig: true,
           source: {
             path: 'C:\\Mock\\Programs\\antigravity',
@@ -2805,18 +2806,18 @@ export function createBrowserMockRuntime(
             error: null,
           },
           copy: {
-            outputDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\dist\\Antigravity Lab',
-            built: command === 'antigravity_lab_build_copy' || command === 'antigravity_lab_launch_copy',
-            executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\dist\\Antigravity Lab\\Antigravity Lab.exe',
-            running: command === 'antigravity_lab_launch_copy',
+            outputDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\dist\\Antigravity CPA',
+            built: command === 'antigravity_bridge_build_copy' || command === 'antigravity_bridge_launch_copy',
+            executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\dist\\Antigravity CPA\\Antigravity CPA.exe',
+            running: command === 'antigravity_bridge_launch_copy',
             metadata:
-              command === 'antigravity_lab_build_copy' || command === 'antigravity_lab_launch_copy'
+              command === 'antigravity_bridge_build_copy' || command === 'antigravity_bridge_launch_copy'
                 ? {
                     version: '2.36.0',
                     sourcePath: 'C:\\Mock\\Programs\\antigravity',
                     builtAt: new Date().toISOString(),
-                    executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\dist\\Antigravity Lab\\Antigravity Lab.exe',
-                    bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\bridge-config.json',
+                    executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\dist\\Antigravity CPA\\Antigravity CPA.exe',
+                    bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\bridge-config.json',
                     loginIsolated: true,
                     contextCapLifted: true,
                     rendererPatched: true,
@@ -2835,8 +2836,8 @@ export function createBrowserMockRuntime(
           },
           connections: defaultConnections,
           diagnostics: {
-            inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\cloud-request-inventory.json',
-            callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\external-calls.jsonl',
+            inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\cloud-request-inventory.json',
+            callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\external-calls.jsonl',
             updatedAt: null,
             totalRequests: 0,
             externalRequests: 0,
@@ -2846,8 +2847,8 @@ export function createBrowserMockRuntime(
             recentCalls: [],
             cataloguePreview: [
               {
-                id: 'agy-ext-mockagycpa1',
-                groupId: 'agy-ext-mockagycpa1',
+                id: 'ecpa-ext-mockagycpa1',
+                groupId: 'ecpa-ext-mockagycpa1',
                 connectionId: 'mock-agy-cpa-1',
                 displayName: 'claude-opus-4-6 · CPA',
                 placeholderModel: 'MODEL_PLACEHOLDER_M1200',
@@ -2864,13 +2865,13 @@ export function createBrowserMockRuntime(
           },
         };
       }
-      case 'antigravity_lab_discover_models':
+      case 'antigravity_bridge_discover_models':
         return [
           { id: 'claude-opus-4-6', contextTokens: 200000 },
           { id: 'gpt-5.4', reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'], contextTokens: 400000 },
           { id: 'gemini-2.5-pro', contextTokens: 1000000 },
         ];
-      case 'antigravity_lab_test_model':
+      case 'antigravity_bridge_test_model':
         return {
           ok: true,
           mode: readString(payload.mode) === 'tools' ? 'tools' : 'chat',
@@ -2879,12 +2880,12 @@ export function createBrowserMockRuntime(
           responsePreview: 'OK',
           latencyMs: 120,
         };
-      case 'antigravity_lab_open_directory':
+      case 'antigravity_bridge_open_directory':
         return null;
-      case 'antigravity_lab_get_diagnostics':
+      case 'antigravity_bridge_get_diagnostics':
         return {
-          inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\cloud-request-inventory.json',
-          callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\external-calls.jsonl',
+          inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\cloud-request-inventory.json',
+          callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\external-calls.jsonl',
           updatedAt: null,
           totalRequests: 0,
           externalRequests: 0,
