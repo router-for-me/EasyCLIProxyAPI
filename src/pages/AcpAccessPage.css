@@ -51,7 +51,7 @@
   }
   .acp-connection-status, .acp-count { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--acp-border); border-radius: var(--radius-full); background: var(--bg-card); color: var(--acp-muted); font-size: 12px; line-height: 1.45; flex-shrink: 0; }
   .acp-connection-status[data-connected='true'] { border-color: var(--success-badge-border); background: var(--success-badge-bg); color: var(--success-badge-text); }
-  .acp-status-dot { width: 5px; height: 5px; flex: none; border-radius: 50%; background: var(--acp-muted); }
+  .acp-status-dot { width: 5px; height: 5px; flex: none; border-radius: var(--radius-full); background: var(--acp-muted); }
   .acp-status-dot[data-ready='true'] { background: var(--success-badge-text); }
   .acp-account-section { display: grid; gap: 5px; min-width: 0; }
   .acp-account-row { display: flex; align-items: flex-end; gap: 12px; }
@@ -65,7 +65,7 @@
   .acp-account-badges > span { color: var(--acp-muted); font-size: 11.5px; line-height: 1.6; }
   .acp-account-badges > span + span::before { content: '·'; margin-right: 7px; opacity: .6; }
   .acp-account-badges > span[data-connected='true'] { color: var(--success-badge-text); }
-  .acp-account-badges > span[data-warn='true'] { color: var(--error-color, #dc4747); }
+  .acp-account-badges > span[data-warn='true'] { color: var(--error-color); }
   .acp-provider-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .acp-test-account-controls { display: grid; gap: 6px; min-width: 0; }
   .acp-test-account-controls label { display: grid; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: 12px; font-weight: 500; }

@@ -3,6 +3,7 @@ import { Activity, Database, RefreshCw } from 'lucide-react';
 import { AgentUsageView } from './AgentUsageView';
 import { useI18n, getCurrentLocale } from '../i18n';
 import { Tabs } from '../components/Tabs';
+import { PageHeader } from '../components/PageHeader';
 import { Select } from '../components/Select';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { MessageNotice } from '../appNotice';
@@ -39,7 +40,18 @@ const formatStorageBytes = (value: number) => {
 export function AgentUsagePage() {
   const { t } = useI18n();
   const { askConfirmation, confirmationDialog } = useConfirmation();
-  const [tab, setTab] = useState<AgentUsagePageTab>('overview');
+  const [tab, setTab] = useState<AgentUsagePageTab>(() => {
+    try {
+      const initial = window.sessionStorage.getItem('cpa-gui.agent-usage-initial-tab');
+      if (initial === 'storage') {
+        window.sessionStorage.removeItem('cpa-gui.agent-usage-initial-tab');
+        return 'storage';
+      }
+    } catch {
+      /* ignore storage failures */
+    }
+    return 'overview';
+  });
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -115,9 +127,13 @@ export function AgentUsagePage() {
       aria-label={t('app.nav.agentUsage')}
     >
       {confirmationDialog}
-      <div className="usage-topbar">
-        <div className="usage-page-navigation">
-          <h1 className="sr-only">{t('app.nav.agentUsage')}</h1>
+      <PageHeader
+        className="usage-topbar"
+        navClassName="usage-page-navigation"
+        actionsClassName="usage-topbar-actions"
+        title={t('app.nav.agentUsage')}
+        hideTitleVisually
+        tabs={(
           <Tabs
             className="usage-tabs secondary-page-tabs"
             aria-label={t('app.nav.agentUsage')}
@@ -148,25 +164,34 @@ export function AgentUsagePage() {
               },
             ]}
           />
-        </div>
-
-        <div className="usage-topbar-actions">
-          <button
-            type="button"
-            className="icon-button quiet usage-refresh-btn"
-            onClick={() =>
-              tab === 'overview'
-                ? setRefreshKey((current) => current + 1)
-                : void loadStorage()
-            }
-            disabled={loading || agentSyncing}
-            title={t('usage.refresh')}
-            aria-label={t('usage.refresh')}
-          >
-            <RefreshCw size={15} className={loading || agentSyncing ? 'spin' : ''} />
-          </button>
-        </div>
-      </div>
+        )}
+        actions={(
+          <>
+            <button
+              type="button"
+              className="link-button muted"
+              title={t('ui.ux.usageScopeAgent')}
+              onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'usage-records' }))}
+            >
+              {t('ui.ux.usageSwitchToProxy')}
+            </button>
+            <button
+              type="button"
+              className="icon-button quiet usage-refresh-btn"
+              onClick={() =>
+                tab === 'overview'
+                  ? setRefreshKey((current) => current + 1)
+                  : void loadStorage()
+              }
+              disabled={loading || agentSyncing}
+              title={t('usage.refresh')}
+              aria-label={t('usage.refresh')}
+            >
+              <RefreshCw size={15} className={loading || agentSyncing ? 'spin' : ''} />
+            </button>
+          </>
+        )}
+      />
 
       <div
         className="usage-tab-panel"

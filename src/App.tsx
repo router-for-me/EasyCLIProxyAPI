@@ -8,7 +8,7 @@ import {
 import type { WindowsCloseAction } from './services/appSettings';
 import { closePluginWebview } from './services/pluginWebview';
 import { WindowFrame } from './components/WindowFrame';
-import { MessageNotice } from './appNotice';
+import { GlobalNoticeViewport, MessageNotice, publishGlobalNotice } from './appNotice';
 import { ThemeSelector } from './components/ThemeSelector';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SyntheticEvent } from 'react';
 import {
@@ -38,6 +38,7 @@ import {
   PackageOpen,
   Blocks,
   Puzzle,
+  Search,
   ServerCog,
   Settings,
   Settings2,
@@ -47,6 +48,9 @@ import {
 } from 'lucide-react';
 import appLogo from './assets/logo.jpg';
 import { CoreRuntimeProvider, useCoreRuntime } from './coreRuntime';
+import { restartCoreProcess, startCoreProcess, stopCoreProcess } from './services/coreLifecycle';
+import { CommandPalette } from './components/CommandPalette';
+import type { SettingsCategory } from './services/settingsNavigation';
 import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
 import { KernelPage } from './pages/Kernel';
 import { PluginNavChildren, PluginNavToggle } from './components/SidebarPluginNav';
@@ -318,6 +322,21 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     return /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform || navigator.userAgent || '');
   }, []);
   const sidebarShortcutLabel = isMac ? '⌘B' : 'Ctrl+B';
+  const paletteShortcutLabel = isMac ? '⌘K' : 'Ctrl+K';
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [coreActionBusy, setCoreActionBusy] = useState(false);
+
+  useEffect(() => {
+    const handlePaletteKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
+      if (event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setCommandPaletteOpen((current) => !current);
+    };
+    window.addEventListener('keydown', handlePaletteKeyDown);
+    return () => window.removeEventListener('keydown', handlePaletteKeyDown);
+  }, []);
 
   const hideRailTooltip = useCallback(() => setRailTooltip(null), []);
   const showRailTooltip = useCallback(
@@ -370,8 +389,25 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const [privacyMode, setPrivacyMode] = usePrivacyMode();
   const languageMenuRef = useRef<HTMLDivElement>(null);
   const languageButtonRef = useRef<HTMLButtonElement>(null);
-  const { status } = useCoreRuntime();
+  const { status, publishStatus } = useCoreRuntime();
   const coreReady = remote || Boolean(status?.ready);
+
+  const runCorePaletteAction = useCallback(async (action: 'start' | 'restart' | 'stop') => {
+    if (coreActionBusy || remote) return;
+    setCoreActionBusy(true);
+    try {
+      const next = action === 'start'
+        ? await startCoreProcess()
+        : action === 'restart'
+          ? await restartCoreProcess()
+          : await stopCoreProcess();
+      publishStatus(next);
+    } catch (error) {
+      publishGlobalNotice(String(error), 'error');
+    } finally {
+      setCoreActionBusy(false);
+    }
+  }, [coreActionBusy, publishStatus, remote]);
   useCredentialSignInWatch(coreReady, remote ? connection.revision : undefined);
   const signInAlerts = useSignInAlerts();
   const [navElement, setNavElement] = useState<HTMLElement | null>(null);
@@ -432,8 +468,14 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       ? `${t('kernel.versions.coreCardTitle')}: ${t('kernel.update.available')} ${coreLatest?.version ?? ''}`.trim()
       : '',
   ].filter(Boolean).join(' · ');
+  const wasCoreReadyRef = useRef(coreReady);
   useEffect(() => {
+    const lostCore = wasCoreReadyRef.current && !coreReady;
+    wasCoreReadyRef.current = coreReady;
     if (!canOpenAppPage(active, coreReady)) {
+      if (lostCore) {
+        publishGlobalNotice({ key: 'ui.ux.coreStoppedRedirect' }, 'warn');
+      }
       setActive('home');
     }
   }, [active, coreReady, remote]);
@@ -521,6 +563,34 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     else if (isPluginRoute(pageId)) setPluginReload((value) => value + 1);
   }, [active, coreReady, configManagementAvailable]);
 
+  const openSettingsCategoryFromPalette = useCallback((category: SettingsCategory) => {
+    try {
+      window.sessionStorage.setItem('cpa-gui.config-initial-subpage', category);
+    } catch {
+      /* ignore storage failures */
+    }
+    if (active === 'config') {
+      window.dispatchEvent(new CustomEvent('cpa:config-subpage', { detail: category }));
+      return;
+    }
+    select('config');
+  }, [active, select]);
+
+  const commandPalettePages = useMemo(() => (
+    navPages.map((page) => {
+      const hub = findHubForPage(page.id);
+      const hubLabel = hub?.labelKey ? t(hub.labelKey) : undefined;
+      return {
+        id: page.id,
+        label: t(page.labelKey),
+        hubLabel,
+        icon: page.icon,
+        locked: !canOpenAppPage(page.id, coreReady),
+        active: active === page.id,
+      };
+    })
+  ), [active, coreReady, navPages, t]);
+
   useEffect(() => {
     const handleNavigate = (event: Event) => {
       const customEvent = event as CustomEvent<AppPageId>;
@@ -599,7 +669,9 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     const locked = !canOpenAppPage(page.id, coreReady);
     const labelText = t(page.labelKey);
     const lockedHint = locked ? t('app.nav.lockedHint') : undefined;
+    const directHint = page.id === 'account-switching' ? t('ui.ux.navDirectHint') : undefined;
     const indicator = pageIndicator(page.id);
+    const metaHint = lockedHint ?? (indicator.state ? indicator.label : directHint);
     const row = (
       <button
         key={page.id}
@@ -607,16 +679,30 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         className={[extraClass ?? '', isActive ? 'active' : '', locked ? 'locked' : ''].filter(Boolean).join(' ')}
         aria-current={page.id === active ? 'page' : undefined}
         disabled={locked}
-        title={rowTitle(labelText, lockedHint, indicator)}
+        title={
+          isRailMode
+            ? undefined
+            : directHint && !lockedHint
+              ? `${labelText} — ${directHint}`
+              : rowTitle(labelText, lockedHint, indicator)
+        }
         onClick={() => {
           hideRailTooltip();
+          if (page.id === 'oauth' && signInAlerts.length > 0) {
+            try {
+              window.sessionStorage.setItem('cpa-gui.oauth-focus-alerts', '1');
+            } catch {
+              /* ignore storage failures */
+            }
+            window.dispatchEvent(new CustomEvent('cpa:oauth-focus-alerts'));
+          }
           if (hasPluginChildren && page.id === active) {
             setPluginNavExpanded((current) => !current);
             return;
           }
           select(page.id);
         }}
-        {...railTooltipHandlers(`nav-${page.id}`, labelText, lockedHint ?? (indicator.state ? indicator.label : undefined))}
+        {...railTooltipHandlers(`nav-${page.id}`, labelText, metaHint)}
       >
         <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
         <span>{labelText}</span>
@@ -701,7 +787,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
               next.add(hub.id);
               return next;
             });
-            if (!isDrawerMode && !hasActiveChild) {
+            if (isRailMode && !hasActiveChild) {
               openHub(hubPages);
             }
           }}
@@ -769,6 +855,15 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             </button>
             <img src={appLogo} alt="" className="brand-mark mobile-topbar-logo" />
             <span className="mobile-topbar-title">{currentPageLabel}</span>
+            <button
+              type="button"
+              className="icon-button quiet small-button mobile-palette-trigger"
+              aria-label={t('ui.palette.triggerLabel', { shortcut: paletteShortcutLabel })}
+              title={t('ui.palette.triggerLabel', { shortcut: paletteShortcutLabel })}
+              onClick={() => setCommandPaletteOpen(true)}
+            >
+              <Search size={16} strokeWidth={1.9} aria-hidden="true" />
+            </button>
           </header>
           {isDrawerMode && mobileDrawerOpen ? (
             <div
@@ -786,19 +881,26 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           >
             <div className="sidebar-header">
               <div className="sidebar-brand" title="EasyCLIProxyAPI">
-                <button
-                  type="button"
-                  className="brand-logo-button"
-                  aria-label={logoLabel}
-                  title={logoLabel}
-                  onClick={() => setAppVersionDisplay(current => current === 'stable' ? 'preview' : 'stable')}
-                >
+                <button type="button" className="brand-logo-button" aria-label={logoLabel} title={logoLabel} onClick={() => setAppVersionDisplay(current => current === 'stable' ? 'preview' : 'stable')}>
                   <img src={appLogo} alt="" className="brand-mark brand-logo" />
                 </button>
                 <div className="sidebar-brand-text">
                   <strong>EasyCLIProxyAPI</strong>
                 </div>
               </div>
+              <button
+                type="button"
+                className="icon-button quiet tiny-button sidebar-palette-trigger"
+                aria-label={t('ui.palette.triggerLabel', { shortcut: paletteShortcutLabel })}
+                title={t('ui.palette.triggerLabel', { shortcut: paletteShortcutLabel })}
+                onClick={() => {
+                  hideRailTooltip();
+                  setMobileDrawerOpen(false);
+                  setCommandPaletteOpen(true);
+                }}
+              >
+                <Search size={13} strokeWidth={1.9} aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 className="icon-button quiet sidebar-drawer-close"
@@ -851,7 +953,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                   <MessageCircle size={14} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t('app.contact.label')}</span>
                 </button>
-                <WebAccountControls />
+                <WebAccountControls isRailMode={isRailMode} railTooltipHandlers={railTooltipHandlers} />
               </div>
 
               <div className="sidebar-utility">
@@ -1000,6 +1102,26 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       </div>
 
       <WorkspaceScrollbars viewportRef={workspaceRef} viewportId="app-workspace" />
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        pages={commandPalettePages}
+        pluginEntries={pluginEntries}
+        activeRoute={active}
+        coreReady={coreReady}
+        coreRunning={Boolean(status?.running)}
+        coreBusy={coreActionBusy || Boolean(status?.starting)}
+        remoteActive={remote}
+        privacyEnabled={privacyMode}
+        onSelectRoute={(route) => select(route as AppPageId)}
+        onOpenSettingsCategory={openSettingsCategoryFromPalette}
+        onStartCore={() => void runCorePaletteAction('start')}
+        onRestartCore={() => void runCorePaletteAction('restart')}
+        onStopCore={() => void runCorePaletteAction('stop')}
+        onTogglePrivacy={() => setPrivacyMode(!privacyMode)}
+        onOpenTargetModal={hasBackend() || browserMockEnabled ? () => openConnection(connection.endpoint ?? '') : undefined}
+      />
+      <GlobalNoticeViewport />
       <AppUpdateDialog />
       <ServerPathPickerHost />
     </>
@@ -1164,8 +1286,21 @@ function CoreLockedPage() {
   const { t } = useI18n();
   return (
     <section className="page core-locked-page">
-      <EmptyState variant="box" icon={<ServerCog size={26} />} title={t('app.coreRequired.title')}>
-        {t('app.coreRequired.description')}
+      <EmptyState
+        variant="box"
+        icon={<ServerCog size={26} />}
+        title={t('app.coreRequired.title')}
+        action={(
+          <button
+            type="button"
+            className="primary-button compact-button"
+            onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'home' }))}
+          >
+            {t('ui.ux.coreLockedGoHome')}
+          </button>
+        )}
+      >
+        {t('ui.ux.coreLockedDescription')}
       </EmptyState>
     </section>
   );

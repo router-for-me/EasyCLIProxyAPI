@@ -1,16 +1,19 @@
-import { useRef, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useRef, type CSSProperties, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { IconButton } from './Button';
 
-export type SearchInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'value' | 'onChange' | 'type'> & {
+export type SearchInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'value' | 'onChange' | 'type' | 'style'> & {
   value: string;
   onChange: (value: string) => void;
   size?: 'default' | 'compact';
   clearable?: boolean;
   clearLabel?: string;
+  clearButtonClassName?: string;
   onClear?: () => void;
   trailing?: ReactNode;
   containerClassName?: string;
+  containerStyle?: CSSProperties;
   inputClassName?: string;
   ref?: Ref<HTMLInputElement>;
 };
@@ -21,9 +24,11 @@ export function SearchInput({
   size = 'default',
   clearable = true,
   clearLabel,
+  clearButtonClassName,
   onClear,
   trailing,
   containerClassName,
+  containerStyle,
   inputClassName,
   disabled,
   onKeyDown,
@@ -57,7 +62,11 @@ export function SearchInput({
   };
 
   return (
-    <label className={['search-control', containerClassName].filter(Boolean).join(' ')} data-size={size}>
+    <div
+      className={['search-control', containerClassName].filter(Boolean).join(' ')}
+      data-size={size}
+      style={containerStyle}
+    >
       <Search size={size === 'compact' ? 14 : 15} aria-hidden="true" />
       <input
         {...props}
@@ -70,17 +79,19 @@ export function SearchInput({
         onKeyDown={handleKeyDown}
       />
       {clearable && value && !disabled ? (
-        <button
-          type="button"
-          className="icon-button quiet ghost tiny-button"
+        <IconButton
+          variant="ghost"
+          size="xs"
+          quiet
+          className={clearButtonClassName}
           onClick={handleClear}
           aria-label={resolvedClearLabel}
           title={resolvedClearLabel}
         >
           <X size={13} aria-hidden="true" />
-        </button>
+        </IconButton>
       ) : null}
       {trailing}
-    </label>
+    </div>
   );
 }

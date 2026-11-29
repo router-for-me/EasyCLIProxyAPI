@@ -54,5 +54,5 @@
   .cpa-connection-form { display: grid; gap: 12px; }
   .cpa-connection-field { display: grid; gap: 6px; }
   .cpa-connection-field textarea { resize: vertical; width: 100%; min-width: 0; }
-  .cpa-error { color: var(--danger-color, #d83636); }
+  .cpa-error { color: var(--error-color); }
 }
