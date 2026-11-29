@@ -33,20 +33,30 @@ const messages = {
   fetchingModels: ['正在获取模型…', 'Fetching models...', 'モデルを取得中…'],
   searchModelsPlaceholder: ['搜索模型 ID…', 'Filter models by ID...', 'モデル ID で検索…'],
   selectAll: ['全选', 'Select all', 'すべて選択'],
+  clearSelection: ['清空选择', 'Clear', '選択解除'],
   selectedCount: ['已选 {selected} / {total}', '{selected} / {total} selected', '{selected} / {total} 選択中'],
+  alreadyAdded: ['已接入', 'Added', '接続済み'],
+  noMatchingModels: ['未找到匹配的模型。', 'No models match your filter.', '一致するモデルがありません。'],
   addSelectedModels: ['添加所选模型', 'Add Selected Models', '選択したモデルを追加'],
+  addSelectedModelsCount: ['添加所选模型 ({count})', 'Add Selected ({count})', '選択を追加 ({count})'],
   addingModels: ['正在添加…', 'Adding...', '追加中…'],
   manualAddTitle: ['手动添加模型 ID', 'Add Model ID Manually', 'モデル ID を手動追加'],
   manualModelPlaceholder: ['输入模型 ID，如 claude-opus-4-6 或 gpt-5.4', 'Enter model ID, e.g. claude-opus-4-6 or gpt-5.4', 'モデル ID を入力 (例: claude-opus-4-6)'],
   manualAddButton: ['添加', 'Add', '追加'],
   noDiscoveredModels: ['该端点未返回可用模型。', 'No models were returned by this endpoint.', '利用可能なモデルが見つかりませんでした。'],
 
-  savedModelsTitle: ['已接入的模型（共 {count} 个）', 'Connected Models ({count})', '接続済みモデル ({count} 件)'],
+  savedModelsTitle: ['已接入的模型', 'Connected Models', '接続済みモデル'],
   savedModelsRestartHint: [
     '新增、移除模型或修改上下文窗口后，请重启 Antigravity Lab（或在托盘菜单点「重新加载 CPA 模型目录」）以刷新原生模型列表。',
     'After adding/removing models or changing context window, restart Antigravity Lab (or reload the model catalogue from its menu) to refresh the native model list.',
     'モデルの追加・削除やコンテキスト長の変更後は、Antigravity Lab を再起動してモデル一覧を更新してください。',
   ],
+  contextRangeError: [
+    '上下文窗口需在 8K 到 10000K 之间。',
+    'Context window must be between 8K and 10000K.',
+    'コンテキスト長は 8K〜10000K の範囲で指定してください。',
+  ],
+  dismissTestResult: ['关闭测试结果', 'Dismiss test result', 'テスト結果を閉じる'],
   noSavedModels: ['尚未添加任何 CPA / 外部模型', 'No CPA or external models added yet', 'CPA / 外部モデルはまだ追加されていません'],
   noSavedModelsHint: [
     '点击上方「获取模型列表」从 CPA 拉取模型，选中后添加到 Antigravity 原生模型选择器与 Orchestrator。',
@@ -83,14 +93,14 @@ const messages = {
     'Building reads the original installation read-only and outputs an isolated Antigravity Lab copy with its own identity (com.local.agy-lab), userData (AGY Lab), credential slot (agy-lab-001), agy-lab:// callback, and disabled auto-updater.',
     'ビルドは元のインストールを読み取り専用で参照し、独立した ID・データディレクトリ・認証スロットを持つ Antigravity Lab コピーを生成します。',
   ],
-  stepSourceTitle: ['1. 原版 Antigravity 安装来源（只读）', '1. Official Antigravity Source (Read-Only)', '1. 公式 Antigravity ソース (読み取り専用)'],
+  stepSourceTitle: ['原版 Antigravity 安装来源（只读）', 'Official Antigravity Source (Read-Only)', '公式 Antigravity ソース (読み取り専用)'],
   sourcePathLabel: ['原版目录路径', 'Source Installation Path', 'ソースインストールパス'],
   browse: ['浏览…', 'Browse...', '参照…'],
   sourceStatusVerified: ['已验证官方版本 v{version}（SHA-256 匹配）', 'Verified official v{version} (SHA-256 matched)', '公式 v{version} 検証済み (SHA-256 一致)'],
   sourceStatusFoundUnverified: ['检测到 v{version}（{msg}）', 'Detected v{version} ({msg})', 'v{version} 検出 ({msg})'],
   sourceStatusMissing: ['未找到原版 Antigravity（支持版本：{versions}）', 'Original Antigravity not found (supported: {versions})', '公式 Antigravity が見つかりません (対応: {versions})'],
 
-  stepElectronTitle: ['2. Electron {version} 运行时包', '2. Electron {version} Runtime Package', '2. Electron {version} ランタイム'],
+  stepElectronTitle: ['Electron {version} 运行时包', 'Electron {version} Runtime Package', 'Electron {version} ランタイム'],
   electronDesc: [
     '原版 Antigravity.exe 启用了 ASAR 完整性校验熔丝，因此隔离副本需要官方 Electron {version} 发行包作为宿主并完成 SHA-256 校验。',
     'Official Antigravity.exe enables Electron ASAR integrity fuses, so the isolated copy uses an official SHA-256 verified Electron {version} runtime.',
@@ -102,7 +112,7 @@ const messages = {
   downloadingElectron: ['正在下载并校验 Electron…', 'Downloading & verifying Electron...', 'Electron をダウンロード中…'],
   pickLocalArchive: ['选择本地 ZIP…', 'Pick Local ZIP...', 'ローカル ZIP を選択…'],
 
-  stepBuildTitle: ['3. 副本选项与构建', '3. Copy Options & Build', '3. コピー設定とビルド'],
+  stepBuildTitle: ['副本选项与构建', 'Copy Options & Build', 'コピー設定とビルド'],
   outputDirLabel: ['隔离副本输出目录', 'Isolated Copy Output Directory', '分離コピー出力先'],
   shareGeminiLabel: ['共享原版全局规则与 Skills（GEMINI.md、skills/）', 'Share global rules & Skills with original app (GEMINI.md, skills/)', '元のアプリとグローバルルール・Skills を共有'],
   shareGeminiHint: [
