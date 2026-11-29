@@ -1935,6 +1935,14 @@ async fn handle_inner(
                     // history matching rejects changed attachments on continuation.
                     Some(session) => session,
                     None => {
+                        let (system, rewritten_matches) =
+                            super::prompt::sanitize_system_prompt(&request.system);
+                        request.system = system;
+                        if rewritten_matches > 0 {
+                            eprintln!(
+                                "ACP prompt rules matched {rewritten_matches} location(s) in system instructions"
+                            );
+                        }
                         request.frame_opening().map_err(RunError::InvalidRequest)?;
                         let mut client = spawn(&worker_executable, &profile, &proxy)?;
                         client.initialize(&_guard.cancel)?;

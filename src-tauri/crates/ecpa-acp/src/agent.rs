@@ -9,6 +9,17 @@ pub(super) const MIN_MAX_LIVE: usize = 4;
 pub(super) const MAX_MAX_LIVE: usize = 256;
 const IDLE: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(50);
+const MAX_EMPTY_TOOL_RESULT_RECOVERIES: usize = 1;
+
+fn should_recover_empty_turn(
+    has_visible_assistant_text: bool,
+    tool_result_delivered: bool,
+    recovery_attempts: usize,
+) -> bool {
+    !has_visible_assistant_text
+        && tool_result_delivered
+        && recovery_attempts < MAX_EMPTY_TOOL_RESULT_RECOVERIES
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Protocol {
@@ -81,6 +92,7 @@ pub(super) struct Live {
 pub(super) struct Session {
     receiver: mpsc::Receiver<Event>,
     cancel: Arc<AtomicBool>,
+    tool_result_delivered: Arc<AtomicBool>,
     commands: mpsc::SyncSender<Vec<bridge::PromptBlock>>,
     pending: BTreeMap<String, mpsc::SyncSender<Value>>,
     expected: Vec<Value>,
@@ -318,6 +330,10 @@ impl Sessions {
         // Do not consume the bearer ID or send a result until validation of
         // the entire batch succeeds. A racing/replayed request cannot fork.
         sessions.retain(|_, entry| !Arc::ptr_eq(&entry.turn, &live.turn));
+        let returned_tool_result = !results.is_empty();
+        if returned_tool_result {
+            turn.tool_result_delivered.store(true, Ordering::Release);
+        }
         let delivery = if results.is_empty() {
             turn.commands
                 .try_send(request.prompt.clone())
@@ -332,6 +348,9 @@ impl Sessions {
             })
         };
         if delivery.is_err() {
+            if returned_tool_result {
+                turn.tool_result_delivered.store(false, Ordering::Release);
+            }
             live.cancel.store(true, Ordering::Release);
             return Err("ACP continuation has ended".into());
         }
@@ -364,12 +383,14 @@ impl Sessions {
         let (sender, receiver) = mpsc::sync_channel(128);
         let (commands, prompts) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
+        let tool_result_delivered = Arc::new(AtomicBool::new(false));
         let live = Live {
             account_id,
             turn: Arc::new(Mutex::new(Session {
                 receiver,
                 commands,
                 cancel: cancel.clone(),
+                tool_result_delivered: tool_result_delivered.clone(),
                 pending: BTreeMap::new(),
                 expected: Vec::new(),
                 transcript: None,
@@ -383,6 +404,7 @@ impl Sessions {
         let mut instructions = request.system.clone();
         let mut prompt = request.prompt.clone();
         let model = request.model.clone();
+        let worker_tool_result_delivered = tool_result_delivered.clone();
         let registry = Arc::downgrade(&self.0);
         let session_ref = Arc::downgrade(&live.turn);
         std::thread::spawn(move || {
@@ -392,7 +414,7 @@ impl Sessions {
                     None
                 } else {
                     client.allow_api_tools(&tools);
-                    instructions.push_str("\n\nThe API client provides tools through api_client. Use only those tools when needed. Do not use local built-in tools. Their results will arrive from the API client; wait for each result before continuing.");
+                    instructions.push_str("\n\nThe API client provides tools through the api_client MCP server. For a client tool named X, use its MCP tool mcp_api_client_X, even when Antigravity has a built-in tool named X. For example, if the client declares run_command, call mcp_api_client_run_command. Do not use local built-in tools. Their results will arrive from the API client; wait for each result before continuing.");
                     Some(Transport::start(&tools, sender.clone(), cancel.clone())?)
                 };
                 let servers = transport
@@ -406,31 +428,53 @@ impl Sessions {
                     .ok_or_else(|| "ACP did not return a session ID".to_owned())?;
                 client.model(&session, &model, &cancel)?;
                 loop {
-                    let mut bytes = 0_usize;
-                    let result = client.agent_prompt(
-                        json!({"sessionId":session_id,"prompt":prompt}),
-                        &cancel,
-                        true,
-                        |update| {
-                            if update["sessionUpdate"] == "agent_message_chunk"
-                                && update["content"]["type"] == "text"
-                            {
-                                if let Some(text) = update["content"]["text"].as_str() {
-                                    bytes = bytes.saturating_add(text.len());
-                                    if bytes > 1024 * 1024
-                                        || send_event(&sender, &cancel, Event::Text(text.into()))
-                                            .is_err()
-                                    {
-                                        cancel.store(true, Ordering::Release);
+                    let mut recovery_attempts = 0;
+                    loop {
+                        let mut bytes = 0_usize;
+                        let mut has_visible_text = false;
+                        let result = client.agent_prompt(
+                            json!({"sessionId":session_id,"prompt":prompt}),
+                            &cancel,
+                            true,
+                            |update| {
+                                if update["sessionUpdate"] == "agent_message_chunk"
+                                    && update["content"]["type"] == "text"
+                                {
+                                    if let Some(text) = update["content"]["text"].as_str() {
+                                        bytes = bytes.saturating_add(text.len());
+                                        has_visible_text |= !text.trim().is_empty();
+                                        if bytes > 1024 * 1024
+                                            || send_event(&sender, &cancel, Event::Text(text.into()))
+                                                .is_err()
+                                        {
+                                            cancel.store(true, Ordering::Release);
+                                        }
                                     }
                                 }
-                            }
-                        },
-                    )?;
-                    if result["stopReason"] != "end_turn" {
-                        return Err(
-                            format!("ACP agent turn stopped: {}", result["stopReason"]).into()
-                        );
+                            },
+                        )?;
+                        if result["stopReason"] != "end_turn" {
+                            return Err(
+                                format!("ACP agent turn stopped: {}", result["stopReason"]).into()
+                            );
+                        }
+                        let returned_tool_result = worker_tool_result_delivered
+                            .swap(false, Ordering::AcqRel);
+                        if should_recover_empty_turn(
+                            has_visible_text,
+                            returned_tool_result,
+                            recovery_attempts,
+                        ) {
+                            recovery_attempts += 1;
+                            prompt = vec![bridge::PromptBlock::Text {
+                                text: "A tool result was just returned, but this turn ended without a user-facing answer. Summarize the result and next step. If you cannot continue, explain the blocker without repeating completed tool calls.".into(),
+                            }];
+                            continue;
+                        }
+                        if !has_visible_text && recovery_attempts > 0 {
+                            return Err("ACP returned an empty end_turn after one bounded continuation following a client tool result".to_owned().into());
+                        }
+                        break;
                     }
                     if !persistent {
                         return Ok(());
@@ -545,11 +589,7 @@ impl Sessions {
             }
             let output = bridge::Output { text, calls };
             if output.calls.is_empty() && output.text.trim().is_empty() {
-                return Err(
-                    "ACP Agent ended without an assistant reply or a client tool call"
-                        .to_owned()
-                        .into(),
-                );
+                return Err("ACP session/prompt returned end_turn without assistant text or a client tool call".to_owned().into());
             }
             // Native continuation IDs do not need any stored transcript.
             // Keep only the emitted tool call envelope to validate the next batch.
@@ -663,6 +703,15 @@ fn canonical_history(messages: &[Value]) -> Vec<Value> {
                     }
                     if let Some(object) = call.as_object_mut() {
                         object.remove("index");
+                        // CPA's Gemini translator adds this placeholder when
+                        // the upstream tool call has no thought signature.
+                        if object.get("extra_content") == Some(&json!({
+                            "google": {
+                                "thought_signature": "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+                            }
+                        })) {
+                            object.remove("extra_content");
+                        }
                     }
                 }
             }
@@ -710,6 +759,14 @@ mod tests {
         assert!(response_timeout(true, true).contains("after receiving assistant text"));
     }
 
+    #[test]
+    fn empty_turn_recovery_requires_tool_result_and_is_bounded_once() {
+        assert!(should_recover_empty_turn(false, true, 0));
+        assert!(!should_recover_empty_turn(false, false, 0));
+        assert!(!should_recover_empty_turn(true, true, 0));
+        assert!(!should_recover_empty_turn(false, true, 1));
+    }
+
     fn identity(id: &str, protocol: Protocol) -> Identity {
         Identity {
             account: request_pool::AccountRoute {
@@ -739,6 +796,7 @@ mod tests {
                 receiver,
                 commands,
                 cancel,
+                tool_result_delivered: Arc::new(AtomicBool::new(false)),
                 pending: BTreeMap::new(),
                 expected: Vec::new(),
                 transcript: None,
@@ -766,6 +824,7 @@ mod tests {
                 receiver,
                 commands,
                 cancel: cancel.clone(),
+                tool_result_delivered: Arc::new(AtomicBool::new(false)),
                 supports_images: false,
                 pending: BTreeMap::new(),
                 expected: Vec::new(),
@@ -805,6 +864,7 @@ mod tests {
                 receiver,
                 commands,
                 cancel: cancel.clone(),
+                tool_result_delivered: Arc::new(AtomicBool::new(false)),
                 supports_images: false,
                 pending: BTreeMap::from([("call_test".into(), result)]),
                 expected: expected.clone(),
@@ -846,8 +906,17 @@ mod tests {
             .remove("content");
         request.messages[1]["tool_calls"][0]["function"]["arguments"] =
             json!("{\"key\":\"alpha\"}");
+        request.messages[1]["tool_calls"][0]["extra_content"] = json!({
+            "google":{"thought_signature":"c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="}
+        });
         assert!(sessions.resume(&request, &first, None).unwrap().is_some());
         assert_eq!(delivered.recv().unwrap()["content"][0]["text"], "RESULT");
+        assert!(turn
+            .turn
+            .lock()
+            .unwrap()
+            .tool_result_delivered
+            .load(Ordering::Acquire));
         assert!(sessions.resume(&request, &first, None).is_err());
         drop(events);
     }
@@ -868,6 +937,7 @@ mod tests {
                     receiver,
                     commands,
                     cancel: cancel.clone(),
+                    tool_result_delivered: Arc::new(AtomicBool::new(false)),
                     supports_images: false,
                     pending: BTreeMap::new(),
                     expected: Vec::new(),

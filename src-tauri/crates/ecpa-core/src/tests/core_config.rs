@@ -2202,6 +2202,32 @@ fn sensitive_words_replacements_validate_and_support_missing_null_and_legacy_sec
 }
 
 #[test]
+fn acp_prompt_rules_read_antigravity_words_replacements_and_regex_patterns() {
+    let input = "config-version: 8\noauth:\n  providers:\n    antigravity:\n      sensitive-words: [Claude, GPT-6]\n      sensitive-words-replace: {Codex: Assistant}\n      sensitive-patterns-replace:\n        - pattern: '(?m)^You are Claude Code.*$'\n          replacement: 'You are a coding assistant.'\n        - pattern: 'Claude Agent SDK'\n          replacement: 'Agent SDK'\n";
+    let parsed: serde_norway::Value = serde_norway::from_str(input).unwrap();
+    let rules = core_antigravity_prompt_rules_from_value(&parsed).unwrap();
+    assert_eq!(rules.sensitive_words, vec!["Claude", "GPT-6"]);
+    assert_eq!(rules.replacements["Codex"], "Assistant");
+    assert_eq!(rules.patterns.len(), 2);
+    assert_eq!(rules.patterns[0].0, "(?m)^You are Claude Code.*$");
+    assert_eq!(rules.patterns[0].1, "You are a coding assistant.");
+
+    let legacy: serde_norway::Value = serde_norway::from_str(
+        "antigravity:\n  sensitive-words-replace: {Codex: Assistant}\n  sensitive-patterns-replace: [{pattern: 'Claude Code', replacement: 'coding assistant'}]\n",
+    )
+    .unwrap();
+    let rules = core_antigravity_prompt_rules_from_value(&legacy).unwrap();
+    assert_eq!(rules.replacements["Codex"], "Assistant");
+    assert_eq!(rules.patterns[0].0, "Claude Code");
+
+    let invalid: serde_norway::Value = serde_norway::from_str(
+        "config-version: 8\noauth:\n  providers:\n    antigravity:\n      sensitive-patterns-replace: [{pattern: 'Claude', replacement: 123}]\n",
+    )
+    .unwrap();
+    assert!(core_antigravity_prompt_rules_from_value(&invalid).is_err());
+}
+
+#[test]
 fn core_loopback_origin_uses_the_selected_transport() {
     assert_eq!(core_loopback_origin(8317, false), "http://127.0.0.1:8317");
     assert_eq!(core_loopback_origin(9527, true), "https://127.0.0.1:9527");

@@ -15,6 +15,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 reqwest.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true

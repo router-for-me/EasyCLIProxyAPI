@@ -31,6 +31,23 @@ API access is **off by default**, including for existing login profiles without 
 
 API intent is stored once in core_base_dir()/acp/antigravity/bridge.json, not in individual accounts/<id> directories. Explicit enablement survives restart and is restored only after verifying the active account. If verification fails, the UI shows enabled access waiting for connection; the disable toggle remains available. Startup rechecks saved intent before registering, so a newer disable wins over an in-progress restore.
 
+### Antigravity prompt rules in native ACP
+
+Native ACP runs the official Antigravity CLI directly, so CLIProxyAPI's OAuth executor does not apply its prompt rules automatically. ECPA now applies configured `oauth.providers.antigravity.sensitive-words`, `sensitive-words-replace`, and `sensitive-patterns-replace` rules to system/developer instruction text before creating a new ACP session. Existing top-level legacy spellings are supported. Rules are off unless configured; user messages, tool descriptions, and returned tool results are not rewritten. This affects ECPA's ACP bridge only; the official CLI's own default instructions remain under CLI control.
+
+Example advanced configuration:
+
+```yaml
+oauth:
+  providers:
+    antigravity:
+      sensitive-patterns-replace:
+        - pattern: '(?m)^You are Claude Code[^\n]*'
+          replacement: 'You are a coding assistant.'
+```
+
+Review replacements for meaning and instruction priority before use. ACP applies rules when a new session starts; a continued session keeps its established instructions.
+
 Disabling first atomically saves enabled=false, cancels pending tool sessions and the listener/runtime, and removes the managed provider without changing unrelated routes. It is safe to repeat, including without a runtime, provider entry, or kernel configuration. A settings-write failure leaves the previous settings, provider and runtime unchanged and reports an error. A provider-cleanup failure instead fails closed: saved intent stays off and the runtime is cancelled, so a stale provider cannot serve requests or restore access on restart. The cleanup error is shown rather than reporting success; repair the configuration error and retry cleanup. Settings and provider writes use atomic replacement to avoid partially written files.
 
 By default CPA sends Chat Completions to the authenticated ACP bridge for both public protocols. CPA converts public Responses requests to Chat Completions and translates the reply back. An [optional native executor](../plugins/acp-responses/README.md) serves public HTTP Responses without that translation; it is source-built, not bundled or enabled automatically. System and developer instructions are delivered separately through the CLI's advertised standard systemPrompt append capability or the official Antigravity _meta.antigravity.systemPrompt.append extension. A CLI without either capability returns an explicit update-required error when instructions are present. Append preserves the Agent's own default instructions; it is not an override. User and assistant history remains flattened as User: <text> and Assistant: <text>, separated by a blank line. A single user turn is sent unchanged. Ordinary Chat turns use a fresh CLI session. A tool call retains that live ACP prompt while the API client executes the function; the following tool result continues the same execution. Completed older history is included as text when starting another turn.
@@ -85,7 +102,7 @@ The MCP adapter registers a stdio server through `session/new.mcpServers` and co
 
 **Pinned-core limitation (CPA 8.0.78, `db7f177d`):** in both HTTP modes, `openai-compatibility` forwards to `/chat/completions` and loses `previous_response_id`; a `codex` API-key route forwards to `/responses`, but the HTTP executor deletes the field before forwarding. The latter retained `function_call_output` in a recording loopback probe, which is insufficient without the parent ID. Keep the managed OpenAI-compatible provider for Chat and model discovery. The optional native plugin routes only HTTP Responses to the original Responses backend while preserving CPA authentication. Real pinned-core tests verified unmodified continuation IDs and tool results in JSON and SSE. Without the installed and enabled plugin, public Chat and translated Responses remain the compatibility fallback and require full history for continuity.
 
-When ACP returns a structured prompt error, ECPA preserves the reported error category without forwarding the upstream's raw message or internal detail. Explicit authentication, permission, resource limits, unavailable service, and deadline failures can be reported as HTTP 401/403/429/503/504 before output, or as a terminal Responses SSE `error` after output. The loopback event carries both the category and numeric status; CPA 8.0.78 normalizes the public event and preserves the category in `error.code`, not the numeric field. Ordinary ACP progress or assistant text is not used to infer quota or account restrictions. A silent turn still ends at the normal deadline; ECPA neither retries nor rewrites submitted instructions to recover it.
+When ACP returns a structured prompt error, ECPA preserves the reported error category without forwarding the upstream's raw message or internal detail. Explicit authentication, permission, resource limits, unavailable service, and deadline failures can be reported as HTTP 401/403/429/503/504 before output, or as a terminal Responses SSE `error` after output. The loopback event carries both the category and numeric status; CPA 8.0.78 normalizes the public event and preserves the category in `error.code`, not the numeric field. Ordinary ACP progress or assistant text is not used to infer quota or account restrictions. After a client tool result, one bounded continuation is attempted if the official CLI ends with `end_turn` without assistant text. Empty turns without a returned client tool result still fail explicitly; ECPA does not retry the original prompt or infer prompt rules from an error.
 
 ## Verification
 

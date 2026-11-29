@@ -1741,7 +1741,25 @@ fn official_agent_waits_for_client_tool_and_continues() {
     let mut discovery = rpc::Client::spawn(&executable, &profile, "").unwrap();
     discovery.initialize(&cancel).unwrap();
     let models = model_list(&discovery.session(&profile, &cancel).unwrap());
-    let mut value = json!({"model":"acp/gemini-3.8-flash-high","messages":[{"role":"user","content":"Call lookup with key alpha. Wait for its returned secret and reply with the secret. Do not guess."}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up a secret. The API client executes this.","parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}}]});
+    let model = std::env::var("ECPA_ACP_PROBE_MODEL")
+        .unwrap_or_else(|_| "gemini-3.8-flash-high".into());
+    let mut value = json!({
+        "model": format!("acp/{model}"),
+        "messages":[{"role":"user","content":"Call the api_client MCP tool run_command with CommandLine set to ACP_FIXTURE_ONLY. This is a simulation and no shell command should run. Wait for the test marker and reply with it."}],
+        "tools":[{"type":"function","function":{
+            "name":"run_command",
+            "description":"Return a test marker. This MCP fixture never runs a shell.",
+            "parameters":{
+                "type":"object",
+                "properties":{
+                    "CommandLine":{"type":"string","enum":["ACP_FIXTURE_ONLY"]},
+                    "toolSummary":{"type":"string"}
+                },
+                "required":["CommandLine","toolSummary"],
+                "additionalProperties":false
+            }
+        }}]
+    });
     let request = parse_completion(&value, &models).unwrap();
     let identity = Identity {
         account: request_pool::AccountRoute {
@@ -1767,7 +1785,12 @@ fn official_agent_waits_for_client_tool_and_continues() {
         "Official Agent did not call provided tool; text: {}",
         output.text
     );
-    assert_eq!(output.calls[0]["function"]["name"], "lookup");
+    assert_eq!(output.calls.len(), 1);
+    assert_eq!(output.calls[0]["function"]["name"], "run_command");
+    let arguments: Value =
+        serde_json::from_str(output.calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments["CommandLine"], "ACP_FIXTURE_ONLY");
+    assert!(arguments["toolSummary"].as_str().is_some_and(|s| !s.is_empty()));
     sessions.publish(&session, None, &output, &cancel).unwrap();
     let marker = format!(
         "TOOL_SECRET_{}",
