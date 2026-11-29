@@ -38,7 +38,7 @@ function variantsFor(connection) {
     connectionId: connection.id,
     contextTokens,
     outputTokens: outputTokensFor(connection, contextTokens),
-    supportsImages: Boolean(connection.supportsImages),
+    supportsImages: connection.supportsImages !== false,
   };
   if (!efforts.length) return { group, label, efforts, variants: [{ id: group, label, ...base }] };
   return {
@@ -93,7 +93,7 @@ function catalogueEntry(variant, slot) {
     model: `MODEL_PLACEHOLDER_M${slot}`,
     apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
     modelProvider: 'MODEL_PROVIDER_GOOGLE',
-    supportsImages: Boolean(variant.supportsImages),
+    supportsImages: variant.supportsImages !== false,
     supportsThinking: Boolean(variant.effort),
     recommended: true,
     maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),

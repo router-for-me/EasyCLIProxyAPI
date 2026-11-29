@@ -196,3 +196,34 @@ test('embedded bridge_runtime injects CPA models into fetchAvailableModels and p
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('bridge_runtime defaults supportsImages to true when omitted while respecting explicit false', () => {
+  const { injectCatalogue, SlotTable } = require(path.join(RUNTIME_DIR, 'native-models.cjs'));
+  const { catalogue } = injectCatalogue(
+    { models: {}, groupedModels: {}, agentModelSorts: [{ groups: [{ modelIds: [] }] }] },
+    [
+      {
+        id: 'aaaa1111-2222-3333-4444-555555555555',
+        source: 'cpa',
+        model: 'demo-default',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
+        id: 'bbbb1111-2222-3333-4444-555555555555',
+        source: 'cpa',
+        model: 'demo-no-images',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        reasoningEfforts: ['low'],
+        supportsImages: false,
+      },
+    ],
+    new SlotTable(null),
+  );
+  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    const entry = catalogue.models[`ecpa-ext-aaaa11112222-${effort}`];
+    assert.ok(entry, `missing variant for ${effort}`);
+    assert.equal(entry.supportsImages, true);
+  }
+  assert.equal(catalogue.models['ecpa-ext-bbbb11112222-low'].supportsImages, false);
+});
