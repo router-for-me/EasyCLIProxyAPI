@@ -4,7 +4,7 @@ export function CopilotPluginStatus({ installed, version, standalone = true }: {
   const { t } = useI18n();
   const card = <div data-testid="copilot-plugin-status">
       <span>GitHub Copilot Chat · {t('agents.pluginVersion')}</span>
-      <strong>{installed ? version ?? t('agents.notFetched') : t('agents.status.notInstalled')}</strong>
+      <strong className={!installed || !version ? 'is-muted' : undefined}>{installed ? version ?? t('agents.notFetched') : t('agents.status.notInstalled')}</strong>
   </div>;
   return standalone ? <div className="agent-status-grid">{card}</div> : card;
 }

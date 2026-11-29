@@ -2258,12 +2258,12 @@
 
 .agents-page-embedded .agent-status-grid {
   min-height: 0;
-  gap: 6px;
+  gap: 0;
 }
 
 .agents-page-embedded .agent-status-grid > div {
   gap: 3px;
-  padding: 9px 10px;
+  padding: 10px 12px;
 }
 
 .agents-page-embedded .agent-core-setting-section {
