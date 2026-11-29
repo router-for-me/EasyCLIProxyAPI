@@ -1,28 +1,41 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  Cpu,
   Download,
   FolderOpen,
   Hammer,
+  Info,
+  Layers,
   MessageSquare,
   Orbit,
+  Package,
   Play,
   Plus,
   RefreshCw,
-  Search,
   Settings2,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Trash2,
   Wrench,
-  AlertTriangle,
+  X,
 } from 'lucide-react';
-import { Tabs, type TabItem } from '../components/Tabs';
-import { Switch } from '../components/Switch';
-import { Notice, type NoticeLevel } from '../components/Notice';
-import { EmptyState } from '../components/EmptyState';
+import { FloatingNotice, useAppNotice } from '../appNotice';
+import { Badge } from '../components/Badge';
+import { Button, IconButton } from '../components/Button';
+import { Checkbox } from '../components/Checkbox';
 import { Dialog } from '../components/Dialog';
+import { EmptyState } from '../components/EmptyState';
+import { Notice } from '../components/Notice';
+import { SearchInput } from '../components/SearchInput';
+import { SegmentedControl } from '../components/SegmentedControl';
+import { SelectMenu, type SelectMenuOption } from '../components/SelectMenu';
+import { Switch } from '../components/Switch';
+import { Tabs, type TabItem } from '../components/Tabs';
 import { useI18n } from '../i18n';
 import {
   agyManageText,
@@ -63,9 +76,14 @@ function formatNumber(value: number | null | undefined): string {
   return value.toLocaleString();
 }
 
+function normalizeUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
 export function AntigravityManagePage() {
   const { locale } = useI18n();
   const capabilities = useRuntimeCapabilities();
+  const { notice, revision, showNotice, clearNotice } = useAppNotice();
   const t = useCallback(
     (key: AntigravityManageMessageKey, vars?: Record<string, string | number>) =>
       agyManageText(key, locale, vars),
@@ -76,7 +94,6 @@ export function AntigravityManagePage() {
   const [status, setStatus] = useState<AntigravityLabStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ tone: NoticeLevel; message: string } | null>(null);
 
   // Model discovery & adding state
   const [sourceKind, setSourceKind] = useState<ConnectionSource>('cpa');
@@ -99,6 +116,7 @@ export function AntigravityManagePage() {
   const [editWireMode, setEditWireMode] = useState<WireMode>('auto');
   const [editSupportsImages, setEditSupportsImages] = useState(false);
   const [editEfforts, setEditEfforts] = useState<string[]>([]);
+  const [editError, setEditError] = useState<string | null>(null);
 
   // Copy settings inputs
   const [sourcePathDraft, setSourcePathDraft] = useState('');
@@ -118,12 +136,12 @@ export function AntigravityManagePage() {
         setStatus(next);
         syncDrafts(next);
       } catch (error) {
-        setNotice({ tone: 'error', message: errorMessage(error) });
+        showNotice(errorMessage(error), 'error');
       } finally {
         setLoading(false);
       }
     },
-    [syncDrafts],
+    [showNotice, syncDrafts],
   );
 
   useEffect(() => {
@@ -136,14 +154,73 @@ export function AntigravityManagePage() {
     return discovered.filter((m) => m.id.toLowerCase().includes(q));
   }, [discovered, modelFilter]);
 
+  const connectedModelIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!status) return ids;
+    const normalizedCustom = normalizeUrl(customBaseUrl);
+    for (const conn of status.connections) {
+      if (conn.source !== sourceKind) continue;
+      if (
+        sourceKind === 'custom'
+        && normalizedCustom
+        && normalizeUrl(conn.baseUrl) !== normalizedCustom
+      ) {
+        continue;
+      }
+      ids.add(conn.model);
+    }
+    return ids;
+  }, [status, sourceKind, customBaseUrl]);
+
+  const visibleSelectedCount = useMemo(
+    () => filteredDiscovered.filter((m) => selectedIds.has(m.id)).length,
+    [filteredDiscovered, selectedIds],
+  );
+
   const allVisibleSelected =
     filteredDiscovered.length > 0
-    && filteredDiscovered.every((m) => selectedIds.has(m.id));
+    && visibleSelectedCount === filteredDiscovered.length;
+  const someVisibleSelected =
+    visibleSelectedCount > 0 && !allVisibleSelected;
+
+  const cpaKeyOptions: SelectMenuOption[] = useMemo(
+    () =>
+      (status?.cpa.availableKeys ?? []).map((item) => ({
+        value: item.key,
+        label: item.remark ? `${item.remark} (${item.masked})` : item.masked,
+      })),
+    [status?.cpa.availableKeys],
+  );
+
+  const wireModeOptions: SelectMenuOption[] = useMemo(
+    () => [
+      { value: 'auto', label: t('wireAuto') },
+      { value: 'chat_completions', label: t('wireChat') },
+      { value: 'responses', label: t('wireResponses') },
+    ],
+    [t],
+  );
+
+  const sourceSegmentItems = useMemo(
+    () => [
+      { value: 'cpa' as const, label: t('sourceCpa') },
+      { value: 'custom' as const, label: t('sourceCustom') },
+    ],
+    [t],
+  );
+
+  const handleSourceKindChange = (nextKind: ConnectionSource) => {
+    if (nextKind === sourceKind) return;
+    setSourceKind(nextKind);
+    setDiscovered([]);
+    setDiscoveryQueried(false);
+    setSelectedIds(new Set());
+    setModelFilter('');
+  };
 
   const handleFetchModels = async () => {
     if (busyAction) return;
     setBusyAction('discover');
-    setNotice(null);
     setDiscoveryQueried(false);
     try {
       const models = await discoverAntigravityModels({
@@ -154,9 +231,10 @@ export function AntigravityManagePage() {
       });
       setDiscovered(models);
       setSelectedIds(new Set());
+      setModelFilter('');
       setDiscoveryQueried(true);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -167,7 +245,6 @@ export function AntigravityManagePage() {
     const chosen = discovered.filter((m) => selectedIds.has(m.id));
     if (!chosen.length) return;
     setBusyAction('add-models');
-    setNotice(null);
     try {
       const next = await addAntigravityModels({
         source: sourceKind,
@@ -182,9 +259,8 @@ export function AntigravityManagePage() {
       setStatus(next);
       syncDrafts(next);
       setSelectedIds(new Set());
-      setNotice({ tone: 'success', message: t('savedModelsRestartHint') });
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -194,7 +270,6 @@ export function AntigravityManagePage() {
     const id = manualModelId.trim();
     if (!id || busyAction) return;
     setBusyAction('manual-add');
-    setNotice(null);
     try {
       const next = await addAntigravityModels({
         source: sourceKind,
@@ -205,23 +280,22 @@ export function AntigravityManagePage() {
       setStatus(next);
       syncDrafts(next);
       setManualModelId('');
-      setNotice({ tone: 'success', message: t('savedModelsRestartHint') });
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleCpaKeyChange = async (key: string) => {
-    if (busyAction) return;
+    if (busyAction || key === status?.cpa.selectedApiKey) return;
     setBusyAction('save-key');
     try {
       const next = await saveAntigravityLabSettings({ defaultCpaApiKey: key });
       setStatus(next);
       syncDrafts(next);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -235,7 +309,7 @@ export function AntigravityManagePage() {
       setStatus(next);
       syncDrafts(next);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -254,7 +328,7 @@ export function AntigravityManagePage() {
         return copy;
       });
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -289,15 +363,17 @@ export function AntigravityManagePage() {
     setEditWireMode(conn.wireMode);
     setEditSupportsImages(conn.supportsImages);
     setEditEfforts(conn.reasoningEfforts);
+    setEditError(null);
   };
 
   const handleSaveEdit = async () => {
     if (!editingModel || busyAction) return;
     const contextK = Math.round(Number(editContextK));
     if (!Number.isFinite(contextK) || contextK < 8 || contextK > 10000) {
-      setNotice({ tone: 'error', message: 'Context window must be between 8K and 10000K.' });
+      setEditError(t('contextRangeError'));
       return;
     }
+    setEditError(null);
     setBusyAction('save-edit');
     try {
       const next = await updateAntigravityModel({
@@ -311,9 +387,8 @@ export function AntigravityManagePage() {
       setStatus(next);
       syncDrafts(next);
       setEditingModel(null);
-      setNotice({ tone: 'success', message: t('savedModelsRestartHint') });
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -338,7 +413,7 @@ export function AntigravityManagePage() {
       setStatus(next);
       syncDrafts(next);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -356,7 +431,7 @@ export function AntigravityManagePage() {
       setStatus(next);
       syncDrafts(next);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -365,20 +440,19 @@ export function AntigravityManagePage() {
   const handleDownloadElectron = async () => {
     if (busyAction) return;
     setBusyAction('download-electron');
-    setNotice(null);
     try {
       const next = await downloadAntigravityElectron();
       setStatus(next);
       syncDrafts(next);
-      setNotice({
-        tone: 'success',
-        message: t('electronVerified', {
+      showNotice(
+        t('electronVerified', {
           name: next.electron.archiveName,
           size: ((next.electron.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1),
         }),
-      });
+        'success',
+      );
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -387,17 +461,16 @@ export function AntigravityManagePage() {
   const handleBuildCopy = async () => {
     if (busyAction) return;
     setBusyAction('build-copy');
-    setNotice(null);
     try {
       const next = await buildAntigravityCopy();
       setStatus(next);
       syncDrafts(next);
-      setNotice({
-        tone: 'success',
-        message: t('copyReady', { version: next.copy.metadata?.version ?? '' }),
-      });
+      showNotice(
+        t('copyReady', { version: next.copy.metadata?.version ?? '' }),
+        'success',
+      );
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -407,13 +480,12 @@ export function AntigravityManagePage() {
     setConfirmRemoveCopy(false);
     if (busyAction) return;
     setBusyAction('remove-copy');
-    setNotice(null);
     try {
       const next = await removeAntigravityCopy();
       setStatus(next);
       syncDrafts(next);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
@@ -422,157 +494,183 @@ export function AntigravityManagePage() {
   const handleLaunchCopy = async () => {
     if (busyAction) return;
     setBusyAction('launch-copy');
-    setNotice(null);
     try {
       const next = await launchAntigravityCopy();
       setStatus(next);
       syncDrafts(next);
     } catch (error) {
-      setNotice({ tone: 'error', message: errorMessage(error) });
+      showNotice(errorMessage(error), 'error');
     } finally {
       setBusyAction(null);
     }
   };
 
+  const connectedCount = status?.connections.length ?? 0;
+
   const tabItems: TabItem<SubTab>[] = useMemo(
     () => [
-      { value: 'models', id: 'agy-tab-models', label: t('tabModels') },
-      { value: 'copy', id: 'agy-tab-copy', label: t('tabCopy') },
-      { value: 'diagnostics', id: 'agy-tab-diag', label: t('tabDiagnostics') },
+      {
+        value: 'models',
+        id: 'agy-tab-models',
+        panelId: 'agy-panel-models',
+        label: (
+          <span className="agy-tab-label">
+            <Layers size={14} aria-hidden="true" />
+            <span>{t('tabModels')}</span>
+            {connectedCount > 0 ? (
+              <span className="agy-tab-count">{connectedCount}</span>
+            ) : null}
+          </span>
+        ),
+      },
+      {
+        value: 'copy',
+        id: 'agy-tab-copy',
+        panelId: 'agy-panel-copy',
+        label: (
+          <span className="agy-tab-label">
+            <Package size={14} aria-hidden="true" />
+            <span>{t('tabCopy')}</span>
+          </span>
+        ),
+      },
+      {
+        value: 'diagnostics',
+        id: 'agy-tab-diag',
+        panelId: 'agy-panel-diag',
+        label: (
+          <span className="agy-tab-label">
+            <Activity size={14} aria-hidden="true" />
+            <span>{t('tabDiagnostics')}</span>
+          </span>
+        ),
+      },
     ],
-    [t],
+    [connectedCount, t],
   );
+
+  const statusTone = status?.copy.running
+    ? 'success'
+    : status?.copy.built
+      ? 'info'
+      : 'neutral';
 
   return (
     <div className="agy-manage-page">
+      <FloatingNotice notice={notice} revision={revision} onDismiss={clearNotice} />
+
       <header className="agy-header">
         <div className="agy-header-title">
           <div className="agy-title-row">
             <h1>{t('title')}</h1>
             {status ? (
-              <span
-                className={`agy-status-pill ${
-                  status.copy.running
-                    ? 'is-running'
-                    : status.copy.built
-                      ? 'is-ready'
-                      : 'is-idle'
-                }`}
-              >
+              <Badge tone={statusTone} dot>
                 {status.copy.running
                   ? t('copyRunning')
                   : status.copy.built
                     ? t('copyReady', { version: status.copy.metadata?.version ?? '' })
                     : t('copyNotBuilt')}
-              </span>
+              </Badge>
             ) : null}
           </div>
           <p>{t('description')}</p>
         </div>
         <div className="agy-header-actions">
-          <button
-            type="button"
-            className="secondary-button"
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<RefreshCw size={14} className={loading ? 'agy-spin' : undefined} />}
             disabled={loading || Boolean(busyAction)}
             onClick={() => void refreshStatus()}
           >
-            <RefreshCw size={14} className={loading ? 'agy-spin' : undefined} />
             {t('refresh')}
-          </button>
+          </Button>
           {capabilities.canOpenFileManager ? (
-            <button
-              type="button"
-              className="secondary-button"
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<FolderOpen size={14} />}
               disabled={!status}
-              onClick={() => void openAntigravityDirectory('root').catch((e) => setNotice({ tone: 'error', message: errorMessage(e) }))}
+              onClick={() =>
+                void openAntigravityDirectory('root').catch((e) =>
+                  showNotice(errorMessage(e), 'error'),
+                )
+              }
             >
-              <FolderOpen size={14} />
               {t('openDataDir')}
-            </button>
+            </Button>
           ) : null}
           {status?.copy.built && capabilities.canLaunchDesktopApps ? (
-            <button
-              type="button"
-              className="primary-button"
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Play size={14} />}
+              loading={busyAction === 'launch-copy'}
               disabled={Boolean(busyAction)}
               onClick={() => void handleLaunchCopy()}
             >
-              <Play size={14} />
               {t('launchCopy')}
-            </button>
+            </Button>
           ) : null}
         </div>
       </header>
 
-      {notice ? (
-        <Notice tone={notice.tone} onDismiss={() => setNotice(null)}>
-          {notice.message}
-        </Notice>
-      ) : null}
-
-      <Tabs
-        items={tabItems}
-        value={activeTab}
-        onChange={setActiveTab}
-        variant="underline"
-      />
+      <nav className="agy-tabs-bar" aria-label={t('title')}>
+        <Tabs
+          className="agy-page-tabs secondary-page-tabs"
+          items={tabItems}
+          value={activeTab}
+          onChange={setActiveTab}
+          variant="underline"
+        />
+      </nav>
 
       {loading && !status ? (
-        <div className="agy-loading-card">{t('loading')}</div>
+        <div className="agy-loading-card surface-card">{t('loading')}</div>
       ) : !status ? null : activeTab === 'models' ? (
-        <div className="agy-section-stack">
+        <div
+          id="agy-panel-models"
+          role="tabpanel"
+          aria-labelledby="agy-tab-models"
+          className="agy-section-stack"
+        >
           {/* Source & discovery card */}
-          <section className="agy-card">
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
-              <h2>{t('sourceCardTitle')}</h2>
-              <div className="agy-source-switch" role="group">
-                <button
-                  type="button"
-                  className={sourceKind === 'cpa' ? 'active' : ''}
-                  onClick={() => {
-                    setSourceKind('cpa');
-                    setDiscovered([]);
-                    setDiscoveryQueried(false);
-                    setSelectedIds(new Set());
-                  }}
-                >
-                  {t('sourceCpa')}
-                </button>
-                <button
-                  type="button"
-                  className={sourceKind === 'custom' ? 'active' : ''}
-                  onClick={() => {
-                    setSourceKind('custom');
-                    setDiscovered([]);
-                    setDiscoveryQueried(false);
-                    setSelectedIds(new Set());
-                  }}
-                >
-                  {t('sourceCustom')}
-                </button>
-              </div>
+              <h2>
+                <Cpu size={16} aria-hidden="true" />
+                {t('sourceCardTitle')}
+              </h2>
+              <SegmentedControl
+                className="agy-source-segmented"
+                items={sourceSegmentItems}
+                value={sourceKind}
+                onChange={handleSourceKindChange}
+              />
             </div>
 
             {sourceKind === 'cpa' ? (
               <div className="agy-form-grid">
                 <label className="agy-field">
                   <span>{t('cpaEndpointLabel')}</span>
-                  <input type="text" value={status.cpa.baseUrl} readOnly />
+                  <input
+                    type="text"
+                    className="agy-input agy-input-mono is-readonly"
+                    value={status.cpa.baseUrl}
+                    readOnly
+                  />
                 </label>
-                <label className="agy-field">
+                <div className="agy-field">
                   <span>{t('cpaKeyLabel')}</span>
-                  <select
+                  <SelectMenu
+                    className="agy-select-menu"
                     value={status.cpa.selectedApiKey}
+                    options={cpaKeyOptions}
+                    ariaLabel={t('cpaKeyLabel')}
                     disabled={Boolean(busyAction)}
-                    onChange={(e) => void handleCpaKeyChange(e.target.value)}
-                  >
-                    {status.cpa.availableKeys.map((item) => (
-                      <option key={item.key} value={item.key}>
-                        {item.remark ? `${item.remark} (${item.masked})` : item.masked}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    onChange={(value) => void handleCpaKeyChange(value)}
+                  />
+                </div>
               </div>
             ) : (
               <div className="agy-form-grid">
@@ -580,6 +678,7 @@ export function AntigravityManagePage() {
                   <span>{t('customBaseUrlLabel')}</span>
                   <input
                     type="url"
+                    className="agy-input agy-input-mono"
                     value={customBaseUrl}
                     placeholder={t('customBaseUrlPlaceholder')}
                     onChange={(e) => setCustomBaseUrl(e.target.value)}
@@ -589,6 +688,7 @@ export function AntigravityManagePage() {
                   <span>{t('customApiKeyLabel')}</span>
                   <input
                     type="password"
+                    className="agy-input"
                     autoComplete="off"
                     value={customApiKey}
                     placeholder={t('customApiKeyPlaceholder')}
@@ -598,10 +698,11 @@ export function AntigravityManagePage() {
               </div>
             )}
 
-            <div className="agy-card-actions">
+            <div className="agy-source-toolbar">
               <div className="agy-manual-add">
                 <input
                   type="text"
+                  className="agy-input agy-input-mono"
                   value={manualModelId}
                   placeholder={t('manualModelPlaceholder')}
                   onChange={(e) => setManualModelId(e.target.value)}
@@ -612,43 +713,44 @@ export function AntigravityManagePage() {
                     }
                   }}
                 />
-                <button
-                  type="button"
-                  className="secondary-button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Plus size={14} />}
+                  loading={busyAction === 'manual-add'}
                   disabled={!manualModelId.trim() || Boolean(busyAction)}
                   onClick={() => void handleManualAdd()}
                 >
-                  <Plus size={14} />
                   {t('manualAddButton')}
-                </button>
+                </Button>
               </div>
-              <button
-                type="button"
-                className="primary-button"
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<RefreshCw size={14} />}
+                loading={busyAction === 'discover'}
                 disabled={
                   Boolean(busyAction)
                   || (sourceKind === 'custom' && !customBaseUrl.trim())
                 }
                 onClick={() => void handleFetchModels()}
               >
-                <RefreshCw
-                  size={14}
-                  className={busyAction === 'discover' ? 'agy-spin' : undefined}
-                />
                 {busyAction === 'discover' ? t('fetchingModels') : t('fetchModels')}
-              </button>
+              </Button>
             </div>
 
             {discoveryQueried ? (
               discovered.length === 0 ? (
-                <p className="agy-muted-note">{t('noDiscoveredModels')}</p>
+                <div className="agy-picker-empty">{t('noDiscoveredModels')}</div>
               ) : (
                 <div className="agy-picker">
                   <div className="agy-picker-head">
-                    <label className="agy-check">
-                      <input
-                        type="checkbox"
+                    <div className="agy-picker-head-left">
+                      <Checkbox
+                        size="sm"
                         checked={allVisibleSelected}
+                        indeterminate={someVisibleSelected}
+                        label={t('selectAll')}
                         onChange={(e) => {
                           const next = new Set(selectedIds);
                           for (const m of filteredDiscovered) {
@@ -658,66 +760,100 @@ export function AntigravityManagePage() {
                           setSelectedIds(next);
                         }}
                       />
-                      <span>{t('selectAll')}</span>
-                    </label>
-                    <div className="agy-search-box">
-                      <Search size={14} />
-                      <input
-                        type="search"
-                        value={modelFilter}
-                        placeholder={t('searchModelsPlaceholder')}
-                        onChange={(e) => setModelFilter(e.target.value)}
-                      />
+                      <Badge size="sm" tone="neutral">
+                        {modelFilter.trim()
+                          ? `${filteredDiscovered.length} / ${discovered.length}`
+                          : discovered.length}
+                      </Badge>
                     </div>
+                    <SearchInput
+                      size="compact"
+                      containerClassName="agy-picker-search"
+                      value={modelFilter}
+                      placeholder={t('searchModelsPlaceholder')}
+                      aria-label={t('searchModelsPlaceholder')}
+                      onChange={setModelFilter}
+                    />
                   </div>
-                  <div className="agy-picker-list">
-                    {filteredDiscovered.map((model) => {
-                      const checked = selectedIds.has(model.id);
-                      return (
-                        <label key={model.id} className="agy-picker-row">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const next = new Set(selectedIds);
-                              if (e.target.checked) next.add(model.id);
-                              else next.delete(model.id);
-                              setSelectedIds(next);
-                            }}
-                          />
-                          <span className="agy-picker-id">{model.id}</span>
-                          {model.contextTokens ? (
-                            <span className="agy-mini-badge">
-                              {Math.round(model.contextTokens / 1000)}K
+                  {filteredDiscovered.length === 0 ? (
+                    <div className="agy-picker-empty">{t('noMatchingModels')}</div>
+                  ) : (
+                    <div className="agy-picker-list">
+                      {filteredDiscovered.map((model) => {
+                        const checked = selectedIds.has(model.id);
+                        const alreadyConnected = connectedModelIds.has(model.id);
+                        return (
+                          <label
+                            key={model.id}
+                            className={`agy-picker-row${checked ? ' is-selected' : ''}${alreadyConnected ? ' is-added' : ''}`}
+                          >
+                            <Checkbox
+                              size="sm"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = new Set(selectedIds);
+                                if (e.target.checked) next.add(model.id);
+                                else next.delete(model.id);
+                                setSelectedIds(next);
+                              }}
+                            />
+                            <span className="agy-picker-id" title={model.id}>
+                              {model.id}
                             </span>
-                          ) : null}
-                          {model.reasoningEfforts?.length ? (
-                            <span className="agy-mini-badge">
-                              {model.reasoningEfforts.join('/')}
+                            <span className="agy-picker-badges">
+                              {alreadyConnected ? (
+                                <Badge size="sm" tone="success">
+                                  {t('alreadyAdded')}
+                                </Badge>
+                              ) : null}
+                              {model.contextTokens ? (
+                                <Badge size="sm" tone="neutral">
+                                  {Math.round(model.contextTokens / 1000)}K
+                                </Badge>
+                              ) : null}
+                              {model.reasoningEfforts?.length ? (
+                                <Badge size="sm" tone="neutral">
+                                  {model.reasoningEfforts.join('/')}
+                                </Badge>
+                              ) : null}
                             </span>
-                          ) : null}
-                        </label>
-                      );
-                    })}
-                  </div>
-                  <div className="agy-picker-foot">
-                    <span className="agy-muted-note">
-                      {t('selectedCount', {
-                        selected: selectedIds.size,
-                        total: discovered.length,
+                          </label>
+                        );
                       })}
-                    </span>
-                    <button
-                      type="button"
-                      className="primary-button"
+                    </div>
+                  )}
+                  <div className="agy-picker-foot">
+                    <div className="agy-picker-foot-left">
+                      <span className="agy-muted-note">
+                        {t('selectedCount', {
+                          selected: selectedIds.size,
+                          total: discovered.length,
+                        })}
+                      </span>
+                      {selectedIds.size > 0 ? (
+                        <Button
+                          variant="link"
+                          muted
+                          onClick={() => setSelectedIds(new Set())}
+                        >
+                          {t('clearSelection')}
+                        </Button>
+                      ) : null}
+                    </div>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<Plus size={14} />}
+                      loading={busyAction === 'add-models'}
                       disabled={selectedIds.size === 0 || Boolean(busyAction)}
                       onClick={() => void handleAddSelected()}
                     >
-                      <Plus size={14} />
                       {busyAction === 'add-models'
                         ? t('addingModels')
-                        : t('addSelectedModels')}
-                    </button>
+                        : selectedIds.size > 0
+                          ? t('addSelectedModelsCount', { count: selectedIds.size })
+                          : t('addSelectedModels')}
+                    </Button>
                   </div>
                 </div>
               )
@@ -725,15 +861,27 @@ export function AntigravityManagePage() {
           </section>
 
           {/* Saved models list */}
-          <section className="agy-card">
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
-              <h2>{t('savedModelsTitle', { count: status.connections.length })}</h2>
+              <div className="agy-card-head-title">
+                <h2>
+                  <Sparkles size={16} aria-hidden="true" />
+                  {t('savedModelsTitle')}
+                </h2>
+                <Badge size="sm" tone={status.connections.length > 0 ? 'accent' : 'neutral'}>
+                  {status.connections.length}
+                </Badge>
+              </div>
             </div>
-            <p className="agy-hint-line">{t('savedModelsRestartHint')}</p>
+            <p className="agy-hint-line agy-hint-with-icon">
+              <Info size={14} aria-hidden="true" />
+              <span>{t('savedModelsRestartHint')}</span>
+            </p>
 
             {status.connections.length === 0 ? (
               <EmptyState
-                icon={<Orbit size={28} />}
+                variant="compact"
+                icon={<Orbit size={26} />}
                 title={t('noSavedModels')}
               >
                 {t('noSavedModelsHint')}
@@ -749,118 +897,151 @@ export function AntigravityManagePage() {
                   return (
                     <li
                       key={conn.id}
-                      className={`agy-model-item ${conn.enabled ? '' : 'is-disabled'}`}
+                      className={`agy-model-item${conn.enabled ? '' : ' is-disabled'}`}
                     >
-                      <div className="agy-model-main">
-                        <div className="agy-model-title-row">
-                          <Switch
-                            size="sm"
-                            checked={conn.enabled}
-                            disabled={Boolean(busyAction)}
-                            onChange={(e) =>
-                              void handleToggleEnabled(conn, e.target.checked)
-                            }
-                            aria-label={conn.model}
-                          />
-                          <span className="agy-model-name">
-                            {conn.displayName || conn.model}
-                          </span>
-                          <span
-                            className={`agy-source-badge ${
-                              conn.source === 'cpa' ? 'is-cpa' : 'is-custom'
-                            }`}
-                          >
-                            {conn.source === 'cpa' ? t('badgeCpa') : t('badgeCustom')}
-                          </span>
-                          <span className="agy-mini-badge">
-                            {Math.round(conn.contextTokens / 1000)}K
-                          </span>
-                          <span className="agy-mini-badge">
-                            {conn.wireMode === 'responses'
-                              ? t('wireResponses')
-                              : conn.wireMode === 'chat_completions'
-                                ? t('wireChat')
-                                : t('wireAuto')}
-                          </span>
-                          {conn.supportsImages ? (
-                            <span className="agy-mini-badge">{t('imagesToggle')}</span>
-                          ) : null}
-                        </div>
-                        <div className="agy-model-meta">
-                          <code>{conn.model}</code>
-                          <span>·</span>
-                          <span>{conn.baseUrl}</span>
-                          {activeEfforts.length > 0 ? (
-                            <>
-                              <span>·</span>
-                              <span>
-                                {t('effortsLabel')}: {activeEfforts.join(', ')}
-                              </span>
-                            </>
-                          ) : null}
-                        </div>
-                        {testRes ? (
-                          <div
-                            className={`agy-test-feedback ${
-                              testRes.ok ? 'is-ok' : 'is-fail'
-                            }`}
-                          >
-                            {testRes.ok
-                              ? t('testPassed', {
-                                  ms: testRes.latencyMs,
-                                  wire: testRes.wireUsed,
-                                  msg: testRes.message,
-                                })
-                              : t('testFailed', {
-                                  ms: testRes.latencyMs,
-                                  wire: testRes.wireUsed,
-                                  msg: testRes.message,
-                                })}
+                      <div className="agy-model-row-top">
+                        <div className="agy-model-main">
+                          <div className="agy-model-title-row">
+                            <Switch
+                              size="sm"
+                              checked={conn.enabled}
+                              disabled={Boolean(busyAction)}
+                              onChange={(e) =>
+                                void handleToggleEnabled(conn, e.target.checked)
+                              }
+                              aria-label={conn.model}
+                            />
+                            <span className="agy-model-name">
+                              {conn.displayName || conn.model}
+                            </span>
+                            <Badge
+                              size="sm"
+                              tone={conn.source === 'cpa' ? 'info' : 'neutral'}
+                            >
+                              {conn.source === 'cpa' ? t('badgeCpa') : t('badgeCustom')}
+                            </Badge>
+                            <Badge size="sm" tone="neutral">
+                              {Math.round(conn.contextTokens / 1000)}K
+                            </Badge>
+                            <Badge size="sm" tone="neutral">
+                              {conn.wireMode === 'responses'
+                                ? t('wireResponses')
+                                : conn.wireMode === 'chat_completions'
+                                  ? t('wireChat')
+                                  : t('wireAuto')}
+                            </Badge>
+                            {conn.supportsImages ? (
+                              <Badge size="sm" tone="accent">
+                                {t('imagesToggle')}
+                              </Badge>
+                            ) : null}
                           </div>
-                        ) : null}
+                          <div className="agy-model-meta">
+                            <code>{conn.model}</code>
+                            <span className="agy-meta-dot" aria-hidden="true">·</span>
+                            <span className="agy-meta-url" title={conn.baseUrl}>
+                              {conn.baseUrl}
+                            </span>
+                            {activeEfforts.length > 0 ? (
+                              <>
+                                <span className="agy-meta-dot" aria-hidden="true">·</span>
+                                <span>
+                                  {t('effortsLabel')}: {activeEfforts.join(', ')}
+                                </span>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="agy-model-actions">
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon={<MessageSquare size={13} />}
+                            loading={testingKey === `${conn.id}:chat`}
+                            disabled={Boolean(testingKey) || Boolean(busyAction)}
+                            onClick={() => void handleTestModel(conn, 'chat')}
+                          >
+                            {testingKey === `${conn.id}:chat`
+                              ? t('testing')
+                              : t('testChat')}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon={<Wrench size={13} />}
+                            loading={testingKey === `${conn.id}:tools`}
+                            disabled={Boolean(testingKey) || Boolean(busyAction)}
+                            onClick={() => void handleTestModel(conn, 'tools')}
+                          >
+                            {testingKey === `${conn.id}:tools`
+                              ? t('testing')
+                              : t('testTools')}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon={<Settings2 size={13} />}
+                            disabled={Boolean(busyAction)}
+                            onClick={() => openEditDialog(conn)}
+                          >
+                            {t('editModel')}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            icon={<Trash2 size={13} />}
+                            loading={busyAction === `remove:${conn.id}`}
+                            disabled={Boolean(busyAction)}
+                            onClick={() => void handleRemoveModel(conn)}
+                          >
+                            {t('remove')}
+                          </Button>
+                        </div>
                       </div>
-                      <div className="agy-model-actions">
-                        <button
-                          type="button"
-                          className="secondary-button tiny-button"
-                          disabled={Boolean(testingKey) || Boolean(busyAction)}
-                          onClick={() => void handleTestModel(conn, 'chat')}
+
+                      {testRes ? (
+                        <div
+                          className={`agy-test-feedback ${
+                            testRes.ok ? 'is-ok' : 'is-fail'
+                          }`}
                         >
-                          <MessageSquare size={13} />
-                          {testingKey === `${conn.id}:chat`
-                            ? t('testing')
-                            : t('testChat')}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-button tiny-button"
-                          disabled={Boolean(testingKey) || Boolean(busyAction)}
-                          onClick={() => void handleTestModel(conn, 'tools')}
-                        >
-                          <Wrench size={13} />
-                          {testingKey === `${conn.id}:tools`
-                            ? t('testing')
-                            : t('testTools')}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-button tiny-button"
-                          disabled={Boolean(busyAction)}
-                          onClick={() => openEditDialog(conn)}
-                        >
-                          <Settings2 size={13} />
-                          {t('editModel')}
-                        </button>
-                        <button
-                          type="button"
-                          className="secondary-button danger-button tiny-button"
-                          disabled={Boolean(busyAction)}
-                          onClick={() => void handleRemoveModel(conn)}
-                        >
-                          <Trash2 size={13} />
-                          {t('remove')}
-                        </button>
-                      </div>
+                          <span className="agy-test-feedback-main">
+                            {testRes.ok ? (
+                              <CheckCircle2 size={14} aria-hidden="true" />
+                            ) : (
+                              <AlertCircle size={14} aria-hidden="true" />
+                            )}
+                            <span>
+                              {testRes.ok
+                                ? t('testPassed', {
+                                    ms: testRes.latencyMs,
+                                    wire: testRes.wireUsed,
+                                    msg: testRes.message,
+                                  })
+                                : t('testFailed', {
+                                    ms: testRes.latencyMs,
+                                    wire: testRes.wireUsed,
+                                    msg: testRes.message,
+                                  })}
+                            </span>
+                          </span>
+                          <IconButton
+                            variant="ghost"
+                            size="xs"
+                            aria-label={t('dismissTestResult')}
+                            onClick={() =>
+                              setTestResults((prev) => {
+                                const copy = { ...prev };
+                                delete copy[conn.id];
+                                return copy;
+                              })
+                            }
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </IconButton>
+                        </div>
+                      ) : null}
                     </li>
                   );
                 })}
@@ -869,37 +1050,52 @@ export function AntigravityManagePage() {
           </section>
         </div>
       ) : activeTab === 'copy' ? (
-        <div className="agy-section-stack">
+        <div
+          id="agy-panel-copy"
+          role="tabpanel"
+          aria-labelledby="agy-tab-copy"
+          className="agy-section-stack"
+        >
           <Notice
             tone="info"
             title={t('isolationBannerTitle')}
             icon={<ShieldCheck size={16} />}
+            live={false}
           >
             {t('isolationBannerDesc')}
           </Notice>
 
           {!status.platformSupported ? (
-            <Notice tone="warn">{t('platformUnsupported')}</Notice>
+            <Notice tone="warn" live={false}>
+              {t('platformUnsupported')}
+            </Notice>
           ) : null}
 
           {/* Step 1: Official Antigravity source */}
-          <section className="agy-card">
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
-              <h2>{t('stepSourceTitle')}</h2>
-              <span
-                className={`agy-step-badge ${
+              <div className="agy-step-heading">
+                <span className={`agy-step-num${status.source.hashVerified ? ' is-done' : ''}`}>
+                  1
+                </span>
+                <h2>{t('stepSourceTitle')}</h2>
+              </div>
+              <Badge
+                tone={
                   status.source.hashVerified
-                    ? 'is-ok'
+                    ? 'success'
                     : status.source.exists
-                      ? 'is-warn'
-                      : 'is-missing'
-                }`}
+                      ? 'warning'
+                      : 'neutral'
+                }
+                icon={
+                  status.source.hashVerified ? (
+                    <CheckCircle2 size={13} />
+                  ) : (
+                    <AlertTriangle size={13} />
+                  )
+                }
               >
-                {status.source.hashVerified ? (
-                  <CheckCircle2 size={14} />
-                ) : (
-                  <AlertTriangle size={14} />
-                )}
                 {status.source.hashVerified
                   ? t('sourceStatusVerified', {
                       version: status.source.version ?? '',
@@ -912,94 +1108,105 @@ export function AntigravityManagePage() {
                     : t('sourceStatusMissing', {
                         versions: status.supportedVersions.join(' / '),
                       })}
-              </span>
+              </Badge>
             </div>
-            <div className="agy-path-row">
-              <input
-                type="text"
-                value={sourcePathDraft}
-                onChange={(e) => setSourcePathDraft(e.target.value)}
-                onBlur={() => {
-                  if (sourcePathDraft !== status.source.path) {
-                    void handleSavePathDraft('source');
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={Boolean(busyAction)}
-                onClick={() => void handleBrowsePath('source')}
-              >
-                {t('browse')}
-              </button>
-            </div>
+            <label className="agy-field">
+              <span>{t('sourcePathLabel')}</span>
+              <div className="agy-path-row">
+                <input
+                  type="text"
+                  className="agy-input agy-input-mono"
+                  value={sourcePathDraft}
+                  onChange={(e) => setSourcePathDraft(e.target.value)}
+                  onBlur={() => {
+                    if (sourcePathDraft !== status.source.path) {
+                      void handleSavePathDraft('source');
+                    }
+                  }}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleBrowsePath('source')}
+                >
+                  {t('browse')}
+                </Button>
+              </div>
+            </label>
           </section>
 
-          {/* Step 2: Electron 44.9.1 runtime */}
-          <section className="agy-card">
+          {/* Step 2: Electron runtime */}
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
-              <h2>
-                {t('stepElectronTitle', {
-                  version: status.electron.expectedVersion,
-                })}
-              </h2>
-              <span
-                className={`agy-step-badge ${
-                  status.electron.verified ? 'is-ok' : 'is-missing'
-                }`}
+              <div className="agy-step-heading">
+                <span className={`agy-step-num${status.electron.verified ? ' is-done' : ''}`}>
+                  2
+                </span>
+                <h2>
+                  {t('stepElectronTitle', {
+                    version: status.electron.expectedVersion,
+                  })}
+                </h2>
+              </div>
+              <Badge
+                tone={status.electron.verified ? 'success' : 'neutral'}
+                icon={status.electron.verified ? <CheckCircle2 size={13} /> : undefined}
               >
-                {status.electron.verified ? (
-                  <>
-                    <CheckCircle2 size={14} />
-                    {t('electronVerified', {
+                {status.electron.verified
+                  ? t('electronVerified', {
                       name: status.electron.archiveName,
                       size: (
                         (status.electron.sizeBytes ?? 0) /
                         (1024 * 1024)
                       ).toFixed(1),
-                    })}
-                  </>
-                ) : (
-                  t('electronMissing', { name: status.electron.archiveName })
-                )}
-              </span>
+                    })
+                  : t('electronMissing', { name: status.electron.archiveName })}
+              </Badge>
             </div>
             <p className="agy-hint-line">
               {t('electronDesc', { version: status.electron.expectedVersion })}
             </p>
             {status.electron.error ? (
-              <Notice tone="error">{status.electron.error}</Notice>
+              <Notice tone="error" live={false}>
+                {status.electron.error}
+              </Notice>
             ) : null}
             <div className="agy-card-actions">
-              <button
-                type="button"
-                className="primary-button"
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Download size={14} />}
+                loading={busyAction === 'download-electron'}
                 disabled={Boolean(busyAction)}
                 onClick={() => void handleDownloadElectron()}
               >
-                <Download size={14} />
                 {busyAction === 'download-electron'
                   ? t('downloadingElectron')
                   : t('downloadElectron', {
                       version: status.electron.expectedVersion,
                     })}
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={Boolean(busyAction)}
                 onClick={() => void handleBrowsePath('electron')}
               >
                 {t('pickLocalArchive')}
-              </button>
+              </Button>
             </div>
           </section>
 
           {/* Step 3: Build & lifecycle */}
-          <section className="agy-card">
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
-              <h2>{t('stepBuildTitle')}</h2>
+              <div className="agy-step-heading">
+                <span className={`agy-step-num${status.copy.built ? ' is-done' : ''}`}>
+                  3
+                </span>
+                <h2>{t('stepBuildTitle')}</h2>
+              </div>
             </div>
 
             <label className="agy-field">
@@ -1007,6 +1214,7 @@ export function AntigravityManagePage() {
               <div className="agy-path-row">
                 <input
                   type="text"
+                  className="agy-input agy-input-mono"
                   value={outputDirDraft}
                   onChange={(e) => setOutputDirDraft(e.target.value)}
                   onBlur={() => {
@@ -1015,18 +1223,18 @@ export function AntigravityManagePage() {
                     }
                   }}
                 />
-                <button
-                  type="button"
-                  className="secondary-button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={Boolean(busyAction)}
                   onClick={() => void handleBrowsePath('output')}
                 >
                   {t('browse')}
-                </button>
+                </Button>
               </div>
             </label>
 
-            <div className="agy-toggle-row">
+            <div className="agy-toggle-box">
               <Switch
                 checked={status.shareGeminiConfig}
                 disabled={Boolean(busyAction)}
@@ -1039,9 +1247,7 @@ export function AntigravityManagePage() {
                       setStatus(next);
                       syncDrafts(next);
                     })
-                    .catch((err) =>
-                      setNotice({ tone: 'error', message: errorMessage(err) }),
-                    )
+                    .catch((err) => showNotice(errorMessage(err), 'error'))
                 }
               />
               <p className="agy-hint-line">{t('shareGeminiHint')}</p>
@@ -1049,43 +1255,45 @@ export function AntigravityManagePage() {
 
             {status.copy.metadata ? (
               <div className="agy-meta-grid">
-                <div>
+                <div className="agy-meta-tile">
                   <span className="agy-meta-label">{t('buildMetaVersion')}</span>
                   <strong>v{status.copy.metadata.version}</strong>
                 </div>
-                <div>
+                <div className="agy-meta-tile">
                   <span className="agy-meta-label">{t('buildMetaTime')}</span>
                   <strong>
                     {new Date(status.copy.metadata.builtAt).toLocaleString()}
                   </strong>
                 </div>
-                <div>
+                <div className="agy-meta-tile">
                   <span className="agy-meta-label">{t('buildMetaPatches')}</span>
                   <div className="agy-patch-pills">
                     {status.copy.metadata.loginIsolated ? (
-                      <span className="agy-mini-badge is-ok">
+                      <Badge size="sm" tone="success">
                         {t('patchLoginIsolated')}
-                      </span>
+                      </Badge>
                     ) : null}
                     {status.copy.metadata.contextCapLifted ? (
-                      <span className="agy-mini-badge is-ok">
+                      <Badge size="sm" tone="success">
                         {t('patchContextCap')}
-                      </span>
+                      </Badge>
                     ) : null}
                     {status.copy.metadata.rendererPatched ? (
-                      <span className="agy-mini-badge is-ok">
+                      <Badge size="sm" tone="success">
                         {t('patchRenderer')}
-                      </span>
+                      </Badge>
                     ) : null}
                   </div>
                 </div>
               </div>
             ) : null}
 
-            <div className="agy-card-actions">
-              <button
-                type="button"
-                className="primary-button"
+            <div className="agy-card-actions agy-build-actions">
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Hammer size={14} />}
+                loading={busyAction === 'build-copy'}
                 disabled={
                   Boolean(busyAction)
                   || !status.platformSupported
@@ -1094,59 +1302,68 @@ export function AntigravityManagePage() {
                 }
                 onClick={() => void handleBuildCopy()}
               >
-                <Hammer size={14} />
                 {busyAction === 'build-copy'
                   ? t('buildingCopy')
                   : status.copy.built
                     ? t('rebuildCopy')
                     : t('buildCopy')}
-              </button>
+              </Button>
               {status.copy.built && capabilities.canLaunchDesktopApps ? (
-                <button
-                  type="button"
-                  className="secondary-button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Play size={14} />}
+                  loading={busyAction === 'launch-copy'}
                   disabled={Boolean(busyAction)}
                   onClick={() => void handleLaunchCopy()}
                 >
-                  <Play size={14} />
                   {t('launchCopy')}
-                </button>
+                </Button>
               ) : null}
               {status.copy.built && capabilities.canOpenFileManager ? (
-                <button
-                  type="button"
-                  className="secondary-button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<FolderOpen size={14} />}
                   disabled={Boolean(busyAction)}
                   onClick={() =>
                     void openAntigravityDirectory('copy').catch((e) =>
-                      setNotice({ tone: 'error', message: errorMessage(e) }),
+                      showNotice(errorMessage(e), 'error'),
                     )
                   }
                 >
-                  <FolderOpen size={14} />
                   {t('openCopyDir')}
-                </button>
+                </Button>
               ) : null}
               {status.copy.built ? (
-                <button
-                  type="button"
-                  className="secondary-button danger-button"
+                <Button
+                  variant="danger"
+                  size="sm"
+                  className="agy-action-end"
+                  icon={<Trash2 size={14} />}
                   disabled={Boolean(busyAction) || status.copy.running}
                   onClick={() => setConfirmRemoveCopy(true)}
                 >
-                  <Trash2 size={14} />
                   {t('removeCopy')}
-                </button>
+                </Button>
               ) : null}
             </div>
           </section>
         </div>
       ) : (
-        <div className="agy-section-stack">
+        <div
+          id="agy-panel-diag"
+          role="tabpanel"
+          aria-labelledby="agy-tab-diag"
+          className="agy-section-stack"
+        >
           {/* Catalogue injection preview */}
-          <section className="agy-card">
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
-              <h2>{t('cataloguePreviewTitle')}</h2>
+              <h2>
+                <Layers size={16} aria-hidden="true" />
+                {t('cataloguePreviewTitle')}
+              </h2>
             </div>
             <p className="agy-hint-line">{t('cataloguePreviewHint')}</p>
             {status.diagnostics.cataloguePreview.length === 0 ? (
@@ -1166,26 +1383,28 @@ export function AntigravityManagePage() {
                   <tbody>
                     {status.diagnostics.cataloguePreview.map((entry) => (
                       <tr key={entry.id}>
-                        <td>{entry.displayName}</td>
+                        <td className="agy-cell-strong">{entry.displayName}</td>
                         <td>
                           <code>{entry.id}</code>
                         </td>
                         <td>
                           <code>{entry.placeholderModel}</code>
                         </td>
-                        <td>
+                        <td className="agy-cell-num">
                           {Math.round(entry.contextTokens / 1000)}K /{' '}
                           {Math.round(entry.maxOutputTokens / 1000)}K
                         </td>
                         <td>
                           <div className="agy-patch-pills">
                             {entry.supportsThinking ? (
-                              <span className="agy-mini-badge">
+                              <Badge size="sm" tone="info">
                                 Thinking ({entry.effort})
-                              </span>
+                              </Badge>
                             ) : null}
                             {entry.supportsImages ? (
-                              <span className="agy-mini-badge">Vision</span>
+                              <Badge size="sm" tone="accent">
+                                Vision
+                              </Badge>
                             ) : null}
                           </div>
                         </td>
@@ -1198,25 +1417,25 @@ export function AntigravityManagePage() {
           </section>
 
           {/* Diagnostics stats */}
-          <section className="agy-card">
+          <section className="agy-card surface-card">
             <div className="agy-card-head">
               <h2>
-                <Activity size={16} />
+                <Activity size={16} aria-hidden="true" />
                 {t('diagnosticsStatsTitle')}
               </h2>
               {capabilities.canOpenFileManager ? (
-                <button
-                  type="button"
-                  className="secondary-button tiny-button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  icon={<FolderOpen size={13} />}
                   onClick={() =>
                     void openAntigravityDirectory('diagnostics').catch((e) =>
-                      setNotice({ tone: 'error', message: errorMessage(e) }),
+                      showNotice(errorMessage(e), 'error'),
                     )
                   }
                 >
-                  <FolderOpen size={13} />
                   {t('openDiagnosticsDir')}
-                </button>
+                </Button>
               ) : null}
             </div>
 
@@ -1258,14 +1477,14 @@ export function AntigravityManagePage() {
                   <tbody>
                     {status.diagnostics.recentCalls.map((call, idx) => (
                       <tr key={`${call.at ?? ''}-${idx}`}>
-                        <td>
+                        <td className="agy-cell-num">
                           {call.at ? new Date(call.at).toLocaleTimeString() : '—'}
                         </td>
                         <td>
                           <code>{call.model ?? '—'}</code>
                         </td>
-                        <td>{call.userTurns ?? '—'}</td>
-                        <td>
+                        <td className="agy-cell-num">{call.userTurns ?? '—'}</td>
+                        <td className="agy-cell-num">
                           {formatNumber(call.promptTokens)} /{' '}
                           {formatNumber(call.cachedTokens)}
                         </td>
@@ -1284,24 +1503,32 @@ export function AntigravityManagePage() {
         <Dialog
           title={`${t('editModel')} · ${editingModel.model}`}
           size="md"
-          onClose={() => setEditingModel(null)}
+          actionsClassName="agy-dialog-actions"
+          onClose={() => {
+            setEditingModel(null);
+            setEditError(null);
+          }}
           actions={
             <>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => setEditingModel(null)}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setEditingModel(null);
+                  setEditError(null);
+                }}
               >
                 {t('cancel')}
-              </button>
-              <button
-                type="button"
-                className="primary-button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={busyAction === 'save-edit'}
                 disabled={Boolean(busyAction)}
                 onClick={() => void handleSaveEdit()}
               >
                 {t('saveChanges')}
-              </button>
+              </Button>
             </>
           }
         >
@@ -1310,6 +1537,7 @@ export function AntigravityManagePage() {
               <span>{t('displayNameLabel')}</span>
               <input
                 type="text"
+                className="agy-input"
                 value={editDisplayName}
                 placeholder={t('displayNamePlaceholder')}
                 onChange={(e) => setEditDisplayName(e.target.value)}
@@ -1320,28 +1548,36 @@ export function AntigravityManagePage() {
                 <span>{t('contextLabel')}</span>
                 <input
                   type="number"
+                  className={`agy-input${editError ? ' is-invalid' : ''}`}
                   min={8}
                   max={10000}
                   step={1}
                   value={editContextK}
-                  onChange={(e) => setEditContextK(e.target.value)}
+                  aria-invalid={Boolean(editError)}
+                  onChange={(e) => {
+                    setEditContextK(e.target.value);
+                    if (editError) setEditError(null);
+                  }}
                 />
+                {editError ? (
+                  <small className="agy-field-error">{editError}</small>
+                ) : null}
               </label>
-              <label className="agy-field">
+              <div className="agy-field">
                 <span>{t('wireModeLabel')}</span>
-                <select
+                <SelectMenu
+                  className="agy-select-menu"
                   value={editWireMode}
-                  onChange={(e) => setEditWireMode(e.target.value as WireMode)}
-                >
-                  <option value="auto">{t('wireAuto')}</option>
-                  <option value="chat_completions">{t('wireChat')}</option>
-                  <option value="responses">{t('wireResponses')}</option>
-                </select>
-              </label>
+                  options={wireModeOptions}
+                  ariaLabel={t('wireModeLabel')}
+                  onChange={(value) => setEditWireMode(value as WireMode)}
+                />
+              </div>
             </div>
             <div className="agy-field">
               <span>
-                <Sliders size={13} /> {t('effortsLabel')}
+                <Sliders size={13} aria-hidden="true" />
+                {t('effortsLabel')}
               </span>
               <div className="agy-effort-pills">
                 {REASONING_EFFORT_OPTIONS.map((effort) => {
@@ -1350,7 +1586,7 @@ export function AntigravityManagePage() {
                     <button
                       key={effort}
                       type="button"
-                      className={`agy-effort-btn ${selected ? 'active' : ''}`}
+                      className={`agy-effort-btn${selected ? ' active' : ''}`}
                       onClick={() =>
                         setEditEfforts((prev) =>
                           prev.includes(effort)
@@ -1389,27 +1625,28 @@ export function AntigravityManagePage() {
           title={t('removeCopy')}
           tone="danger"
           size="sm"
+          actionsClassName="agy-dialog-actions"
           onClose={() => setConfirmRemoveCopy(false)}
           actions={
             <>
-              <button
-                type="button"
-                className="secondary-button"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => setConfirmRemoveCopy(false)}
               >
                 {t('cancel')}
-              </button>
-              <button
-                type="button"
-                className="primary-button danger-button"
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
                 onClick={() => void handleRemoveCopy()}
               >
                 {t('removeCopy')}
-              </button>
+              </Button>
             </>
           }
         >
-          <p>{t('confirmRemoveCopy')}</p>
+          <p className="agy-confirm-text">{t('confirmRemoveCopy')}</p>
         </Dialog>
       ) : null}
     </div>
