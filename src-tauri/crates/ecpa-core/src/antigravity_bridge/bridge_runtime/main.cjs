@@ -3,17 +3,26 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { app, MenuItem, shell } = require('electron');
+const { app, dialog, MenuItem, shell } = require('electron');
 const bridge = require('./bridge-config.cjs');
 const { inventoryPath } = require('./cloud-proxy.cjs');
 const lsRestart = require('./ls-restart.cjs');
+const historySync = require('./history-sync.cjs');
 
-if (bridge.readBridgeConfig().shareGeminiConfig !== false) {
+const bridgeConfig = bridge.readBridgeConfig();
+if (bridgeConfig.shareGeminiConfig !== false) {
   require('./shared-config.cjs').linkSharedConfig(
     path.join(app.getPath('userData'), 'gemini'),
     path.join(os.homedir(), '.gemini'),
   );
 }
+const historyMode = bridgeConfig.syncConversationHistory ? 'shared' : 'separate';
+historySync.applyHistoryMode(
+  path.join(app.getPath('userData'), 'gemini', 'ecpa-antigravity'),
+  path.join(os.homedir(), '.gemini', 'antigravity'),
+  historyMode,
+);
+if (historyMode === 'shared') historySync.warnIfOriginalRunning(app, dialog);
 
 function showCloudInventory() {
   const file = inventoryPath();

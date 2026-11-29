@@ -68,6 +68,11 @@ function messagesFor(request) {
     if (result.parts?.length) pendingUserParts.push(...contentParts(result.parts));
   }
 
+  function flushUserParts() {
+    if (pendingCalls.length || !pendingUserParts.length) return;
+    messages.push({ role: 'user', content: compactContent(pendingUserParts.splice(0)) });
+  }
+
   for (const item of request.contents || []) {
     if (item.role && item.role !== 'user' && item.role !== 'model') {
       throw new Error(`Unsupported message role: ${item.role}`);
@@ -78,6 +83,8 @@ function messagesFor(request) {
       else parts.push(part);
     }
     if (item.role === 'model') {
+      // Emit any tool-result attachments as a user message once all pending tool results finish.
+      flushUserParts();
       if (!parts.length) continue;
       if (pendingCalls.length) throw new Error('The conversation has unfinished tool results');
       const calls = [];
@@ -104,10 +111,7 @@ function messagesFor(request) {
       continue;
     }
     for (const part of parts) pendingUserParts.push(...contentParts([part]));
-    if (!pendingCalls.length && pendingUserParts.length) {
-      messages.push({ role: 'user', content: compactContent(pendingUserParts) });
-      pendingUserParts.length = 0;
-    }
+    flushUserParts();
   }
   if (pendingCalls.length) throw new Error('The conversation has unfinished tool results');
   return messages;
@@ -203,10 +207,26 @@ async function httpError(response) {
   return new Error(`Model provider returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ''}`);
 }
 
+const XAI_ORIGIN = 'https://api.x.ai';
+const USER_AGENT = 'ecpa-antigravity';
+
+// Identifies the client and conversation session hash for pooled gateways and cache routing.
+function clientHeaders(connection, session) {
+  const headers = { 'user-agent': USER_AGENT };
+  if (!session) return headers;
+  headers['x-session-id'] = session;
+  try {
+    if (new URL(connection.baseUrl).origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
+  } catch {
+    // URL validation happens in normalizeBaseUrl before sending.
+  }
+  return headers;
+}
+
 function responseChunk(parts, finishReason) {
   const candidate = { index: 0, content: { role: 'model', parts } };
   if (finishReason) candidate.finishReason = finishReason;
   return { candidates: [candidate] };
 }
 
-module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream };
+module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders };

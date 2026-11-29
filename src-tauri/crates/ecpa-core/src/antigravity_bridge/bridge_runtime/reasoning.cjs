@@ -41,12 +41,27 @@ function reasoningVariants(connection) {
   ];
 }
 
-function usesOpenAIResponses(connection, request, effort) {
+const OPENAI_ORIGIN = 'https://api.openai.com';
+
+function isOfficialOpenAI(connection) {
+  try {
+    return new URL(connection.baseUrl).origin === OPENAI_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+function usesResponses(connection, request, effort) {
   if (connection?.wireMode === 'responses') return true;
   if (connection?.wireMode === 'chat_completions') return false;
-  const official = new URL(connection.baseUrl).origin === 'https://api.openai.com';
-  return official && knownEfforts(connection.model).length > 0 &&
+  return isOfficialOpenAI(connection) && knownEfforts(connection.model).length > 0 &&
     (effort !== undefined || request.tools?.length > 0);
 }
 
-module.exports = { reasoningVariants, usesOpenAIResponses, knownEfforts };
+module.exports = {
+  reasoningVariants,
+  usesResponses,
+  usesOpenAIResponses: usesResponses,
+  isOfficialOpenAI,
+  knownEfforts,
+};
