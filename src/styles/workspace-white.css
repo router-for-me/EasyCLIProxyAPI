@@ -32,7 +32,12 @@ body,
   border: 1px solid var(--workspace-border);
 }
 
-:is(.agent-config-panel, .api-provider-dialog) {
+.agent-config-panel {
+  --surface-section-border: var(--color-border-default);
+  --surface-frame-border: var(--color-border-default);
+}
+
+.api-provider-dialog {
   --surface-section-border: var(--color-border-subtle);
   --surface-frame-border: var(--color-border-subtle);
 }

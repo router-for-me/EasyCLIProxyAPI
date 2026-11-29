@@ -94,10 +94,24 @@
     justify-self: end;
   }
 
-  .agent-status-grid,
+  .agent-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .agent-status-grid > div + div {
+    border-left: 1px solid var(--surface-section-border, var(--color-border-default));
+    border-top: 0;
+  }
+
   .agent-status-grid.dual-install-status-grid,
   .agent-status-grid.pi-status-grid {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+    grid-template-columns: 1fr;
+  }
+
+  .agent-status-grid.dual-install-status-grid > div + div,
+  .agent-status-grid.pi-status-grid > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
 
   .codex-session-overview-head,
@@ -116,6 +130,15 @@
 }
 
 @container agent-panel (max-width: 420px) {
+  .agent-status-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .agent-status-grid > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
+  }
+
   .agent-subpage-tabs {
     width: fit-content;
     overflow-x: auto;

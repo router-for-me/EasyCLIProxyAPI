@@ -67,6 +67,7 @@ import {
   ChevronDown,
   FileText,
   LoaderCircle,
+  MessageSquareText,
   SlidersHorizontal,
   Users,
   Trash2,
@@ -1947,13 +1948,18 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
 
   const systemPromptSetting = selected !== 'codex' ? (
     <section className="agent-system-prompt-setting surface-section" aria-labelledby="agent-system-prompt-setting-title">
-      <div>
-        <h3 id="agent-system-prompt-setting-title">{t('agents.systemPrompt.button')}</h3>
-        <p>{t('agents.systemPrompt.subtitle')}</p>
+      <div className="agent-system-prompt-lead">
+        <span className="agent-system-prompt-icon" aria-hidden="true">
+          <MessageSquareText size={16} />
+        </span>
+        <div className="agent-system-prompt-copy">
+          <h3 id="agent-system-prompt-setting-title">{t('agents.systemPrompt.button')}</h3>
+          <p>{t('agents.systemPrompt.subtitle')}</p>
+        </div>
       </div>
       <button type="button" className="secondary-button" aria-haspopup="dialog" disabled={busy}
         onClick={() => setSystemPromptDialogOpen(true)}>
-        <FileText size={16} aria-hidden="true" />
+        <FileText size={15} aria-hidden="true" />
         {t('agents.systemPrompt.edit')}
       </button>
     </section>
@@ -2199,26 +2205,31 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
               aria-labelledby="agent-subpage-tab-core"
             >
               <div className={`agent-status-grid ${hasIndependentCliAndApp ? 'dual-install-status-grid' : isPiClient || selected === 'vscode-copilot' ? 'pi-status-grid' : ''}`}>
-                <div>
-                  <span><BadgeCheck size={14} />{t('agents.installStatus')}</span>
+                <div className={`agent-status-install ${activeStatus?.installed ? 'is-detected' : 'is-missing'}`}>
+                  <span>
+                    {activeStatus?.installed
+                      ? <BadgeCheck size={14} className="agent-status-icon" aria-hidden="true" />
+                      : <AlertTriangle size={14} className="agent-status-icon" aria-hidden="true" />}
+                    {t('agents.installStatus')}
+                  </span>
                   <strong>{activeStatus?.installed ? t('agents.clientDetected') : t('agents.clientNotDetected')}</strong>
                 </div>
                 {hasIndependentCliAndApp ? (
                   <>
                     <div>
                       <span>{t('agents.cliVersion')}</span>
-                      <strong title={activeStatus?.cliVersion ?? undefined}>{activeStatus?.cliVersion ?? t('agents.notFetched')}</strong>
+                      <strong className={!activeStatus?.cliVersion ? 'is-muted' : undefined} title={activeStatus?.cliVersion ?? undefined}>{activeStatus?.cliVersion ?? t('agents.notFetched')}</strong>
                     </div>
                     <div>
                       <span>{t('agents.appVersion')}</span>
-                      <strong title={activeStatus?.appVersion ?? undefined}>{activeStatus?.appVersion ?? t('agents.notFetched')}</strong>
+                      <strong className={!activeStatus?.appVersion ? 'is-muted' : undefined} title={activeStatus?.appVersion ?? undefined}>{activeStatus?.appVersion ?? t('agents.notFetched')}</strong>
                     </div>
                   </>
                 ) : isPiClient ? (
                   <>
                     <div>
                       <span>{t('agents.clientVersion')}</span>
-                      <strong title={activeStatus?.version ?? undefined}>{activeStatus?.version ?? t('agents.notFetched')}</strong>
+                      <strong className={!activeStatus?.version ? 'is-muted' : undefined} title={activeStatus?.version ?? undefined}>{activeStatus?.version ?? t('agents.notFetched')}</strong>
                     </div>
                     <div>
                       <span>
@@ -2234,13 +2245,13 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
                           </span>
                         ) : null}
                       </span>
-                      <strong title={piPluginUpdateTitle}>{activeStatus?.pluginVersion ?? t('agents.notFetched')}</strong>
+                      <strong className={!activeStatus?.pluginVersion ? 'is-muted' : undefined} title={piPluginUpdateTitle}>{activeStatus?.pluginVersion ?? t('agents.notFetched')}</strong>
                     </div>
                   </>
                 ) : (
                   <div>
                     <span>{t('agents.clientVersion')}</span>
-                    <strong title={activeStatus?.version ?? undefined}>{activeStatus?.version ?? t('agents.notFetched')}</strong>
+                    <strong className={!activeStatus?.version ? 'is-muted' : undefined} title={activeStatus?.version ?? undefined}>{activeStatus?.version ?? t('agents.notFetched')}</strong>
                   </div>
                 )}
                 {selected === 'vscode-copilot' ? <CopilotPluginStatus standalone={false} installed={Boolean(activeStatus?.pluginInstalled)} version={activeStatus?.pluginVersion ?? null} /> : null}
