@@ -338,13 +338,17 @@ const path = require('node:path');
 
     // Floating edge collapse toggle -> 60px rail + restore to 220px + unclipped 1280x800 nav check
     const railToggle = stoppedPage.locator('.sidebar-rail-toggle.sidebar-toggle-floating');
+    const paletteTrigger = stoppedPage.locator('.sidebar-palette-trigger');
     assert.equal(await railToggle.count(), 1);
+    assert.equal(await paletteTrigger.isVisible(), true, 'Sidebar palette trigger should be visible when expanded');
     await railToggle.click();
     const collapsedWidth = await stoppedPage.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width);
     assert.ok(collapsedWidth <= 64, `Collapsed sidebar width should be ~60px, got ${collapsedWidth}`);
+    assert.equal(await paletteTrigger.isVisible(), false, 'Sidebar palette trigger should be hidden when collapsed');
     await railToggle.click();
     const expandedWidth = await stoppedPage.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width);
     assert.ok(expandedWidth >= 216 && expandedWidth <= 224, `Expanded sidebar width should be ~220px, got ${expandedWidth}`);
+    assert.equal(await paletteTrigger.isVisible(), true, 'Sidebar palette trigger should reappear when expanded');
 
     await stoppedPage.setViewportSize({ width: 1280, height: 800 });
     const navClipCheck = await stoppedPage.evaluate(() => {
