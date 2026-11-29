@@ -45,6 +45,7 @@ export const zhTW: Record<MessageKey, string> = {
   ...accountSwitchZhTW,
   ...uiPrimitivesZhTW,
   'app.nav.mcpSkills': 'MCP 與技能',
+  'app.nav.antigravityManage': 'Antigravity管理',
   'quota.service.cloud.label': '雲端工作階段額度',
   'quota.service.cloud.used': '已用 {value}',
   'quota.service.cloud.limit': '上限 {value}',
