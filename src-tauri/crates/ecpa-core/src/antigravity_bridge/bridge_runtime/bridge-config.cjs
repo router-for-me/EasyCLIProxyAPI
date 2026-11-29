@@ -50,7 +50,7 @@ function listConnections() {
       wireMode: wireMode || 'auto',
       contextTokens,
       reasoningEfforts: Array.isArray(reasoningEfforts) && reasoningEfforts.length ? reasoningEfforts : undefined,
-      supportsImages: Boolean(supportsImages),
+      supportsImages: supportsImages !== false,
     }));
 }
 
@@ -67,7 +67,7 @@ async function resolveConnection(id) {
     wireMode: row.wireMode || 'auto',
     contextTokens: row.contextTokens,
     reasoningEfforts: Array.isArray(row.reasoningEfforts) && row.reasoningEfforts.length ? row.reasoningEfforts : undefined,
-    supportsImages: Boolean(row.supportsImages),
+    supportsImages: row.supportsImages !== false,
   };
 }
 

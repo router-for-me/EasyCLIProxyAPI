@@ -46,9 +46,9 @@ pub(crate) struct StoredModelConnection {
     pub wire_mode: String, // "auto" | "chat_completions" | "responses"
     #[serde(default = "default_context_tokens")]
     pub context_tokens: u32,
-    #[serde(default)]
+    #[serde(default = "default_reasoning_efforts")]
     pub reasoning_efforts: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub supports_images: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -64,6 +64,10 @@ fn default_wire_mode() -> String {
 
 fn default_context_tokens() -> u32 {
     wire::DEFAULT_CONTEXT_TOKENS
+}
+
+fn default_reasoning_efforts() -> Vec<String> {
+    wire::default_reasoning_efforts()
 }
 
 fn default_true() -> bool {
@@ -653,6 +657,11 @@ pub(crate) fn antigravity_bridge_add_models(
             }
             row.enabled = true;
         } else {
+            let initial_efforts = if !efforts.is_empty() {
+                efforts
+            } else {
+                wire::default_reasoning_efforts()
+            };
             config.connections.push(StoredModelConnection {
                 id: uuid::Uuid::new_v4().to_string(),
                 source: source_str.to_string(),
@@ -669,8 +678,8 @@ pub(crate) fn antigravity_bridge_add_models(
                     .map(normalize_wire_mode)
                     .unwrap_or_else(default_wire_mode),
                 context_tokens: ctx.unwrap_or(wire::DEFAULT_CONTEXT_TOKENS),
-                reasoning_efforts: efforts,
-                supports_images: details.supports_images.unwrap_or(false),
+                reasoning_efforts: initial_efforts,
+                supports_images: details.supports_images.unwrap_or(true),
                 enabled: true,
             });
         }
@@ -1014,5 +1023,29 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stored_connection_defaults_enable_images_and_low_through_max_efforts() {
+        let minimal: StoredModelConnection = serde_json::from_value(json!({
+            "id": "conn-default",
+            "model": "xiaoyiwork/GLM_5.3_FLASH_VE"
+        }))
+        .unwrap();
+        assert!(minimal.supports_images);
+        assert_eq!(
+            minimal.reasoning_efforts,
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+
+        let explicit_off: StoredModelConnection = serde_json::from_value(json!({
+            "id": "conn-off",
+            "model": "xiaoyiwork/GLM_5.3_FLASH_VE",
+            "supportsImages": false,
+            "reasoningEfforts": []
+        }))
+        .unwrap();
+        assert!(!explicit_off.supports_images);
+        assert!(explicit_off.reasoning_efforts.is_empty());
     }
 }

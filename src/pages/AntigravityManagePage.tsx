@@ -43,6 +43,7 @@ import {
 } from '../i18n/antigravityManage';
 import { open as openFileDialog, useRuntimeCapabilities } from '../services/platform';
 import {
+  DEFAULT_REASONING_EFFORTS,
   REASONING_EFFORT_OPTIONS,
   addAntigravityModels,
   buildAntigravityCopy,
@@ -116,8 +117,10 @@ export function AntigravityManagePage() {
   const [editDisplayName, setEditDisplayName] = useState('');
   const [editContextK, setEditContextK] = useState('512');
   const [editWireMode, setEditWireMode] = useState<WireMode>('auto');
-  const [editSupportsImages, setEditSupportsImages] = useState(false);
-  const [editEfforts, setEditEfforts] = useState<string[]>([]);
+  const [editSupportsImages, setEditSupportsImages] = useState(true);
+  const [editEfforts, setEditEfforts] = useState<string[]>([
+    ...DEFAULT_REASONING_EFFORTS,
+  ]);
   const [editError, setEditError] = useState<string | null>(null);
 
   // Copy settings inputs
@@ -1748,11 +1751,14 @@ export function AntigravityManagePage() {
                       type="button"
                       className={`agy-effort-btn${selected ? ' active' : ''}`}
                       onClick={() =>
-                        setEditEfforts((prev) =>
-                          prev.includes(effort)
+                        setEditEfforts((prev) => {
+                          const next = prev.includes(effort)
                             ? prev.filter((item) => item !== effort)
-                            : [...prev, effort],
-                        )
+                            : [...prev, effort];
+                          return REASONING_EFFORT_OPTIONS.filter((item) =>
+                            next.includes(item),
+                          );
+                        })
                       }
                     >
                       {effort}
