@@ -41,7 +41,6 @@ import {
 } from '../services/authFiles';
 import { managementApi, responseList } from '../services/managementApi';
 import { createOAuthLoginSuccessCache } from '../services/oauthLoginState';
-import { AuthFileManagementPage } from './AuthFileManagementPage';
 import { validateDevinCallback } from '../services/devinOAuth';
 import { Tabs } from '../components/Tabs';
 import { PluginOAuthProviders } from './PluginOAuthProviders';
@@ -49,7 +48,6 @@ import { notifyPluginResourcesChanged, PLUGIN_RESOURCES_REFRESH_EVENT } from '..
 import { VertexLoginCard } from './VertexLoginCard';
 import { Select } from '../components/Select';
 import { AcpAccessPage } from './AcpAccessPage';
-import { useSignInAlerts } from '../components/useCredentialSignIn';
 
 type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'meta';
 type OAuthFlowStatus = 'idle' | 'waiting' | 'success' | 'error';
@@ -111,61 +109,21 @@ const cachedOAuthProviderStates = (): Partial<Record<OAuthProviderId, OAuthProvi
 
 export function OAuthManagementPage() {
   const { t } = useI18n();
-  const [initialAlertFilter, setInitialAlertFilter] = useState(false);
-  const [activeSubpage, setActiveSubpage] = useState<OAuthSubpage>(() => {
-    try {
-      const focusAlerts = window.sessionStorage.getItem('cpa-gui.oauth-focus-alerts');
-      if (focusAlerts === '1') {
-        window.sessionStorage.removeItem('cpa-gui.oauth-focus-alerts');
-        return 'authFiles';
-      }
-      const initialTab = window.sessionStorage.getItem('cpa-gui.oauth-initial-tab');
-      if (initialTab === 'authFiles') {
-        window.sessionStorage.removeItem('cpa-gui.oauth-initial-tab');
-        return 'authFiles';
-      }
-    } catch {
-      /* ignore storage failures */
-    }
-    return 'login';
-  });
-  const [authFilesProvider, setAuthFilesProvider] = useState<string | undefined>();
-  const signInAlerts = useSignInAlerts();
+  const [activeSubpage, setActiveSubpage] = useState<OAuthSubpage>('login');
   const openAuthFiles = useCallback((provider?: string) => {
-    setAuthFilesProvider(provider);
-    setInitialAlertFilter(false);
-    setActiveSubpage('authFiles');
-  }, []);
-
-  useEffect(() => {
-    if (activeSubpage === 'authFiles' && signInAlerts.length > 0 && !authFilesProvider) {
-      setInitialAlertFilter(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    const focusAlerts = () => {
-      try {
-        window.sessionStorage.removeItem('cpa-gui.oauth-focus-alerts');
-      } catch {
-        /* ignore storage failures */
-      }
-      setAuthFilesProvider(undefined);
-      setInitialAlertFilter(true);
-      setActiveSubpage('authFiles');
-    };
-    window.addEventListener('cpa:oauth-focus-alerts', focusAlerts);
-    return () => window.removeEventListener('cpa:oauth-focus-alerts', focusAlerts);
+    window.dispatchEvent(
+      new CustomEvent('app:navigate', {
+        detail: provider ? { page: 'auth-files', provider } : 'auth-files',
+      }),
+    );
   }, []);
 
   return (
     <section className="page oauth-management-page">
       <Tabs className="oauth-subpage-tabs secondary-page-tabs" aria-label={t('oauth.tabs.label')} value={activeSubpage}
-        onChange={subpage => { setAuthFilesProvider(undefined); setInitialAlertFilter(false); setActiveSubpage(subpage); }}
+        onChange={setActiveSubpage}
         items={oauthSubpages.map(subpage => ({ value: subpage.id, id: `oauth-subpage-tab-${subpage.id}`, panelId: 'oauth-subpage-panel',
-          label: subpage.id === 'authFiles' && signInAlerts.length > 0
-            ? <>{t(subpage.labelKey)}<span className="oauth-subpage-alert" aria-hidden="true" title={t('authFiles.signIn.badge', { count: signInAlerts.length })}>{signInAlerts.length}</span></>
-            : t(subpage.labelKey) }))} />
+          label: t(subpage.labelKey) }))} />
 
       <div
         className="oauth-subpage-panel"
@@ -175,14 +133,6 @@ export function OAuthManagementPage() {
       >
         {activeSubpage === 'login' ? <OAuthLoginPage onOpenAuthFiles={openAuthFiles} /> : null}
         {activeSubpage === 'acp' ? <AcpAccessPage /> : null}
-        {activeSubpage === 'authFiles' ? (
-          <AuthFileManagementPage
-            key={`${authFilesProvider ?? 'all'}:${initialAlertFilter ? 'problem' : 'all'}`}
-            initialProvider={authFilesProvider}
-            initialStatusFilter={initialAlertFilter ? 'problem' : undefined}
-            onOpenSignIn={() => setActiveSubpage('login')}
-          />
-        ) : null}
       </div>
     </section>
   );

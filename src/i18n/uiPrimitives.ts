@@ -1231,6 +1231,22 @@ const messages = {
     '成功率',
     'Taxa de sucesso',
   ],
+  'credQuota.metricSuccess': [
+    '成功',
+    'Success',
+    '成功',
+    'Успешно',
+    '成功',
+    'Sucesso',
+  ],
+  'credQuota.metricFailure': [
+    '失败',
+    'Failed',
+    '失敗',
+    'Ошибки',
+    '失敗',
+    'Falhas',
+  ],
   'credQuota.standardGroupTitle': [
     '标准额度',
     'Standard Quotas',

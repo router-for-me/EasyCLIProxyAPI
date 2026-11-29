@@ -574,3 +574,53 @@ fn companion_sync_merges_without_overwriting_other_providers() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vault_list_records_order_stays_stable_after_account_switch() {
+    let root = unique_test_temp_path("ecpa-as-stable-order");
+    let vault = AccountVault::for_root(root.clone()).unwrap();
+
+    let mut rec_a = sample_record(SwitchPlatformId::Codex, "first@example.com", "tok_1");
+    rec_a.created_at = 1_000;
+    rec_a.updated_at = 1_000;
+    let (saved_a, _) = vault.upsert_record(rec_a).unwrap();
+
+    let mut rec_b = sample_record(SwitchPlatformId::Codex, "second@example.com", "tok_2");
+    rec_b.created_at = 2_000;
+    rec_b.updated_at = 2_000;
+    let (saved_b, _) = vault.upsert_record(rec_b).unwrap();
+
+    let mut rec_c = sample_record(SwitchPlatformId::Codex, "third@example.com", "tok_3");
+    rec_c.created_at = 3_000;
+    rec_c.updated_at = 3_000;
+    let (saved_c, _) = vault.upsert_record(rec_c).unwrap();
+
+    let initial_ids: Vec<String> = vault
+        .list_records(SwitchPlatformId::Codex)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(initial_ids, vec![saved_a.id.clone(), saved_b.id.clone(), saved_c.id.clone()]);
+
+    // Switching to the third account updates last_used_at, updated_at, and active state.
+    let mut switched = vault
+        .load_record(SwitchPlatformId::Codex, &saved_c.id)
+        .unwrap()
+        .unwrap();
+    switched.last_used_at = Some(now_millis());
+    vault.save_record(switched).unwrap();
+    vault
+        .set_active_account_id(SwitchPlatformId::Codex, &saved_c.id, false)
+        .unwrap();
+
+    let after_ids: Vec<String> = vault
+        .list_records(SwitchPlatformId::Codex)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(after_ids, initial_ids);
+
+    let _ = fs::remove_dir_all(&root);
+}

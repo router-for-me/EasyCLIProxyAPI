@@ -94,11 +94,11 @@ const shotDir = process.env.CONFIG_TOPNAV_SHOTS || '';
         const usageNavigation = await navigationSnapshot('.usage-tabs');
         await openOAuth();
         const oauthNavigation = await navigationSnapshot('.oauth-subpage-tabs');
-        await page.locator('#oauth-subpage-tab-authFiles').click();
-        const oauthFilesNavigation = await navigationSnapshot('.oauth-subpage-tabs');
+        await page.locator('#oauth-subpage-tab-acp').click();
+        const oauthAcpNavigation = await navigationSnapshot('.oauth-subpage-tabs');
         await openAdvanced();
         const configNavigation = await navigationSnapshot('.config-subpage-tabs');
-        for (const actual of [oauthNavigation, oauthFilesNavigation, configNavigation]) {
+        for (const actual of [oauthNavigation, oauthAcpNavigation, configNavigation]) {
           for (const property of ['x', 'y', 'height']) {
             assert.ok(Math.abs(actual[property] - usageNavigation[property]) < 1, `${label}: navigation ${property} matches usage (${actual[property]} vs ${usageNavigation[property]})`);
           }

@@ -364,52 +364,52 @@
 .auth-card-actions .small-button { width: auto; padding-inline: 8px; min-height: 28px; height: 28px; white-space: nowrap; box-shadow: none; }
 .auth-card-actions .auth-action-refresh,
 .auth-card-actions .auth-action-settings,
-.auth-card-actions .auth-card-more-trigger {
+.auth-card-actions .auth-action-models,
+.auth-card-actions .auth-action-delete {
   border-color: transparent;
   background: transparent;
   color: var(--text-secondary);
 }
-.auth-card-actions :is(.auth-action-refresh, .auth-action-settings, .auth-card-more-trigger):hover:not(:disabled) {
+.auth-card-actions :is(.auth-action-refresh, .auth-action-settings, .auth-action-models):hover:not(:disabled) {
   border-color: var(--border-color);
   background: var(--bg-hover);
   color: var(--text-primary);
 }
+.auth-card-actions .auth-action-delete {
+  color: var(--text-tertiary);
+}
+.auth-card-actions .auth-action-delete:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-danger) 30%, var(--border-color));
+  background: var(--color-danger-subtle);
+  color: var(--color-danger-text);
+}
 .auth-card-actions .auth-list-details-button { border-color: color-mix(in srgb, var(--color-accent) 24%, var(--border-color)); background: color-mix(in srgb, var(--color-accent) 6%, var(--bg-card)); color: var(--color-accent); font-weight: 600; }
 .auth-card-actions .auth-list-details-button:hover:not(:disabled) { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 12%, var(--bg-card)); color: var(--color-accent-strong); }
 .auth-card-actions .auth-action-refresh { flex: none; width: 28px; padding: 0; justify-content: center; }
-.auth-card-more { position: relative; flex: none; }
-.auth-file-card:has(.auth-card-action-menu) { position: relative; z-index: 5; }
-.auth-card-action-menu {
-  position: absolute; z-index: 20; right: 0; top: calc(100% + 6px);
-  display: grid; min-width: 176px; width: max-content; max-width: min(260px, calc(100vw - 32px));
-  max-height: 200px; overflow-y: auto; padding: 5px; border: 1px solid var(--auth-border);
-  border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--shadow-lg);
+.auth-model-copy-btn {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
 }
-.auth-card-action-menu[data-upward='true'] { top: auto; bottom: calc(100% + 6px); }
-.auth-card-menu-item {
-  display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 8px 10px;
-  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary);
-  font: inherit; font-size: 12px; text-align: start; cursor: pointer;
+.auth-model-copy-btn:hover {
+  color: var(--text-primary);
 }
-.auth-card-menu-item > svg { flex: none; }
-.auth-card-menu-item:hover:not(:disabled) { background: var(--bg-hover); }
-.auth-card-menu-item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; background: var(--bg-hover); }
-.auth-card-menu-item:disabled { opacity: .5; cursor: not-allowed; }
-.auth-card-menu-delete { margin-top: 4px; border-top: 1px solid var(--auth-border); border-radius: var(--radius-none); color: var(--failure-badge-text); }
 /* Keep readable labels at the smallest supported card widths. */
 .auth-file-card { container-type: inline-size; }
 @container (max-width: 360px) {
   .auth-card-actions, .auth-list-icon-actions, .auth-list-main-actions { gap: 3px; }
-  .auth-action-settings span { display: none; }
-  .auth-card-actions .auth-list-details-button { max-width: 110px; min-width: 0; padding-inline: 4px; }
-  .auth-card-actions .auth-card-more-trigger { gap: 2px; padding-inline: 2px; }
-  .auth-card-actions .auth-action-refresh { width: 28px; }
-  .auth-card-actions .auth-action-settings { width: 30px; padding: 0; justify-content: center; }
+  .auth-action-settings span,
+  .auth-action-models span,
+  .auth-action-delete span { display: none; }
+  .auth-card-actions .auth-list-details-button { max-width: 110px; min-width: 0; padding-inline: 6px; }
+  .auth-card-actions .auth-action-refresh,
+  .auth-card-actions .auth-action-settings,
+  .auth-card-actions .auth-action-models,
+  .auth-card-actions .auth-action-delete { width: 28px; padding: 0; justify-content: center; }
 }
 @media (max-width: 540px) {
   .auth-card-actions, .auth-list-icon-actions, .auth-list-main-actions { gap: 3px; }
-  .auth-card-actions .small-button { padding-inline: 5px; }
-  .auth-card-actions .auth-card-more-trigger { padding-inline: 2px; gap: 2px; }
+  .auth-card-actions .small-button { padding-inline: 6px; }
   .auth-card-actions .auth-action-refresh { padding: 0; }
 }
 .auth-list-details { display: grid; gap: 12px; border-top: 1px solid var(--auth-border); padding: 12px 0; }

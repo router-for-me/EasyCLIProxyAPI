@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { LoaderCircle, RefreshCw } from 'lucide-react';
+import { CalendarClock, ChevronDown, CircleAlert, LoaderCircle, RefreshCw } from 'lucide-react';
 import { MessageNotice } from '../appNotice';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
@@ -268,15 +268,48 @@ export function AuthFileQuotaPanel({
       {quota.status === 'error' ? (
         <div className="credential-quota-error" role="status">
           {dense && error ? (
-            <details className="credential-quota-error-details">
-              <summary title={error}>{t('authFiles.quota.failed')}</summary>
-              <small>{error}</small>
-            </details>
+            <div className={`credential-quota-error-box${file.disabled !== true ? ' has-retry' : ''}`}>
+              <details className="credential-quota-error-details">
+                <summary title={error}>
+                  <CircleAlert size={13} aria-hidden="true" />
+                  <span>{t('authFiles.quota.failed')}</span>
+                  <ChevronDown size={12} className="credential-quota-chevron" aria-hidden="true" />
+                </summary>
+                <small>{error}</small>
+              </details>
+              {file.disabled !== true ? (
+                <button
+                  type="button"
+                  className="secondary-button tiny-button credential-quota-retry"
+                  disabled={disabled}
+                  onClick={onRefresh}
+                >
+                  <RefreshCw size={11} aria-hidden="true" />
+                  <span>{t('common.retry')}</span>
+                </button>
+              ) : null}
+            </div>
           ) : (
-            <>
-              <span>{t('authFiles.quota.failed')}</span>
+            <div className="credential-quota-error-simple">
+              <div className="credential-quota-error-head">
+                <span className="credential-quota-error-title">
+                  <CircleAlert size={13} aria-hidden="true" />
+                  <span>{t('authFiles.quota.failed')}</span>
+                </span>
+                {dense && file.disabled !== true ? (
+                  <button
+                    type="button"
+                    className="secondary-button tiny-button credential-quota-retry"
+                    disabled={disabled}
+                    onClick={onRefresh}
+                  >
+                    <RefreshCw size={11} aria-hidden="true" />
+                    <span>{t('common.retry')}</span>
+                  </button>
+                ) : null}
+              </div>
               {error ? <small>{error}</small> : null}
-            </>
+            </div>
           )}
         </div>
       ) : null}
@@ -305,10 +338,14 @@ export function AuthFileQuotaPanel({
           ) : null}
           {dense ? (
             resetExpiries.length > 0 || (resetInFooter && resetButtonNode) ? (
-              <div className="credential-quota-reset-bar">
+              <div className={`credential-quota-reset-bar${resetExpiries.length > 0 && resetInFooter && resetButtonNode ? ' has-both' : ''}`}>
                 {resetExpiries.length > 0 ? (
                   <details className="credential-quota-reset-disclosure">
-                    <summary>{t('ui.credQuota.resetExpiriesCount', { count: resetExpiries.length })}</summary>
+                    <summary>
+                      <CalendarClock size={12} aria-hidden="true" />
+                      <span>{t('ui.credQuota.resetExpiriesCount', { count: resetExpiries.length })}</span>
+                      <ChevronDown size={12} className="credential-quota-chevron" aria-hidden="true" />
+                    </summary>
                     <ResetCreditExpiries quota={quota} />
                   </details>
                 ) : null}

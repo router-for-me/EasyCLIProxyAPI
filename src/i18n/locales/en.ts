@@ -569,7 +569,7 @@ export const en: Record<MessageKey, string> = {
   'app.nav.versions': 'Version Management',
   'app.nav.kernel': 'Core',
   'app.nav.config': 'Quick Configuration',
-  'app.nav.configManagement': 'Configuration Management',
+  'app.nav.configManagement': 'Advanced Settings',
   'app.nav.thinkingAliases': 'Model Aliases',
   'app.nav.oauth': 'OAuth',
   'app.nav.api': 'API Access',

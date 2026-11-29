@@ -23,7 +23,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await page.addInitScript(() => localStorage.setItem('easy-cli-proxy-api.locale', 'en'));
     await page.goto(`${base}/?mock=running`);
     await page.addStyleTag({ content: '#browser-mock-toolbar { display: none; }' });
-    await openNav(page, 'Configuration Management');
+    await openNav(page, 'Advanced Settings');
     const config = page.locator('[data-config-management]');
     await config.locator('#mock-config-tab-advanced').click();
     const addRules = config.getByRole('button', { name: 'Add latest cloud rules' });
