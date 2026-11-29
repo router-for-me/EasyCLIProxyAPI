@@ -13,7 +13,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
   try {
     await server.listen();
     const base = `http://127.0.0.1:${server.httpServer.address().port}`;
-    browser = await chromium.launch({ headless: true, args: ['--no-proxy-server'] });
+    browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true, args: ['--no-proxy-server'] });
     for (const locale of ['en', 'zh-CN']) {
       const zh = locale === 'zh-CN';
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -72,6 +72,10 @@ const { openNav } = require('./support/sidebarNav.cjs');
       const details = card.locator('.auth-list-details-button');
       const before = await details.getAttribute('aria-expanded'); await details.click();
       assert.notEqual(await details.getAttribute('aria-expanded'), before);
+      await page.locator('.auth-file-detail-drawer').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.auth-file-detail-drawer').waitFor({ state: 'hidden' });
+      assert.equal(await details.getAttribute('aria-expanded'), before);
       const toggle = card.getByRole('switch');
       assert.equal(await toggle.count(), 1);
       const checked = await toggle.isChecked(); await toggle.click();

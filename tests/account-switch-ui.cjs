@@ -58,13 +58,13 @@ const path = require('node:path');
     assert.equal(await stoppedPage.locator('.nav-group, .nav-group-label, .nav-group-toggle, .nav-group-badge').count(), 0);
     assert.equal(await stoppedPage.locator('.nav-hub-children').count(), 0, 'No hub is expanded on the home page');
 
-    // Locked hubs (core stopped) stay disabled; available hubs open their first page and reveal their pages.
+    // Locked hubs (core stopped) stay disabled; available hubs expand inline without hijacking the active page.
     assert.equal(await nav.getByRole('button', { name: '凭证与额度', exact: true }).isDisabled(), true);
     assert.equal(await nav.getByRole('button', { name: '接入与路由', exact: true }).isDisabled(), true);
     const usageHub = nav.getByRole('button', { name: '用量统计', exact: true });
     await usageHub.click();
-    await stoppedPage.locator('.usage-records-page').waitFor();
     assert.equal(await usageHub.getAttribute('aria-expanded'), 'true');
+    assert.equal(await stoppedPage.locator('.home-dashboard').count(), 1, 'Expanding a hub on desktop keeps the current page mounted');
     const usageChildren = stoppedPage.locator('[data-nav-hub-children="usage"] button');
     assert.deepEqual(await usageChildren.allInnerTexts(), ['使用记录', 'Agent 使用记录']);
     await usageChildren.filter({ hasText: 'Agent 使用记录' }).click();

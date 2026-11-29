@@ -22,7 +22,7 @@ export function estimateQuotaCardHeight(quota: QuotaState, provider: QuotaDispla
   if (provider === 'codex' || provider === 'claude') height += 2;
   let group: string | undefined;
   for (const row of quota.rows) {
-    if (row.groupLabel && row.groupLabel !== group) height += row.groupDescription ? 2.5 : 1.5;
+    if (row.groupLabel && row.groupLabel !== group) height += 1.5;
     group = row.groupLabel;
     height += 1.5;
   }

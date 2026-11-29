@@ -1,5 +1,6 @@
 @use '../../styles' as *;
 
+@layer pages {
 /* 字段原语：设置行（开关 / 输入 / 下拉 / 区块编辑器共用一副骨架）+ 区块编辑器的 scoped 覆盖。
    交互反馈一律引用全局动效 tokens（--dur-* / --ease-out-strong）。 */
 
@@ -437,4 +438,5 @@
     outline: 2px solid color-mix(in srgb, var(--text-primary) 32%, transparent);
     outline-offset: -2px;
   }
+}
 }

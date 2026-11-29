@@ -1,6 +1,7 @@
 .select-control:not([multiple]):not([size]) {
   appearance: none;
   -webkit-appearance: none;
+  -moz-appearance: none;
   padding: 0 30px 0 11px;
   border: var(--border-width) solid var(--color-border-strong);
   border-radius: var(--radius-md);
@@ -14,12 +15,21 @@
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.select-control:not([multiple]):not([size])::-ms-expand {
+  display: none;
+}
+
 :where(select.select-control:not([multiple]):not([size])) {
   height: 38px;
 }
 
 .auth-list-pagination select.select-control {
   height: auto;
+}
+
+.auth-files-filters select.select-control {
+  height: 32px;
+  font-size: var(--font-size-caption);
 }
 
 .theme-selector-filters .select-control,

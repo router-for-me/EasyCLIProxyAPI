@@ -4,6 +4,7 @@ import { diffLines } from 'diff';
 import { isMap, parseDocument } from 'yaml';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { Dialog } from '../../components/Dialog';
+import { PageHeader } from '../../components/PageHeader';
 import { Tabs } from '../../components/Tabs';
 import { useI18n } from '../../i18n';
 import { APP_NAVIGATION_REQUEST_EVENT, requestAppNavigation, type AppNavigationRequest } from '../../navigation';
@@ -381,10 +382,24 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
 
   const notes = new Map(document?.remarks.map(({ key, remark }) => [key, remark]));
   return <section className="mock-config-page" data-config-management data-mock-config-management={preview ? '' : undefined} aria-label={title} aria-busy={busy}>
-    <header className="mock-config-header">
-      <div><h1>{title}</h1>{preview && <p>{copy.hint}</p>}</div>
-      <button type="button" className="secondary-button" disabled={busy} onClick={() => void reset(true)}><RefreshCw size={15} aria-hidden="true" />{t('config_management.reload')}</button>
-    </header>
+    <PageHeader
+      className="mock-config-header"
+      title={title}
+      subtitle={preview ? copy.hint : undefined}
+      actions={<>
+        {!preview ? (
+          <button
+            type="button"
+            className="secondary-button compact-button"
+            disabled={busy}
+            onClick={() => requestAppNavigation(() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config' })))}
+          >
+            {appText('ui.ux.openQuickConfig')}
+          </button>
+        ) : null}
+        <button type="button" className="secondary-button compact-button" disabled={busy} onClick={() => void reset(true)}><RefreshCw size={15} aria-hidden="true" />{t('config_management.reload')}</button>
+      </>}
+    />
     {busy && !document && <p role="status">{appText('common.loading')}</p>}
     {requestError && <p role="alert" className="mock-config-error">{messages[requestError]}</p>}
     {requestError === 'startCore' && !remote && <div><button type="button" className="secondary-button" disabled={busy} onClick={() => void changeCore(false)}>{messages.start}</button></div>}

@@ -2,7 +2,7 @@ import { LoaderCircle } from 'lucide-react';
 import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'link';
-export type ButtonSize = 'xs' | 'sm' | 'md';
+export type ButtonSize = 'xs' | 'sm' | 'compact' | 'md';
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant;
@@ -24,6 +24,7 @@ const variantClass: Record<ButtonVariant, string> = {
 const sizeClass: Record<ButtonSize, string> = {
   xs: 'tiny-button',
   sm: 'small-button',
+  compact: 'compact-button',
   md: '',
 };
 
@@ -56,7 +57,7 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading || props['aria-busy']}
     >
-      {loading ? <LoaderCircle size={size === 'xs' ? 12 : 14} className="spin" aria-hidden="true" /> : icon}
+      {loading ? <LoaderCircle size={size === 'xs' ? 12 : size === 'compact' ? 15 : 14} className="spin" aria-hidden="true" /> : icon}
       {children}
     </button>
   );

@@ -1,10 +1,22 @@
 import { useId, useRef, useState } from 'react';
-import { ChevronDown, Link2, Monitor, Server, Undo2 } from 'lucide-react';
+import { Activity, ChevronDown, Link2, Monitor, Play, RotateCw, Server, Undo2 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { DropdownMenu, type DropdownMenuItem } from './DropdownMenu';
 import './CpaTargetSwitcher.css';
 
-type Props = { disabled?: boolean; endpoints?: string[]; onPick?: (endpoint: string) => void } & (
+export type CpaTargetRuntimeTone = 'running' | 'busy' | 'error' | 'stopped';
+
+type Props = {
+  disabled?: boolean;
+  endpoints?: string[];
+  onPick?: (endpoint: string) => void;
+  runtimeTone?: CpaTargetRuntimeTone;
+  runtimeBadge?: string;
+  runtimeStatusHint?: string;
+  onOpenRuntime?: () => void;
+  onStartCore?: () => void;
+  onRestartCore?: () => void;
+} & (
   | { remote?: false; onConnect: () => void }
   | { remote: true; endpoint: string | null; onChangeServer: () => void; onReturnLocal: () => void }
 );
@@ -68,11 +80,44 @@ export function CpaTargetSwitcher(props: Props) {
             onSelect: props.onConnect,
           },
         ]),
+    ...(props.onStartCore
+      ? [
+          {
+            key: '__start_core__',
+            icon: <Play size={15} aria-hidden="true" />,
+            label: t('ui.ux.targetStartCore'),
+            onSelect: props.onStartCore,
+          },
+        ]
+      : []),
+    ...(props.onRestartCore
+      ? [
+          {
+            key: '__restart_core__',
+            icon: <RotateCw size={15} aria-hidden="true" />,
+            label: t('ui.ux.targetRestartCore'),
+            onSelect: props.onRestartCore,
+          },
+        ]
+      : []),
+    ...(props.onOpenRuntime
+      ? [
+          {
+            key: '__open_runtime__',
+            icon: <Activity size={15} aria-hidden="true" />,
+            label: t('ui.ux.targetOpenRuntime'),
+            onSelect: props.onOpenRuntime,
+          },
+        ]
+      : []),
   ];
+
+  const baseTitle = endpoint ?? mode;
+  const triggerTitle = props.runtimeStatusHint ? `${baseTitle} · ${props.runtimeStatusHint}` : baseTitle;
 
   return (
     <div className="cpa-target-switcher" ref={root}>
-      <button className="cpa-target-trigger" type="button" ref={trigger} title={endpoint ?? mode}
+      <button className="cpa-target-trigger" type="button" ref={trigger} title={triggerTitle}
         aria-label={host ? `${mode}: ${host}` : mode} aria-haspopup="menu" aria-expanded={open}
         aria-controls={open ? menuId : undefined} disabled={props.disabled}
         onClick={() => { startAtEnd.current = false; setOpen(value => !value); }}
@@ -84,8 +129,16 @@ export function CpaTargetSwitcher(props: Props) {
             setOpen(true);
           }
         }}>
-        <Icon size={15} aria-hidden="true" />
+        <span className="cpa-target-icon-wrap" aria-hidden="true">
+          <Icon size={15} aria-hidden="true" />
+          {props.runtimeTone ? <i className={`cpa-target-status-dot ${props.runtimeTone}`} /> : null}
+        </span>
         <span className="cpa-target-trigger-text">{host ? <><strong>{host}</strong><small>{mode}</small></> : mode}</span>
+        {props.runtimeBadge ? (
+          <span className={`cpa-target-runtime-badge ${props.runtimeTone ?? 'stopped'}`} aria-hidden="true">
+            {props.runtimeBadge}
+          </span>
+        ) : null}
         <ChevronDown size={13} aria-hidden="true" />
       </button>
       <DropdownMenu

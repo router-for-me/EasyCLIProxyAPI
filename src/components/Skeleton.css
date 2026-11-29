@@ -48,6 +48,50 @@
   background: var(--bg-card);
 }
 
+.ui-skeleton-resource {
+  display: grid;
+  gap: 12px;
+  padding: 6px 0;
+}
+
+.ui-skeleton-resource-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+}
+
+.ui-skeleton-resource-rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ui-skeleton-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ui-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.ui-skeleton-row-main {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 7px;
+}
+
+.ui-skeleton-row-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ui-skeleton {
     animation: none;

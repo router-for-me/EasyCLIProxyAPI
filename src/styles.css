@@ -1609,6 +1609,7 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   min-height: 42px;
   min-width: 0;
   overflow: hidden;
@@ -2381,7 +2382,7 @@ textarea:focus-visible {
   gap: 7px;
   width: auto;
   min-height: 34px;
-  margin-top: 3px;
+  margin-top: 0;
   padding: 0 12px;
   font-size: var(--font-size-body);
 }
@@ -6577,9 +6578,9 @@ textarea:focus-visible {
   min-width: 0;
   gap: 5px;
   padding: 12px;
-  border: 1px solid var(--color-border-default);
+  border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--bg-tertiary);
 }
 
 .agent-status-grid span {
@@ -10174,7 +10175,7 @@ textarea:focus-visible {
   padding: 0;
   border-width: 0 0 0 1px;
   border-color: var(--color-border-default);
-  border-radius: 0;
+  border-radius: var(--radius-none);
   background: var(--color-surface);
   color: var(--color-text-primary);
   box-shadow: var(--shadow-lg);

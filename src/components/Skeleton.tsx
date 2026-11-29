@@ -54,3 +54,54 @@ export function PageLoadingSkeleton({ label }: { label: string }) {
     </div>
   );
 }
+
+export type ResourceSkeletonProps = {
+  label: string;
+  rows?: number;
+  variant?: 'rows' | 'cards';
+  className?: string;
+};
+
+export function ResourceSkeleton({
+  label,
+  rows = 3,
+  variant = 'rows',
+  className,
+}: ResourceSkeletonProps) {
+  const items = Array.from({ length: Math.max(1, rows) }, (_, index) => index);
+  const classes = [
+    'ui-skeleton-resource',
+    variant === 'cards' ? 'ui-skeleton-resource-cards' : 'ui-skeleton-resource-rows',
+    className,
+  ].filter(Boolean).join(' ');
+
+  return (
+    <div className={classes} role="status" aria-busy="true" aria-label={label}>
+      <span className="sr-only">{label}</span>
+      {items.map((index) =>
+        variant === 'cards' ? (
+          <div className="ui-skeleton-card" key={index}>
+            <div className="ui-skeleton-row-head">
+              <Skeleton variant="circle" width={28} height={28} />
+              <Skeleton variant="text" width={index % 2 === 0 ? '48%' : '38%'} />
+            </div>
+            <Skeleton height={22} width={index % 2 === 0 ? '72%' : '60%'} />
+            <Skeleton variant="text" width={index % 2 === 0 ? '86%' : '78%'} />
+          </div>
+        ) : (
+          <div className="ui-skeleton-row" key={index}>
+            <Skeleton variant="circle" width={32} height={32} />
+            <div className="ui-skeleton-row-main">
+              <Skeleton variant="text" width={index % 2 === 0 ? '34%' : '42%'} />
+              <Skeleton variant="text" width={index % 2 === 0 ? '62%' : '54%'} />
+            </div>
+            <div className="ui-skeleton-row-actions">
+              <Skeleton width={64} height={24} />
+              <Skeleton width={28} height={28} />
+            </div>
+          </div>
+        ),
+      )}
+    </div>
+  );
+}

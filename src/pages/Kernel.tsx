@@ -68,6 +68,7 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   const [homeApiKeyError, setHomeApiKeyError] = useState(false);
   const [configRevision, setConfigRevision] = useState(0);
   const [tlsEnabled, setTlsEnabled] = useState(false);
+  const [quickStartDismissed, setQuickStartDismissed] = useState(false);
 
   const savedPortRef = useRef(8317);
   const copiedApiTimerRef = useRef<number | null>(null);
@@ -226,128 +227,184 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   );
   const healthContext = [listenHost, customPort, tlsEnabled, coreStatus?.processId, configRevision].join(':');
   const overview = useHomeOverview(coreReady, healthContext);
+  const navigateToPage = (pageId: string, configTab?: string) => {
+    if (configTab) {
+      try {
+        window.sessionStorage.setItem('cpa-gui.config-initial-subpage', configTab);
+      } catch {
+        /* ignore storage failures */
+      }
+    }
+    window.dispatchEvent(new CustomEvent('app:navigate', { detail: pageId }));
+  };
+  const coldStartPriority = !externalEndpoint && Boolean(coreStatus) && !coreReady;
+  const showQuickStart =
+    coreReady
+    && !overview.loading
+    && overview.snapshot !== null
+    && (overview.snapshot.credentials?.total ?? 0) === 0
+    && (overview.snapshot.providerKeys ?? 0) === 0
+    && !quickStartDismissed;
+
+  const topGrid = (
+    <div className="home-top-grid">
+      {externalEndpoint ? <div className="panel surface-panel control-panel">
+        <div className="panel-heading home-panel-heading">
+          <h2 id="home-cpa-runtime" tabIndex={-1}>{t('home.runtime.externalTitle')}</h2>
+          <button type="button" className="icon-button quiet ghost small-button" onClick={() => void refreshStatus()} title={t('home.runtime.checkConnection')} aria-label={t('home.runtime.checkConnection')}><RefreshCw size={15} aria-hidden="true" /></button>
+        </div>
+        <dl className="panel-detail-grid home-runtime-details">
+          <div className="panel-detail-row"><dt>{t('remote.endpoint')}</dt><dd>{externalEndpoint}</dd></div>
+          <div className="panel-detail-row"><dt>{t('home.runtime.connectionStatus')}</dt><dd>
+            <span role="status" className={`home-runtime-state ${statusError ? 'error' : coreReady ? 'success' : 'pending'}`}>
+              <span className="home-runtime-dot" aria-hidden="true" />
+              {t(statusError ? 'home.runtime.connectionFailed' : coreReady ? 'remote.apiReady' : 'common.detecting')}
+            </span>
+          </dd></div>
+        </dl>
+        <Notice tone={statusError ? 'warn' : 'info'} variant="text" className="home-runtime-message">{t(statusError ? 'home.runtime.checkEndpointHint' : 'home.runtime.externalHint')}</Notice>
+      </div> : <div className="panel surface-panel control-panel">
+        <div className="panel-heading home-panel-heading">
+          <div>
+            <h2 id="home-cpa-runtime" tabIndex={-1}>{t('kernel.control.title')}</h2>
+            {!coreStatus || !coreInstalled ? (
+              <p>{t(!coreStatus ? (statusError ? 'home.runtime.unknown' : 'home.runtime.checking') : 'home.runtime.notInstalled')}</p>
+            ) : null}
+          </div>
+          <button type="button" className="icon-button quiet ghost small-button" disabled={coreProcessBusy} onClick={() => void refreshStatus()} title={t('kernel.control.refresh')} aria-label={t('kernel.control.refresh')}><RefreshCw size={15} aria-hidden="true" /></button>
+        </div>
+        <dl className="panel-detail-grid home-runtime-details">
+          <div className="panel-detail-row" data-runtime="installation">
+            <dt>{t('kernel.control.installStatus')}</dt>
+            <dd>{coreStatus ? t(coreInstalled ? 'kernel.control.installed' : 'kernel.status.notInstalled') : t(statusError ? 'common.detectionFailed' : 'common.detecting')}</dd>
+          </div>
+          <div className="panel-detail-row" data-runtime="status">
+            <dt>{t('kernel.control.runStatus')}</dt>
+            <dd><span className={`home-runtime-state ${statusTone}`} role="status" title={statusError || undefined}>
+              {coreProcessBusy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <span className="home-runtime-dot" aria-hidden="true" />}
+              {statusLabel}
+            </span></dd>
+          </div>
+          <div className="panel-detail-row">
+            <dt>{t('kernel.overview.coreVersion')}</dt>
+            <dd>
+              <span className="mono-tag">
+                {currentVersion
+                  || (!coreStatus ? (statusError ? '—' : t('common.detecting')) : coreInstalled ? t('common.unavailable') : t('kernel.status.notInstalled'))}
+              </span>
+            </dd>
+          </div>
+          <div className="panel-detail-row">
+            <dt>{t('kernel.overview.appVersion')}</dt>
+            <dd><span className="mono-tag">{currentAppVersion}</span></dd>
+          </div>
+          <div className="panel-detail-row">
+            <dt>{t('kernel.control.pid')}</dt>
+            <dd><span className="mono-tag">{coreStatus?.processId || (coreStatus ? t('kernel.control.noPid') : '—')}</span></dd>
+          </div>
+          <div className="panel-detail-row">
+            <dt>{t('home.runtime.port')}</dt>
+            <dd><span className="mono-tag">{customPort}</span></dd>
+          </div>
+        </dl>
+        {statusError && <Notice tone="error" variant="text" className="home-runtime-message"
+          action={<button type="button" className="link-button home-inline-link" onClick={() => navigateToPage('config', 'diagnostics')}>{t('ui.ux.homeViewLogs')}</button>}>
+          <p>{t('home.runtime.unknownHint')}</p>
+          <details><summary>{t('home.runtime.errorDetails')}</summary><p>{statusError}</p></details>
+        </Notice>}
+        {!statusError && !coreStatus && <div className="home-runtime-message" aria-hidden="true" />}
+        {!statusError && coreStatus && !coreInstalled && <Notice tone="info" variant="text" className="home-runtime-message">{t('home.runtime.installHint')}</Notice>}
+        {recovery && <Notice tone={recovery.phase === 'failed' ? 'error' : 'warn'} variant="text"
+          action={recovery.phase === 'failed' ? <button type="button" className="link-button home-inline-link" onClick={() => navigateToPage('config', 'diagnostics')}>{t('ui.ux.homeViewLogs')}</button> : undefined}>
+          <p>{t(recovery.phase === 'failed' ? 'kernel.recovery.failedHint' : recovery.phase === 'waiting' ? 'kernel.recovery.waitingHint' : 'kernel.recovery.restartingHint', { attempt: recovery.attempt, seconds: recovery.delaySeconds })}</p>
+          {recovery.detail && <details><summary>{t('kernel.recovery.details')}</summary><p>{recovery.detail}</p></details>}
+        </Notice>}
+
+        <div className="button-row panel-action-row control-action-row">
+          {statusError ? <button type="button" className="primary-button" disabled={coreProcessBusy} onClick={() => void refreshStatus()}>
+            <RefreshCw size={14} aria-hidden="true" />
+            {t('common.retry')}
+          </button> : coreStatus && !coreInstalled ? <button type="button" className="primary-button" onClick={() => navigateToPage('versions')}>
+            <Download size={14} aria-hidden="true" />
+            {t('home.runtime.installAction')}
+          </button> : <button
+            type="button"
+            className={canStop ? 'danger-button home-runtime-stop' : 'primary-button'}
+            disabled={!coreInstalled || coreProcessBusy}
+            onClick={() =>
+              void runCoreProcessCommand(
+                canStop ? 'stop_core_process' : 'start_core_process',
+              )
+            }
+          >
+            {canStop ? <Square size={13} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+            {coreProcessBusy ? t('common.processing') : canStop ? t('kernel.action.stop') : t('kernel.action.start')}
+          </button>}
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={!coreInstalled || !coreRunning || coreProcessBusy}
+            onClick={() =>
+              void runCoreProcessCommand('restart_core_process')
+            }
+          >
+            <RotateCw size={14} aria-hidden="true" />
+            {t('kernel.action.restart')}
+          </button>
+        </div>
+        <FloatingNotice key={processFeedback.revision} notice={processFeedback.notice} onDismiss={processFeedback.clearNotice} />
+      </div>}
+      <HomeAccessPanel
+        profiles={apiProfiles} apiKey={homeApiKey} keyError={homeApiKeyError}
+        ready={coreReady} copiedField={copiedApiField} onCopy={copyApiValue}
+      />
+    </div>
+  );
 
   return (
     <section className="page kernel-page home-page home-dashboard" aria-label={t('app.nav.home')}>
-      <HomeOverviewCards snapshot={overview.snapshot} loading={overview.loading} coreReady={coreReady} onRefresh={overview.refresh} actions={<>
-        <ModelCatalogRefreshButton key={`${coreReady}:${healthContext}`} disabled={!coreReady || coreProcessBusy || overview.loading} onRefreshed={overview.refresh} />
-        <CoreHealthPanel compact
-          coreReady={coreReady} models={overview.snapshot?.models ?? []}
-          modelsLoading={overview.loading}
-          modelsError={overview.snapshot?.errors.models ?? ''}
-          onRefreshModels={overview.refresh} contextKey={healthContext}
-        /></>} />
+      {showQuickStart ? (
+        <Notice
+          tone="info"
+          variant="box"
+          className="home-quickstart-strip"
+          onDismiss={() => setQuickStartDismissed(true)}
+          action={(
+            <div className="home-quickstart-actions">
+              <button type="button" className="primary-button compact-button" onClick={() => navigateToPage('easy')}>
+                {t('ui.ux.homeQuickStartEasy')}
+              </button>
+              <button type="button" className="secondary-button compact-button" onClick={() => navigateToPage('oauth')}>
+                {t('ui.ux.homeQuickStartOAuth')}
+              </button>
+              <button type="button" className="secondary-button compact-button" onClick={() => navigateToPage('api')}>
+                {t('ui.ux.homeQuickStartApi')}
+              </button>
+            </div>
+          )}
+        >
+          <span>{t('ui.ux.homeQuickStartTitle')}</span>
+        </Notice>
+      ) : null}
+      {coldStartPriority ? topGrid : null}
+      <HomeOverviewCards
+        snapshot={overview.snapshot}
+        loading={overview.loading}
+        coreReady={coreReady}
+        onRefresh={overview.refresh}
+        onNavigate={(pageId) => navigateToPage(pageId)}
+        actions={<>
+          <ModelCatalogRefreshButton key={`${coreReady}:${healthContext}`} disabled={!coreReady || coreProcessBusy || overview.loading} onRefreshed={overview.refresh} />
+          <CoreHealthPanel compact
+            coreReady={coreReady} models={overview.snapshot?.models ?? []}
+            modelsLoading={overview.loading}
+            modelsError={overview.snapshot?.errors.models ?? ''}
+            onRefreshModels={overview.refresh} contextKey={healthContext}
+          />
+        </>}
+      />
       <RoutingPanel coreReady={coreReady} />
-      <div className="home-top-grid">
-        {externalEndpoint ? <div className="panel surface-panel control-panel">
-          <div className="panel-heading home-panel-heading">
-            <h2 id="home-cpa-runtime" tabIndex={-1}>{t('home.runtime.externalTitle')}</h2>
-            <button type="button" className="icon-button quiet ghost small-button" onClick={() => void refreshStatus()} title={t('home.runtime.checkConnection')} aria-label={t('home.runtime.checkConnection')}><RefreshCw size={15} aria-hidden="true" /></button>
-          </div>
-          <dl className="panel-detail-grid home-runtime-details">
-            <div className="panel-detail-row"><dt>{t('remote.endpoint')}</dt><dd>{externalEndpoint}</dd></div>
-            <div className="panel-detail-row"><dt>{t('home.runtime.connectionStatus')}</dt><dd>
-              <span role="status" className={`home-runtime-state ${statusError ? 'error' : coreReady ? 'success' : 'pending'}`}>
-                <span className="home-runtime-dot" aria-hidden="true" />
-                {t(statusError ? 'home.runtime.connectionFailed' : coreReady ? 'remote.apiReady' : 'common.detecting')}
-              </span>
-            </dd></div>
-          </dl>
-          <Notice tone={statusError ? 'warn' : 'info'} variant="text" className="home-runtime-message">{t(statusError ? 'home.runtime.checkEndpointHint' : 'home.runtime.externalHint')}</Notice>
-        </div> : <div className="panel surface-panel control-panel">
-          <div className="panel-heading home-panel-heading">
-            <div>
-              <h2 id="home-cpa-runtime" tabIndex={-1}>{t('kernel.control.title')}</h2>
-              {!coreStatus || !coreInstalled ? (
-                <p>{t(!coreStatus ? (statusError ? 'home.runtime.unknown' : 'home.runtime.checking') : 'home.runtime.notInstalled')}</p>
-              ) : null}
-            </div>
-            <button type="button" className="icon-button quiet ghost small-button" disabled={coreProcessBusy} onClick={() => void refreshStatus()} title={t('kernel.control.refresh')} aria-label={t('kernel.control.refresh')}><RefreshCw size={15} aria-hidden="true" /></button>
-          </div>
-          <dl className="panel-detail-grid home-runtime-details">
-            <div className="panel-detail-row" data-runtime="installation">
-              <dt>{t('kernel.control.installStatus')}</dt>
-              <dd>{coreStatus ? t(coreInstalled ? 'kernel.control.installed' : 'kernel.status.notInstalled') : t(statusError ? 'common.detectionFailed' : 'common.detecting')}</dd>
-            </div>
-            <div className="panel-detail-row" data-runtime="status">
-              <dt>{t('kernel.control.runStatus')}</dt>
-              <dd><span className={`home-runtime-state ${statusTone}`} role="status" title={statusError || undefined}>
-                {coreProcessBusy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <span className="home-runtime-dot" aria-hidden="true" />}
-                {statusLabel}
-              </span></dd>
-            </div>
-            <div className="panel-detail-row">
-              <dt>{t('kernel.overview.coreVersion')}</dt>
-              <dd>
-                <span className="mono-tag">
-                  {currentVersion
-                    || (!coreStatus ? (statusError ? '—' : t('common.detecting')) : coreInstalled ? t('common.unavailable') : t('kernel.status.notInstalled'))}
-                </span>
-              </dd>
-            </div>
-            <div className="panel-detail-row">
-              <dt>{t('kernel.overview.appVersion')}</dt>
-              <dd><span className="mono-tag">{currentAppVersion}</span></dd>
-            </div>
-            <div className="panel-detail-row">
-              <dt>{t('kernel.control.pid')}</dt>
-              <dd><span className="mono-tag">{coreStatus?.processId || (coreStatus ? t('kernel.control.noPid') : '—')}</span></dd>
-            </div>
-            <div className="panel-detail-row">
-              <dt>{t('home.runtime.port')}</dt>
-              <dd><span className="mono-tag">{customPort}</span></dd>
-            </div>
-          </dl>
-          {statusError && <Notice tone="error" variant="text" className="home-runtime-message">
-            <p>{t('home.runtime.unknownHint')}</p>
-            <details><summary>{t('home.runtime.errorDetails')}</summary><p>{statusError}</p></details>
-          </Notice>}
-          {!statusError && !coreStatus && <div className="home-runtime-message" aria-hidden="true" />}
-          {!statusError && coreStatus && !coreInstalled && <Notice tone="info" variant="text" className="home-runtime-message">{t('home.runtime.installHint')}</Notice>}
-          {recovery && <Notice tone={recovery.phase === 'failed' ? 'error' : 'warn'} variant="text">
-            <p>{t(recovery.phase === 'failed' ? 'kernel.recovery.failedHint' : recovery.phase === 'waiting' ? 'kernel.recovery.waitingHint' : 'kernel.recovery.restartingHint', { attempt: recovery.attempt, seconds: recovery.delaySeconds })}</p>
-            {recovery.detail && <details><summary>{t('kernel.recovery.details')}</summary><p>{recovery.detail}</p></details>}
-          </Notice>}
-
-          <div className="button-row panel-action-row control-action-row">
-            {statusError ? <button type="button" className="primary-button" disabled={coreProcessBusy} onClick={() => void refreshStatus()}>
-              <RefreshCw size={14} aria-hidden="true" />
-              {t('common.retry')}
-            </button> : coreStatus && !coreInstalled ? <button type="button" className="primary-button" onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'versions' }))}>
-              <Download size={14} aria-hidden="true" />
-              {t('home.runtime.installAction')}
-            </button> : <button
-              type="button"
-              className={canStop ? 'danger-button home-runtime-stop' : 'primary-button'}
-              disabled={!coreInstalled || coreProcessBusy}
-              onClick={() =>
-                void runCoreProcessCommand(
-                  canStop ? 'stop_core_process' : 'start_core_process',
-                )
-              }
-            >
-              {canStop ? <Square size={13} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-              {coreProcessBusy ? t('common.processing') : canStop ? t('kernel.action.stop') : t('kernel.action.start')}
-            </button>}
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={!coreInstalled || !coreRunning || coreProcessBusy}
-              onClick={() =>
-                void runCoreProcessCommand('restart_core_process')
-              }
-            >
-              <RotateCw size={14} aria-hidden="true" />
-              {t('kernel.action.restart')}
-            </button>
-          </div>
-          <FloatingNotice key={processFeedback.revision} notice={processFeedback.notice} onDismiss={processFeedback.clearNotice} />
-        </div>}
-        <HomeAccessPanel
-          profiles={apiProfiles} apiKey={homeApiKey} keyError={homeApiKeyError}
-          ready={coreReady} copiedField={copiedApiField} onCopy={copyApiValue}
-        />
-      </div>
+      {!coldStartPriority ? topGrid : null}
       <FloatingNotice key={copyFeedback.revision} notice={copyFeedback.notice} onDismiss={copyFeedback.clearNotice} />
     </section>
   );

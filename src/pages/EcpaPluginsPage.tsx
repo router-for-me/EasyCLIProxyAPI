@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Check, ChevronDown, Copy, Download, ExternalLink, KeyRound, Puzzle, RefreshCw, Search, TriangleAlert, X } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { Button } from '../components/Button';
 import { Notice } from '../components/Notice';
 import { Popover } from '../components/Popover';
 import { PluginLogo } from '../components/ProviderLogo';
+import { SearchInput } from '../components/SearchInput';
 import { useI18n } from '../i18n';
 import { openExternalUrl } from '../services/appSettings';
 import {
@@ -657,40 +659,27 @@ export function EcpaPluginsPage() {
         </Notice>
       ) : null}
       <div className="ecpa-plugins-controls">
-        <div className="ecpa-plugin-search search-control" data-size="default">
-          <Search size={17} aria-hidden="true" />
-          <input
-            ref={searchRef}
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t('ecpaPlugins.search')}
-            aria-label={t('ecpaPlugins.search')}
-            title={t('ecpaPlugins.searchHint')}
-          />
-          <button
-            type="button"
-            className="icon-button quiet ghost tiny-button ecpa-plugin-search-clear"
-            disabled={!search}
-            aria-label={t('common.clear')}
-            title={t('common.clear')}
-            onClick={() => {
-              setSearch('');
-              searchRef.current?.focus();
-            }}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <button
-          type="button"
-          className="secondary-button compact-button ecpa-plugin-refresh"
+        <SearchInput
+          ref={searchRef}
+          containerClassName="ecpa-plugin-search"
+          clearButtonClassName="ecpa-plugin-search-clear"
+          clearLabel={t('common.clear')}
+          value={search}
+          onChange={setSearch}
+          placeholder={t('ecpaPlugins.search')}
+          aria-label={t('ecpaPlugins.search')}
+          title={t('ecpaPlugins.searchHint')}
+        />
+        <Button
+          variant="secondary"
+          size="compact"
+          className="ecpa-plugin-refresh"
           disabled={refreshing}
+          icon={<RefreshCw size={15} aria-hidden="true" />}
           onClick={() => void refreshRegistry()}
         >
-          <RefreshCw size={15} aria-hidden="true" />
           {t('common.refresh')}
-        </button>
+        </Button>
       </div>
 
       <div className="ecpa-results-bar">

@@ -20,7 +20,7 @@
   transition: opacity 160ms ease, box-shadow 160ms ease, bottom 160ms ease;
 }
 
-body:has(.config-sticky-save-bar) #browser-mock-toolbar {
+body:has(.config-sticky-save-bar, .auth-file-detail-drawer, .usage-event-drawer) #browser-mock-toolbar {
   bottom: 72px;
 }
 

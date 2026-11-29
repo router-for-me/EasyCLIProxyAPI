@@ -59,8 +59,15 @@
   }
 }
 
-.app-shell:has(:is(.oauth-management-page, .usage-records-page, .config-page, .agents-page:not(.agents-page-embedded), .api-access-page, .quota-page, .version-page, .plugins-page)) .content {
+.app-shell:not(.app-shell-easy-mode) .content {
   padding: clamp(12px, 1.5vw, 20px) clamp(12px, 1.5vw, 20px) 16px;
+}
+
+.version-management-page,
+.config-page > .config-settings-layout {
+  width: 100%;
+  max-width: 1240px;
+  margin-inline: auto;
 }
 
 .oauth-management-page,
