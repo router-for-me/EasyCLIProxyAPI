@@ -26,6 +26,8 @@ export type SidebarHubDefinition = {
   footer?: boolean;
 };
 
+export const ACCOUNT_SWITCHING_ENTRY_VISIBLE: boolean = false;
+
 export const SIDEBAR_HUBS: readonly SidebarHubDefinition[] = [
   { id: 'home', pageIds: ['home'] },
   { id: 'access', labelKey: 'app.nav.hub.access', pageIds: ['api', 'oauth', 'routing'] },
