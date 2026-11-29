@@ -36,6 +36,7 @@ import {
   Menu,
   MessageCircle,
   Network,
+  Orbit,
   PackageOpen,
   Blocks,
   Puzzle,
@@ -108,6 +109,7 @@ const UsageRecordsPage = lazy(() => import('./pages/UsageRecordsPage').then((m) 
 const RoutingPage = lazy(() => import('./pages/routing/RoutingPage').then((m) => ({ default: m.RoutingPage })));
 const PluginsPage = lazy(() => import('./pages/PluginsPage').then((m) => ({ default: m.PluginsPage })));
 const McpSkillsPage = lazy(() => import('./pages/McpSkillsPage').then((m) => ({ default: m.McpSkillsPage })));
+const AntigravityManagePage = lazy(() => import('./pages/AntigravityManagePage').then((m) => ({ default: m.AntigravityManagePage })));
 const PluginResourcePage = lazy(() => import('./pages/PluginResourcePage').then((m) => ({ default: m.PluginResourcePage })));
 const ConfigManagementPage = lazy(() => import('./pages/configManagement/ConfigManagementPage'));
 
@@ -207,6 +209,12 @@ const pages = [
     labelKey: 'app.nav.mcpSkills',
     icon: Blocks,
     component: McpSkillsPage,
+  },
+  {
+    id: 'antigravity-manage',
+    labelKey: 'app.nav.antigravityManage',
+    icon: Orbit,
+    component: AntigravityManagePage,
   },
 ] as const;
 

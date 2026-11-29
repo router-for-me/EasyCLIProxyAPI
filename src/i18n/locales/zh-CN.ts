@@ -60,6 +60,7 @@ export const zhCN: Record<string, string> = {
   'app.nav.plugins': '插件',
   'plugins.updateAvailable': '插件有可用更新',
   'app.nav.mcpSkills': 'MCP与Skills',
+  'app.nav.antigravityManage': 'Antigravity管理',
   'app.nav.pluginPages': '插件页面',
   'oauth.vertex.title': 'Vertex JSON 登录',
   'oauth.vertex.locationPlaceholder': 'us-central1',

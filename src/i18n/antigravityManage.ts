@@ -1,0 +1,186 @@
+import { getCurrentLocale, type AppLocale } from './index';
+import { createTraditionalMessages } from './traditional';
+
+const messages = {
+  title: ['Antigravity管理', 'Antigravity Manager', 'Antigravity 管理'],
+  description: [
+    '通过独立隔离的 Antigravity Lab 副本将 CPA API（及 OpenAI 兼容模型）接入 Antigravity 原生模型选择器与 Orchestrator，不影响原版配置与凭据。',
+    'Connect CPA API and OpenAI-compatible models into Antigravity native model picker and Orchestrator via an isolated Antigravity Lab copy without modifying the original installation.',
+    '独立した Antigravity Lab コピーを通じて CPA API や OpenAI 互換モデルを Antigravity のネイティブモデル選択と Orchestrator に統合します。元の環境は変更しません。',
+  ],
+  tabModels: ['CPA 模型接入', 'CPA Model Bridge', 'CPA モデル接続'],
+  tabCopy: ['隔离副本与构建', 'Isolated Copy & Build', '分離コピーとビルド'],
+  tabDiagnostics: ['目录预览与诊断', 'Catalogue & Diagnostics', 'カタログと診断'],
+  refresh: ['刷新', 'Refresh', '更新'],
+  openDataDir: ['打开数据目录', 'Open Data Folder', 'データフォルダを開く'],
+  launchCopy: ['启动 Antigravity Lab', 'Launch Antigravity Lab', 'Antigravity Lab を起動'],
+  copyRunning: ['Lab 副本运行中', 'Lab Copy Running', 'Lab コピー実行中'],
+  copyNotBuilt: ['尚未构建副本', 'Copy Not Built', 'コピー未構築'],
+  copyReady: ['副本已就绪 v{version}', 'Copy Ready v{version}', 'コピー準備完了 v{version}'],
+  loading: ['正在加载 Antigravity 管理状态…', 'Loading Antigravity management status...', 'Antigravity 管理状態を読み込み中…'],
+
+  // Models tab
+  sourceCardTitle: ['模型来源与获取', 'Model Source & Discovery', 'モデルソースと取得'],
+  sourceCpa: ['本地 CPA API', 'Local CPA API', 'ローカル CPA API'],
+  sourceCustom: ['自定义 OpenAI 兼容服务', 'Custom OpenAI-Compatible', 'カスタム OpenAI 互換'],
+  cpaEndpointLabel: ['CPA 接口地址', 'CPA Endpoint', 'CPA エンドポイント'],
+  cpaKeyLabel: ['使用 CPA 密钥', 'CPA API Key', 'CPA API キー'],
+  customBaseUrlLabel: ['接口根地址', 'Base URL', 'ベース URL'],
+  customBaseUrlPlaceholder: ['例如 http://127.0.0.1:8317/v1 或 https://api.openai.com/v1', 'e.g. http://127.0.0.1:8317/v1 or https://api.openai.com/v1', '例: http://127.0.0.1:8317/v1'],
+  customApiKeyLabel: ['API Key', 'API Key', 'API キー'],
+  customApiKeyPlaceholder: ['本机服务可留空', 'Optional for local servers', 'ローカルサービスは空欄可'],
+  fetchModels: ['获取模型列表', 'Fetch Models', 'モデル一覧を取得'],
+  fetchingModels: ['正在获取模型…', 'Fetching models...', 'モデルを取得中…'],
+  searchModelsPlaceholder: ['搜索模型 ID…', 'Filter models by ID...', 'モデル ID で検索…'],
+  selectAll: ['全选', 'Select all', 'すべて選択'],
+  selectedCount: ['已选 {selected} / {total}', '{selected} / {total} selected', '{selected} / {total} 選択中'],
+  addSelectedModels: ['添加所选模型', 'Add Selected Models', '選択したモデルを追加'],
+  addingModels: ['正在添加…', 'Adding...', '追加中…'],
+  manualAddTitle: ['手动添加模型 ID', 'Add Model ID Manually', 'モデル ID を手動追加'],
+  manualModelPlaceholder: ['输入模型 ID，如 claude-opus-4-6 或 gpt-5.4', 'Enter model ID, e.g. claude-opus-4-6 or gpt-5.4', 'モデル ID を入力 (例: claude-opus-4-6)'],
+  manualAddButton: ['添加', 'Add', '追加'],
+  noDiscoveredModels: ['该端点未返回可用模型。', 'No models were returned by this endpoint.', '利用可能なモデルが見つかりませんでした。'],
+
+  savedModelsTitle: ['已接入的模型（共 {count} 个）', 'Connected Models ({count})', '接続済みモデル ({count} 件)'],
+  savedModelsRestartHint: [
+    '新增、移除模型或修改上下文窗口后，请重启 Antigravity Lab（或在托盘菜单点「重新加载 CPA 模型目录」）以刷新原生模型列表。',
+    'After adding/removing models or changing context window, restart Antigravity Lab (or reload the model catalogue from its menu) to refresh the native model list.',
+    'モデルの追加・削除やコンテキスト長の変更後は、Antigravity Lab を再起動してモデル一覧を更新してください。',
+  ],
+  noSavedModels: ['尚未添加任何 CPA / 外部模型', 'No CPA or external models added yet', 'CPA / 外部モデルはまだ追加されていません'],
+  noSavedModelsHint: [
+    '点击上方「获取模型列表」从 CPA 拉取模型，选中后添加到 Antigravity 原生模型选择器与 Orchestrator。',
+    'Click "Fetch Models" above to load models from CPA and inject them into Antigravity native model picker and Orchestrator.',
+    '上の「モデル一覧を取得」から CPA モデルを取得し、Antigravity のモデル選択に追加してください。',
+  ],
+  badgeCpa: ['CPA', 'CPA', 'CPA'],
+  badgeCustom: ['自定义', 'Custom', 'カスタム'],
+  contextLabel: ['上下文 (K)', 'Context (K)', 'コンテキスト (K)'],
+  wireModeLabel: ['协议', 'Wire API', 'プロトコル'],
+  wireAuto: ['自动', 'Auto', '自動'],
+  wireChat: ['Chat Completions', 'Chat Completions', 'Chat Completions'],
+  wireResponses: ['Responses API', 'Responses API', 'Responses API'],
+  imagesToggle: ['支持图片', 'Images', '画像対応'],
+  effortsLabel: ['推理档位', 'Reasoning Efforts', '推論レベル'],
+  effortsAutoHint: ['自动推导：{efforts}', 'Auto: {efforts}', '自動: {efforts}'],
+  effortsNone: ['无档位（单模型）', 'Single model (no tiers)', '単一モデル'],
+  testChat: ['测试对话', 'Test Chat', 'チャットテスト'],
+  testTools: ['测试工具', 'Test Tools', 'ツールテスト'],
+  testing: ['测试中…', 'Testing...', 'テスト中…'],
+  remove: ['移除', 'Remove', '削除'],
+  editModel: ['配置', 'Configure', '設定'],
+  saveChanges: ['保存', 'Save', '保存'],
+  cancel: ['取消', 'Cancel', 'キャンセル'],
+  displayNameLabel: ['显示名称（可选）', 'Display Name (optional)', '表示名 (任意)'],
+  displayNamePlaceholder: ['留空则默认使用模型 ID', 'Leave blank to use model ID', '空欄の場合はモデル ID を使用'],
+  testPassed: ['测试通过（{ms} ms · {wire}）：{msg}', 'Passed ({ms} ms · {wire}): {msg}', '成功 ({ms} ms · {wire}): {msg}'],
+  testFailed: ['测试未通过（{ms} ms · {wire}）：{msg}', 'Failed ({ms} ms · {wire}): {msg}', '失敗 ({ms} ms · {wire}): {msg}'],
+
+  // Copy & Build tab
+  isolationBannerTitle: ['完全隔离，不修改原版 Antigravity', 'Fully Isolated — Original Antigravity Untouched', '完全分離 — 元の Antigravity は変更しません'],
+  isolationBannerDesc: [
+    '构建过程仅以只读方式读取原版安装包，并在独立目录生成 Antigravity Lab 副本：使用独立标识（com.local.agy-lab）、独立数据目录（AGY Lab）、独立系统凭据槽位（agy-lab-001）与 agy-lab:// 回调协议，并移除自动更新以防覆盖。',
+    'Building reads the original installation read-only and outputs an isolated Antigravity Lab copy with its own identity (com.local.agy-lab), userData (AGY Lab), credential slot (agy-lab-001), agy-lab:// callback, and disabled auto-updater.',
+    'ビルドは元のインストールを読み取り専用で参照し、独立した ID・データディレクトリ・認証スロットを持つ Antigravity Lab コピーを生成します。',
+  ],
+  stepSourceTitle: ['1. 原版 Antigravity 安装来源（只读）', '1. Official Antigravity Source (Read-Only)', '1. 公式 Antigravity ソース (読み取り専用)'],
+  sourcePathLabel: ['原版目录路径', 'Source Installation Path', 'ソースインストールパス'],
+  browse: ['浏览…', 'Browse...', '参照…'],
+  sourceStatusVerified: ['已验证官方版本 v{version}（SHA-256 匹配）', 'Verified official v{version} (SHA-256 matched)', '公式 v{version} 検証済み (SHA-256 一致)'],
+  sourceStatusFoundUnverified: ['检测到 v{version}（{msg}）', 'Detected v{version} ({msg})', 'v{version} 検出 ({msg})'],
+  sourceStatusMissing: ['未找到原版 Antigravity（支持版本：{versions}）', 'Original Antigravity not found (supported: {versions})', '公式 Antigravity が見つかりません (対応: {versions})'],
+
+  stepElectronTitle: ['2. Electron {version} 运行时包', '2. Electron {version} Runtime Package', '2. Electron {version} ランタイム'],
+  electronDesc: [
+    '原版 Antigravity.exe 启用了 ASAR 完整性校验熔丝，因此隔离副本需要官方 Electron {version} 发行包作为宿主并完成 SHA-256 校验。',
+    'Official Antigravity.exe enables Electron ASAR integrity fuses, so the isolated copy uses an official SHA-256 verified Electron {version} runtime.',
+    '公式 Antigravity.exe は ASAR 整合性チェックが有効なため、分離コピーには SHA-256 検証済みの公式 Electron {version} が必要です。',
+  ],
+  electronVerified: ['已缓存并校验通过：{name}（{size} MB）', 'Cached & verified: {name} ({size} MB)', 'キャッシュ・検証済み: {name} ({size} MB)'],
+  electronMissing: ['尚未准备 {name}', '{name} not cached yet', '{name} 未ダウンロード'],
+  downloadElectron: ['下载并校验 Electron {version}', 'Download & Verify Electron {version}', 'Electron {version} をダウンロード'],
+  downloadingElectron: ['正在下载并校验 Electron…', 'Downloading & verifying Electron...', 'Electron をダウンロード中…'],
+  pickLocalArchive: ['选择本地 ZIP…', 'Pick Local ZIP...', 'ローカル ZIP を選択…'],
+
+  stepBuildTitle: ['3. 副本选项与构建', '3. Copy Options & Build', '3. コピー設定とビルド'],
+  outputDirLabel: ['隔离副本输出目录', 'Isolated Copy Output Directory', '分離コピー出力先'],
+  shareGeminiLabel: ['共享原版全局规则与 Skills（GEMINI.md、skills/）', 'Share global rules & Skills with original app (GEMINI.md, skills/)', '元のアプリとグローバルルール・Skills を共有'],
+  shareGeminiHint: [
+    '开启后，副本会将原版 ~/.gemini 下的全局规则与 Skills 链接到隔离目录，会话历史与账号凭据依然完全隔离。',
+    'Links global rules and Skills from ~/.gemini into the isolated profile while keeping conversations and credentials strictly isolated.',
+    '有効にすると ~/.gemini のルールと Skills のみをリンクし、会話履歴と認証情報は完全に分離します。',
+  ],
+  buildCopy: ['构建隔离副本', 'Build Isolated Copy', '分離コピーをビルド'],
+  rebuildCopy: ['重新构建副本', 'Rebuild Copy', 'コピーを再ビルド'],
+  buildingCopy: ['正在解包、打补丁并打包 ASAR…', 'Extracting, patching & packing ASAR...', '展開・パッチ適用・ASAR パック中…'],
+  openCopyDir: ['打开副本目录', 'Open Copy Folder', 'コピーフォルダを開く'],
+  removeCopy: ['删除副本', 'Delete Copy', 'コピーを削除'],
+  confirmRemoveCopy: ['确认删除已构建的隔离副本？原版 Antigravity 及模型配置不会被删除。', 'Delete the built isolated copy? Original Antigravity and saved model connections will be kept.', 'ビルド済みの分離コピーを削除しますか？元のアプリやモデル設定は保持されます。'],
+  buildMetaVersion: ['已构建版本', 'Built Version', 'ビルドバージョン'],
+  buildMetaTime: ['构建时间', 'Built At', 'ビルド日時'],
+  buildMetaPatches: ['已应用补丁', 'Applied Patches', '適用済みパッチ'],
+  patchLoginIsolated: ['凭据存储隔离', 'Credential Isolation', '認証情報の分離'],
+  patchContextCap: ['256K 上下文上限解除', '256K Context Cap Lifted', '256K 上限解除'],
+  patchRenderer: ['Orchestrator 角色解锁', 'Orchestrator Roles Unlocked', 'Orchestrator 対応'],
+  platformUnsupported: [
+    '当前平台暂不支持一键构建 Antigravity Lab 副本（仅支持 Windows x64 / macOS Apple Silicon），但仍可配置并测试 CPA 模型。',
+    'One-click copy building is only supported on Windows x64 and macOS Apple Silicon; you can still manage and test CPA models here.',
+    'このプラットフォームではワンクリックビルドは未対応ですが、CPA モデルの管理とテストは利用できます。',
+  ],
+
+  // Diagnostics tab
+  cataloguePreviewTitle: ['注入模型目录预览（fetchAvailableModels）', 'Injected Model Catalogue Preview (fetchAvailableModels)', '注入モデルカタログプレビュー'],
+  cataloguePreviewHint: [
+    '下方展示 Antigravity 语言服务向本地桥接代理请求模型目录时，将追加到原生选择器与 Orchestrator 的模型条目。',
+    'Shows the exact entries that the local cloud proxy injects into Antigravity native model picker and Orchestrator.',
+    'ローカルクラウドプロキシが Antigravity に注入するモデルエントリのプレビューです。',
+  ],
+  colModelId: ['注入 ID', 'Injected ID', '注入 ID'],
+  colDisplayName: ['选择器名称', 'Display Name', '表示名'],
+  colSlot: ['占位枚举', 'Placeholder Slot', 'スロット'],
+  colContext: ['上下文 / 最大输出', 'Context / Max Output', 'コンテキスト / 最大出力'],
+  colCapabilities: ['能力', 'Capabilities', '機能'],
+  noCatalogueEntries: ['暂无启用的模型连接，目录注入为空。', 'No enabled connections; nothing will be injected.', '有効な接続がありません。'],
+
+  diagnosticsStatsTitle: ['云端桥接代理诊断', 'Cloud Proxy Diagnostics', 'クラウドプロキシ診断'],
+  openDiagnosticsDir: ['打开诊断目录', 'Open Diagnostics Folder', '診断フォルダを開く'],
+  statTotalRequests: ['代理总请求数', 'Total Proxied Requests', '総プロキシリクエスト'],
+  statExternalRequests: ['外部/CPA 生成请求', 'External / CPA Calls', '外部 / CPA リクエスト'],
+  statPromptTokens: ['累计输入 Token', 'Total Prompt Tokens', '累計入力トークン'],
+  statCacheHitRate: ['提示缓存命中率', 'Prompt Cache Hit Rate', 'キャッシュヒット率'],
+  recentCallsTitle: ['最近外部模型调用记录（不记录对话正文或密钥）', 'Recent External Calls (No Prompts or Keys Logged)', '最近の外部モデル呼び出し履歴'],
+  noRecentCalls: ['暂无调用记录。启动 Antigravity Lab 并使用 CPA 模型后会在此显示结构统计。', 'No call records yet. Launch Antigravity Lab and use a CPA model to inspect traffic stats here.', '呼び出し履歴はまだありません。'],
+  colTime: ['时间', 'Time', '時刻'],
+  colModel: ['模型', 'Model', 'モデル'],
+  colTurns: ['轮次', 'Turns', 'ターン'],
+  colTokens: ['输入 / 缓存 Token', 'Prompt / Cached Tokens', '入力 / キャッシュ'],
+} as const;
+
+export type AntigravityManageMessageKey = keyof typeof messages;
+
+const zhCNFlat = Object.fromEntries(
+  Object.entries(messages).map(([k, v]) => [k, v[0]]),
+) as Record<AntigravityManageMessageKey, string>;
+
+const zhTWMessages = createTraditionalMessages(zhCNFlat);
+
+export function agyManageText(
+  key: AntigravityManageMessageKey,
+  locale: AppLocale = getCurrentLocale(),
+  vars?: Record<string, string | number>,
+): string {
+  let text: string;
+  if (locale === 'zh-TW') {
+    text = zhTWMessages[key] ?? messages[key][0];
+  } else if (locale === 'ja') {
+    text = messages[key][2] ?? messages[key][1] ?? messages[key][0];
+  } else if (locale === 'zh-CN') {
+    text = messages[key][0];
+  } else {
+    text = messages[key][1] ?? messages[key][0];
+  }
+  if (!vars) return text;
+  return text.replace(/\{(\w+)\}/g, (_, name: string) =>
+    vars[name] !== undefined ? String(vars[name]) : `{${name}}`,
+  );
+}

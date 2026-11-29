@@ -2749,6 +2749,151 @@ export function createBrowserMockRuntime(
         if (skill) skill.enabled = Boolean(payload.enabled);
         return null;
       }
+      case 'antigravity_lab_get_status':
+      case 'antigravity_lab_save_settings':
+      case 'antigravity_lab_add_models':
+      case 'antigravity_lab_update_model':
+      case 'antigravity_lab_remove_model':
+      case 'antigravity_lab_download_electron':
+      case 'antigravity_lab_build_copy':
+      case 'antigravity_lab_remove_copy':
+      case 'antigravity_lab_launch_copy': {
+        const mockPort = state.guiSettings.port || 8317;
+        const mockApiKeys = state.coreConfig.apiKeys.length
+          ? state.coreConfig.apiKeys
+          : [{ apiKey: '123456', remark: 'Default' }];
+        const defaultConnections = [
+          {
+            id: 'mock-agy-cpa-1',
+            source: 'cpa',
+            model: 'claude-opus-4-6',
+            displayName: null,
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+            hasApiKey: true,
+            wireMode: 'auto',
+            contextTokens: 512000,
+            reasoningEfforts: [],
+            defaultReasoningEfforts: [],
+            supportsImages: false,
+            enabled: true,
+          },
+        ];
+        return {
+          platformSupported: true,
+          supportedVersions: ['2.35.1', '2.35.2', '2.36.0'],
+          labRootDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab',
+          bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\bridge-config.json',
+          diagnosticsDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics',
+          shareGeminiConfig: true,
+          source: {
+            path: 'C:\\Mock\\Programs\\antigravity',
+            exists: true,
+            version: '2.36.0',
+            supportedVersion: true,
+            hashVerified: true,
+            message: null,
+          },
+          electron: {
+            expectedVersion: '44.9.1',
+            archiveName: 'electron-v44.9.1-win32-x64.zip',
+            archivePath: 'C:\\Mock\\cache\\electron-v44.9.1-win32-x64.zip',
+            checksumsPath: 'C:\\Mock\\cache\\electron-44.9.1-SHASUMS256.txt',
+            archiveExists: true,
+            checksumsExists: true,
+            verified: true,
+            sizeBytes: 118489088,
+            error: null,
+          },
+          copy: {
+            outputDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\dist\\Antigravity Lab',
+            built: command === 'antigravity_lab_build_copy' || command === 'antigravity_lab_launch_copy',
+            executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\dist\\Antigravity Lab\\Antigravity Lab.exe',
+            running: command === 'antigravity_lab_launch_copy',
+            metadata:
+              command === 'antigravity_lab_build_copy' || command === 'antigravity_lab_launch_copy'
+                ? {
+                    version: '2.36.0',
+                    sourcePath: 'C:\\Mock\\Programs\\antigravity',
+                    builtAt: new Date().toISOString(),
+                    executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\dist\\Antigravity Lab\\Antigravity Lab.exe',
+                    bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\bridge-config.json',
+                    loginIsolated: true,
+                    contextCapLifted: true,
+                    rendererPatched: true,
+                  }
+                : null,
+          },
+          cpa: {
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+            port: mockPort,
+            selectedApiKey: mockApiKeys[0]?.apiKey || '123456',
+            availableKeys: mockApiKeys.map((k: { apiKey: string; remark?: string }) => ({
+              key: k.apiKey,
+              masked: `${k.apiKey.slice(0, 3)}***`,
+              remark: k.remark || 'Default',
+            })),
+          },
+          connections: defaultConnections,
+          diagnostics: {
+            inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\cloud-request-inventory.json',
+            callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\external-calls.jsonl',
+            updatedAt: null,
+            totalRequests: 0,
+            externalRequests: 0,
+            promptTokens: 0,
+            cachedTokens: 0,
+            cacheHitRate: 0,
+            recentCalls: [],
+            cataloguePreview: [
+              {
+                id: 'agy-ext-mockagycpa1',
+                groupId: 'agy-ext-mockagycpa1',
+                connectionId: 'mock-agy-cpa-1',
+                displayName: 'claude-opus-4-6 · CPA',
+                placeholderModel: 'MODEL_PLACEHOLDER_M1200',
+                model: 'claude-opus-4-6',
+                source: 'cpa',
+                effort: null,
+                contextTokens: 512000,
+                maxTokens: 552000,
+                maxOutputTokens: 32768,
+                supportsImages: false,
+                supportsThinking: false,
+              },
+            ],
+          },
+        };
+      }
+      case 'antigravity_lab_discover_models':
+        return [
+          { id: 'claude-opus-4-6', contextTokens: 200000 },
+          { id: 'gpt-5.4', reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'], contextTokens: 400000 },
+          { id: 'gemini-2.5-pro', contextTokens: 1000000 },
+        ];
+      case 'antigravity_lab_test_model':
+        return {
+          ok: true,
+          mode: readString(payload.mode) === 'tools' ? 'tools' : 'chat',
+          wireUsed: 'chat_completions',
+          message: readString(payload.mode) === 'tools' ? 'Tool call and result roundtrip succeeded.' : 'OK',
+          responsePreview: 'OK',
+          latencyMs: 120,
+        };
+      case 'antigravity_lab_open_directory':
+        return null;
+      case 'antigravity_lab_get_diagnostics':
+        return {
+          inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\cloud-request-inventory.json',
+          callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-lab\\diagnostics\\external-calls.jsonl',
+          updatedAt: null,
+          totalRequests: 0,
+          externalRequests: 0,
+          promptTokens: 0,
+          cachedTokens: 0,
+          cacheHitRate: 0,
+          recentCalls: [],
+          cataloguePreview: [],
+        };
       case 'get_runtime_capabilities':
         return {
           mode: 'desktop',

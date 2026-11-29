@@ -2824,6 +2824,7 @@ export const ru: Record<MessageKey, string> = {
   'routing.hideDisabled': 'Скрыть отключенные',
   'routing.showDisabled': 'Показать отключенные',
   'app.nav.mcpSkills': 'MCP и Skills',
+  'app.nav.antigravityManage': 'Antigravity',
   'authFiles.tags.manage': 'Управление тегами',
   'authFiles.tags.search': 'Поиск существующих тегов',
   'authFiles.tags.untagged': 'Без тега',
