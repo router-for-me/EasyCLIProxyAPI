@@ -1732,6 +1732,15 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
 
   const launchAgent = async (target: AgentLaunchTarget | null) => {
     if (!target) return;
+    if (hasPendingChanges && !embedded) {
+      const proceedWithSaved = await askConfirmation({
+        title: t('ui.ux.agentLaunchStaleTitle'),
+        message: t('ui.ux.agentLaunchStaleDesc'),
+        confirmText: t('ui.ux.agentLaunchAnyway'),
+        cancelText: t('common.cancel'),
+      });
+      if (!proceedWithSaved) return;
+    }
     if (target.id === 'cli' || selected === 'vscode-copilot') {
       openLaunchDirectoryDialog(target);
       return;
@@ -1986,7 +1995,10 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
       canTemplate={canEnable && !nativeOauth}
       onTemplate={() => void openDefaultConfirmation()}
       onOpenManagement={() => setActiveSubpage('management')}
-      onRefreshModels={refreshModels} />
+      onRefreshModels={refreshModels}
+      onNavigateToSource={!embedded ? (pageId) => requestAppNavigation(() => {
+        window.dispatchEvent(new CustomEvent('app:navigate', { detail: pageId }));
+      }) : undefined} />
     : null;
 
   const editDesktopEntries = (entries: ClaudeDesktopModelMapping[]) => {
@@ -2501,6 +2513,11 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
                   </div>
                 </section>
               </div>
+              {selected === 'codex' && hasPendingChanges ? (
+                <Notice tone="info" variant="text" className="agent-pending-lock-notice">
+                  {t('ui.ux.agentPendingLockHint')}
+                </Notice>
+              ) : null}
               <AgentConfigManagementPanel pi={isPiClient} codex={selected === 'codex'} busyAction={busyAction}
                 codexApprovalModelControl={selected === 'codex' ? <CodexApprovalModelControl
                   disabled={busy || loading || hasPendingChanges || Boolean(activeStatus?.codexNativeOauth)}

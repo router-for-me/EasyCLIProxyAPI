@@ -38,12 +38,7 @@ const testTimeout = setTimeout(() => {
     };
     const select = async name => {
       const item = page.locator('.agent-list-items button').filter({ has: page.getByText(name, { exact: true }) });
-      const pagination = page.locator('.agent-client-pagination button');
-      for (let index = 0; index < 16 && await pagination.first().isEnabled(); index += 1) await pagination.first().click();
-      for (let index = 0; index < 16 && !await item.count(); index += 1) {
-        assert.equal(await pagination.last().isEnabled(), true, `${name} must be reachable`);
-        await pagination.last().click();
-      }
+      await item.scrollIntoViewIfNeeded();
       await item.click();
       await page.waitForFunction(name => document.querySelector('.agent-list-items button.active strong')?.textContent === name, name);
     };

@@ -18,6 +18,7 @@ import { Dialog } from './Dialog';
 import { DropdownMenu } from './DropdownMenu';
 import { EmptyState } from './EmptyState';
 import { Notice } from './Notice';
+import { SearchInput } from './SearchInput';
 import { Select } from './Select';
 import { ThemeDiyGuide } from './ThemeDiyGuide';
 import './ThemeSelector.css';
@@ -295,30 +296,15 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
           {mode === 'system' ? <p className="theme-selector-system-hint">{t('app.theme.catalog.systemHint')}</p> : null}
         </div>
         <div className="theme-selector-filters">
-          <label className="theme-selector-search search-control" data-size="default">
-            <Search size={16} aria-hidden="true" />
-            <input ref={search} type="search" className="config-dialog-text-input"
-              aria-label={t('app.theme.catalog.search')} placeholder={t('app.theme.catalog.searchHint')}
-              value={query} onChange={event => setQuery(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Escape' && query) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setQuery('');
-                }
-              }} />
-            {query ? (
-              <button
-                type="button"
-                className="icon-button quiet ghost tiny-button"
-                aria-label={t('ui.search.clear')}
-                title={t('ui.search.clear')}
-                onClick={() => { setQuery(''); search.current?.focus(); }}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            ) : null}
-          </label>
+          <SearchInput
+            ref={search}
+            containerClassName="theme-selector-search"
+            inputClassName="config-dialog-text-input"
+            aria-label={t('app.theme.catalog.search')}
+            placeholder={t('app.theme.catalog.searchHint')}
+            value={query}
+            onChange={setQuery}
+          />
           <Select className="config-dialog-text-input" aria-label={t('app.theme.catalog.source')} value={source}
             onChange={event => setSource(event.target.value as Source)}>
             <option value="all">{t('app.theme.catalog.all')}</option>

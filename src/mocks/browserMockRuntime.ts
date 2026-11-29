@@ -154,16 +154,16 @@ function createCoreStatus(scenario: BrowserMockScenario) {
 function createUsageEvents() {
   const models = ['gpt-5.2-codex', 'claude-sonnet-4-6', 'gemini-3-pro'];
   const longError = 'Mock upstream rate limit exceeded: this preview account reached its per-minute request allowance while several parallel jobs were active. The proxy retried the request three times, but every attempt received HTTP 429. Retry after 45 seconds or reduce the number of concurrent requests. If this keeps happening, check the provider quota and the client retry policy. Diagnostic context: route=/v1/responses, attempt=3/3, window=60s, trace=preview_long_error_0123456789abcdefghijklmnopqrstuvwxyz_0123456789abcdefghijklmnopqrstuvwxyz.';
-  return Array.from({ length: 18 }, (_, index) => {
+  const recentEvents = Array.from({ length: 18 }, (_, index) => {
     const failed = index === 5 || index === 13;
-    const input = 1_200 + index * 137;
-    const output = failed ? 0 : 380 + index * 31;
-    const reasoning = failed ? 0 : 160 + index * 19;
-    const cacheRead = index % 3 === 0 ? 640 : 0;
+    const input = 12_400 + index * 2_850;
+    const output = failed ? 0 : 3_200 + index * 410;
+    const reasoning = failed ? 0 : 960 + index * 110;
+    const cacheRead = index % 3 === 0 ? 4_200 : 0;
     return {
       id: `mock-event-${index + 1}`,
       row_id: String(index + 1),
-      timestamp: isoHoursAgo(index < 5 ? (index + 1) / 120 : index / 2),
+      timestamp: isoHoursAgo(index < 5 ? (index + 1) / 450 : index / 2),
       latency_ms: 620 + index * 47,
       ttft_ms: failed ? null : 180 + index * 9,
       source: index % 2 === 0 ? 'codex' : 'claude-code',
@@ -197,6 +197,158 @@ function createUsageEvents() {
       },
     };
   });
+
+  // Multi-window historical records across current and previous 5h/daily/weekly/monthly cycles.
+  const windowSeeds: Array<{
+    authIndex: string;
+    provider: string;
+    source: string;
+    sourceDisplay: string;
+    model: string;
+    endpoint: string;
+    hoursAgo: number[];
+    inputBase: number;
+    outputBase: number;
+  }> = [
+    {
+      authIndex: 'mock-codex-1',
+      provider: 'openai-oauth',
+      source: 'codex',
+      sourceDisplay: 'Codex',
+      model: 'gpt-5.2-codex',
+      endpoint: '/v1/responses',
+      hoursAgo: [0.6, 1.4, 2.2, 4.8, 6.2, 7.1, 26, 54, 110, 148, 196],
+      inputBase: 148_000,
+      outputBase: 32_000,
+    },
+    {
+      authIndex: 'mock-claude-1',
+      provider: 'claude-oauth',
+      source: 'claude-code',
+      sourceDisplay: 'Claude Code',
+      model: 'claude-sonnet-4-6',
+      endpoint: '/v1/messages',
+      hoursAgo: [0.4, 1.1, 1.8, 3.6, 5.8, 7.4, 30, 68, 124, 182],
+      inputBase: 112_000,
+      outputBase: 26_000,
+    },
+    {
+      authIndex: 'mock-codex-exhausted',
+      provider: 'openai-oauth',
+      source: 'codex',
+      sourceDisplay: 'Codex',
+      model: 'gpt-5.2-codex',
+      endpoint: '/v1/responses',
+      hoursAgo: [0.3, 0.9, 1.7, 2.8, 3.5, 5.4, 6.9, 36, 84, 152, 210],
+      inputBase: 260_000,
+      outputBase: 58_000,
+    },
+    {
+      authIndex: 'mock-antigravity-team-with-a-long-account-name',
+      provider: 'antigravity',
+      source: 'antigravity-cli',
+      sourceDisplay: 'Antigravity CLI',
+      model: 'gemini-3-pro',
+      endpoint: '/v1/chat/completions',
+      hoursAgo: [0.5, 1.5, 5.6, 42, 136],
+      inputBase: 94_000,
+      outputBase: 21_000,
+    },
+    {
+      authIndex: 'mock-antigravity-team-with-a-long-account-name',
+      provider: 'antigravity',
+      source: 'antigravity-cli',
+      sourceDisplay: 'Antigravity CLI',
+      model: 'claude-sonnet-4-6',
+      endpoint: '/v1/messages',
+      hoursAgo: [0.7, 1.6, 6.1, 48, 142],
+      inputBase: 135_000,
+      outputBase: 29_000,
+    },
+    {
+      authIndex: 'mock-kimi-personal',
+      provider: 'kimi',
+      source: 'kimi-code',
+      sourceDisplay: 'Kimi Code',
+      model: 'kimi-k2-5',
+      endpoint: '/v1/chat/completions',
+      hoursAgo: [0.8, 2.4, 6.5, 38, 130, 260],
+      inputBase: 88_000,
+      outputBase: 19_000,
+    },
+    {
+      authIndex: 'mock-xai-subscription',
+      provider: 'xai',
+      source: 'grok-build',
+      sourceDisplay: 'Grok Build',
+      model: 'grok-code',
+      endpoint: '/v1/chat/completions',
+      hoursAgo: [1.2, 4.5, 28, 76, 168],
+      inputBase: 76_000,
+      outputBase: 18_000,
+    },
+    {
+      authIndex: 'mock-devin-team',
+      provider: 'devin',
+      source: 'opencode',
+      sourceDisplay: 'OpenCode',
+      model: 'claude-sonnet-4-6',
+      endpoint: '/v1/messages',
+      hoursAgo: [1.0, 3.8, 14, 32, 92, 176],
+      inputBase: 92_000,
+      outputBase: 22_000,
+    },
+  ];
+
+  let nextId = recentEvents.length + 1;
+  const historicalEvents = windowSeeds.flatMap((seed) =>
+    seed.hoursAgo.map((hours, offset) => {
+      const id = nextId++;
+      const input = seed.inputBase + offset * 14_500;
+      const output = seed.outputBase + offset * 3_200;
+      const cacheRead = Math.round(input * 0.35);
+      return {
+        id: `mock-window-event-${id}`,
+        row_id: String(id),
+        timestamp: isoHoursAgo(hours),
+        latency_ms: 740 + offset * 55,
+        ttft_ms: 210 + offset * 12,
+        source: seed.source,
+        source_display: seed.sourceDisplay,
+        failed: false,
+        canceled: false,
+        failure_status: 0,
+        failure_body: '',
+        provider: seed.provider,
+        auth_index: seed.authIndex,
+        auth_type: 'oauth',
+        client_agent: seed.source,
+        request_id: `mock-window-req-${id}`,
+        response_model: seed.model,
+        model: seed.model,
+        alias: '',
+        reasoning_effort: 'medium',
+        service_tier: 'default',
+        response_service_tier: 'default',
+        endpoint: seed.endpoint,
+        api_key_hash: 'mock-key-hash',
+        api_key_display: 'sk-mock••••••••2026',
+        api_key_remark: 'Browser Mock key',
+        tokens: {
+          input_tokens: input,
+          output_tokens: output,
+          reasoning_tokens: Math.round(output * 0.25),
+          cache_read_tokens: cacheRead,
+          cache_creation_tokens: 0,
+          total_tokens: input + output,
+        },
+      };
+    }),
+  );
+
+  return [...recentEvents, ...historicalEvents].sort(
+    (left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp),
+  );
 }
 
 function createAgentStatuses() {
@@ -295,6 +447,7 @@ function createState(scenario: BrowserMockScenario) {
       auth_index: 'mock-codex-1',
       account_id: 'acct_mock_codex',
       email: 'codex.mock@example.com',
+      status: 'active',
       disabled: false,
       priority: 0,
       success: 138,
@@ -316,6 +469,7 @@ function createState(scenario: BrowserMockScenario) {
       path: 'C:\\EasyCLIProxyAPI\\oauth\\claude-team.json',
       auth_index: 'mock-claude-1',
       email: 'claude.mock@example.com',
+      status: 'active',
       disabled: false,
       priority: 0,
       success: 92,
@@ -539,6 +693,21 @@ function createState(scenario: BrowserMockScenario) {
         model: 'claude-sonnet-4-6', prompt: 3, completion: 15, cacheRead: 0.3, cacheCreation: 3.75,
         promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: true,
         source: 'mock', sourceModelId: 'claude-sonnet-4-6', updatedAtMs: Date.now(),
+      },
+      {
+        model: 'gemini-3-pro', prompt: 1.25, completion: 10, cacheRead: 0.3, cacheCreation: 0,
+        promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: false,
+        source: 'mock', sourceModelId: 'gemini-3-pro', updatedAtMs: Date.now(),
+      },
+      {
+        model: 'kimi-k2-5', prompt: 0.6, completion: 2.5, cacheRead: 0.15, cacheCreation: 0,
+        promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: false,
+        source: 'mock', sourceModelId: 'kimi-k2-5', updatedAtMs: Date.now(),
+      },
+      {
+        model: 'grok-code', prompt: 0.2, completion: 1.5, cacheRead: 0.05, cacheCreation: 0,
+        promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: false,
+        source: 'mock', sourceModelId: 'grok-code', updatedAtMs: Date.now(),
       },
     ],
     usageStorage: { maxDatabaseSizeMb: 512, databaseSizeBytes: 84 * 1024 * 1024, totalRecords: events.length, deletedRecords: 0 },
@@ -1356,6 +1525,30 @@ export function createBrowserMockRuntime(
   }
   const pluginMock = createPluginMock(state, pluginPages, onPluginWebview);
   const emit = (event: string, payload: unknown) => emitEvent(event, clone(payload));
+  if (scenario === 'running' && delayMs === 0 && typeof window !== 'undefined') {
+    let pulseSeq = 100;
+    window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!state.coreStatus.ready || state.usageEvents.length < 3) return;
+      const slot = pulseSeq % 3;
+      pulseSeq += 1;
+      const template = state.usageEvents[slot];
+      const latency = 460 + (pulseSeq % 5) * 65;
+      state.usageEvents[slot] = {
+        ...template,
+        id: `mock-live-${pulseSeq}`,
+        row_id: `live-${pulseSeq}`,
+        request_id: `mock-live-req-${pulseSeq}`,
+        timestamp: new Date(Date.now() - latency).toISOString(),
+        latency_ms: latency,
+        failed: false,
+        canceled: false,
+        failure_status: 0,
+        failure_body: '',
+      };
+      emit('usage-records-updated', {});
+    }, 4200);
+  }
   let configVersion = 1;
   const configDocument: ConfigDocument = { yaml: initialMockConfigYaml, etag: `"${'1'.padStart(64, '0')}"`, remarks: [], remarksUnavailable: false };
   let reverseProxyConfig = {

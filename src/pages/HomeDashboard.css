@@ -10,7 +10,6 @@
   max-width: 1240px;
   min-width: 0;
   margin-inline: auto;
-  font-family: -apple-system, BlinkMacSystemFont, var(--font-family-sans);
 }
 
 
@@ -67,6 +66,7 @@
 .home-field-error { color: var(--failure-badge-text); font-size: 13px; line-height: 1.5; }
 .home-field-empty { color: var(--text-secondary); font-size: 13px; line-height: 1.5; }
 .home-inline-link { gap: 3px; line-height: 1.5; }
+.home-copy-field .home-inline-link { margin-left: auto; flex: none; }
 
 .home-overview-heading { flex-wrap: wrap; margin: 0 2px 10px; }
 .home-overview-heading > div { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
@@ -77,7 +77,27 @@
 .home-overview-actions .core-health-entry { gap: 8px 12px; }
 .home-overview-actions .core-health-entry-status { order: -1; }
 .home-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
-.home-stat-card { --stat-color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 14px 0; padding: 0 20px; border: 0; background: transparent; }
+.home-stat-card { --stat-color: var(--text-secondary); position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 14px 0; padding: 0 20px; border: 0; background: transparent; }
+.home-stat-card.interactive { cursor: pointer; }
+.home-stat-card > h3 > .link-button {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  text-align: start;
+  text-decoration: none;
+}
+.home-stat-card > h3 > .link-button::after {
+  content: '';
+  position: absolute;
+  inset: -6px 6px;
+  border-radius: var(--radius-md);
+}
+@media (hover: hover) and (pointer: fine) {
+  .home-stat-card.interactive:hover > h3 > .link-button::after { background: color-mix(in srgb, var(--ui-accent) 4%, transparent); }
+}
+.home-quickstart-strip { align-items: center; }
+.home-quickstart-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.home-quickstart-actions .compact-button { margin-top: 0; }
 .home-stat-card + .home-stat-card { border-left: 1px solid var(--home-line); }
 .home-stat-card.success { --stat-color: var(--success-color); }
 .home-stat-card.warning { --stat-color: var(--amber-text); }

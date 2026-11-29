@@ -1,5 +1,7 @@
 import { Notice } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
+import { Button } from '../components/Button';
+import { SearchInput } from '../components/SearchInput';
 import { Switch } from '../components/Switch';
 import { onConfigFilesChanged } from '../services/events';
 import { restartCoreProcess } from '../services/coreLifecycle';
@@ -37,7 +39,8 @@ import {
 } from '../services/reverseProxy';
 import { CoolingToggle } from '../components/settings/CoolingToggle';
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { open, useRuntimeCapabilities } from '../services/platform';
+import { hasBackend, open, useRuntimeCapabilities } from '../services/platform';
+import { APP_NAVIGATION_REQUEST_EVENT, requestAppNavigation, type AppNavigationRequest } from '../navigation';
 import {
   AlertCircle,
   ArrowRight,
@@ -248,7 +251,18 @@ export function ConfigPanelPage() {
   const renderFeedback = (feedback: ReturnType<typeof useAppNotice>, visible = true) => (
     visible ? <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} /> : null
   );
-  const [activeSubpage, setActiveSubpage] = useState<ConfigSubpage>('general');
+  const [activeSubpage, setActiveSubpage] = useState<ConfigSubpage>(() => {
+    try {
+      const initial = window.sessionStorage.getItem('cpa-gui.config-initial-subpage');
+      if (initial) {
+        window.sessionStorage.removeItem('cpa-gui.config-initial-subpage');
+        if (settingsCategories.some((item) => item.id === initial)) return initial as ConfigSubpage;
+      }
+    } catch {
+      /* ignore storage failures */
+    }
+    return 'general';
+  });
   const [settingsSearch, setSettingsSearch] = useState('');
   const [dirtyTemplateGroups, setDirtyTemplateGroups] = useState<readonly string[]>([]);
   const [sensitiveWordsDirty, setSensitiveWordsDirty] = useState(false);
@@ -283,12 +297,10 @@ export function ConfigPanelPage() {
     const focusSearchFromKeyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const isSlash = event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey;
-      const isShortcutK = event.key.toLowerCase() === 'k' && (event.metaKey || event.ctrlKey) && !event.altKey;
-      if (!isSlash && !isShortcutK) return;
+      if (!isSlash) return;
       const target = event.target;
       const typingElsewhere = target instanceof HTMLElement
-        && target.closest('input, textarea, select, [contenteditable="true"]')
-        && !(isShortcutK && target === searchRef.current);
+        && target.closest('input, textarea, select, [contenteditable="true"]');
       if (typingElsewhere) return;
       event.preventDefault();
       searchRef.current?.focus();
@@ -1484,6 +1496,12 @@ export function ConfigPanelPage() {
   useEffect(() => {
     const destination = takeRequestedSettingField();
     if (destination) navigateToSetting(destination);
+    const onSubpageRequest = (event: Event) => {
+      const requested = (event as CustomEvent<ConfigSubpage>).detail;
+      if (requested) activateConfigSubpage(requested);
+    };
+    window.addEventListener('cpa:config-subpage', onSubpageRequest);
+    return () => window.removeEventListener('cpa:config-subpage', onSubpageRequest);
   }, []);
   const normalizedNetworkHost = hostDraft.trim().replace(/^\[|\]$/g, '').toLowerCase();
   const allowLanDraft = normalizedNetworkHost === '0.0.0.0' || normalizedNetworkHost === '::';
@@ -1611,6 +1629,8 @@ export function ConfigPanelPage() {
     }
   };
 
+  const discardAllRef = useRef(discardAllDirty);
+  discardAllRef.current = discardAllDirty;
   const saveAllRef = useRef(saveAllDirty);
   saveAllRef.current = saveAllDirty;
   const hasDirtyRef = useRef(false);
@@ -1623,9 +1643,36 @@ export function ConfigPanelPage() {
         void saveAllRef.current();
       }
     };
+    const onNavigateRequest = (event: Event) => {
+      if (!hasDirtyRef.current) return;
+      const navEvent = event as AppNavigationRequest;
+      navEvent.preventDefault();
+      void askConfirmation({
+        title: t('ui.ux.unsavedLeaveTitle'),
+        message: t('ui.ux.unsavedLeaveDesc'),
+        confirmText: t('ui.ux.discardAndLeave'),
+        cancelText: t('ui.ux.stayOnPage'),
+        variant: 'danger',
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        discardAllRef.current();
+        navEvent.detail();
+      });
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasDirtyRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    window.addEventListener(APP_NAVIGATION_REQUEST_EVENT, onNavigateRequest);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener(APP_NAVIGATION_REQUEST_EVENT, onNavigateRequest);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [askConfirmation, t]);
 
   return (
     <section className="page config-page" aria-label={st('title')}>
@@ -1640,7 +1687,26 @@ export function ConfigPanelPage() {
                 label: title,
               };
             })} />
-          <div className="config-settings-search search-control" data-size="default"><Search size={18} aria-hidden="true" /><input ref={searchRef} type="search" aria-label={st('search')} placeholder={st('searchHint')} value={settingsSearch} onChange={event => setSettingsSearch(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Escape') setSettingsSearch(''); }} />{searching ? <button type="button" className="icon-button quiet tiny-button" aria-label={st('clearSearch')} onClick={() => { setSettingsSearch(''); searchRef.current?.focus(); }}><X size={16} /></button> : <kbd className="config-settings-search-key" aria-hidden="true">/</kbd>}</div>
+          <SearchInput
+            ref={searchRef}
+            containerClassName="config-settings-search"
+            aria-label={st('search')}
+            placeholder={st('searchHint')}
+            clearLabel={st('clearSearch')}
+            value={settingsSearch}
+            onChange={setSettingsSearch}
+            trailing={!searching ? <kbd className="config-settings-search-key" aria-hidden="true">/</kbd> : null}
+          />
+          {hasBackend() ? (
+            <Button
+              variant="secondary"
+              size="compact"
+              onClick={() => requestAppNavigation(() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config-management' })))}
+            >
+              <span>{t('ui.ux.openFullConfigPanel')}</span>
+              <ArrowRight size={14} aria-hidden="true" />
+            </Button>
+          ) : null}
         </div>
         <div className="config-settings-content" id="config-subpage-panel" role="tabpanel" aria-labelledby={`config-subpage-tab-${activeSubpage}`}>
           {searching ? <section className="config-search-results" aria-label={st('results')}><div className="config-search-heading"><h2>{st('results')}</h2><span role="status">{searchResults.length}</span></div>{searchResults.length ? <div className="surface-card config-search-result-list">{searchResults.map(entry => <button type="button" key={`${entry.target}-${entry.field ?? ''}`} onClick={() => navigateToSetting(entry)}><span className="config-search-result-copy"><strong>{entry.title}</strong><small>{templateText(settingsCategories.find(item => item.id === entry.category)!.title, locale)}{entry.context ? ` / ${entry.context}` : ''}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState variant="box" className="config-search-empty">{st('noResults')}</EmptyState>}</section> : null}
@@ -1759,7 +1825,22 @@ export function ConfigPanelPage() {
                 );
               })
             ) : (
-              <EmptyState className="config-empty-list" icon={<KeyRound size={26} />} title={t('config.keys.empty')} />
+              <EmptyState
+                className="config-empty-list"
+                icon={<KeyRound size={26} />}
+                title={t('config.keys.empty')}
+                action={(
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    disabled={keysDisabled}
+                    onClick={openAddDialog}
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                    <span>{t('config.keys.add')}</span>
+                  </button>
+                )}
+              />
             )}
           </div>
           {!addDialogOpen && deleteIndex === null ? renderFeedback(keyFeedback, !searching && activeSubpage === 'general') : null}

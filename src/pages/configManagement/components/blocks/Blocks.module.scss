@@ -1,5 +1,6 @@
 @use '../../styles' as *;
 
+@layer pages {
 /* 区块编辑器（API 密钥 / 字符串列表 / 插件源认证 / 载荷规则）的共享样式。
    规则从旧 VisualConfigEditor.module.scss 收编，几何统一到 10px 圆角并引用动效 tokens。 */
 
@@ -579,4 +580,5 @@
   .expandableToggle {
     transition: none;
   }
+}
 }

@@ -3,6 +3,8 @@ import { CredentialTagManager } from '../components/CredentialTagManager';
 import { refreshCredential } from '../services/authFileOperations';
 import { mergeCredentialTags } from '../services/credentialTags';
 import { EmptyState } from '../components/EmptyState';
+import { SearchInput } from '../components/SearchInput';
+import { ResourceSkeleton } from '../components/Skeleton';
 import { CredentialCardActions } from '../components/CredentialCardActions';
 import { Checkbox } from '../components/Checkbox';
 import { commitFetchedQuota } from '../services/quotaEnrichment';
@@ -10,7 +12,9 @@ import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from '
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { QuotaActionFeedback } from '../components/QuotaActionFeedback';
 import { AuthFileQuotaPanel } from '../components/AuthFileQuotaPanel';
+import { AuthFileDetailDrawer, type AuthFileDetailTab } from '../components/AuthFileDetailDrawer';
 import { AuthFileSettingsDialog } from '../components/AuthFileSettingsDialog';
+import { useCredentialQuotaUsage } from '../services/credentialWindowUsage';
 import { useQuotaReset } from '../components/useQuotaReset';
 import { CardLayoutGrid, CardLayoutSwitch, useCardLayout, useExpandedCards, useSettledHeights, type StackedColumns } from '../components/CardLayout';
 import { estimateCredentialCardHeight, lowestQuotaRow } from '../services/quotaLayout';
@@ -24,6 +28,7 @@ import { useCredentialReauth } from '../components/useCredentialSignIn';
 import { Notice } from '../components/Notice';
 import { useRuntimeCapabilities } from '../services/platform';
 import { Dialog } from '../components/Dialog';
+import { DropdownMenu, type DropdownMenuItem } from '../components/DropdownMenu';
 import {
   Check,
   ChevronDown,
@@ -31,11 +36,11 @@ import {
   ChevronRight,
   FileDown,
   FolderOpen,
+  Gauge,
   Import,
   LoaderCircle,
   LogIn,
   RefreshCw,
-  Search,
   Settings2,
   X,
 } from 'lucide-react';
@@ -145,7 +150,15 @@ const hasQuota = (file: AuthFile) => Boolean(quotaProviderForFile(file));
 // Stacked matches .auth-file-card-grid (420px minimum, 12px gap); Compact packs narrower glance cards.
 const credentialColumns: StackedColumns = { stacked: { minWidth: 420, gap: 12 }, compact: { minWidth: 280, gap: 8 } };
 
-export function AuthFileManagementPage({ initialProvider }: { initialProvider?: string } = {}) {
+export function AuthFileManagementPage({
+  initialProvider,
+  initialStatusFilter,
+  onOpenSignIn,
+}: {
+  initialProvider?: string;
+  initialStatusFilter?: 'all' | 'enabled' | 'disabled' | 'runtime' | 'problem';
+  onOpenSignIn?: () => void;
+} = {}) {
   const { t } = useI18n();
   const capabilities = useRuntimeCapabilities();
   const privacy = usePrivacyMask();
@@ -164,18 +177,23 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
+  const [detailTarget, setDetailTarget] = useState<{ key: string; tab?: AuthFileDetailTab } | null>(null);
   const [layout, setLayout] = useCardLayout('cpa-gui.auth-files-layout.v1');
   const [openGlances, toggleGlance] = useExpandedCards();
   const settledHeight = useSettledHeights();
   const [providerFilter, setProviderFilter] = useState(() => (
     initialProvider ? providerName({ provider: initialProvider }) : 'all'
   ));
-  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled' | 'runtime' | 'problem'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'disabled' | 'runtime' | 'problem'>(
+    initialStatusFilter ?? 'all',
+  );
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchScope, setBatchScope] = useState<Set<string>>(new Set());
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const toolsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const toolsWrapRef = useRef<HTMLDivElement | null>(null);
   const refreshPending = useRef(false);
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
   const [cooldownResetting, setCooldownResetting] = useState<Set<string>>(() => new Set());
@@ -289,9 +307,9 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
     commitFetchedQuota(cacheGeneration, file, result);
   };
 
-  const refreshAllQuotas = async () => {
+  const refreshAllQuotas = async (targetFiles: AuthFile[] = files) => {
     if (quotaRefreshing || busy || loading) return;
-    const queryable = files.filter((file) => !readBoolean(file, 'disabled') && hasQuota(file));
+    const queryable = targetFiles.filter((file) => !readBoolean(file, 'disabled') && hasQuota(file));
     if (!queryable.length) return;
     setQuotaRefreshing(true);
     setError('');
@@ -426,15 +444,17 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
 
   const pageCount = Math.max(1, Math.ceil(visibleFiles.length / pageSize));
   const currentPage = Math.min(page, pageCount);
-  const pageFiles = visibleFiles.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const pageFiles = useMemo(
+    () => visibleFiles.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [currentPage, pageSize, visibleFiles],
+  );
+  const { historyByKey, windowsByKey } = useCredentialQuotaUsage(pageFiles, quotas);
   useEffect(() => setPage(1), [filter, providerFilter, statusFilter, tagFilter, untaggedOnly, pageSize]);
   useEffect(() => setPage((current) => Math.min(current, pageCount)), [pageCount]);
 
-  const toggleDetails = (key: string) => setExpandedFiles((current) => {
-    const next = new Set(current);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
+  const openDetails = (key: string, tab?: AuthFileDetailTab) => {
+    setDetailTarget((current) => (current?.key === key && !tab ? null : { key, tab }));
+  };
 
   const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(event.currentTarget.files ?? []);
@@ -569,32 +589,124 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
   const disabledCount = files.filter((file) => readBoolean(file, 'disabled')).length;
   const signInCount = signInRequiredKeys.size;
   const runtimeCount = files.filter(isRuntimeOnly).length;
+  const problemCount = useMemo(
+    () => files.filter((file) => !readBoolean(file, 'disabled') && (
+      ['error', 'warning'].includes(authFileHealth(file).tone)
+      || (Array.isArray(file.cooldowns) && file.cooldowns.length > 0)
+      || signInRequiredKeys.has(quotaKey(file))
+    )).length,
+    [files, signInRequiredKeys],
+  );
+  const providerPills = useMemo(() => {
+    const counts = new Map<string, { label: string; rawKey: string; count: number; pluginHint?: string }>();
+    files.forEach((file) => {
+      const label = providerName(file);
+      const rawKey = providerKey(file);
+      const existing = counts.get(label);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(label, {
+          label,
+          rawKey,
+          count: 1,
+          pluginHint: readString(file, 'quota_plugin_id', 'quotaPluginId') || undefined,
+        });
+      }
+    });
+    return Array.from(counts.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [files]);
+  const toolsMenuItems = useMemo<DropdownMenuItem[]>(() => [
+    {
+      key: 'oauth-models',
+      label: t('authFiles.models.toolbarButton'),
+      icon: <Settings2 size={14} aria-hidden="true" />,
+      disabled: loading || busy || oauthModelSaving || oauthModelProviders.length === 0,
+      onSelect: () => {
+        const provider = oauthModelProviders.find((item) => item.label === providerFilter) ?? oauthModelProviders[0];
+        if (provider) void openOauthModelSettings({ ...provider, scope: 'provider' });
+      },
+    },
+    ...(capabilities.canOpenFileManager ? [{
+      key: 'open-dir',
+      label: t('authFiles.openDirectory'),
+      icon: <FolderOpen size={14} aria-hidden="true" />,
+      disabled: busy,
+      onSelect: () => { void openAuthFilesDirectory(); },
+    } satisfies DropdownMenuItem] : []),
+    {
+      key: 'quota-overview',
+      label: t('ui.ux.openQuotaOverview'),
+      icon: <Gauge size={14} aria-hidden="true" />,
+      separatorBefore: true,
+      onSelect: () => {
+        window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'quota' }));
+      },
+    },
+  ], [busy, capabilities.canOpenFileManager, loading, oauthModelProviders, oauthModelSaving, providerFilter, t]);
 
   return (
     <section className="page management-page auth-files-page">
       {confirmationDialog}
       <header className="auth-files-heading">
-        <div><h2>{t('authFiles.title')}</h2><p>{t('authFiles.summary', { files: files.length, disabled: disabledCount })}</p></div>
+        <div>
+          <h2>{t('authFiles.title')}</h2>
+          <p>{t('authFiles.summary', { files: files.length, disabled: disabledCount })}</p>
+          {problemCount > 0 ? (
+            <button
+              type="button"
+              className="auth-heading-attention-pill"
+              aria-pressed={statusFilter === 'problem'}
+              onClick={() => setStatusFilter((current) => (current === 'problem' ? 'all' : 'problem'))}
+            >
+              {t('ui.credQuota.attentionCount', { count: problemCount })}
+            </button>
+          ) : null}
+        </div>
         <div className="auth-files-heading-actions">
-        <button type="button" className="secondary-button small-button ghost" disabled={loading || busy || oauthModelSaving || oauthModelProviders.length === 0} onClick={() => {
-          const provider = oauthModelProviders.find((item) => item.label === providerFilter) ?? oauthModelProviders[0];
-          if (provider) void openOauthModelSettings({ ...provider, scope: 'provider' });
-        }}><Settings2 size={15} />{t('authFiles.models.toolbarButton')}</button>
-        {capabilities.canOpenFileManager ? (
-        <button type="button" className="secondary-button small-button ghost" disabled={busy} onClick={() => void openAuthFilesDirectory()}><FolderOpen size={15} />{t('authFiles.openDirectory')}</button>
-        ) : null}
-        <button type="button" className="secondary-button small-button" onClick={() => void loadFiles()} disabled={loading || busy}>
-          <RefreshCw size={16} className={loading ? 'spin' : ''} />{t('authFiles.toolbar.refreshList')}
-        </button>
-        <button type="button" className="secondary-button small-button ghost" onClick={() => void refreshAllQuotas()} disabled={loading || busy || quotaRefreshing || !files.some((file) => !readBoolean(file, 'disabled') && hasQuota(file))}>
-          <RefreshCw size={16} className={quotaRefreshing ? 'spin' : ''} />{t('authFiles.toolbar.refreshQuota')}
-        </button>
-        <button type="button" className="secondary-button small-button" onClick={() => fileInputRef.current?.click()} disabled={busy}>
-          <Import size={16} />{t('authFiles.import')}
-        </button>
-        <button type="button" className="secondary-button small-button ghost" disabled={busy || loading} onClick={() => { setBatchScope(new Set(visibleFiles.map(quotaKey))); setBatchOpen(true); }}>{t('authFiles.operations.title')}</button>
-        <button type="button" className="secondary-button small-button" disabled={busy || loading} onClick={() => setTagManagerOpen(true)}>{t('authFiles.tags.manage')}</button>
-        <input ref={fileInputRef} type="file" accept=".json,application/json" multiple hidden onChange={(event) => void handleUpload(event)} />
+          <button type="button" className="secondary-button small-button ghost" disabled={busy || loading} onClick={() => { setBatchScope(new Set(visibleFiles.map(quotaKey))); setBatchOpen(true); }}>{t('authFiles.operations.title')}</button>
+          <button type="button" className="secondary-button small-button ghost" disabled={busy || loading} onClick={() => setTagManagerOpen(true)}>{t('authFiles.tags.manage')}</button>
+          <div className="auth-files-tools-wrap" ref={toolsWrapRef}>
+            <button
+              ref={toolsTriggerRef}
+              type="button"
+              className="secondary-button small-button ghost"
+              aria-haspopup="menu"
+              aria-expanded={toolsMenuOpen}
+              onClick={() => setToolsMenuOpen((current) => !current)}
+            >
+              <Settings2 size={14} aria-hidden="true" />
+              {t('ui.credQuota.toolsMenu')}
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+            <DropdownMenu
+              open={toolsMenuOpen}
+              onClose={() => setToolsMenuOpen(false)}
+              triggerRef={toolsTriggerRef}
+              containerRef={toolsWrapRef}
+              ariaLabel={t('ui.credQuota.toolsMenu')}
+              items={toolsMenuItems}
+            />
+          </div>
+          <span className="auth-heading-divider" aria-hidden="true" />
+          <button type="button" className="secondary-button small-button ghost" onClick={() => void loadFiles()} disabled={loading || busy}>
+            <RefreshCw size={15} className={loading ? 'spin' : ''} />{t('authFiles.toolbar.refreshList')}
+          </button>
+          {(() => {
+            const isFiltered = Boolean(filter.trim() || tagFilter || untaggedOnly || providerFilter !== 'all' || statusFilter !== 'all');
+            const scopeFiles = isFiltered ? visibleFiles : files;
+            const queryableCount = scopeFiles.filter((file) => !readBoolean(file, 'disabled') && hasQuota(file)).length;
+            return (
+              <button type="button" className="secondary-button small-button" onClick={() => void refreshAllQuotas(scopeFiles)} disabled={loading || busy || quotaRefreshing || queryableCount === 0}>
+                <RefreshCw size={15} className={quotaRefreshing ? 'spin' : ''} />
+                {isFiltered ? t('ui.ux.refreshFilteredQuota', { count: queryableCount }) : t('authFiles.toolbar.refreshQuota')}
+              </button>
+            );
+          })()}
+          <button type="button" className="primary-button small-button" onClick={() => fileInputRef.current?.click()} disabled={busy}>
+            <Import size={15} />{t('authFiles.import')}
+          </button>
+          <input ref={fileInputRef} type="file" accept=".json,application/json" multiple hidden onChange={(event) => void handleUpload(event)} />
         </div>
       </header>
 
@@ -610,10 +722,54 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
       ) : null}
 
       <section className="panel surface-bare auth-files-panel real-auth-files-panel">
-        <div className="auth-files-toolbar">
-          <div className="auth-files-search search-control" data-size="compact"><Search size={16} aria-hidden="true" />
-          <input value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder={t('authFiles.searchPlaceholder')} aria-label={t('authFiles.searchPlaceholder')} />
+        {providerPills.length > 1 ? (
+          <div className="auth-provider-strip" role="group" aria-label={t('authFiles.filter.allProviders')}>
+            <button
+              type="button"
+              className="auth-provider-pill"
+              aria-pressed={providerFilter === 'all'}
+              onClick={() => setProviderFilter('all')}
+            >
+              <span>{t('quota.filter.all')}</span>
+              <span className="auth-provider-pill-count">{files.length}</span>
+            </button>
+            {providerPills.map((item) => {
+              const pillIcon = resolveProviderIcon(item.rawKey, providerIcons, findPluginLogo(plugins, item.rawKey, item.pluginHint ?? ''));
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="auth-provider-pill"
+                  aria-pressed={providerFilter === item.label}
+                  onClick={() => setProviderFilter((current) => (current === item.label ? 'all' : item.label))}
+                >
+                  {pillIcon.kind === 'builtin' ? (
+                    <img
+                      src={pillIcon.src}
+                      alt=""
+                      data-provider={item.rawKey}
+                      data-monochrome={item.rawKey === 'kimi' || item.rawKey === 'xai' || item.rawKey === 'openai' ? 'true' : undefined}
+                      className={item.rawKey === 'devin' ? 'devin-logo' : undefined}
+                    />
+                  ) : (
+                    <PluginLogo src={pillIcon.kind === 'plugin' ? pillIcon.src : ''} size={14} className="auth-provider-pill-logo" />
+                  )}
+                  <span>{item.label}</span>
+                  <span className="auth-provider-pill-count">{item.count}</span>
+                </button>
+              );
+            })}
           </div>
+        ) : null}
+        <div className="auth-files-toolbar">
+          <SearchInput
+            size="compact"
+            containerClassName="auth-files-search"
+            value={filter}
+            onChange={setFilter}
+            placeholder={t('authFiles.searchPlaceholder')}
+            aria-label={t('authFiles.searchPlaceholder')}
+          />
           <div className="auth-files-filters">
           <Select value={untaggedOnly ? untaggedFilterValue : tagFilter} onChange={(event) => { setUntaggedOnly(event.currentTarget.selectedIndex === 1); setTagFilter(event.currentTarget.selectedIndex === 1 ? '' : event.currentTarget.value); }} aria-label={t('authFiles.tags.label')}>
             <option value="">{t('authFiles.tags.all')}</option>
@@ -648,9 +804,36 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
         </div>
 
         {loading ? (
-          <div className="management-loading"><LoaderCircle size={20} className="spin" />{t('authFiles.loading')}</div>
+          <ResourceSkeleton variant="rows" rows={4} label={t('authFiles.loading')} />
         ) : visibleFiles.length === 0 ? (
-          <EmptyState className="management-empty" icon={<FileDown size={24} />} title={files.length ? t('authFiles.empty.filtered') : t('authFiles.empty.none')}>{files.length ? t('authFiles.empty.tryFilter') : t('authFiles.empty.upload')}</EmptyState>
+          <EmptyState
+            className="management-empty"
+            icon={<FileDown size={24} />}
+            title={files.length ? t('authFiles.empty.filtered') : t('authFiles.empty.none')}
+            action={
+              files.length ? (
+                <button
+                  type="button"
+                  className="secondary-button compact-button"
+                  onClick={() => {
+                    setFilter('');
+                    setTagFilter('');
+                    setUntaggedOnly(false);
+                    setProviderFilter('all');
+                    setStatusFilter('all');
+                  }}
+                >
+                  {t('ui.ux.clearFilters')}
+                </button>
+              ) : onOpenSignIn ? (
+                <button type="button" className="primary-button compact-button" onClick={onOpenSignIn}>
+                  {t('ui.ux.homeQuickStartOAuth')}
+                </button>
+              ) : undefined
+            }
+          >
+            {files.length ? t('authFiles.empty.tryFilter') : t('authFiles.empty.upload')}
+          </EmptyState>
         ) : (
           <div className="auth-file-table-scroll">
           <div className="auth-file-list-head" aria-hidden="true">
@@ -665,7 +848,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
               quota: quotas[quotaKey(file)] ?? idleQuota(),
               tags: normalizeAuthFileTags(file.tags).length > 0,
               cooldown: Boolean(normalizeAuthFileCooldowns(file.cooldowns, receivedAtMs, observedAt)?.records?.length),
-              expanded: expandedFiles.has(quotaKey(file)),
+              expanded: false,
               glance: layout === 'compact' && !openGlances.has(quotaKey(file)),
             }), (quotas[quotaKey(file)] ?? idleQuota()).status === 'loading'))}>
             {pageFiles.map((file) => {
@@ -677,7 +860,6 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
               const identities = authFileIdentities(file);
               const identity = privacy.text(readString(file, 'email', 'project_id', 'label'), identities);
               const displayName = privacy.text(name, identities);
-              const note = privacy.text(readString(file, 'note'), identities);
               const quota = quotas[quotaKey(file)] ?? idleQuota();
               const quotaProvider = quotaProviderForFile(file);
               const metadata = providerKey(file) === 'codex' ? resolveCodexMetadata(file) : undefined;
@@ -697,7 +879,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
                 : hasCooldown && !health.disabled ? t('authFiles.list.cooling')
                 : health.label === 'authFiles.health.active' ? t('authFiles.list.available')
                   : suspended ? t('authFiles.status.disabled') : t(health.label);
-              const expanded = expandedFiles.has(key);
+              const expanded = detailTarget?.key === key;
               const detailsId = `auth-file-details-${encodeURIComponent(key)}`;
               const cooldownResetIndex = authFileCooldownResetIndex(file);
               const resettingCooldown = Boolean(cooldownResetIndex && cooldownResetting.has(cooldownResetIndex));
@@ -748,21 +930,60 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
                   <div className="auth-list-cell auth-list-plan" data-label={t('authFiles.list.plan')}>
                     {plan ? <span title={plan}>{plan}</span> : null}
                     {expiryMs !== undefined ? <small title={t('authFiles.list.expiry', { time: formatDate(new Date(expiryMs).toISOString()) })}>{expiryMs <= now ? t('authFiles.list.expired') : t('authFiles.list.daysRemaining', { count: Math.ceil((expiryMs - now) / 86_400_000) })}</small> : null}
+                    {priority !== 0 ? <small className="auth-priority-meta">{t('authFiles.priority.button', { priority })}</small> : null}
                   </div>
                   <div className="auth-list-cell auth-list-status" data-label={t('authFiles.list.status')}>
                     <span className={`auth-status-badge ${needsSignIn ? 'error' : hasCooldown && !health.disabled ? 'warning' : health.tone}`} title={needsSignIn && health.message ? health.message : statusLabel}>{statusLabel}</span>
-                    <small>{t('authFiles.priority.button', { priority })}</small>
                     {layout === 'compact' ? <button type="button" className="secondary-button tiny-button auth-card-glance-toggle" onClick={() => toggleGlance(key)} aria-expanded={!glance}
                       aria-label={`${t(glance ? 'cardLayout.details.show' : 'cardLayout.details.hide')}: ${identity || displayName}`} title={t(glance ? 'cardLayout.details.show' : 'cardLayout.details.hide')}>
                       <ChevronDown size={14} aria-hidden="true" />
                     </button> : null}
                   </div>
                   <div className="auth-list-cell auth-list-recent" data-label={t('authFiles.list.recent')}><AuthFileRequestStatus file={file} compact /></div>
-                  <div className="auth-list-cell auth-list-usage" data-label={t('authFiles.usage.title')}><AuthFileUsageSummary file={file} /></div>
+                  <div className="auth-list-cell auth-list-usage" data-label={t('authFiles.usage.title')}><AuthFileUsageSummary file={file} history={historyByKey[key]} /></div>
                   <div className="auth-list-cell auth-list-quota" data-label={t('authFiles.list.quota')}>
-                    {quotaProvider ? <AuthFileQuotaPanel compact dense quota={quota} file={file} disabled={busy || disabled} onRefresh={() => void refreshQuota(file)} onReset={quotaProvider === 'codex' || quotaProvider === 'claude' ? () => void resetQuota(file, quota) : undefined} /> : <span className="auth-list-muted">{t('authFiles.list.noQuota')}</span>}
+                    {quotaProvider ? (
+                      <AuthFileQuotaPanel
+                        compact
+                        dense
+                        quota={quota}
+                        file={file}
+                        disabled={busy || disabled}
+                        windowUsage={windowsByKey[key]}
+                        onInspectWindow={() => openDetails(key, 'quota')}
+                        onRefresh={() => void refreshQuota(file)}
+                        onReset={quotaProvider === 'codex' || quotaProvider === 'claude' ? () => void resetQuota(file, quota) : undefined}
+                      />
+                    ) : <span className="auth-list-muted">{t('authFiles.list.noQuota')}</span>}
                     <QuotaActionFeedback quota={quota} name={displayName} />
                   </div>
+                  {needsSignIn || showCooldown ? (
+                    <div className="auth-list-cell auth-list-alerts">
+                      {needsSignIn ? (
+                        <div className="auth-signin-strip" role="group" aria-label={t('authFiles.signIn.required')}>
+                          <LogIn size={15} aria-hidden="true" />
+                          <span>{signingIn ? t('authFiles.signIn.waiting') : t('authFiles.signIn.hint')}</span>
+                          {signingIn && reauth.openFailure?.name === name ? (
+                            <button type="button" className="secondary-button small-button" onClick={() => {
+                              const url = reauth.openFailure?.url ?? '';
+                              void navigator.clipboard.writeText(url).then(() => showNotice({ key: 'oauth.linkCopied' }, 'success'), () => setError(t('common.copyFailed')));
+                            }}>{t('authFiles.signIn.copyLink')}</button>
+                          ) : null}
+                          {signingIn ? (
+                            <button type="button" className="secondary-button small-button" onClick={reauth.cancel}>{t('common.cancel')}</button>
+                          ) : canReauthenticate(file) ? (
+                            <button type="button" className="primary-button small-button" disabled={busy || Boolean(reauth.pending)}
+                              aria-label={`${t('authFiles.signIn.action')}: ${identity || displayName}`} onClick={() => void signInAgain(file)}>
+                              <LogIn size={14} aria-hidden="true" />{t('authFiles.signIn.action')}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {showCooldown ? <AuthFileHealthStatus compact file={file} receivedAtMs={receivedAtMs} observedAt={observedAt}
+                        resetting={resettingCooldown} resetDisabled={busy || loading}
+                        onReset={cooldownResetIndex ? () => void resetCooldown(file) : undefined} /> : null}
+                    </div>
+                  ) : null}
                   <CredentialCardActions
                     identity={identity || displayName} disabled={disabled} busy={busy} resettingCooldown={resettingCooldown}
                     oauth={isOAuthCredentialFile(file)} runtimeOnly={isRuntimeOnly(file)} hasProvider={Boolean(providerKey(file))}
@@ -771,43 +992,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
                     onRefresh={() => void refreshQuota(file)} onSettings={() => setSettingsName(name)}
                     onExclusions={() => void openOauthModelSettings({ provider: providerKey(file), label: providerName(file), scope: 'credential', name })}
                     onModels={() => setModelViewName(name)} onCopy={() => void copyName(name)} onDelete={() => void deleteFile(file)}
-                    onToggle={() => void toggleStatus(file)} onDetails={() => toggleDetails(key)} />
-                  </div>
-                  {needsSignIn ? (
-                    <div className="auth-signin-strip" role="group" aria-label={t('authFiles.signIn.required')}>
-                      <LogIn size={15} aria-hidden="true" />
-                      <span>{signingIn ? t('authFiles.signIn.waiting') : t('authFiles.signIn.hint')}</span>
-                      {signingIn && reauth.openFailure?.name === name ? (
-                        <button type="button" className="secondary-button small-button" onClick={() => {
-                          const url = reauth.openFailure?.url ?? '';
-                          void navigator.clipboard.writeText(url).then(() => showNotice({ key: 'oauth.linkCopied' }, 'success'), () => setError(t('common.copyFailed')));
-                        }}>{t('authFiles.signIn.copyLink')}</button>
-                      ) : null}
-                      {signingIn ? (
-                        <button type="button" className="secondary-button small-button" onClick={reauth.cancel}>{t('common.cancel')}</button>
-                      ) : canReauthenticate(file) ? (
-                        <button type="button" className="primary-button small-button" disabled={busy || Boolean(reauth.pending)}
-                          aria-label={`${t('authFiles.signIn.action')}: ${identity || displayName}`} onClick={() => void signInAgain(file)}>
-                          <LogIn size={14} aria-hidden="true" />{t('authFiles.signIn.action')}
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {showCooldown ? <AuthFileHealthStatus compact file={file} receivedAtMs={receivedAtMs} observedAt={observedAt}
-                    resetting={resettingCooldown} resetDisabled={busy || loading}
-                    onReset={cooldownResetIndex ? () => void resetCooldown(file) : undefined} /> : null}
-                  <div className="auth-list-details" id={detailsId} hidden={!expanded}>
-                    {!showCooldown ? <AuthFileHealthStatus file={file} receivedAtMs={receivedAtMs} observedAt={observedAt} /> : null}
-                    <AuthFileRequestStatus file={file} summary />
-                    {isOAuthCredentialFile(file) ? <button type="button" className="secondary-button small-button" disabled={busy || disabled || resettingCooldown} onClick={() => void refreshToken(file)}>{t('authFiles.operations.refresh')}</button> : null}
-                    <div className="auth-card-meta">
-                      <strong title={displayName}>{displayName}</strong>
-                      <span>{t('authFiles.priority.button', { priority })}</span>
-                      {expiryMs !== undefined ? <span>{t('authFiles.list.expiry', { time: formatDate(new Date(expiryMs).toISOString()) })}</span> : null}
-                      <span>{t('authFiles.list.size')} · {readNumber(file, 'size') === null ? t('authFiles.unknownSize') : `${Math.ceil((readNumber(file, 'size') ?? 0) / 1024)} KB`}</span>
-                      <span>{t('authFiles.list.updated')} · {formatDate(file.modtime ?? file.updated_at ?? file.last_refresh)}</span>
-                    </div>
-                    {note ? <div className="auth-card-note"><span>{t('authFiles.settings.note')}</span><p>{note}</p></div> : null}
+                    onToggle={() => void toggleStatus(file)} onDetails={() => openDetails(key)} />
                   </div>
                 </article>
               );
@@ -839,6 +1024,60 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
 
       {modelViewName ? <AuthFileModelsDialog name={modelViewName} displayName={shownNameFor(modelViewName)} onClose={() => setModelViewName(null)} /> : null}
 
+      {(() => {
+        if (!detailTarget) return null;
+        const targetFile = files.find((item) => quotaKey(item) === detailTarget.key);
+        if (!targetFile) return null;
+        const targetName = fileName(targetFile);
+        const targetKey = quotaKey(targetFile);
+        const targetQuota = quotas[targetKey] ?? idleQuota();
+        const targetQuotaProvider = quotaProviderForFile(targetFile);
+        const targetIcon = resolveProviderIcon(providerKey(targetFile), providerIcons, findPluginLogo(plugins, providerKey(targetFile), readString(targetFile, 'quota_plugin_id', 'quotaPluginId')));
+        const targetCooldownIndex = authFileCooldownResetIndex(targetFile);
+        const targetResettingCooldown = Boolean(targetCooldownIndex && cooldownResetting.has(targetCooldownIndex));
+        return (
+          <AuthFileDetailDrawer
+            id={`auth-file-details-${encodeURIComponent(targetKey)}`}
+            file={targetFile}
+            providerLabel={providerName(targetFile)}
+            iconNode={targetIcon.kind === 'builtin'
+              ? <img
+                  src={targetIcon.src}
+                  alt=""
+                  data-provider={providerKey(targetFile)}
+                  data-monochrome={providerKey(targetFile) === 'kimi' || providerKey(targetFile) === 'xai' || providerKey(targetFile) === 'openai' ? 'true' : undefined}
+                  className={providerKey(targetFile) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
+                />
+              : <PluginLogo src={targetIcon.kind === 'plugin' ? targetIcon.src : ''} size={36} />}
+            quota={targetQuota}
+            initialTab={detailTarget.tab}
+            initialHistory={historyByKey[targetKey]}
+            initialWindows={windowsByKey[targetKey]}
+            receivedAtMs={receivedAtMs}
+            observedAt={observedAt}
+            busy={busy}
+            copied={copied === targetName}
+            needsSignIn={signInRequiredKeys.has(targetKey)}
+            signingIn={reauth.pending === targetName}
+            canSignIn={canReauthenticate(targetFile)}
+            resettingCooldown={targetResettingCooldown}
+            onClose={() => setDetailTarget(null)}
+            onRefreshQuota={() => void refreshQuota(targetFile)}
+            onResetQuota={targetQuotaProvider === 'codex' || targetQuotaProvider === 'claude' ? () => void resetQuota(targetFile, targetQuota) : undefined}
+            onRefreshToken={() => void refreshToken(targetFile)}
+            onResetCooldown={targetCooldownIndex ? () => void resetCooldown(targetFile) : undefined}
+            onSignIn={() => void signInAgain(targetFile)}
+            onCancelSignIn={reauth.cancel}
+            onSettings={() => setSettingsName(targetName)}
+            onModels={() => setModelViewName(targetName)}
+            onExclusions={() => void openOauthModelSettings({ provider: providerKey(targetFile), label: providerName(targetFile), scope: 'credential', name: targetName })}
+            onCopy={() => void copyName(targetName)}
+            onDelete={() => void deleteFile(targetFile)}
+            onToggle={() => void toggleStatus(targetFile)}
+          />
+        );
+      })()}
+
       {oauthModelTarget ? (
         <Dialog className="model-discovery-dialog auth-model-dialog" backdropClassName="model-discovery-backdrop" labelledBy="oauth-model-title" onClose={closeOauthModels} closeDisabled={oauthModelSaving} dismissOnBackdrop>
           <div className="model-discovery-header">
@@ -863,10 +1102,14 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
             <button type="button" className="icon-button quiet" onClick={closeOauthModels} disabled={oauthModelSaving} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
           </div>
 
-          <div className="model-discovery-search search-control" data-size="default">
-            <Search size={16} aria-hidden="true" />
-            <input autoFocus value={oauthModelSearch} onChange={(event) => setOauthModelSearch(event.currentTarget.value)} placeholder={t('authFiles.models.search')} />
-          </div>
+          <SearchInput
+            autoFocus
+            containerClassName="model-discovery-search"
+            value={oauthModelSearch}
+            onChange={setOauthModelSearch}
+            placeholder={t('authFiles.models.search')}
+            aria-label={t('authFiles.models.search')}
+          />
 
           <div className="model-discovery-toolbar">
             <span>{t('authFiles.models.summary', { total: oauthModels.length, excluded: excludedOauthModelCount })}</span>

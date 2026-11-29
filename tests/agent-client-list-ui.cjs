@@ -39,8 +39,8 @@ const screenshots = path.join(os.tmpdir(), 'easycliproxy-agent-clients');
         const list = document.querySelector('.agent-list-items');
         const actual = Array.from(list.querySelectorAll('button strong'), node => node.textContent);
         const selected = list.querySelector('button.active strong')?.textContent;
-        return actual.length > 0 && actual.length <= expected.length && actual.every(name => expected.includes(name))
-          && expected.includes(selected) && list.scrollHeight <= list.clientHeight + 1;
+        return actual.length === expected.length && actual.every((name, index) => name === expected[index])
+          && expected.includes(selected) && list.scrollWidth <= list.clientWidth + 1;
       }, names);
       await manage().click();
       assert.deepEqual(await dialog().locator('label:has(input:checked) strong').allTextContents(), names);
@@ -189,7 +189,7 @@ const screenshots = path.join(os.tmpdir(), 'easycliproxy-agent-clients');
     await page.screenshot({ path: path.join(screenshots, 'manager-desktop.png'), fullPage: true });
     await closeAndFocus(() => cancel().click());
 
-    // Every saved client is reachable exactly once, in the same order, without a second switcher.
+    // Every saved client is rendered in natural scroll order without pagination controls, and hidden clients are reachable via quick search.
     await page.setViewportSize({ width: 1368, height: 912 });
     const savedClients = ['claude-code', 'claude-desktop', 'codex', 'deepseek-harness', 'opencode', 'omp', 'pi',
       'grok-build', 'copilot-cli', 'vscode-copilot', 'antigravity-cli', 'workbuddy', 'zcode', 'kimi-code', 'openclaw'];
@@ -198,49 +198,43 @@ const screenshots = path.join(os.tmpdir(), 'easycliproxy-agent-clients');
     await page.evaluate(({ key, ids }) => localStorage.setItem(key, JSON.stringify(ids)), { key: storageKey, ids: savedClients });
     await page.goto(`${base}/tests/fixtures/agent-backups.html?shell&client=claude-code`, { waitUntil: 'domcontentloaded' });
     await ready();
-    const previous = () => page.getByRole('button', { name: '上一页客户端', exact: true });
-    const next = () => page.getByRole('button', { name: '下一页客户端', exact: true });
-    const namesOnPage = () => page.locator('.agent-list-items strong').allTextContents();
-    const assertFits = async () => {
-      const metrics = await page.locator('.agent-list-items').evaluate(list => {
-        const rect = list.getBoundingClientRect();
-        return { height: list.clientHeight, scrollHeight: list.scrollHeight, scrollWidth: list.scrollWidth,
-          width: list.clientWidth, clipped: Array.from(list.children).some(child => {
-            const r = child.getBoundingClientRect();
-            return r.top < rect.top - 1 || r.bottom > rect.bottom + 1;
-          }) };
-      });
-      assert.ok(metrics.scrollHeight <= metrics.height + 1 && metrics.scrollWidth <= metrics.width + 1);
-      assert.equal(metrics.clipped, false, 'all rows are fully visible on each page');
+    const namesInList = () => page.locator('.agent-list-items button strong').allTextContents();
+    const assertScrollableFitsWidth = async () => {
+      const metrics = await page.locator('.agent-list-items').evaluate(list => ({
+        scrollWidth: list.scrollWidth,
+        width: list.clientWidth,
+        overflowY: getComputedStyle(list).overflowY,
+      }));
+      assert.ok(metrics.scrollWidth <= metrics.width + 1, 'client list must not overflow horizontally');
+      assert.equal(metrics.overflowY, 'auto', 'client list scrolls naturally vertically');
     };
-    const collectPages = async () => {
-      while (await previous().isEnabled()) await previous().click();
-      const names = [];
-      for (let index = 0; index < savedClients.length; index++) {
-        await assertFits();
-        names.push(...await namesOnPage());
-        if (await next().isDisabled()) break;
-        await next().click();
-      }
-      return names;
-    };
+    assert.equal(await page.locator('.agent-client-pagination').count(), 0, 'artificial pagination bar is removed');
     assert.equal(await page.getByRole('button', { name: '切换客户端', exact: true }).count(), 0);
-    assert.deepEqual(await collectPages(), savedNames, 'no saved client is omitted, duplicated or reordered');
-    assert.deepEqual(JSON.parse(await stored()), savedClients, 'browsing leaves the management list unchanged');
+    await assertScrollableFitsWidth();
+    assert.deepEqual(await namesInList(), savedNames, 'no saved client is omitted, duplicated or reordered');
+    assert.deepEqual(JSON.parse(await stored()), savedClients, 'rendering leaves the management list unchanged');
     assert.equal(await page.evaluate(() => localStorage.getItem('cpa-gui.agent-selected-client.v1')), 'claude-code',
-      'browsing pages does not select a different client');
-    const lastPage = await namesOnPage();
-    await page.locator('.agent-list-items button').filter({ has: page.getByText('OpenClaw', { exact: true }) }).click();
-    assert.deepEqual(await namesOnPage(), lastPage, 'selecting a client does not replace or shuffle any row');
+      'initial render keeps selected client');
+    const openClawButton = page.locator('.agent-list-items button').filter({ has: page.getByText('OpenClaw', { exact: true }) });
+    await openClawButton.scrollIntoViewIfNeeded();
+    await openClawButton.click();
+    assert.deepEqual(await namesInList(), savedNames, 'selecting a client does not replace or shuffle any row');
     assert.equal(await activeClient(), 'OpenClaw');
     assert.deepEqual(JSON.parse(await stored()), savedClients, 'selecting leaves the management list unchanged');
     await page.setViewportSize({ width: 360, height: 600 });
-    await page.waitForFunction(() => document.querySelector('.agent-list-items button.active strong')?.textContent === 'OpenClaw'
-      && document.querySelectorAll('.agent-list-items button').length <= 2);
-    await assertFits();
-    assert.deepEqual(await collectPages(), savedNames, 'all managed clients remain reachable after resizing');
+    await page.waitForFunction(() => document.querySelector('.agent-list-items button.active strong')?.textContent === 'OpenClaw');
+    await assertScrollableFitsWidth();
+    assert.deepEqual(await namesInList(), savedNames, 'all managed clients remain reachable after resizing');
     assert.deepEqual(JSON.parse(await stored()), savedClients);
-    // Add/remove only in management. Cancel is inert; Save controls the entire list.
+
+    // Quick search surfaces unlisted clients (e.g. Hermes Agent) and clicking adds & selects in 1 step; management Cancel/Save still works.
+    const quickSearch = page.locator('.agent-client-quick-search input');
+    await quickSearch.fill('Hermes');
+    const hiddenHermesRow = page.locator('.agent-list-items button').filter({ has: page.getByText('Hermes Agent', { exact: true }) });
+    await hiddenHermesRow.waitFor();
+    await quickSearch.fill('');
+    assert.deepEqual(await namesInList(), savedNames, 'clearing quick search without clicking leaves membership unchanged');
+
     await manage().click();
     await checkbox('Hermes Agent').check();
     await checkbox('OpenClaw').uncheck();
@@ -253,8 +247,10 @@ const screenshots = path.join(os.tmpdir(), 'easycliproxy-agent-clients');
     await closeAndFocus(() => save().click());
     const updatedNames = [...savedNames.filter(name => name !== 'OpenClaw'), 'Hermes Agent'];
     assert.equal(await activeClient(), 'Claude Code', 'explicitly removing the current client selects a remaining client');
-    assert.deepEqual(await collectPages(), updatedNames);
-    await page.locator('.agent-list-items button').filter({ has: page.getByText('Hermes Agent', { exact: true }) }).click();
+    assert.deepEqual(await namesInList(), updatedNames);
+    const hermesButton = page.locator('.agent-list-items button').filter({ has: page.getByText('Hermes Agent', { exact: true }) });
+    await hermesButton.scrollIntoViewIfNeeded();
+    await hermesButton.click();
     assert.equal(await page.evaluate(() => window.fixtureCalls.some(call =>
       /^(update_agent_config|set_agent_config_enabled|launch_agent)$/.test(call.cmd))), false,
       'list management and navigation must not write config or launch a client');
@@ -262,7 +258,7 @@ const screenshots = path.join(os.tmpdir(), 'easycliproxy-agent-clients');
     await page.reload();
     await ready();
     assert.equal(await stored(), savedAfterManagement);
-    assert.deepEqual(await collectPages(), updatedNames, 'saved management choices survive reload');
+    assert.deepEqual(await namesInList(), updatedNames, 'saved management choices survive reload');
     await page.setViewportSize({ width: 1368, height: 912 });
     await page.locator('.agent-workbench').screenshot({ path: path.join(screenshots, 'client-pagination.png') });
     assert.equal(await page.evaluate(() => window.fixtureCalls.some(call =>

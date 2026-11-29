@@ -29,6 +29,17 @@ function walkCss(dir: string): string[] {
   });
 }
 
+function walkScssModules(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules') return [];
+      return walkScssModules(full);
+    }
+    return entry.name.endsWith('.module.scss') ? [full] : [];
+  });
+}
+
 describe('CSS layer architecture and specificity regression', () => {
   it('declares consistent layer order before component styles and imports global styles last', () => {
     const indexCss = readFileSync(join(srcRoot, 'styles/index.css'), 'utf8');
@@ -158,6 +169,28 @@ describe('CSS layer architecture and specificity regression', () => {
     }
 
     expect(unlayeredFiles).toEqual([]);
+  });
+
+  it('ensures all SCSS modules wrap rules inside a declared @layer without !important', () => {
+    const scssFiles = walkScssModules(srcRoot);
+    expect(scssFiles.length).toBeGreaterThan(0);
+    const issues: string[] = [];
+
+    for (const filePath of scssFiles) {
+      const relPath = relative(srcRoot, filePath).replaceAll('\\', '/');
+      const content = readFileSync(filePath, 'utf8');
+      if (/!important\b/.test(content)) {
+        issues.push(`${relPath} uses !important`);
+      }
+      const layerMatches = [...content.matchAll(/@layer\s+([a-zA-Z0-9_-]+)\s*\{/g)];
+      if (layerMatches.length === 0) {
+        issues.push(`${relPath} has no @layer wrapper`);
+      } else if (layerMatches.some((match) => !DECLARED_LAYERS[match[1]])) {
+        issues.push(`${relPath} uses undeclared @layer`);
+      }
+    }
+
+    expect(issues).toEqual([]);
   });
 
   it('prohibits internal @layer blocks inside files imported with layer()', () => {

@@ -1,5 +1,6 @@
 @use '../styles' as *;
 
+@layer pages {
 /* 分区卡片：自然高度，无固定高度/无滚动吸附（旧轮播已退役） */
 
 .card {
@@ -145,4 +146,5 @@
   .cardEnter {
     animation: none;
   }
+}
 }

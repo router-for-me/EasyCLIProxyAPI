@@ -2,9 +2,6 @@
 .routing-page { display: flex; flex-direction: column; gap: 18px; }
 .routing-heading, .routing-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .routing-heading { justify-content: space-between; gap: 18px; }
-.routing-heading h1 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
-.routing-heading h1 svg { color: var(--primary-color); }
-.routing-heading p { color: var(--text-secondary); margin: 0; max-width: 680px; font-size: 13px; line-height: 1.6; }
 .routing-actions { margin-left: auto; flex-wrap: wrap; }
 .routing-action-hint { flex-basis: 100%; margin: 6px 0 0; text-align: right; font-size: 12px; line-height: 1.4; color: var(--color-danger-text); }
 .routing-actions > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
@@ -44,7 +41,9 @@
 .routing-failover-fields { display: flex; flex-direction: column; gap: 16px; padding-top: 18px; }
 .routing-summary-pill { border-radius: var(--radius-full); color: var(--primary-color); background: var(--color-accent-soft); padding: 5px 10px; font-size: 12px; cursor: pointer; }
 .routing-changes { position: relative; }
-.routing-change-list { display: flex; flex-direction: column; gap: 0; }
+.routing-change-list { display: flex; flex-direction: column; gap: 6px; }
+.routing-change-list > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--bg-tertiary); font-size: 12px; }
+.routing-change-list > div > span:last-child { font-family: var(--font-mono); color: var(--text-secondary); }
 .routing-change-list--popover { position: absolute; z-index: 10; top: calc(100% + 8px); right: 0; width: min(380px, 80vw); max-height: 360px; overflow: auto; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 12px; box-shadow: 0 8px 24px var(--color-accent-shadow); }
 .routing-flow-entry, .routing-flow-exit { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 14px; min-height: 40px; font-size: 12px; }
 .routing-flow-entry > span:last-child, .routing-flow-exit > span:last-child { color: var(--text-tertiary); }
@@ -94,5 +93,12 @@
 .routing-setting-hint { font-size: 12px; line-height: 1.45; color: var(--text-secondary); max-width: 42ch; }
 
 
+.routing-confirm-dialog { width: min(500px, calc(100vw - 32px)); }
+.routing-confirm-changes { display: flex; flex-direction: column; gap: 6px; max-height: min(260px, 42dvh); margin: 4px 0 8px; padding: 10px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-tertiary); }
+.routing-confirm-change-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 6px 8px; border-radius: var(--radius-sm); background: var(--bg-card); font-size: 12.5px; }
+.routing-confirm-change-target { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.routing-confirm-change-target strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.routing-confirm-change-field { padding: 1px 6px; border-radius: var(--radius-full); background: var(--bg-tertiary); color: var(--text-secondary); font-size: 11px; }
+.routing-confirm-change-diff { color: var(--primary-color); font-family: var(--font-mono); font-size: 12px; }
 .routing-confirm-dialog .close-choice-button { min-height: 44px; }
 }

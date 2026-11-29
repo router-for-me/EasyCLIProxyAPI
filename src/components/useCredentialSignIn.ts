@@ -44,10 +44,10 @@ export function useCredentialSignInWatch(enabled: boolean, targetRevision?: numb
   }, [enabled, targetRevision]);
 }
 
-export const useSignInAlerts = () => useSyncExternalStore(subscribeSignInAlerts, readSignInAlerts);
+export const useSignInAlerts = () => useSyncExternalStore(subscribeSignInAlerts, readSignInAlerts, readSignInAlerts);
 
 export function useSignInNotificationsPreference() {
-  const enabled = useSyncExternalStore(subscribeSignInNotificationsPreference, signInNotificationsEnabled);
+  const enabled = useSyncExternalStore(subscribeSignInNotificationsPreference, signInNotificationsEnabled, signInNotificationsEnabled);
   return [enabled, setSignInNotificationsEnabled] as const;
 }
 
@@ -56,7 +56,7 @@ export function useSignInNotificationsPreference() {
  * controller so switching pages does not drop polling or post-login cleanup.
  */
 export function useCredentialReauth() {
-  const state = useSyncExternalStore(subscribeCredentialReauth, getCredentialReauthSnapshot);
+  const state = useSyncExternalStore(subscribeCredentialReauth, getCredentialReauthSnapshot, getCredentialReauthSnapshot);
 
   const signInAgain = useCallback(
     (file: AuthFile, currentFiles?: readonly AuthFile[]): Promise<ReauthResult> =>

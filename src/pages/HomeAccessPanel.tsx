@@ -64,9 +64,21 @@ export function HomeAccessPanel({ profiles, apiKey, keyError, ready, copiedField
             <button type="button" className={`icon-button quiet ghost small-button ${copiedKey ? 'copied' : ''}`} onClick={() => void onCopy(apiKey, 'home:apikey')}
               aria-label={t(copiedKey ? 'config.notice.keyCopied' : 'config.keys.copy')} title={t(copiedKey ? 'config.notice.keyCopied' : 'config.keys.copy')}
             >{copiedKey ? <Check size={16} /> : <Copy size={16} />}</button>
-          </> : <span className={keyError ? 'home-field-error' : 'home-field-empty'}>
-            {t(keyError ? 'common.detectionFailed' : apiKey === null ? 'kernel.access.noConfiguredKey' : 'common.loading')}
-          </span>}
+          </> : <>
+            <span className={keyError ? 'home-field-error' : 'home-field-empty'}>
+              {t(keyError ? 'common.detectionFailed' : apiKey === null ? 'kernel.access.noConfiguredKey' : 'common.loading')}
+            </span>
+            {apiKey === null && !keyError ? (
+              <button
+                type="button"
+                className="link-button home-inline-link"
+                onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config' }))}
+              >
+                {t('ui.ux.homeCreateKey')}
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </button>
+            ) : null}
+          </>}
         </div>
       </div>
     </section>

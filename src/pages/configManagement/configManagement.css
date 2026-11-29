@@ -1,5 +1,5 @@
 @layer pages {
-.mock-config-page { display: grid; gap: 14px; min-width: 0; max-width: 1200px; width: 100%; margin: 0 auto; }
+.mock-config-page { display: grid; gap: 14px; min-width: 0; max-width: 1240px; width: 100%; margin: 0 auto; }
 .mock-config-header, .mock-config-toolbar, .mock-config-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap; }
 .mock-config-navrow { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; min-width: 0; }
 .mock-config-header h1 { margin: 0 0 2px; font-size: 20px; }
@@ -10,12 +10,12 @@
 .mock-config-navrow .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 1 1 200px; max-width: 240px; margin-right: 0; }
 .mock-config-navrow .mock-config-toolbar .input { height: 36px; min-height: 36px; }
 .mock-config-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.mock-config-modes { display: flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--border-color); border-radius: 999px; background: var(--bg-tertiary); }
+.mock-config-modes { display: flex; flex: none; gap: 2px; padding: 2px; border: 1px solid var(--border-color); border-radius: var(--radius-full); background: var(--bg-tertiary); }
 .mock-config-modes button { height: 32px; min-height: 32px; border: 1px solid transparent; border-radius: inherit; padding: 0 13px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
 .mock-config-modes [aria-pressed='true'] { color: var(--text-primary); border-color: var(--border-color); background: var(--bg-primary); font-weight: 600; }
 .mock-config-modes button:disabled { opacity: .55; cursor: not-allowed; }
 .mock-config-tabs { min-width: 0; }
-.mock-config-page .mock-config-tabs > button { padding-inline: 9px; font-size: 12px; }
+.mock-config-page .mock-config-tabs > button { padding-inline: 12px; }
 .mock-config-tab-error, .mock-config-tab-dirty { margin-inline-start: 5px; font-weight: 700; }
 .mock-config-tab-error, .mock-config-error { color: var(--error-color); }
 .mock-config-tab-dirty { color: var(--ui-accent); }
@@ -32,10 +32,10 @@
 .mock-config-collapsible[open] > summary svg { transform: rotate(180deg); }
 .mock-config-collapsible[open] > div { padding: 0 12px 12px; }
 .mock-config-field-highlight { outline: 2px solid var(--ui-accent); outline-offset: -2px; border-radius: var(--radius-md); }
-:where(.mock-config-page, .mock-config-form-dialog) :is(input, textarea).input { box-sizing: border-box; min-width: 0; min-height: 36px; padding: 7px 11px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 13px; }
+:where(.mock-config-page, .mock-config-form-dialog) :is(input, textarea).input { box-sizing: border-box; min-width: 0; min-height: 36px; padding: 7px 11px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 13px; }
 :where(.mock-config-page, .mock-config-form-dialog) :is(input, textarea).input:focus { border-color: var(--color-border-focus); outline: 0; box-shadow: 0 0 0 2px var(--color-focus-ring); }
 :where(.mock-config-page, .mock-config-form-dialog) :is(input, textarea).input[aria-invalid='true'] { border-color: var(--error-color); }
-.app-dialog.mock-config-form-dialog { display: flex; flex-direction: column; gap: 0; width: min(520px, 100%); height: auto; max-height: calc(100dvh - 40px); padding: 0; border-radius: 12px; overflow: hidden; }
+.app-dialog.mock-config-form-dialog { display: flex; flex-direction: column; gap: 0; width: min(520px, 100%); height: auto; max-height: calc(100dvh - 40px); padding: 0; border-radius: var(--radius-lg); overflow: hidden; }
 .mock-config-form-dialog > .config-dialog-heading { margin: 0; padding: 14px 22px; border-bottom: 1px solid var(--border-color); }
 .mock-config-form-body { display: grid; gap: 16px; min-width: 0; min-height: 0; padding: 22px; overflow: auto; }
 .mock-config-form-dialog .form-group { display: grid; gap: 7px; min-width: 0; margin: 0; }
@@ -48,7 +48,7 @@
 .mock-config-small-button { min-height: 30px; padding: 4px 9px; }
 .mock-config-select { min-width: 0; max-width: 100%; }
 .mock-config-select-wide, .mock-config-select-wide .select-menu-trigger { width: 100%; }
-.mock-config-select .select-menu-trigger { grid-template-columns: minmax(0, 1fr) 16px; min-height: 36px; border-radius: 8px; }
+.mock-config-select .select-menu-trigger { grid-template-columns: minmax(0, 1fr) 16px; min-height: 36px; border-radius: var(--radius-md); }
 .mock-config-select-small .select-menu-trigger { min-height: 30px; }
 .mock-config-select .select-menu-trigger[aria-invalid='true'] { border-color: var(--error-color); }
 .mock-config-source-search { display: flex; flex: 1 1 240px; align-items: center; gap: 8px; min-width: 0; max-width: 560px; }
@@ -56,12 +56,12 @@
 .mock-config-source-query > input.input { width: 100%; height: 36px; min-height: 36px; padding-inline-end: 40px; }
 .mock-config-source-query:has([role='status']:not(:empty)) > input.input { padding-inline-end: 132px; }
 .mock-config-source-query-actions { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 6px; }
-.mock-config-source-query-actions button { display: grid; place-items: center; width: 28px; height: 28px; min-height: 28px; border: 0; border-radius: 50%; background: var(--ui-accent); color: var(--color-text-on-accent); cursor: pointer; }
+.mock-config-source-query-actions button { display: grid; place-items: center; width: 28px; height: 28px; min-height: 28px; border: 0; border-radius: var(--radius-full); background: var(--ui-accent); color: var(--color-text-on-accent); cursor: pointer; }
 .mock-config-source-query-actions button:disabled { opacity: .5; cursor: not-allowed; }
 .mock-config-source-query-actions [role='status'] { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
 .mock-config-source-search > button { flex: none; display: grid; place-items: center; width: 36px; height: 36px; min-height: 36px; padding: 0; }
 .mock-config-code, .mock-config-diff { font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.6; tab-size: 2; }
-.mock-config-code { min-width: 0; height: clamp(360px, 66dvh, 1040px); border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-primary); overflow: hidden; }
+.mock-config-code { min-width: 0; height: clamp(360px, 66dvh, 1040px); border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-primary); overflow: hidden; }
 .mock-config-code .cm-editor { color: var(--text-primary); background: transparent; }
 .mock-config-code .cm-scroller { font: inherit; overscroll-behavior: contain; }
 .mock-config-code .cm-gutters { color: var(--text-tertiary); background: var(--bg-secondary); border-right: 1px solid var(--border-color); }

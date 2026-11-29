@@ -1,17 +1,14 @@
 .config-page { gap: 16px; min-width: 0; }
-.config-settings-search,
-.config-page .config-settings-search.search-control[data-size] { display: flex; align-items: center; gap: 6px; flex: 0 1 196px; box-sizing: border-box; min-width: 136px; height: 32px; min-height: 32px; padding: 0 9px; }
-.config-settings-search { border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); color: var(--text-tertiary); }
-.config-settings-search:focus-within { border-color: var(--primary-color); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 12%, transparent); }
+.config-page .config-settings-search.search-control[data-size] { flex: 0 1 220px; min-width: 148px; }
 .config-settings-search > svg { flex: none; }
-.config-settings-search input { width: 100%; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; }
 .config-settings-search input::-webkit-search-cancel-button { display: none; }
 .config-settings-search button { flex: none; }
 .config-settings-search > kbd { flex: none; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-tertiary); font-size: 11.5px; line-height: 1.4; }
-.config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
-.config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; flex-wrap: wrap; background: var(--bg-primary); }
-.config-page .tabs-control.config-subpage-tabs { gap: 2px; }
-.config-page .tabs-control.config-subpage-tabs > button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 34px; min-height: 34px; min-width: 0; padding-inline: 9px; font-size: 13px; }
+.config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 3; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; min-width: 0; flex-wrap: wrap; border-bottom: 1px solid var(--border-color); background: var(--bg-secondary); }
+.config-page > .config-settings-layout > .config-settings-topnav > :not(.tabs-control) { margin-bottom: 4px; }
+.config-page .tabs-control.config-subpage-tabs { gap: 4px; border-bottom: 0; }
+.config-page .tabs-control.config-subpage-tabs > button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 38px; min-height: 38px; min-width: 0; padding-inline: 12px; font-size: var(--font-size-label); }
 @media (max-width: 1180px) {
   .config-page > .config-settings-layout > .config-settings-topnav { gap: 8px 12px; }
   .config-page .tabs-control.config-subpage-tabs { flex: 1 1 100%; flex-wrap: wrap; overflow-x: visible; -webkit-mask-image: none; mask-image: none; row-gap: 2px; }
@@ -133,7 +130,7 @@
 .config-page .config-settings-content {
   --settings-label-width: 250px;
   --settings-row-gap: 24px;
-  max-width: 1000px;
+  max-width: none;
   width: 100%;
 }
 .config-page .config-settings-content :is(.config-network-grid, .config-diagnostics-toggle-grid, .config-diagnostics-fields, .config-management-form, .template-config-fields) {
@@ -643,7 +640,7 @@ input::-ms-clear {
 }
 .config-page .config-card-dirty-hint > svg {
   flex: none;
-  color: var(--warning-color, #d97706);
+  color: var(--warning-color);
 }
 
 .config-page #config-system-proxy .config-proxy-field > input {
@@ -1474,7 +1471,7 @@ input::-ms-clear {
 .config-save-shortcut {
   padding: 1px 5px;
   border-radius: var(--radius-sm);
-  background: rgb(255 255 255 / 16%);
+  background: color-mix(in srgb, var(--primary-contrast) 16%, transparent);
   font-size: 11px;
   font-weight: 500;
   line-height: 1.3;

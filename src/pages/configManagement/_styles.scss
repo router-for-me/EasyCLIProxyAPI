@@ -1,6 +1,6 @@
 $font-mono: ui-monospace, Consolas, monospace;
 $radius-md: var(--radius-md);
-$radius-full: 999px;
+$radius-full: var(--radius-full);
 $transition-fast: 140ms ease-out;
 
 @mixin mobile { @media (max-width: 640px) { @content; } }

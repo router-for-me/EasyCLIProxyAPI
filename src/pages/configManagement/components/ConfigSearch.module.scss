@@ -1,5 +1,6 @@
 @use '../styles' as *;
 
+@layer pages {
 /* 全局字段搜索 combobox：入场 160ms 淡入上浮，关闭瞬时 */
 
 .searchBox {
@@ -14,13 +15,17 @@
 
   :global(.input) {
     height: 38px;
-    border-radius: 10px;
+    border-radius: var(--radius-md);
     font-size: 13px;
+  }
+
+  :global(.input).searchControl {
+    padding-right: 38px;
   }
 }
 
 .searchControl {
-  padding-right: 38px !important;
+  padding-right: 38px;
 }
 
 .searchIcon {
@@ -130,4 +135,5 @@
   .searchResultItem {
     transition: none;
   }
+}
 }

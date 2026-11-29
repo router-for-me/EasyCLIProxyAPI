@@ -15,13 +15,7 @@ const assert = require('node:assert/strict');
     const button = name => page.getByRole('button', { name, exact: true });
     const client = name => ({ click: async () => {
       const row = page.locator('.agent-list-items button').filter({ has: page.getByText(name, { exact: true }) });
-      const previous = button('上一页客户端');
-      while (await previous.isEnabled()) await previous.click();
-      for (let index = 0; index < 13 && !(await row.count()); index++) {
-        const next = button('下一页客户端');
-        assert.ok(await next.isEnabled(), `${name} must be reachable in the saved client list`);
-        await next.click();
-      }
+      await row.scrollIntoViewIfNeeded();
       await row.click();
     } });
     const active = async name => {

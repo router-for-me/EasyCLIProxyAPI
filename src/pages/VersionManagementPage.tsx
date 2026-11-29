@@ -24,6 +24,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { checkAppVersionDisplay, getAppVersionBaselines, type AppUpdateInfo, type AppVersionBaselines, type AppVersionSeries } from '../services/appUpdates';
 import {
   Download,
+  Play,
   RefreshCw,
   Package,
   Trash2,
@@ -33,7 +34,9 @@ import { useCoreRuntime } from '../coreRuntime';
 import { useCoreUpdate } from '../coreUpdate';
 import { useI18n } from '../i18n';
 import { useAppUpdate } from '../appUpdate';
-import { MessageNotice, FloatingNotice, useAppNotice } from '../appNotice';
+import { MessageNotice, FloatingNotice, publishGlobalNotice, useAppNotice } from '../appNotice';
+import { Notice } from '../components/Notice';
+import { startCoreProcess } from '../services/coreLifecycle';
 import { createVersionManagementVisitTracker } from '../services/versionManagementVisits';
 import { AppReleaseNotes } from '../components/AppReleaseNotes';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
@@ -125,7 +128,9 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const {
     status: coreStatus,
     refreshStatus,
+    publishStatus,
   } = useCoreRuntime();
+  const [startingInstalledCore, setStartingInstalledCore] = useState(false);
   const {
     latest,
     error: latestError,
@@ -751,6 +756,45 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
               </div>
             </dl>
 
+            {!external && coreInstalled && !Boolean(coreStatus?.running) && !busy ? (
+              <Notice
+                tone="info"
+                variant="box"
+                className="version-core-ready-banner"
+                action={(
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    disabled={startingInstalledCore || Boolean(coreStatus?.starting)}
+                    onClick={async () => {
+                      if (startingInstalledCore) return;
+                      setStartingInstalledCore(true);
+                      try {
+                        const next = await startCoreProcess();
+                        publishStatus(next);
+                        window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'home' }));
+                      } catch (error) {
+                        await refreshStatus();
+                        publishGlobalNotice(
+                          {
+                            key: 'kernel.notice.actionFailed',
+                            variables: { action: t('kernel.action.start'), error: String(error) },
+                          },
+                          'error',
+                        );
+                      } finally {
+                        setStartingInstalledCore(false);
+                      }
+                    }}
+                  >
+                    <Play size={14} aria-hidden="true" />
+                    <span>{t(startingInstalledCore ? 'common.processing' : 'ui.ux.versionStartAndGoHome')}</span>
+                  </button>
+                )}
+              >
+                <span>{t('ui.ux.versionCoreInstalledReadyHint')}</span>
+              </Notice>
+            ) : null}
             {external && <p>{t('remote.versionHost')}</p>}
             <div className="core-version-picker">
               {latestError ? <MessageNotice message={latestError} /> : null}

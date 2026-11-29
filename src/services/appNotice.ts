@@ -1,6 +1,6 @@
 import type { MessageKey, MessageVariables } from '../i18n/resources';
 
-export type NoticeTone = 'info' | 'success' | 'error';
+export type NoticeTone = 'info' | 'success' | 'warn' | 'error';
 
 export type NoticeMessage = string | { key: MessageKey; variables?: MessageVariables };
 

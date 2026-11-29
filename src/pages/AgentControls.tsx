@@ -115,7 +115,7 @@ export function connectBlockNoticeText(
 }
 
 export function AgentConnectBlockNotice({
-  id, reason, models, onOpenManagement, onTemplate, canTemplate, onRefreshModels,
+  id, reason, models, onOpenManagement, onTemplate, canTemplate, onRefreshModels, onNavigateToSource,
 }: {
   id?: string;
   reason: AgentConnectBlockReason | null;
@@ -124,6 +124,7 @@ export function AgentConnectBlockNotice({
   onTemplate?: () => void;
   canTemplate?: boolean;
   onRefreshModels?: () => void;
+  onNavigateToSource?: (pageId: 'home' | 'oauth' | 'api') => void;
 }) {
   const { t } = useI18n();
   if (!reason || isTransientConnectBlockReason(reason)) return null;
@@ -145,6 +146,12 @@ export function AgentConnectBlockNotice({
       : null,
     (reason === 'noModels' || reason === 'modelSelectionGone') && onRefreshModels
       ? <button key="refresh" type="button" className="link-button" onClick={onRefreshModels}>{t('agents.model.refresh')}</button>
+      : null,
+    reason === 'noModels' && onNavigateToSource
+      ? <button key="oauth" type="button" className="link-button" onClick={() => onNavigateToSource('oauth')}>{t('ui.ux.homeQuickStartOAuth')}</button>
+      : null,
+    reason === 'noModels' && onNavigateToSource
+      ? <button key="api" type="button" className="link-button" onClick={() => onNavigateToSource('api')}>{t('ui.ux.homeQuickStartApi')}</button>
       : null,
   ].filter(Boolean);
   return <Notice id={id} tone="warn" variant="text" className="agent-connect-block"

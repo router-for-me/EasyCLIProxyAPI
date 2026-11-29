@@ -89,7 +89,13 @@ export function WebLoginScreen({ version }: { version?: string }) {
   );
 }
 
-export function WebAccountControls() {
+export function WebAccountControls({
+  isRailMode = false,
+  railTooltipHandlers,
+}: {
+  isRailMode?: boolean;
+  railTooltipHandlers?: (targetId: string, label: string, meta?: string) => Record<string, unknown>;
+} = {}) {
   const { t } = useI18n();
   const auth = useWebAuthStatus();
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
@@ -145,20 +151,22 @@ export function WebAccountControls() {
         type="button"
         className="sidebar-link"
         aria-label={t('ui.webLogin.changePassword')}
-        title={t('ui.webLogin.changePassword')}
+        title={isRailMode ? undefined : t('ui.webLogin.changePassword')}
         onClick={() => setPasswordDialogOpen(true)}
+        {...(railTooltipHandlers ? railTooltipHandlers('footer-web-password', t('ui.webLogin.changePassword')) : {})}
       >
-        <KeyRound size={16} strokeWidth={1.75} aria-hidden="true" />
+        <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
         <span>{t('ui.webLogin.changePassword')}</span>
       </button>
       <button
         type="button"
         className="sidebar-link"
         aria-label={t('ui.webLogin.logout')}
-        title={t('ui.webLogin.logout')}
+        title={isRailMode ? undefined : t('ui.webLogin.logout')}
         onClick={() => void webAuth.logout()}
+        {...(railTooltipHandlers ? railTooltipHandlers('footer-web-logout', t('ui.webLogin.logout')) : {})}
       >
-        <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
+        <LogOut size={14} strokeWidth={1.75} aria-hidden="true" />
         <span>{t('ui.webLogin.logout')}</span>
       </button>
 

@@ -23,7 +23,7 @@
   .auto-update-status span { color: var(--text-secondary); }
 
   /* Inside the version card the panel is a plain section; the card already draws the divider. */
-  .auto-update-panel-inset { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+  .auto-update-panel-inset { padding: 0; border: 0; border-radius: var(--radius-none); background: transparent; box-shadow: none; }
 
   @media (max-width: 640px) {
     .auto-update-panel { padding: 12px 14px; }

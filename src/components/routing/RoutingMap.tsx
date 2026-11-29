@@ -1,67 +1,90 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, Radio, Terminal, TriangleAlert } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import appLogo from '../../assets/logo.jpg';
-import openclawIcon from '../../assets/icons/openclaw.svg';
-import hermesIcon from '../../assets/icons/hermes.png';
-import workbuddyIcon from '../../assets/icons/workbuddy.png';
-import grokIcon from '../../assets/icons/grok.svg';
+import { Badge } from '../Badge';
 import { BrandIcon } from '../BrandIcon';
 import { useI18n } from '../../i18n';
 import { usePrivacyMask } from '../../privacy';
-import { routingCooldownSeconds, routingFinishedAt, routingAgentId, routingDestinationId, type buildLiveRouting, type RoutingNode, type RoutingAgent, type RoutingTarget } from '../../services/usageRouting';
+import {
+  formatRoutingCooldownShort,
+  groupRoutingRoutes,
+  routingCooldownSeconds,
+  routingRecordId,
+  topologyFromLiveView,
+  type buildLiveRouting,
+  type RoutingCooldown,
+  type RoutingModelSummary,
+  type RoutingTargetSummary,
+} from '../../services/usageRouting';
 import type { UsageRecord } from '../../services/usage';
-import { DEFAULT_ROUTING_DISPLAY, groupRoutingTargets, orderedRoutingRecords, projectRoutingGroups, routingRecordForNode, routingRowRelated, routingGroupControlId, type RoutingDisplay, type RoutingGroup, type RoutingRow } from '../../services/usageRoutingView';
+import type { RoutingDisplay, RoutingGroup } from '../../services/usageRoutingView';
+import { createPacketPlayer, edgeKey, GATEWAY_NODE, laneKey, type PacketRoute } from './routingPackets';
+import { ROUTE_EXIT_MS, ROUTE_PRESENCE_MS, prefersReducedMotion, useFlip, useLaneMotion, usePrefersReducedMotion, useRowMotion } from './rowMotion';
+import { usePresence, type PresencePhase } from './usePresence';
 
-const CLIENT_ICONS: Readonly<Record<string, string>> = { openclaw: openclawIcon, hermes: hermesIcon, workbuddy: workbuddyIcon, grok: grokIcon };
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
-type LinkState = 'idle' | 'recorded' | 'flowing' | 'failing';
-type LinkTraffic = { finishedAt: number; failed: boolean; active: boolean };
 
-function indexTraffic(records: UsageRecord[], packets: UsageRecord[]) {
-  const agents = new Map<string, LinkTraffic>();
-  const targets = new Map<string, LinkTraffic>();
-  const add = (record: UsageRecord, fresh: boolean) => {
-    const traffic = {
-      finishedAt: routingFinishedAt(record),
-      failed: record.failed && !record.canceled,
-      active: fresh && !record.failed && !record.canceled,
+interface Point {
+  x: number;
+  y: number;
+}
+
+const PRESENCE_SHIFT_PX = 12;
+const COMPACT_SPINE_MAX_WIDTH = 620;
+const DENSE_ROWS = 4;
+const GHOST_ID = '\u0000ghost';
+const ORBIT_BOX = 184;
+const TRACKING_MS = ROUTE_PRESENCE_MS + 180;
+
+function curve(from: Point, to: Point): string {
+  const dx = (to.x - from.x) * 0.55;
+  return `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${(from.x + dx).toFixed(1)} ${from.y.toFixed(1)}, ${(to.x - dx).toFixed(1)} ${to.y.toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
+}
+
+function awayFrom(side: 1 | -1, container: HTMLElement | null): string {
+  const panel = container?.closest<HTMLElement>('[data-testid="dashboard-routing"]') ?? container;
+  const effectiveSide = side === 1 && panel && panel.clientWidth > 0 && panel.clientWidth <= COMPACT_SPINE_MAX_WIDTH ? -1 : side;
+  return `translateX(${effectiveSide * PRESENCE_SHIFT_PX}px)`;
+}
+
+function formatLatency(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
+}
+
+function useRegistry<T extends Element>() {
+  return useMemo(() => {
+    const elements = new Map<string, T>();
+    const callbacks = new Map<string, (element: T | null) => void>();
+    return {
+      entries: () => elements.entries(),
+      get: (key: string) => elements.get(key) ?? null,
+      ref: (key: string) => {
+        let callback = callbacks.get(key);
+        if (!callback) {
+          callback = (element: T | null) => {
+            if (element) elements.set(key, element);
+            else elements.delete(key);
+          };
+          callbacks.set(key, callback);
+        }
+        return callback;
+      },
     };
-    for (const [collection, id] of [[agents, routingAgentId(record)], [targets, routingDestinationId(record)]] as const) {
-      const previous = collection.get(id);
-      if (!previous || traffic.finishedAt > previous.finishedAt) collection.set(id, traffic);
-      else if (traffic.finishedAt === previous.finishedAt) {
-        const failed = previous.failed || traffic.failed;
-        collection.set(id, { ...traffic, failed, active: !failed && (previous.active || traffic.active) });
-      }
-    }
-  };
-  // API order is not chronological. The newest completed request determines state.
-  records.forEach((record) => add(record, false));
-  packets.forEach((record) => add(record, true));
-  return { agents, targets };
+  }, []);
 }
 
-function linkState(node: RoutingNode, traffic: LinkTraffic | undefined, paused: boolean): LinkState {
-  if (node.count <= 0) return 'idle';
-  if (node.failed || traffic?.failed || (node.failures > 0 && node.failures / node.count >= 0.5)) return 'failing';
-  return traffic?.active && !paused && !node.cooldown ? 'flowing' : 'recorded';
-}
+const modelKeyOf = (row: RoutingModelSummary) => row.id;
+const targetKeyOf = (target: RoutingTargetSummary) => target.id;
+const ghostKeyOf = (key: string) => key;
 
-function linkStyle(node: RoutingNode, state: LinkState, peak: number): CSSProperties {
-  const volume = peak > 0 ? Math.sqrt(Math.min(1, node.count / peak)) : 0;
-  return {
-    strokeWidth: node.count > 0 ? Math.min(2.4, 1.6 + 0.8 * volume) : 1.2,
-    opacity: state === 'idle' ? 0.22 : state === 'flowing' ? 0.85 : 0.28 + 0.24 * volume,
-  };
-}
-
-function buildEdge(from: [number, number], to: [number, number]): string {
-  const dx = Math.max(16, Math.abs(to[0] - from[0]) * 0.5);
-  return `M ${from[0].toFixed(1)} ${from[1].toFixed(1)} C ${(from[0] + dx).toFixed(1)} ${from[1].toFixed(1)}, ${(to[0] - dx).toFixed(1)} ${to[1].toFixed(1)}, ${to[0].toFixed(1)} ${to[1].toFixed(1)}`;
-}
-
-export function RoutingMap({ view, packets, now, paused = false, display = DEFAULT_ROUTING_DISPLAY,
-  onToggleGroup, focusedRecord, onFocusRecord, error }: {
+export function RoutingMap({
+  view,
+  packets,
+  now,
+  paused = false,
+  error,
+}: {
   view: ReturnType<typeof buildLiveRouting>;
   packets: UsageRecord[];
   now: number;
@@ -72,306 +95,613 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
   onFocusRecord?: (record: UsageRecord) => void;
   error?: string;
 }) {
-  const { t, formatNumber } = useI18n();
-  const privacy = usePrivacyMask();
-  const controlsPrefix = useId();
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
-  const [modelEdges, setModelEdges] = useState<Record<string, string>>({});
-  const [targetEdges, setTargetEdges] = useState<Record<string, string>>({});
-  const lastFocusedTarget = useRef<{ element: HTMLElement; id: string; agentId?: string } | undefined>(undefined);
-  const [expandedAgents, setExpandedAgents] = useState<ReadonlySet<string> | null>(null);
-  const initialAgent = expandedAgents === null ? orderedRoutingRecords(view.records)[0] : undefined;
-  // Initialize on the first populated snapshot only, never from a changing poll or request selection.
-  if (initialAgent) setExpandedAgents(new Set([routingAgentId(initialAgent)]));
-  const isAgentOpen = (id: string) => expandedAgents?.has(id) ?? false;
-  const toggleAgent = (id: string) => setExpandedAgents(previous => {
-    const next = new Set(previous);
-    if (!next.delete(id)) next.add(id);
-    return next;
-  });
-  const agentControlsId = (id: string) => `${controlsPrefix}-agent-${routingGroupControlId(id)}`;
-  const groups = useMemo(() => groupRoutingTargets(view.targets.filter(target => target.count > 0)), [view.targets]);
-  const sectionsByAgent = useMemo(() => {
-    const projection = projectRoutingGroups(groups.filter(group => group.agentId && expandedAgents?.has(group.agentId)), display);
-    const sections = new Map<string, typeof projection.sections>();
-    for (const section of projection.sections) {
-      const id = section.group.agentId;
-      if (!id) continue;
-      const bucket = sections.get(id) ?? [];
-      bucket.push(section);
-      sections.set(id, bucket);
-    }
-    return { ...projection, byAgent: sections };
-  }, [groups, expandedAgents, display]);
+  const layerRef = useRef<SVGGElement>(null);
+  const hubRef = useRef<HTMLDivElement>(null);
+  const gatewayRef = useRef<HTMLSpanElement>(null);
 
-  const updatePaths = useCallback(() => {
+  const paths = useRegistry<SVGPathElement>();
+  const modelTiles = useRegistry<HTMLElement>();
+  const targetTiles = useRegistry<HTMLElement>();
+  const washes = useRegistry<HTMLElement>();
+  const halos = useRegistry<HTMLElement>();
+
+  const isReducedMotion = usePrefersReducedMotion();
+  const exitMs = isReducedMotion ? 0 : ROUTE_EXIT_MS;
+
+  const topology = useMemo(() => topologyFromLiveView(view, now), [view, now]);
+  const isModelsEmpty = topology.models.length === 0;
+  const isTargetsEmpty = topology.targets.length === 0;
+
+  const models = usePresence(topology.models, modelKeyOf, exitMs);
+  const targets = usePresence(topology.targets, targetKeyOf, exitMs);
+  const modelGhostItems = useMemo(() => (isModelsEmpty ? [GHOST_ID] : []), [isModelsEmpty]);
+  const targetGhostItems = useMemo(() => (isTargetsEmpty ? [GHOST_ID] : []), [isTargetsEmpty]);
+  const modelGhosts = usePresence(modelGhostItems, ghostKeyOf, exitMs);
+  const targetGhosts = usePresence(targetGhostItems, ghostKeyOf, exitMs);
+
+  const draw = useCallback(() => {
     const container = containerRef.current;
-    if (!container) return;
-    const cRect = container.getBoundingClientRect();
-    const gatewayEl = container.querySelector<HTMLElement>('[data-route-gateway]');
-    if (!gatewayEl) return;
-    const gwRect = gatewayEl.getBoundingClientRect();
+    const gateway = gatewayRef.current;
+    if (!container || !gateway) return;
 
-    const railInEl = gatewayEl.querySelector<HTMLElement>('.gateway-rail-in');
-    const railOutEl = gatewayEl.querySelector<HTMLElement>('.gateway-rail-out');
+    const box = container.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0)) return;
+    const gwRect = gateway.getBoundingClientRect();
+    const middleY = gwRect.top + gwRect.height / 2 - box.top;
+    const gwLeftX = gwRect.left - box.left;
+    const gwRightX = gwRect.right - box.left;
+    const gwMidX = gwLeftX + gwRect.width / 2;
 
-    const gwLeft = railInEl
-      ? railInEl.getBoundingClientRect().left - cRect.left + railInEl.getBoundingClientRect().width / 2
-      : gwRect.left - cRect.left;
-    const gwRight = railOutEl
-      ? railOutEl.getBoundingClientRect().left - cRect.left + railOutEl.getBoundingClientRect().width / 2
-      : gwRect.right - cRect.left;
-    const gwCenterY = gwRect.top - cRect.top + gwRect.height / 2;
+    const modelAnchors = new Map<string, Point>();
+    for (const [id, element] of modelTiles.entries()) {
+      const rect = element.getBoundingClientRect();
+      modelAnchors.set(id, { x: rect.right - box.left, y: rect.top + rect.height / 2 - box.top });
+    }
 
-    const modelEls = container.querySelectorAll<HTMLElement>('[data-route-model]');
-    const N = modelEls.length;
-    const newModelEdges: Record<string, string> = {};
-    modelEls.forEach((el, i) => {
-      const key = el.getAttribute('data-route-model') || String(i);
-      const portEl = el.querySelector<HTMLElement>('.port-out') || el;
-      const pRect = portEl.getBoundingClientRect();
-      const x1 = pRect.left - cRect.left + pRect.width / 2;
-      const y1 = pRect.top - cRect.top + pRect.height / 2;
-      const dockY = gwCenterY + (i - (N - 1) / 2) * Math.min(8, 32 / Math.max(1, N - 1));
-      newModelEdges[key] = buildEdge([x1, y1], [gwLeft, dockY]);
-    });
-    setModelEdges(newModelEdges);
+    let isSpineLayout = false;
+    const targetAnchors = new Map<string, Point>();
+    for (const [id, element] of targetTiles.entries()) {
+      const rect = element.getBoundingClientRect();
+      const targetMidX = rect.left - box.left + rect.width / 2;
+      const isLeftOfGateway = targetMidX < gwMidX;
+      if (isLeftOfGateway) isSpineLayout = true;
+      targetAnchors.set(id, {
+        x: (isLeftOfGateway ? rect.right : rect.left) - box.left,
+        y: rect.top + rect.height / 2 - box.top,
+      });
+    }
 
-    const targetEls = container.querySelectorAll<HTMLElement>('[data-route-target]');
-    const M = targetEls.length;
-    const newTargetEdges: Record<string, string> = {};
-    targetEls.forEach((el, j) => {
-      const key = el.getAttribute('data-route-target') || String(j);
-      const portEl = el.querySelector<HTMLElement>('.port-in') || el;
-      const pRect = portEl.getBoundingClientRect();
-      const x2 = pRect.left - cRect.left + pRect.width / 2;
-      const y2 = pRect.top - cRect.top + pRect.height / 2;
-      const dockY = gwCenterY + (j - (M - 1) / 2) * Math.min(8, 32 / Math.max(1, M - 1));
-      const parentId = el.getAttribute('data-route-parent');
-      const parent = parentId ? [...targetEls].find(node => node.getAttribute('data-route-target') === parentId) : undefined;
-      const parentPort = parent?.querySelector<HTMLElement>('.port-in')?.getBoundingClientRect();
-      newTargetEdges[key] = buildEdge(parentPort
-        ? [parentPort.left - cRect.left + parentPort.width / 2, parentPort.top - cRect.top + parentPort.height / 2]
-        : [gwRight, dockY], [x2, y2]);
-    });
-    setTargetEdges(newTargetEdges);
+    const portSpread = Math.min(10, gwRect.height * 0.16);
+    const hubIn: Point = isSpineLayout ? { x: gwLeftX, y: middleY - portSpread } : { x: gwLeftX, y: middleY };
+    const hubOut: Point = isSpineLayout ? { x: gwLeftX, y: middleY + portSpread } : { x: gwRightX, y: middleY };
+
+    for (const [key, path] of paths.entries()) {
+      let d = '';
+      if (key.startsWith('in:')) {
+        const from = modelAnchors.get(key.slice(3));
+        if (from) d = curve(from, hubIn);
+      } else if (key.startsWith('out:')) {
+        const to = targetAnchors.get(key.slice(4));
+        if (to) d = curve(hubOut, to);
+      }
+      if (path.getAttribute('d') !== d) path.setAttribute('d', d);
+    }
+  }, [modelTiles, targetTiles, paths]);
+
+  const keysSignature = `${models.map((e) => e.key).join(',')}|${targets.map((e) => `${e.key}:${e.item.cooldown ? 1 : 0}`).join(',')}|${modelGhosts.length}:${targetGhosts.length}`;
+
+  useIsomorphicLayoutEffect(() => {
+    draw();
+  }, [draw, keysSignature]);
+
+  const trackingUntilRef = useRef(0);
+  const trackingFrameRef = useRef(0);
+  const settleFrameRef = useRef(0);
+
+  const stopTracking = useCallback(() => {
+    if (trackingFrameRef.current) {
+      cancelAnimationFrame(trackingFrameRef.current);
+      trackingFrameRef.current = 0;
+    }
+    if (settleFrameRef.current) {
+      cancelAnimationFrame(settleFrameRef.current);
+      settleFrameRef.current = 0;
+    }
+    trackingUntilRef.current = 0;
   }, []);
 
-  useIsomorphicLayoutEffect(() => {
-    updatePaths();
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => updatePaths());
-    ro.observe(el);
-    const nodes = el.querySelectorAll('[data-route-model], [data-route-target], [data-route-gateway]');
-    nodes.forEach((node) => ro.observe(node));
-    return () => ro.disconnect();
-  }, [view.agents, sectionsByAgent.rows, updatePaths]);
-
-  useIsomorphicLayoutEffect(() => {
-    if (!containerRef.current) {
-      lastFocusedTarget.current = undefined;
-      return;
-    }
-    const previous = lastFocusedTarget.current;
-    if (!previous || previous.element.isConnected) return;
-    if (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected) {
-      lastFocusedTarget.current = undefined;
-      return;
-    }
-    const visibleId = sectionsByAgent.endpointByTarget.get(previous.id) || previous.id;
-    const element = [...(containerRef.current?.querySelectorAll<HTMLElement>('[data-route-target]') || [])]
-      .find(node => node.getAttribute('data-route-target') === visibleId);
-    const source = [...containerRef.current.querySelectorAll<HTMLElement>('[data-route-model]')]
-      .find(node => node.dataset.routeModel === previous.agentId);
-    const control = element?.querySelector<HTMLElement>('.routing-group-toggle') || element?.querySelector<HTMLElement>('.routing-node-focus')
-      || source?.querySelector<HTMLElement>('.routing-agent-toggle') || containerRef.current.querySelector<HTMLElement>('.routing-agent-toggle');
-    control?.focus({ preventScroll: true });
-    lastFocusedTarget.current = undefined;
-  }, [sectionsByAgent]);
-
-  const traffic = useMemo(() => indexTraffic(view.records, packets), [view.records, packets]);
-  const peakModel = Math.max(1, ...view.agents.map((node) => node.count));
-  const peakTarget = Math.max(1, ...sectionsByAgent.rows.map(row => row.node.count));
-  const focusedAgent = focusedRecord ? routingAgentId(focusedRecord) : undefined;
-  const relatedRow = (row: RoutingRow) => !focusedRecord || routingRowRelated(row, focusedRecord);
-  const rowTraffic = (row: RoutingRow): LinkTraffic | undefined => {
-    const samples = row.targetIds.map(id => {
-      const item = traffic.targets.get(id);
-      return item ? { ...item, active: item.active && !view.targets.find(target => target.id === id)?.cooldown } : undefined;
-    }).filter((item): item is LinkTraffic => !!item);
-    if (!samples.length) return undefined;
-    const finishedAt = Math.max(...samples.map(item => item.finishedAt));
-    const latest = samples.filter(item => item.finishedAt === finishedAt);
-    const failed = latest.some(item => item.failed);
-    return { finishedAt, failed, active: !failed && latest.some(item => item.active) };
-  };
-  const renderLink = (node: RoutingNode, side: 'model' | 'target', index: number, row?: RoutingRow) => {
-    const models = side === 'model';
-    const latest = models ? traffic.agents.get(node.id) : row ? rowTraffic(row) : undefined;
-    const state = linkState(node, latest, paused);
-    const related = models ? !focusedAgent || focusedAgent === node.id : !row || relatedRow(row);
-    const offset = index - ((models ? view.agents : sectionsByAgent.rows).length - 1) / 2;
-    const d = (models ? modelEdges : targetEdges)[node.id] ?? (models
-      ? buildEdge([240, 120 + offset * 44], [420, 120 + offset * 8])
-      : buildEdge([580, 120 + offset * 8], [760, 120 + offset * 44]));
-    const attributes = models ? { 'data-model': node.id, 'data-agent': node.id } : { 'data-target': node.id, 'data-agent': row?.group.agentId };
-    const style = linkStyle(node, state, models ? peakModel : peakTarget);
-    return (
-      <g key={node.id}>
-        <path
-          className={`routing-edge routing-edge-${state}${state === 'flowing' ? ' routing-edge-flow' : ''}${related && focusedRecord ? ' routing-edge-focused' : ''}`}
-          {...attributes}
-          d={d}
-          style={{ ...style, opacity: related ? style.opacity : Math.max(0.18, Number(style.opacity) * 0.6) }}
-        />
-        {state === 'flowing' ? (
-          <circle key={latest?.finishedAt} className="routing-packet" r="2.5" {...attributes}>
-            <animateMotion dur="1.6s" repeatCount="1" fill="freeze" path={d} />
-          </circle>
-        ) : null}
-      </g>
-    );
-  };
-
-  const clientName = (agent: RoutingAgent | undefined) => agent?.client.name || t(!agent || agent.client.id === 'unknown' ? 'routing.unknownClient' : 'routing.otherClient');
-  const focusNode = (agentId?: string, targetIds?: string[]) => {
-    const record = routingRecordForNode(view.records, { agentId, targetIds });
-    if (record) onFocusRecord?.(record);
-  };
-  const mark = (icon: string) => (
-    <span className="routing-node-mark" data-monochrome={/^(openai|opencode|kimi|pi|grok|copilot)$/i.test(icon) || undefined}>
-      {Object.prototype.hasOwnProperty.call(CLIENT_ICONS, icon) ? <img src={CLIENT_ICONS[icon]} width={22} height={22} alt="" aria-hidden="true" />
-        : icon ? <BrandIcon name={icon} size={22} /> : <Terminal size={22} aria-hidden="true" />}
-    </span>
+  const extendTracking = useCallback(
+    (durationMs = TRACKING_MS) => {
+      if (prefersReducedMotion()) return;
+      trackingUntilRef.current = Math.max(trackingUntilRef.current, performance.now() + durationMs);
+      if (trackingFrameRef.current) return;
+      const step = (ts: number) => {
+        draw();
+        if (ts < trackingUntilRef.current && !prefersReducedMotion()) {
+          trackingFrameRef.current = requestAnimationFrame(step);
+        } else {
+          trackingFrameRef.current = 0;
+          trackingUntilRef.current = 0;
+          settleFrameRef.current = requestAnimationFrame(() => {
+            settleFrameRef.current = 0;
+            draw();
+          });
+        }
+      };
+      trackingFrameRef.current = requestAnimationFrame(step);
+    },
+    [draw],
   );
-  const renderAgent = (node: RoutingAgent) => {
-    const state = linkState(node, traffic.agents.get(node.id), paused);
-    const name = privacy.text(clientName(node));
-    const open = isAgentOpen(node.id);
-    return (
-      <div key={node.id} className={`routing-node node-${state}${focusedAgent === node.id ? ' node-focused' : focusedAgent ? ' node-unrelated' : ''}`}
-        data-route-model={node.id} data-route-agent={node.id}>
-        <button type="button" className="routing-node-focus routing-agent-toggle" aria-expanded={open}
-          aria-controls={agentControlsId(node.id)} aria-label={t(open ? 'routing.collapseAgent' : 'routing.expandAgent', { agent: name })}
-          onClick={() => toggleAgent(node.id)}>
-          {mark(node.client.icon || '')}
-          <span className="routing-row-text">
-            <span className="routing-row-heading"><span className="routing-row-name" title={name}>{name}</span></span>
-          </span>
-          <ChevronDown size={16} aria-hidden="true" className={open ? 'open' : ''} />
-        </button>
-        <span className="routing-port port-out" aria-hidden="true" />
-      </div>
-    );
-  };
-  const renderTarget = (row: RoutingRow, open: boolean, controlsId?: string) => {
-    const { node, group, kind } = row;
-    const summary = kind === 'group';
-    const state = linkState(node, rowTraffic(row), paused);
-    const cooldown = !summary ? node.cooldown : undefined;
-    const related = relatedRow(row);
-    const name = privacy.text(kind === 'credential' ? node.name : group.model || node.name);
-    const subline = summary ? t('routing.credentialCount', { count: group.credentialCount })
-      : kind === 'credential' ? '' : [node.name, node.provider && node.provider !== node.name ? node.provider : ''].filter(Boolean).join(' · ');
-    return (
-      <div key={node.id} className={`routing-node node-${state}${cooldown || (summary && group.coolingCount === group.credentialCount) ? ' node-resting' : ''}${kind === 'credential' ? ' routing-credential-row' : ''}${focusedRecord && related ? ' node-focused' : focusedRecord ? ' node-unrelated' : ''}`}
-        data-route-target={node.id} data-route-agent-id={group.agentId} data-route-parent={row.parentId} data-routing-kind={kind}>
-        <span className="routing-port port-in" aria-hidden="true" />
-        <button type="button" className="routing-node-focus" disabled={!node.count} aria-pressed={!!focusedRecord && related} onClick={() => focusNode(group.agentId, row.targetIds)}>
-          {kind !== 'credential' ? mark(node.provider || '') : null}
-          <span className="routing-row-text">
-            <span className="routing-row-heading">
-              <span className="routing-row-name" title={name}>{name}</span>
-            </span>
-            {subline ? <span className="routing-row-credential">{privacy.text(subline)}{summary && node.provider ? ` · ${privacy.text(node.provider)}` : ''}</span> : null}
-            <span className="routing-node-details">
-              {node.count > 0 && (!summary || !open) ? <span className="routing-row-meta">{formatNumber(node.count)} · {formatNumber(Math.round(node.latency))} ms</span> : null}
-              <span className="routing-node-state">
-                {summary ? <>
-                  {node.failures > 0 ? <span className="routing-row-failures">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
-                  {group.coolingCount > 0 ? <span className="routing-cooldown-pill">{t('routing.coolingCount', { count: group.coolingCount })}</span> : null}
-                </> : cooldown ? <span className="routing-cooldown-pill">{t('routing.cooldown', { seconds: routingCooldownSeconds(cooldown, now) })}</span>
-                  : node.failures > 0 ? <span className="routing-row-failures routing-failure-pill">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
-              </span>
-            </span>
-          </span>
-        </button>
-        {summary ? <button type="button" className="routing-group-toggle" aria-label={t(open ? 'routing.collapseCredentials' : 'routing.expandCredentials', { model: name })}
-          aria-expanded={open} aria-controls={controlsId} onClick={() => onToggleGroup?.(group)}>
-          <ChevronDown size={16} aria-hidden="true" className={open ? 'open' : ''} />
-        </button> : null}
-      </div>
-    );
-  };
 
-  const unobservedCooling = view.targets.flatMap(({ id, name, count, cooldown }) => !count && cooldown ? [{ id, name, cooldown }] : []);
-  const coolingDetails = unobservedCooling.length > 0 ? (
-    <ul className="routing-unobserved-cooling">
-      {unobservedCooling.map(({ id, name, cooldown }) => <li key={id}>
-        <span>{privacy.text(name)}</span>
-        <span>{t('routing.cooldown', { seconds: routingCooldownSeconds(cooldown, now) })}</span>
-      </li>)}
-    </ul>
-  ) : null;
+  useEffect(() => () => stopTracking(), [stopTracking]);
+  useIsomorphicLayoutEffect(() => {
+    if (isReducedMotion) stopTracking();
+  }, [isReducedMotion, stopTracking]);
 
-  if (!view.records.length) {
-    return (
-      <div className="routing-map-frame routing-empty" data-testid="routing-empty">
-        <p className={error ? 'live-routing-warning' : undefined} role="status">
-          {error ? <TriangleAlert size={16} aria-hidden="true" /> : <Radio size={16} aria-hidden="true" />}
-          {error || t(paused ? 'routing.pausedEmpty' : 'routing.waiting')}
-        </p>
-        {coolingDetails}
-      </div>
-    );
-  }
+  const notifyRowMotion = useCallback(() => {
+    extendTracking(TRACKING_MS);
+  }, [extendTracking]);
+
+  const prevKeysRef = useRef(keysSignature);
+  const hasTransientPhase =
+    models.some((entry) => entry.phase !== 'present') ||
+    targets.some((entry) => entry.phase !== 'present') ||
+    modelGhosts.some((entry) => entry.phase !== 'present') ||
+    targetGhosts.some((entry) => entry.phase !== 'present');
+
+  useIsomorphicLayoutEffect(() => {
+    const keysChanged = prevKeysRef.current !== keysSignature;
+    prevKeysRef.current = keysSignature;
+    if (!isReducedMotion && (hasTransientPhase || keysChanged)) {
+      extendTracking(TRACKING_MS);
+    }
+  }, [keysSignature, hasTransientPhase, isReducedMotion, extendTracking]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      draw();
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [draw]);
+
+  const playerRef = useRef<ReturnType<typeof createPacketPlayer> | undefined>(undefined);
+  useEffect(() => {
+    if (paused) {
+      playerRef.current?.dispose();
+      playerRef.current = undefined;
+      return undefined;
+    }
+    const player = createPacketPlayer({
+      layer: () => layerRef.current,
+      path: paths.get,
+      wash: washes.get,
+      halo: halos.get,
+      gateway: () => hubRef.current,
+      classNames: {
+        packet: 'live-routing-packet',
+        packetHead: 'live-routing-packet-head',
+        packetTail: 'live-routing-packet-tail',
+        gatewayBusy: 'live-routing-hub-busy',
+        washRequest: 'live-routing-wash-request',
+        washSuccess: 'live-routing-wash-success',
+        washFailure: 'live-routing-wash-failure',
+      },
+    });
+    playerRef.current = player;
+    return () => {
+      player.dispose();
+      playerRef.current = undefined;
+    };
+  }, [paths, washes, halos, paused]);
+
+  const lastBatchKeyRef = useRef('');
+  useEffect(() => {
+    if (paused || !packets.length) return;
+    const batchKey = packets.map(routingRecordId).join('|');
+    if (!batchKey || batchKey === lastBatchKeyRef.current) return;
+    lastBatchKeyRef.current = batchKey;
+
+    const routes: PacketRoute[] = groupRoutingRoutes(packets)
+      .slice()
+      .reverse()
+      .map((route) => ({
+        modelId: route.modelId,
+        attempts: route.attempts.map((attempt) => ({
+          targetId: attempt.targetId,
+          latencyMs: attempt.latencyMs,
+          failed: attempt.failed,
+        })),
+      }));
+
+    if (routes.length > 0) {
+      playerRef.current?.play(routes);
+    }
+  }, [packets, paused]);
+
+  const isDense = Math.max(models.length, targets.length) > DENSE_ROWS;
 
   return (
-    <div className="routing-map-frame">
-      <div className="live-routing-map" data-testid="routing-map" ref={containerRef} onFocusCapture={event => {
-        const element = event.target as HTMLElement;
-        const target = element.closest<HTMLElement>('[data-route-target]');
-        if (target?.dataset.routeTarget) lastFocusedTarget.current = { element, id: target.dataset.routeTarget, agentId: target.dataset.routeAgentId };
-        else lastFocusedTarget.current = undefined;
-      }}>
-        <svg className="live-routing-edges" aria-hidden="true">
-          {view.agents.map((node, index) => renderLink(node, 'model', index))}
-          {sectionsByAgent.rows.map((row, index) => renderLink(row.node, 'target', index, row))}
-        </svg>
-        <div className="routing-map-column routing-map-models">
-          <div className="routing-column-head"><span>{t('routing.agents')}</span><span className="routing-column-count">{formatNumber(view.agents.length)}</span></div>
-          <div className="routing-node-list">{view.agents.map(renderAgent)}</div>
-        </div>
-        <div className="routing-map-center">
-          <div className="routing-gateway" data-route-gateway="true">
-            <span className="gateway-rail gateway-rail-in" aria-hidden="true" /><span className="gateway-rail gateway-rail-out" aria-hidden="true" />
-            <span className="gateway-mark" aria-hidden="true"><img src={appLogo} width={30} height={30} alt="" /></span><span className="gateway-name">ECPA</span>
-          </div>
-        </div>
-        <div className="routing-map-column routing-map-targets">
-          <div className="routing-column-head"><span>{t('routing.destinations')}</span><span className="routing-column-count">{formatNumber(sectionsByAgent.sections.length)}</span></div>
-          <div className="routing-node-list">{view.agents.map(agent => {
-            const sections = sectionsByAgent.byAgent.get(agent.id);
-            const name = privacy.text(clientName(agent));
-            return <div key={agent.id} id={agentControlsId(agent.id)} className="routing-agent-routes"
-              data-routing-agent-routes={agent.id} role="group" aria-label={name} hidden={!sections?.length}>
-              {sectionsByAgent.byAgent.size > 1 && sections?.length ? <div className="routing-agent-route-heading" aria-hidden="true">{name}</div> : null}
-              {sections?.map(section => {
-                const controlsId = `${controlsPrefix}-credentials-${routingGroupControlId(section.group.id)}`;
-                return <div className="routing-group" key={section.group.id} data-routing-group={section.group.id}>
-                  {renderTarget(section.summary, section.open, controlsId)}
-                  {section.group.targets.length > 1 ? <div id={controlsId} className="routing-group-children" hidden={!section.open}>
-                    {section.children.map(row => renderTarget(row, false))}
-                  </div> : null}
-                </div>;
-              })}
-            </div>;
-          })}</div>
-          {!sectionsByAgent.rows.length ? <p className="routing-folded-hint">{t('routing.allAgentsFolded')}</p> : null}
+    <div
+      ref={containerRef}
+      className={[
+        'live-routing-wire',
+        'live-routing-map',
+        isDense ? 'live-routing-map-dense' : '',
+        isModelsEmpty ? 'live-routing-map-idle' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+      data-testid="routing-map"
+      data-routing-map=""
+    >
+      <svg className="live-routing-edges" aria-hidden="true">
+        {modelGhosts.map(({ key, phase }) => (
+          <GhostLane key={`ghost-in:${key}`} phase={phase} modelId={GHOST_ID} pathRef={paths.ref(laneKey(GHOST_ID))} />
+        ))}
+        {targetGhosts.map(({ key, phase }) => (
+          <GhostLane key={`ghost-out:${key}`} phase={phase} targetId={GHOST_ID} pathRef={paths.ref(edgeKey(GHOST_ID))} />
+        ))}
+        {models.map(({ key, item, phase }) => (
+          <Lane
+            key={`in:${key}`}
+            phase={phase}
+            modelId={key}
+            isFailing={item.requests > 0 && item.failures === item.requests}
+            pathRef={paths.ref(laneKey(key))}
+          />
+        ))}
+        {targets.map(({ key, item, phase }) => (
+          <Lane
+            key={`out:${key}`}
+            phase={phase}
+            targetId={key}
+            isFailing={item.attempts > 0 && item.failures === item.attempts}
+            isResting={Boolean(item.cooldown)}
+            pathRef={paths.ref(edgeKey(key))}
+          />
+        ))}
+        <g ref={layerRef} data-testid="routing-packets" />
+      </svg>
+
+      <div className="live-routing-column live-routing-column-models" role="list" aria-label={t('ui.liveRouting.modelsColumn')}>
+        <ColumnHead label={t('ui.liveRouting.modelsColumn')} containerRef={containerRef} onMotion={notifyRowMotion} />
+        {modelGhosts.map(({ key, phase }) => (
+          <GhostNode
+            key={key}
+            side={-1}
+            phase={phase}
+            containerRef={containerRef}
+            onMotion={notifyRowMotion}
+            tileRef={modelTiles.ref(GHOST_ID)}
+            title={error || t(paused ? 'routing.pausedEmpty' : 'routing.waiting')}
+            hint={t('ui.liveRouting.emptyModelsHint')}
+            testId="routing-empty"
+          />
+        ))}
+        {models.map(({ key, item, phase }) => (
+          <ModelNode
+            key={key}
+            row={item}
+            phase={phase}
+            containerRef={containerRef}
+            onMotion={notifyRowMotion}
+            tileRef={modelTiles.ref(key)}
+            washRef={washes.ref(key)}
+            haloRef={halos.ref(key)}
+          />
+        ))}
+        {topology.hiddenModels > 0 ? (
+          <div className="live-routing-column-more">{t('ui.liveRouting.moreModels', { count: topology.hiddenModels })}</div>
+        ) : null}
+      </div>
+
+      <div className="live-routing-center">
+        <div ref={hubRef} className="live-routing-hub" data-testid="routing-gateway" data-route-gateway="true">
+          <svg className="live-routing-orbits" viewBox={`0 0 ${ORBIT_BOX} ${ORBIT_BOX}`} aria-hidden="true">
+            <circle className="live-routing-orbit-outer" cx={ORBIT_BOX / 2} cy={ORBIT_BOX / 2} r={ORBIT_BOX / 2 - 1} />
+            <circle className="live-routing-orbit-inner" cx={ORBIT_BOX / 2} cy={ORBIT_BOX / 2} r={ORBIT_BOX / 2 - 26} />
+          </svg>
+          <span className="live-routing-hub-glow" aria-hidden="true" />
+          <span
+            ref={gatewayRef}
+            className="live-routing-tile live-routing-gateway"
+            data-route-hub=""
+            role="img"
+            aria-label={t('ui.liveRouting.gatewayLabel')}
+          >
+            <TileLight washRef={washes.ref(GATEWAY_NODE)} haloRef={halos.ref(GATEWAY_NODE)} />
+            <img src={appLogo} width={34} height={34} alt="" />
+          </span>
         </div>
       </div>
-      {coolingDetails}
+
+      <div className="live-routing-column live-routing-column-targets" role="list" aria-label={t('ui.liveRouting.targetsColumn')}>
+        <ColumnHead label={t('ui.liveRouting.targetsColumn')} containerRef={containerRef} onMotion={notifyRowMotion} />
+        {targetGhosts.map(({ key, phase }) => (
+          <GhostNode
+            key={key}
+            side={1}
+            phase={phase}
+            containerRef={containerRef}
+            onMotion={notifyRowMotion}
+            tileRef={targetTiles.ref(GHOST_ID)}
+            title={t('ui.liveRouting.emptyTargetsTitle')}
+            hint={t('ui.liveRouting.emptyTargetsHint')}
+          />
+        ))}
+        {targets.map(({ key, item, phase }) => (
+          <TargetNode
+            key={key}
+            target={item}
+            phase={phase}
+            now={now}
+            containerRef={containerRef}
+            onMotion={notifyRowMotion}
+            tileRef={targetTiles.ref(key)}
+            washRef={washes.ref(key)}
+            haloRef={halos.ref(key)}
+          />
+        ))}
+        {topology.hiddenTargets > 0 ? (
+          <div className="live-routing-column-more">{t('ui.liveRouting.moreTargets', { count: topology.hiddenTargets })}</div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ColumnHead({
+  label,
+  containerRef,
+  onMotion,
+}: {
+  label: string;
+  containerRef: RefObject<HTMLElement | null>;
+  onMotion: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFlip(ref, containerRef, onMotion);
+  return (
+    <div ref={ref} className="live-routing-column-head">
+      {label}
+    </div>
+  );
+}
+
+function Lane({
+  phase,
+  modelId,
+  targetId,
+  isFailing,
+  isResting = false,
+  pathRef,
+}: {
+  phase: PresencePhase;
+  modelId?: string;
+  targetId?: string;
+  isFailing: boolean;
+  isResting?: boolean;
+  pathRef: (element: SVGPathElement | null) => void;
+}) {
+  const groupRef = useRef<SVGGElement>(null);
+  useLaneMotion(groupRef, phase);
+  const classes = [
+    'live-routing-edge',
+    isFailing ? 'live-routing-edge-failing' : '',
+    isResting ? 'live-routing-edge-resting' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    <g ref={groupRef} data-testid="routing-lane">
+      <path ref={pathRef} data-model={modelId} data-target={targetId} className={classes} />
+    </g>
+  );
+}
+
+function GhostLane({
+  phase,
+  modelId,
+  targetId,
+  pathRef,
+}: {
+  phase: PresencePhase;
+  modelId?: string;
+  targetId?: string;
+  pathRef: (element: SVGPathElement | null) => void;
+}) {
+  const groupRef = useRef<SVGGElement>(null);
+  useLaneMotion(groupRef, phase);
+  return (
+    <g ref={groupRef}>
+      <path ref={pathRef} data-model={modelId} data-target={targetId} className="live-routing-edge live-routing-edge-ghost" />
+    </g>
+  );
+}
+
+function GhostNode({
+  side,
+  phase,
+  containerRef,
+  onMotion,
+  tileRef,
+  title,
+  hint,
+  testId,
+}: {
+  side: 1 | -1;
+  phase: PresencePhase;
+  containerRef: RefObject<HTMLElement | null>;
+  onMotion: () => void;
+  tileRef: (element: HTMLElement | null) => void;
+  title: string;
+  hint: string;
+  testId?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(side, containerRef.current), onMotion });
+  const tile = (
+    <span
+      ref={tileRef}
+      className="live-routing-tile live-routing-tile-ghost"
+      data-route-model={side < 0 ? GHOST_ID : undefined}
+      data-route-target={side > 0 ? GHOST_ID : undefined}
+      aria-hidden="true"
+    />
+  );
+  return (
+    <div ref={ref} className="live-routing-node live-routing-node-ghost" data-testid={testId}>
+      {side > 0 ? tile : null}
+      <span className="live-routing-row-text">
+        <span className="live-routing-row-name">{title}</span>
+        <span className="live-routing-row-meta">{hint}</span>
+      </span>
+      {side < 0 ? tile : null}
+    </div>
+  );
+}
+
+function TileLight({
+  washRef,
+  haloRef,
+}: {
+  washRef: (element: HTMLElement | null) => void;
+  haloRef: (element: HTMLElement | null) => void;
+}) {
+  return (
+    <>
+      <span ref={haloRef} className="live-routing-halo" aria-hidden="true" />
+      <span ref={washRef} className="live-routing-wash" aria-hidden="true" />
+    </>
+  );
+}
+
+function ModelNode({
+  row,
+  phase,
+  containerRef,
+  onMotion,
+  tileRef,
+  washRef,
+  haloRef,
+}: {
+  row: RoutingModelSummary;
+  phase: PresencePhase;
+  containerRef: RefObject<HTMLElement | null>;
+  onMotion: () => void;
+  tileRef: (element: HTMLElement | null) => void;
+  washRef: (element: HTMLElement | null) => void;
+  haloRef: (element: HTMLElement | null) => void;
+}) {
+  const { t, formatNumber } = useI18n();
+  const privacy = usePrivacyMask();
+  const ref = useRef<HTMLDivElement>(null);
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(-1, containerRef.current), onMotion });
+  const shownName = privacy.text(row.name);
+
+  return (
+    <div ref={ref} role="listitem" className="live-routing-node" data-testid="routing-model" data-phase={phase}>
+      <span className="live-routing-row-text">
+        <span className="live-routing-row-name" title={shownName}>
+          {shownName}
+        </span>
+        <span className="live-routing-row-meta">
+          {t('ui.liveRouting.requestsCount', { count: formatNumber(row.requests) })}
+          {row.latencyMs > 0 ? ` · ${formatLatency(row.latencyMs)}` : ''}
+          {row.failures > 0 ? (
+            <span className="live-routing-row-failures">
+              {t('routing.failures', { count: formatNumber(row.failures) })}
+            </span>
+          ) : null}
+        </span>
+      </span>
+      <span ref={tileRef} className="live-routing-tile" data-route-model={row.id}>
+        <TileLight washRef={washRef} haloRef={haloRef} />
+        <BrandIcon name={row.name || row.provider} size={20} />
+      </span>
+    </div>
+  );
+}
+
+function CooldownBadge({ cooldown, now }: { cooldown: RoutingCooldown; now: number }) {
+  const { t } = useI18n();
+  const [tickNow, setTickNow] = useState(now);
+
+  useEffect(() => {
+    setTickNow(now);
+  }, [now]);
+
+  useEffect(() => {
+    const remainingSec = routingCooldownSeconds(cooldown, tickNow);
+    if (remainingSec <= 0) return undefined;
+    const stepMs = remainingSec <= 120 ? 1000 : 15_000;
+    const timer = setTimeout(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setTickNow(Date.now());
+      }
+    }, stepMs);
+    return () => clearTimeout(timer);
+  }, [cooldown, tickNow]);
+
+  const seconds = routingCooldownSeconds(cooldown, tickNow);
+  const formatted = formatRoutingCooldownShort(seconds);
+  const unitKey =
+    formatted.unit === 's'
+      ? 'ui.liveRouting.unitS'
+      : formatted.unit === 'min'
+        ? 'ui.liveRouting.unitMin'
+        : 'ui.liveRouting.unitH';
+
+  return (
+    <Badge tone="warning" size="sm">
+      {t('ui.liveRouting.coolingShort', { value: formatted.value, unit: t(unitKey) })}
+    </Badge>
+  );
+}
+
+function TargetNode({
+  target,
+  phase,
+  now,
+  containerRef,
+  onMotion,
+  tileRef,
+  washRef,
+  haloRef,
+}: {
+  target: RoutingTargetSummary;
+  phase: PresencePhase;
+  now: number;
+  containerRef: RefObject<HTMLElement | null>;
+  onMotion: () => void;
+  tileRef: (element: HTMLElement | null) => void;
+  washRef: (element: HTMLElement | null) => void;
+  haloRef: (element: HTMLElement | null) => void;
+}) {
+  const { t, formatNumber } = useI18n();
+  const privacy = usePrivacyMask();
+  const ref = useRef<HTMLDivElement>(null);
+  useRowMotion(ref, containerRef, { phase, away: awayFrom(1, containerRef.current), onMotion });
+  const shownTitle = privacy.text(target.title);
+  const shownCred = privacy.text(target.credential);
+  const metaParts = [
+    shownCred,
+    target.attempts > 0 ? `${formatNumber(target.attempts)} · ${formatLatency(target.latencyMs)}` : '',
+  ].filter(Boolean);
+
+  return (
+    <div
+      ref={ref}
+      role="listitem"
+      className={`live-routing-node${target.cooldown ? ' live-routing-node-resting' : ''}`}
+      data-testid="routing-target"
+      data-phase={phase}
+    >
+      <span ref={tileRef} className="live-routing-tile" data-route-target={target.id}>
+        <TileLight washRef={washRef} haloRef={haloRef} />
+        <BrandIcon name={target.iconHint} size={20} />
+      </span>
+      <span className="live-routing-row-text">
+        <span className="live-routing-row-title">
+          <span className="live-routing-row-name" title={shownTitle}>
+            {shownTitle}
+          </span>
+          {target.cooldown ? <CooldownBadge cooldown={target.cooldown} now={now} /> : null}
+        </span>
+        <span className="live-routing-row-meta" title={shownCred || undefined}>
+          {metaParts.join(' · ') || '—'}
+          {target.failures > 0 && !target.cooldown ? (
+            <span className="live-routing-row-failures">
+              {t('routing.failures', { count: formatNumber(target.failures) })}
+            </span>
+          ) : null}
+        </span>
+      </span>
     </div>
   );
 }

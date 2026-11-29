@@ -25,7 +25,7 @@ export function CredentialCardActions(props: CredentialCardActionsProps) {
     if (props.busy) return;
     focusLast.current = last;
     const rect = trigger.current?.getBoundingClientRect();
-    setUpward(Boolean(rect && window.innerHeight - rect.bottom < 210 && rect.top > 210));
+    setUpward(Boolean(rect && rect.top > 210 && window.innerHeight - rect.bottom < 240));
     setOpen(true);
   };
   useEffect(() => { if (props.busy) setOpen(false); }, [props.busy]);

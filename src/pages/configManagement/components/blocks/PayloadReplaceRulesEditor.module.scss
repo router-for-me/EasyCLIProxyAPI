@@ -13,6 +13,7 @@ $index-width: 136px;
 $arrow-width: 14px;
 $pair-columns: $index-width minmax(0, 1fr) $arrow-width minmax(0, 1fr) $tools-width;
 
+@layer pages {
 .editor {
   display: flex;
   flex-direction: column;
@@ -656,4 +657,5 @@ $pair-columns: $index-width minmax(0, 1fr) $arrow-width minmax(0, 1fr) $tools-wi
   .segmented {
     border-color: var(--border-color);
   }
+}
 }

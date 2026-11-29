@@ -451,6 +451,53 @@
   flex-wrap: wrap;
 }
 
+.api-provider-dialog .provider-excluded-quick {
+  margin-top: 10px;
+}
+
+.api-access-page .api-cross-category-section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.api-access-page .api-cross-category-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-meta);
+}
+
+.api-access-page .api-cross-category-list {
+  margin-top: 4px;
+}
+
+.api-access-page .api-cross-category-logo {
+  width: 22px;
+  height: 22px;
+  align-self: center;
+  object-fit: contain;
+}
+
+.api-access-page .filter-chip.api-cross-category-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-full);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  cursor: pointer;
+}
+
+.api-access-page .filter-chip.api-cross-category-chip:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+
 @container workspace (max-width: 760px) {
   .oauth-browser-picker {
     justify-content: flex-start;
