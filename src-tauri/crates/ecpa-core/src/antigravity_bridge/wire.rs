@@ -23,6 +23,17 @@ pub(crate) const VALID_REASONING_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max",
 ];
 
+pub(crate) const DEFAULT_REASONING_EFFORTS: &[&str] = &[
+    "low", "medium", "high", "xhigh", "max",
+];
+
+pub(crate) fn default_reasoning_efforts() -> Vec<String> {
+    DEFAULT_REASONING_EFFORTS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DiscoveredModel {

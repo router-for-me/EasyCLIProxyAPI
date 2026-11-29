@@ -194,6 +194,14 @@ export const REASONING_EFFORT_OPTIONS = [
   'max',
 ] as const;
 
+export const DEFAULT_REASONING_EFFORTS = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const;
+
 export async function getAntigravityBridgeStatus(): Promise<AntigravityBridgeStatus> {
   return invoke<AntigravityBridgeStatus>('antigravity_bridge_get_status');
 }
