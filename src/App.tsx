@@ -55,6 +55,7 @@ import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
 import { KernelPage } from './pages/Kernel';
 import { PluginNavChildren, PluginNavToggle } from './components/SidebarPluginNav';
 import {
+  ACCOUNT_SWITCHING_ENTRY_VISIBLE,
   findHubForPage,
   readSidebarRailCollapsed,
   SIDEBAR_HUBS,
@@ -425,7 +426,12 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const { entries: pluginEntries, plugins: installedPluginList, fetched: pluginEntriesFetched, pluginUpdates } = usePluginNavEntries(coreReady, remote ? connection.revision : undefined);
   const pluginEntry = findPluginNavEntry(pluginEntries, active);
   const configManagementAvailable = hasBackend() || browserMockEnabled;
-  const navPages = pages.filter((page) => page.id !== 'easy' && (page.id !== 'config-management' || configManagementAvailable));
+  const navPages = pages.filter(
+    (page) =>
+      page.id !== 'easy' &&
+      (page.id !== 'config-management' || configManagementAvailable) &&
+      (page.id !== 'account-switching' || ACCOUNT_SWITCHING_ENTRY_VISIBLE),
+  );
   type NavPage = (typeof navPages)[number];
   const hubEntries = SIDEBAR_HUBS.map((hub) => ({
     hub,
@@ -566,7 +572,11 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   }, [isDrawerMode, mobileDrawerOpen, closeMobileDrawer]);
 
   const select = useCallback((pageId: AppPageId) => {
-    if ((pageId === 'config-management' && !configManagementAvailable) || !canOpenAppPage(pageId, coreReady)) {
+    if (
+      (pageId === 'config-management' && !configManagementAvailable) ||
+      (pageId === 'account-switching' && !ACCOUNT_SWITCHING_ENTRY_VISIBLE) ||
+      !canOpenAppPage(pageId, coreReady)
+    ) {
       return;
     }
     setMobileDrawerOpen(false);
