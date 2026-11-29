@@ -48,6 +48,7 @@ import {
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
+import copilotIcon from '../assets/icons/copilot.svg';
 import geminiIcon from '../assets/icons/gemini.svg';
 import grokIcon from '../assets/icons/grok.svg';
 import devinIcon from '../assets/icons/devin.svg';
@@ -121,6 +122,7 @@ const providerIcons: Record<string, string> = {
   antigravity: antigravityIcon,
   claude: claudeIcon,
   codex: codexIcon,
+  copilot: copilotIcon,
   gemini: geminiIcon,
   kimi: kimiIcon,
   vertex: vertexIcon,
@@ -135,6 +137,7 @@ const providerName = (file: AuthFile) => {
   if (value === 'antigravity') return 'Antigravity';
   if (value === 'xai') return 'xAI';
   if (value === 'devin') return 'Devin';
+  if (value === 'copilot') return 'GitHub Copilot';
   if (value === 'meta') return 'Muse (Meta)';
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : translate(getCurrentLocale(), 'authFiles.unknownProvider');
 };
@@ -774,7 +777,7 @@ export function AuthFileManagementPage({
                       src={pillIcon.src}
                       alt=""
                       data-provider={item.rawKey}
-                      data-monochrome={item.rawKey === 'kimi' || item.rawKey === 'xai' || item.rawKey === 'openai' ? 'true' : undefined}
+                      data-monochrome={item.rawKey === 'kimi' || item.rawKey === 'xai' || item.rawKey === 'openai' || item.rawKey === 'copilot' ? 'true' : undefined}
                       className={item.rawKey === 'devin' ? 'devin-logo' : undefined}
                     />
                   ) : (
@@ -920,7 +923,7 @@ export function AuthFileManagementPage({
                           src={icon.src}
                           alt=""
                           data-provider={providerKey(file)}
-                          data-monochrome={providerKey(file) === 'kimi' || providerKey(file) === 'xai' || providerKey(file) === 'openai' ? 'true' : undefined}
+                          data-monochrome={providerKey(file) === 'kimi' || providerKey(file) === 'xai' || providerKey(file) === 'openai' || providerKey(file) === 'copilot' ? 'true' : undefined}
                           className={providerKey(file) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
                         />
                       : <PluginLogo src={icon.kind === 'plugin' ? icon.src : ''} size={35} />}
@@ -1070,7 +1073,7 @@ export function AuthFileManagementPage({
                   src={targetIcon.src}
                   alt=""
                   data-provider={providerKey(targetFile)}
-                  data-monochrome={providerKey(targetFile) === 'kimi' || providerKey(targetFile) === 'xai' || providerKey(targetFile) === 'openai' ? 'true' : undefined}
+                  data-monochrome={providerKey(targetFile) === 'kimi' || providerKey(targetFile) === 'xai' || providerKey(targetFile) === 'openai' || providerKey(targetFile) === 'copilot' ? 'true' : undefined}
                   className={providerKey(targetFile) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
                 />
               : <PluginLogo src={targetIcon.kind === 'plugin' ? targetIcon.src : ''} size={36} />}

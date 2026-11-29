@@ -117,6 +117,7 @@ export const normalizeOAuthProvider = (value: string) => {
   if (provider === 'anti-gravity') return 'antigravity';
   if (provider === 'openai') return 'codex';
   if (provider === 'muse') return 'meta';
+  if (provider === 'github-copilot' || provider === 'github_copilot') return 'copilot';
   return provider;
 };
 

@@ -41,6 +41,7 @@ import { canReauthenticate, credentialsNeedingSignIn, observeCredentialSignIn } 
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
+import copilotIcon from '../assets/icons/copilot.svg';
 import grokIcon from '../assets/icons/grok.svg';
 import devinIcon from '../assets/icons/devin.svg';
 import geminiIcon from '../assets/icons/gemini.svg';
@@ -82,12 +83,13 @@ const providerMeta: Record<QuotaDisplayProvider, { label: string; icon: string }
   kimi: { label: 'Kimi', icon: kimiIcon },
   xai: { label: 'xAI', icon: grokIcon },
   devin: { label: 'Devin', icon: devinIcon },
+  copilot: { label: 'GitHub Copilot', icon: copilotIcon },
   meta: { label: 'Muse', icon: metaIcon },
   zai: { label: 'z.ai', icon: zaiIcon },
   antigravity: { label: 'Antigravity', icon: antigravityIcon },
 };
 
-const providerOrder: QuotaDisplayProvider[] = ['claude', 'antigravity', 'codex', 'xai', 'kimi', 'zai', 'devin', 'meta', 'plugin'];
+const providerOrder: QuotaDisplayProvider[] = ['claude', 'antigravity', 'codex', 'xai', 'kimi', 'zai', 'devin', 'copilot', 'meta', 'plugin'];
 const REFRESH_CONCURRENCY = 4;
 const QUOTA_PAGE_SIZE = 20;
 const QUOTA_UI_STORAGE_KEY = 'cpa-gui.quota-ui.v1';
@@ -405,7 +407,7 @@ export function QuotaPage() {
               items={([['all', files.length] as const, ...grouped.map(([provider, items]) => [provider, items.length] as const)]).map(([provider, count]) => {
                 const label = provider === 'all' ? t('quota.filter.all') : provider === 'plugin' ? t('quota.pluginCategory') : providerMeta[provider].label;
                 return { value: provider, 'aria-label': `${label}, ${t(count === 1 ? 'quota.credentials.one' : 'quota.credentials.other', { count })}`, label: <>
-                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={16} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' ? 'true' : undefined} className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />}
+                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={16} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' || provider === 'copilot' ? 'true' : undefined} className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />}
                   <span>{label}</span><span className="quota-filter-count">{count}</span>
                 </> };
               })} />
@@ -494,7 +496,7 @@ export function QuotaPage() {
           ? providerMeta[targetProvider].label
           : targetProviderId || t('quota.pluginCategory');
         const iconNode = targetProvider && targetProvider !== 'plugin'
-          ? <img src={providerMeta[targetProvider].icon} alt="" data-monochrome={targetProvider === 'xai' || targetProvider === 'kimi' ? 'true' : undefined} className={targetProvider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
+          ? <img src={providerMeta[targetProvider].icon} alt="" data-monochrome={targetProvider === 'xai' || targetProvider === 'kimi' || targetProvider === 'copilot' ? 'true' : undefined} className={targetProvider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
           : targetProviderId === 'gemini' ? <img src={geminiIcon} alt="" className="provider-logo" />
           : <PluginLogo src={findPluginLogo(plugins, targetProviderId, credentialQuotaPlugin(targetFile))} size={34} />;
         return (
@@ -603,7 +605,7 @@ export function QuotaCard({
       <div className="real-quota-card-header">
         <div className="quota-identity">
           {provider && provider !== 'plugin'
-            ? <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' ? 'true' : undefined} className={provider === 'devin' ? 'quota-account-icon devin-logo' : 'quota-account-icon'} />
+            ? <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' || provider === 'copilot' ? 'true' : undefined} className={provider === 'devin' ? 'quota-account-icon devin-logo' : 'quota-account-icon'} />
             : providerId === 'gemini' ? <img src={geminiIcon} alt="" className="quota-account-icon" />
             : <PluginLogo src={findPluginLogo(plugins, providerId, credentialQuotaPlugin(file))} size={22} className="quota-account-icon" />}
           {glance && quota.plan ? <span className="quota-glance-plan" title={`${t('quota.planLabel')}: ${quota.plan}`}>{quota.plan}</span> : null}
@@ -762,7 +764,8 @@ export function QuotaCard({
             forecastTooltip,
           ].filter(Boolean).join(' · ') || undefined;
           const isRedundantRatio = Boolean(
-            percent !== null
+            !row.preserveDetail
+            && percent !== null
             && row.detail
             && /^\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?$/.test(row.detail.trim()),
           );

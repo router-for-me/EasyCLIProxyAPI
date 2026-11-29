@@ -718,6 +718,7 @@ function setAlertNames(names: readonly string[]) {
 const providerLabel = (file: AuthFile) => {
   const provider = credentialProvider(file);
   if (provider === 'xai') return 'xAI';
+  if (provider === 'copilot') return 'GitHub Copilot';
   return provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : '';
 };
 
