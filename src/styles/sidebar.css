@@ -793,6 +793,7 @@
     white-space: nowrap;
   }
 
+  .app-shell.app-shell-sidebar-collapsed .sidebar-palette-trigger,
   .app-shell.app-shell-sidebar-collapsed .nav-hub-chevron,
   .app-shell.app-shell-sidebar-collapsed .nav-section button.nav-plugin-toggle,
   .app-shell.app-shell-sidebar-collapsed .nav-section .nav-plugin-row .nav-plugin-drag,
