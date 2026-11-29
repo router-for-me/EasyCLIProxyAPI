@@ -29,30 +29,30 @@ function showBridgeConfig() {
 
 function reloadModels() {
   void lsRestart.restartWith(() => undefined).catch(error => {
-    console.error('[agy-lab] Failed to restart language server:', error.message);
+    console.error('[ecpa-antigravity] Failed to restart language server:', error.message);
   });
 }
 
-function labMenuItems() {
+function bridgeMenuItems() {
   return [
-    { id: 'agy-lab-reload-models', label: '重新加载 CPA 模型目录', click: reloadModels },
-    { id: 'agy-lab-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
-    { id: 'agy-lab-bridge-config', label: '打开 CPA 桥接配置位置', click: showBridgeConfig },
+    { id: 'ecpa-agy-reload-models', label: '重新加载 CPA 模型目录', click: reloadModels },
+    { id: 'ecpa-agy-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
+    { id: 'ecpa-agy-bridge-config', label: '打开 CPA 桥接配置位置', click: showBridgeConfig },
   ];
 }
 
 function addModelMenu(menu) {
-  if (menu.getMenuItemById('agy-lab-reload-models')) return;
+  if (menu.getMenuItemById('ecpa-agy-reload-models')) return;
   const submenu = menu.items[0]?.submenu;
   if (!submenu) return;
-  labMenuItems().forEach((item, index) => {
+  bridgeMenuItems().forEach((item, index) => {
     submenu.insert(Math.min(index + 1, submenu.items.length), new MenuItem(item));
   });
 }
 
 function addTrayMenu(insertTrayMenuItem) {
   insertTrayMenuItem(3, { type: 'separator' });
-  labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
+  bridgeMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
 }
 
 module.exports = { addModelMenu, addTrayMenu };

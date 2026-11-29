@@ -1,29 +1,28 @@
-//! JavaScript patcher for the extracted `app.asar` of the isolated Antigravity Lab copy.
+//! JavaScript patcher for the extracted `app.asar` of the isolated Antigravity CPA copy.
 //!
-//! Ported from `agy-lab/scripts/bundle_base.py` and `platform_macos.py`, injecting
-//! the embedded EasyCLIProxyAPI Lab bridge runtime into `dist/lab/` and wiring
-//! `main.js`, `paths.js`, `languageServer.js`, `wsl.js`, `menu.js`, and `updater.js`.
+//! Injects the embedded EasyCLIProxyAPI bridge runtime into `dist/ecpa-bridge/` and wires
+//! `main.js`, `paths.js`, `languageServer.js`, `menu.js`, and `updater.js`.
 
 use serde_json::json;
 use std::fs;
 use std::path::Path;
 
-const LAB_RUNTIME_FILES: &[(&str, &str)] = &[
-    ("main.cjs", include_str!("lab_runtime/main.cjs")),
-    ("bridge-config.cjs", include_str!("lab_runtime/bridge-config.cjs")),
-    ("cloud-proxy.cjs", include_str!("lab_runtime/cloud-proxy.cjs")),
-    ("cloud-inventory.cjs", include_str!("lab_runtime/cloud-inventory.cjs")),
-    ("native-route.cjs", include_str!("lab_runtime/native-route.cjs")),
-    ("native-models.cjs", include_str!("lab_runtime/native-models.cjs")),
-    ("native-signatures.cjs", include_str!("lab_runtime/native-signatures.cjs")),
-    ("provider.cjs", include_str!("lab_runtime/provider.cjs")),
-    ("provider-wire.cjs", include_str!("lab_runtime/provider-wire.cjs")),
-    ("responses.cjs", include_str!("lab_runtime/responses.cjs")),
-    ("reasoning.cjs", include_str!("lab_runtime/reasoning.cjs")),
-    ("prompt-stability.cjs", include_str!("lab_runtime/prompt-stability.cjs")),
-    ("prefix-shape.cjs", include_str!("lab_runtime/prefix-shape.cjs")),
-    ("shared-config.cjs", include_str!("lab_runtime/shared-config.cjs")),
-    ("ls-restart.cjs", include_str!("lab_runtime/ls-restart.cjs")),
+const BRIDGE_RUNTIME_FILES: &[(&str, &str)] = &[
+    ("main.cjs", include_str!("bridge_runtime/main.cjs")),
+    ("bridge-config.cjs", include_str!("bridge_runtime/bridge-config.cjs")),
+    ("cloud-proxy.cjs", include_str!("bridge_runtime/cloud-proxy.cjs")),
+    ("cloud-inventory.cjs", include_str!("bridge_runtime/cloud-inventory.cjs")),
+    ("native-route.cjs", include_str!("bridge_runtime/native-route.cjs")),
+    ("native-models.cjs", include_str!("bridge_runtime/native-models.cjs")),
+    ("native-signatures.cjs", include_str!("bridge_runtime/native-signatures.cjs")),
+    ("provider.cjs", include_str!("bridge_runtime/provider.cjs")),
+    ("provider-wire.cjs", include_str!("bridge_runtime/provider-wire.cjs")),
+    ("responses.cjs", include_str!("bridge_runtime/responses.cjs")),
+    ("reasoning.cjs", include_str!("bridge_runtime/reasoning.cjs")),
+    ("prompt-stability.cjs", include_str!("bridge_runtime/prompt-stability.cjs")),
+    ("prefix-shape.cjs", include_str!("bridge_runtime/prefix-shape.cjs")),
+    ("shared-config.cjs", include_str!("bridge_runtime/shared-config.cjs")),
+    ("ls-restart.cjs", include_str!("bridge_runtime/ls-restart.cjs")),
 ];
 
 fn replace_once(text: &str, expected: &str, replacement: &str, description: &str) -> Result<String, String> {
@@ -42,7 +41,7 @@ fn update_file(
 ) -> Result<(), String> {
     let original = fs::read_to_string(path)
         .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
-    // Normalize CRLF to LF for anchor matching, matching Python's universal newlines
+    // Normalize CRLF to LF for deterministic anchor matching
     let normalized = original.replace("\r\n", "\n");
     let updated = transform(normalized)?;
     fs::write(path, updated)
@@ -54,18 +53,24 @@ fn patch_main(app_root: &Path) -> Result<(), String> {
     let bootstrap = r#""use strict";
 {
     const app = require("electron").app;
-    if (process.platform === "win32") app.setAppUserModelId("com.local.agy-lab");
+    if (process.platform === "win32") app.setAppUserModelId("com.ecpa.antigravity");
     const path = require("node:path");
     const fs = require("node:fs");
-    const profile = path.join(app.getPath("appData"), "AGY Lab");
+    let target = {};
+    try {
+        target = JSON.parse(fs.readFileSync(path.join(__dirname, "ecpa-bridge", "bridge-target.json"), "utf8"));
+    } catch {}
+    const profile = target.profileDir
+        ? path.resolve(target.profileDir)
+        : path.join(path.dirname(process.execPath), "profile");
     const session = path.join(profile, "Session Data");
     const logs = path.join(profile, "logs");
     for (const dir of [profile, session, logs]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    app.setName("AGY Lab");
+    app.setName("Antigravity CPA");
     app.setPath("userData", profile);
     app.setPath("sessionData", session);
     app.setPath("logs", logs);
-    require("./lab/main.cjs");
+    require("./ecpa-bridge/main.cjs");
 }
 "#;
     update_file(&path, |mut source| {
@@ -79,13 +84,13 @@ fn patch_main(app_root: &Path) -> Result<(), String> {
         source = replace_once(
             &source,
             "const PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());",
-            "const PROTOCOL = 'agy-lab';",
+            "const PROTOCOL = 'ecpa-agy';",
             "protocol selection",
         )?;
         source = replace_once(
             &source,
             "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "        });\n        if (process.platform === \"win32\") require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
+            "        });\n        if (process.platform === \"win32\") require('./ecpa-bridge/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
             "Windows tray insertion point",
         )?;
         Ok(source)
@@ -98,7 +103,7 @@ fn patch_paths(app_root: &Path) -> Result<(), String> {
         source = replace_once(
             &source,
             "function getAppDataDirName() {\n    if (!electron_1.app.isPackaged) {\n        return 'antigravity-dev';\n    }\n    return electron_1.app.getName().toLowerCase().replace(/\\s+/g, '');\n}",
-            "function getAppDataDirName() {\n    return 'agy-lab';\n}",
+            "function getAppDataDirName() {\n    return 'ecpa-antigravity';\n}",
             "application data directory",
         )?;
         source = replace_once(
@@ -129,25 +134,25 @@ fn patch_language_server(app_root: &Path) -> Result<(), String> {
         source = replace_once(
             &source,
             "    const loginShellEnv = await shellEnvReads.take();",
-            "    const loginShellEnv = await shellEnvReads.take();\n    const labCloudEndpoint = await require('./lab/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);",
+            "    const loginShellEnv = await shellEnvReads.take();\n    const bridgeCloudEndpoint = await require('./ecpa-bridge/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);",
             "language-server startup",
         )?;
         source = replace_once(
             &source,
             "            '--enable_sidecars',\n        ];",
-            "            '--enable_sidecars',\n        ];\n        const labCloudFlag = args.indexOf('--cloud_code_endpoint');\n        if (labCloudFlag < 0) throw new Error('Language server arguments have no Cloud Code endpoint');\n        args[labCloudFlag + 1] = labCloudEndpoint;",
+            "            '--enable_sidecars',\n        ];\n        const bridgeCloudFlag = args.indexOf('--cloud_code_endpoint');\n        if (bridgeCloudFlag < 0) throw new Error('Language server arguments have no Cloud Code endpoint');\n        args[bridgeCloudFlag + 1] = bridgeCloudEndpoint;",
             "language-server cloud endpoint",
         )?;
         source = replace_once(
             &source,
             "        const env = { ...process.env, ...loginShellEnv };",
-            "        const env = { ...process.env, ...loginShellEnv };\n        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'agy-lab';",
+            "        const env = { ...process.env, ...loginShellEnv };\n        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'ecpa-agy';",
             "language-server environment",
         )?;
         source = replace_once(
             &source,
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
-            "        const isSelfRestart = (code === LS_RESTART_EXIT_CODE && !signal) || await require('./lab/ls-restart.cjs').beforeRestart();",
+            "        const isSelfRestart = (code === LS_RESTART_EXIT_CODE && !signal) || await require('./ecpa-bridge/ls-restart.cjs').beforeRestart();",
             "language-server restart request",
         )?;
         Ok(source)
@@ -171,7 +176,7 @@ fn patch_menu(app_root: &Path) -> Result<(), String> {
         }
         Ok(combined.replace(
             marker,
-            &format!("    require('./lab/main.cjs').addModelMenu(menu);\n{marker}"),
+            &format!("    require('./ecpa-bridge/main.cjs').addModelMenu(menu);\n{marker}"),
         ))
     })
 }
@@ -238,26 +243,28 @@ pub(crate) fn patch_macos_development_runtime(app_root: &Path) -> Result<(), Str
     })
 }
 
-/// Installs the embedded Lab runtime into `app_root/dist/lab`, writes `bridge-target.json`,
+/// Installs the embedded bridge runtime into `app_root/dist/ecpa-bridge`, writes `bridge-target.json`,
 /// and applies all JS patches + `package.json` branding.
-pub(crate) fn install_lab_runtime(
+pub(crate) fn install_bridge_runtime(
     app_root: &Path,
     bridge_config_path: &Path,
     diagnostics_dir: &Path,
+    profile_dir: &Path,
 ) -> Result<(), String> {
-    let lab_dir = app_root.join("dist/lab");
-    fs::create_dir_all(&lab_dir)
-        .map_err(|e| format!("Failed to create dist/lab directory: {e}"))?;
-    for (name, contents) in LAB_RUNTIME_FILES {
-        fs::write(lab_dir.join(name), contents)
-            .map_err(|e| format!("Failed to write lab runtime file '{name}': {e}"))?;
+    let runtime_dir = app_root.join("dist/ecpa-bridge");
+    fs::create_dir_all(&runtime_dir)
+        .map_err(|e| format!("Failed to create dist/ecpa-bridge directory: {e}"))?;
+    for (name, contents) in BRIDGE_RUNTIME_FILES {
+        fs::write(runtime_dir.join(name), contents)
+            .map_err(|e| format!("Failed to write bridge runtime file '{name}': {e}"))?;
     }
     let target = json!({
         "bridgeConfigPath": bridge_config_path.to_string_lossy(),
         "diagnosticsDir": diagnostics_dir.to_string_lossy(),
+        "profileDir": profile_dir.to_string_lossy(),
     });
     fs::write(
-        lab_dir.join("bridge-target.json"),
+        runtime_dir.join("bridge-target.json"),
         serde_json::to_string_pretty(&target)
             .map_err(|e| format!("Failed to serialize bridge-target.json: {e}"))?,
     )
@@ -275,7 +282,7 @@ pub(crate) fn install_lab_runtime(
     let mut pkg: serde_json::Value = serde_json::from_str(&pkg_raw)
         .map_err(|e| format!("Failed to parse package.json: {e}"))?;
     if let Some(obj) = pkg.as_object_mut() {
-        obj.insert("productName".to_string(), json!("AGY Lab"));
+        obj.insert("productName".to_string(), json!("Antigravity CPA"));
     }
     fs::write(
         &pkg_path,
@@ -337,19 +344,27 @@ pub(crate) mod tests {
 
         let bridge_cfg = root.join("bridge-config.json");
         let diag_dir = root.join("diagnostics");
-        install_lab_runtime(&app_root, &bridge_cfg, &diag_dir).unwrap();
+        let profile_dir = root.join("profile");
+        install_bridge_runtime(&app_root, &bridge_cfg, &diag_dir, &profile_dir).unwrap();
 
-        assert!(app_root.join("dist/lab/cloud-proxy.cjs").is_file());
-        assert!(app_root.join("dist/lab/bridge-target.json").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/cloud-proxy.cjs").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/bridge-target.json").is_file());
+        let target: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(app_root.join("dist/ecpa-bridge/bridge-target.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(target["profileDir"].as_str(), Some(profile_dir.to_string_lossy().as_ref()));
 
         let main_js = fs::read_to_string(app_root.join("dist/main.js")).unwrap();
-        assert!(main_js.contains("com.local.agy-lab"));
-        assert!(main_js.contains("const PROTOCOL = 'agy-lab';"));
+        assert!(main_js.contains("com.ecpa.antigravity"));
+        assert!(main_js.contains("const PROTOCOL = 'ecpa-agy';"));
+        assert!(main_js.contains("target.profileDir"));
+        assert!(!main_js.contains("app.getPath(\"appData\")"));
         assert!(main_js.contains("addTrayMenu"));
 
         let ls_js = fs::read_to_string(app_root.join("dist/languageServer.js")).unwrap();
         assert!(ls_js.contains("cloud-proxy.cjs"));
-        assert!(ls_js.contains("args[labCloudFlag + 1] = labCloudEndpoint;"));
+        assert!(ls_js.contains("args[bridgeCloudFlag + 1] = bridgeCloudEndpoint;"));
         assert!(ls_js.contains("ANTIGRAVITY_AUTH_SUCCESS_APP"));
 
         let updater_js = fs::read_to_string(app_root.join("dist/updater.js")).unwrap();
@@ -357,7 +372,7 @@ pub(crate) mod tests {
 
         let pkg: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(app_root.join("package.json")).unwrap()).unwrap();
-        assert_eq!(pkg["productName"], "AGY Lab");
+        assert_eq!(pkg["productName"], "Antigravity CPA");
 
         let _ = fs::remove_dir_all(&root);
     }

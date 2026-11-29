@@ -2,7 +2,7 @@
 
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream } = require('./provider-wire.cjs');
 
-const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
+const SIGNATURE_PREFIX = 'ecpa-openai-reasoning-v1:';
 
 function signatureFor(call, prefix) {
   if (prefix.some(item => item.type === 'reasoning' && !item.encrypted_content)) {

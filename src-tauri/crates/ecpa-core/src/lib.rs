@@ -4,7 +4,7 @@ mod agent_skills;
 pub mod agent_usage;
 mod agent_usage_store;
 mod agents;
-pub mod antigravity_lab;
+pub mod antigravity_bridge;
 pub mod app_settings;
 pub mod app_update;
 mod app_version_series;

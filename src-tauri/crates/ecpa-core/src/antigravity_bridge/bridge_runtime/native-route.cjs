@@ -13,7 +13,7 @@ function writeError(response, status, message) {
 }
 
 function cacheKeyFor(connection) {
-  return `agy-lab-${digest(connection.id, connection.model)}`;
+  return `ecpa-agy-${digest(connection.id, connection.model)}`;
 }
 
 function cacheFor(connection, request, effort, stability) {

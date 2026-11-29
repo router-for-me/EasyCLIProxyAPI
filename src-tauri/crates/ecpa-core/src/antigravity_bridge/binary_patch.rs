@@ -1,12 +1,11 @@
-//! Binary patchers for the copied Antigravity `language_server` binary.
+//! Binary patchers for the isolated Antigravity CPA `language_server` binary.
 //!
-//! Ported faithfully from `agy-lab/scripts/bundle_login.py`, `bundle_context.py`,
-//! and `renderer_patch.py`:
+//! Applies four targeted binary transformations:
 //! 1. Credential storage isolation (PE64 x64 & Mach-O ARM64) for supported versions
-//!    (`2.35.1`, `2.35.2`, `2.36.0`), so Lab never overwrites original Antigravity's
-//!    system keyring or `~/.gemini` credential slot.
+//!    (`2.35.1`, `2.35.2`, `2.36.0`), so the isolated copy never overwrites original
+//!    Antigravity's system keyring or `~/.gemini` credential slot.
 //! 2. Lifting the 256K compaction cap in `utils.GetCheckpointConfig` (PE64 x64 & Mach-O ARM64).
-//! 3. Patching the embedded renderer ZIP (`main.js`) so `agy-ext-*` CPA/external models
+//! 3. Patching the embedded renderer ZIP (`main.js`) so `ecpa-ext-*` CPA/external models
 //!    are allowed in Orchestrator planner & executor role pickers.
 //! 4. Stripping any invalidated trailing PE Authenticode signature & zeroing PE checksum.
 
@@ -21,7 +20,7 @@ use std::path::Path;
 pub(crate) const SUPPORTED_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0"];
 
 const IMAGE_BASE: u64 = 0x10000_0000;
-const STORAGE_LITERALS: &[u8] = b"agy-lab-001\0.agy-lab\0agy-lab-001.plugins\0";
+const STORAGE_LITERALS: &[u8] = b"ecpa-ag-001\0.ecpa-ag\0ecpa-ag-001.plugins\0";
 const ARM64_MACHO_MAGIC: [u8; 8] = [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01];
 const ARM64_NOP: [u8; 4] = [0x1f, 0x20, 0x03, 0xd5];
 const X64_CAP_REPLACEMENT: [u8; 3] = [0x8b, 0xf2, 0x90]; // mov esi, edx ; nop
@@ -576,7 +575,7 @@ pub(crate) fn patch_renderer_source(source: &str) -> Result<String, String> {
         ));
     }
     Ok(re
-        .replace(source, r#"($0||f.modelId.startsWith("agy-ext-"))"#)
+        .replace(source, r#"($0||f.modelId.startsWith("ecpa-ext-"))"#)
         .into_owned())
 }
 
@@ -947,7 +946,7 @@ mod tests {
         binary.extend_from_slice(&[0xCCu8; 128]);
 
         let patched = patch_embedded_renderer_bytes(&mut binary).unwrap();
-        assert!(patched.contains(r#"(d.has(f.modelId.replace(r1,""))||f.modelId.startsWith("agy-ext-"))"#));
+        assert!(patched.contains(r#"(d.has(f.modelId.replace(r1,""))||f.modelId.startsWith("ecpa-ext-"))"#));
 
         // Verify the patched ZIP entry decompresses cleanly and matches stored CRC
         let local = find_subslice(&binary, b"PK\x03\x04", 0).unwrap();

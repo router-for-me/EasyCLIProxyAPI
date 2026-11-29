@@ -1,7 +1,7 @@
-//! Antigravity Lab (CPA API integration) manager for EasyCLIProxyAPI.
+//! Antigravity CPA bridge manager for EasyCLIProxyAPI.
 //!
 //! Enables Antigravity Desktop to consume CPA API (and custom OpenAI-compatible
-//! endpoints) via an isolated Antigravity Lab copy that never touches the original
+//! endpoints) via an isolated Antigravity CPA copy that never touches the original
 //! Antigravity installation or its credential storage.
 
 mod asar;
@@ -19,14 +19,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-static LAB_CONFIG_LOCK: Mutex<()> = Mutex::new(());
-static LAB_BUILD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static BRIDGE_CONFIG_LOCK: Mutex<()> = Mutex::new(());
+static BRIDGE_BUILD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-const LAB_DIR_NAME: &str = "antigravity-lab";
-const LAB_CONFIG_FILE: &str = "config.json";
-const LAB_BRIDGE_CONFIG_FILE: &str = "bridge-config.json";
-const LAB_DIAGNOSTICS_DIR: &str = "diagnostics";
-const LAB_CACHE_DIR: &str = "cache";
+const BRIDGE_DIR_NAME: &str = "antigravity-bridge";
+const BRIDGE_CONFIG_FILE: &str = "config.json";
+const BRIDGE_RUNTIME_CONFIG_FILE: &str = "bridge-config.json";
+const BRIDGE_DIAGNOSTICS_DIR: &str = "diagnostics";
+const BRIDGE_CACHE_DIR: &str = "cache";
+const BRIDGE_PROFILE_DIR: &str = "profile";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,7 +72,7 @@ fn default_true() -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AntigravityLabConfig {
+pub(crate) struct AntigravityBridgeConfig {
     #[serde(default)]
     pub source_path: Option<String>,
     #[serde(default)]
@@ -86,7 +87,7 @@ pub(crate) struct AntigravityLabConfig {
     pub connections: Vec<StoredModelConnection>,
 }
 
-impl Default for AntigravityLabConfig {
+impl Default for AntigravityBridgeConfig {
     fn default() -> Self {
         Self {
             source_path: None,
@@ -150,12 +151,13 @@ pub(crate) struct CpaEndpointSummary {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AntigravityLabStatus {
+pub(crate) struct AntigravityBridgeStatus {
     pub platform_supported: bool,
     pub supported_versions: Vec<String>,
-    pub lab_root_dir: String,
+    pub bridge_root_dir: String,
     pub bridge_config_path: String,
     pub diagnostics_dir: String,
+    pub profile_dir: String,
     pub share_gemini_config: bool,
     pub source: builder::SourceInspection,
     pub electron: builder::ElectronCacheStatus,
@@ -167,7 +169,7 @@ pub(crate) struct AntigravityLabStatus {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SaveLabSettingsInput {
+pub(crate) struct SaveBridgeSettingsInput {
     pub source_path: Option<String>,
     pub output_dir: Option<String>,
     pub electron_archive_path: Option<String>,
@@ -221,44 +223,48 @@ pub(crate) struct UpdateModelInput {
     pub enabled: Option<bool>,
 }
 
-fn lab_root_dir() -> Result<PathBuf, String> {
-    Ok(core_base_dir()?.join(LAB_DIR_NAME))
+fn bridge_root_dir() -> Result<PathBuf, String> {
+    Ok(core_base_dir()?.join(BRIDGE_DIR_NAME))
 }
 
 fn config_file_path(root: &Path) -> PathBuf {
-    root.join(LAB_CONFIG_FILE)
+    root.join(BRIDGE_CONFIG_FILE)
 }
 
 fn bridge_config_file_path(root: &Path) -> PathBuf {
-    root.join(LAB_BRIDGE_CONFIG_FILE)
+    root.join(BRIDGE_RUNTIME_CONFIG_FILE)
 }
 
 fn diagnostics_dir_path(root: &Path) -> PathBuf {
-    root.join(LAB_DIAGNOSTICS_DIR)
+    root.join(BRIDGE_DIAGNOSTICS_DIR)
 }
 
 fn cache_dir_path(root: &Path) -> PathBuf {
-    root.join(LAB_CACHE_DIR)
+    root.join(BRIDGE_CACHE_DIR)
 }
 
-fn read_lab_config_at(root: &Path) -> Result<AntigravityLabConfig, String> {
+fn profile_dir_path(root: &Path) -> PathBuf {
+    root.join(BRIDGE_PROFILE_DIR)
+}
+
+fn read_bridge_config_at(root: &Path) -> Result<AntigravityBridgeConfig, String> {
     let path = config_file_path(root);
     if !path.is_file() {
-        return Ok(AntigravityLabConfig::default());
+        return Ok(AntigravityBridgeConfig::default());
     }
     let raw = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read Antigravity Lab config: {e}"))?;
+        .map_err(|e| format!("Failed to read Antigravity CPA config: {e}"))?;
     if raw.trim().is_empty() {
-        return Ok(AntigravityLabConfig::default());
+        return Ok(AntigravityBridgeConfig::default());
     }
-    serde_json::from_str::<AntigravityLabConfig>(&raw)
-        .map_err(|e| format!("Corrupt Antigravity Lab config: {e}"))
+    serde_json::from_str::<AntigravityBridgeConfig>(&raw)
+        .map_err(|e| format!("Corrupt Antigravity CPA config: {e}"))
 }
 
-fn write_lab_config_at(root: &Path, config: &AntigravityLabConfig) -> Result<(), String> {
+fn write_bridge_config_at(root: &Path, config: &AntigravityBridgeConfig) -> Result<(), String> {
     let path = config_file_path(root);
     let bytes = serde_json::to_vec_pretty(config)
-        .map_err(|e| format!("Failed to serialize Antigravity Lab config: {e}"))?;
+        .map_err(|e| format!("Failed to serialize Antigravity CPA config: {e}"))?;
     write_bytes_atomically(&path, &bytes)
 }
 
@@ -304,7 +310,7 @@ fn cpa_summary_from_gui(gui: &GuiConfigFile, selected_override: Option<&str>) ->
 }
 
 fn resolve_connections(
-    config: &AntigravityLabConfig,
+    config: &AntigravityBridgeConfig,
     cpa: &CpaEndpointSummary,
 ) -> Vec<ResolvedConnection> {
     config
@@ -366,7 +372,7 @@ fn normalize_wire_mode(raw: &str) -> String {
 
 fn sync_bridge_config_at(
     root: &Path,
-    config: &AntigravityLabConfig,
+    config: &AntigravityBridgeConfig,
     cpa: &CpaEndpointSummary,
 ) -> Result<Vec<ResolvedConnection>, String> {
     let resolved = resolve_connections(config, cpa);
@@ -403,7 +409,7 @@ fn sync_bridge_config_at(
     Ok(resolved)
 }
 
-fn effective_source_path(config: &AntigravityLabConfig) -> PathBuf {
+fn effective_source_path(config: &AntigravityBridgeConfig) -> PathBuf {
     config
         .source_path
         .as_deref()
@@ -413,17 +419,11 @@ fn effective_source_path(config: &AntigravityLabConfig) -> PathBuf {
         .unwrap_or_else(builder::default_source_path)
 }
 
-fn effective_output_dir(root: &Path, config: &AntigravityLabConfig) -> PathBuf {
-    config
-        .output_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| builder::default_output_dir(root))
+fn effective_output_dir(root: &Path, _config: &AntigravityBridgeConfig) -> PathBuf {
+    builder::default_output_dir(root)
 }
 
-fn effective_electron_override(config: &AntigravityLabConfig) -> Option<PathBuf> {
+fn effective_electron_override(config: &AntigravityBridgeConfig) -> Option<PathBuf> {
     config
         .electron_archive_path
         .as_deref()
@@ -442,9 +442,9 @@ fn read_gui_snapshot(gui_state: &crate::runtime::State<'_, GuiConfigState>) -> R
 
 fn build_status_snapshot(
     root: &Path,
-    config: &AntigravityLabConfig,
+    config: &AntigravityBridgeConfig,
     gui: &GuiConfigFile,
-) -> Result<AntigravityLabStatus, String> {
+) -> Result<AntigravityBridgeStatus, String> {
     let cpa = cpa_summary_from_gui(gui, config.default_cpa_api_key.as_deref());
     let resolved = sync_bridge_config_at(root, config, &cpa)?;
     let source_path = effective_source_path(config);
@@ -458,15 +458,16 @@ fn build_status_snapshot(
     let copy = builder::inspect_built_copy(&output_dir);
     let diagnostics = wire::read_diagnostics(&diag_dir, &resolved);
 
-    Ok(AntigravityLabStatus {
+    Ok(AntigravityBridgeStatus {
         platform_supported: builder::platform_supported(),
         supported_versions: binary_patch::SUPPORTED_VERSIONS
             .iter()
             .map(|s| (*s).to_string())
             .collect(),
-        lab_root_dir: root.to_string_lossy().into_owned(),
+        bridge_root_dir: root.to_string_lossy().into_owned(),
         bridge_config_path: bridge_config_file_path(root).to_string_lossy().into_owned(),
         diagnostics_dir: diag_dir.to_string_lossy().into_owned(),
+        profile_dir: profile_dir_path(root).to_string_lossy().into_owned(),
         share_gemini_config: config.share_gemini_config,
         source,
         electron,
@@ -489,28 +490,28 @@ fn mirror_prefix_for_gui(gui: &GuiConfigFile) -> Option<String> {
 // ---------- RPC Commands ----------
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_get_status(
+pub(crate) fn antigravity_bridge_get_status(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<AntigravityLabStatus, String> {
-    let _guard = LAB_CONFIG_LOCK
+) -> Result<AntigravityBridgeStatus, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let config = read_bridge_config_at(&root)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_save_settings(
+pub(crate) fn antigravity_bridge_save_settings(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
-    settings: SaveLabSettingsInput,
-) -> Result<AntigravityLabStatus, String> {
-    let _guard = LAB_CONFIG_LOCK
+    settings: SaveBridgeSettingsInput,
+) -> Result<AntigravityBridgeStatus, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let mut config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let mut config = read_bridge_config_at(&root)?;
 
     if let Some(source_path) = settings.source_path {
         let trimmed = source_path.trim().to_string();
@@ -532,20 +533,20 @@ pub(crate) fn antigravity_lab_save_settings(
         config.default_cpa_api_key = if trimmed.is_empty() { None } else { Some(trimmed) };
     }
 
-    write_lab_config_at(&root, &config)?;
+    write_bridge_config_at(&root, &config)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn antigravity_lab_discover_models(
+pub(crate) async fn antigravity_bridge_discover_models(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
     input: DiscoverModelsInput,
 ) -> Result<Vec<wire::DiscoveredModel>, String> {
     let (base_url, api_key) = if input.source == "cpa" {
         let gui = read_gui_snapshot(&gui_state)?;
-        let root = lab_root_dir()?;
-        let config = read_lab_config_at(&root)?;
+        let root = bridge_root_dir()?;
+        let config = read_bridge_config_at(&root)?;
         let selected_key = input
             .cpa_api_key
             .as_deref()
@@ -573,10 +574,10 @@ pub(crate) async fn antigravity_lab_discover_models(
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_add_models(
+pub(crate) fn antigravity_bridge_add_models(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
     input: AddModelsInput,
-) -> Result<AntigravityLabStatus, String> {
+) -> Result<AntigravityBridgeStatus, String> {
     if input.models.is_empty() {
         return Err("Please select at least one model to add.".to_string());
     }
@@ -603,11 +604,11 @@ pub(crate) fn antigravity_lab_add_models(
             .map(str::to_string)
     };
 
-    let _guard = LAB_CONFIG_LOCK
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let mut config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let mut config = read_bridge_config_at(&root)?;
 
     let mut dedup: HashMap<String, AddModelEntryInput> = HashMap::new();
     for entry in input.models {
@@ -675,21 +676,21 @@ pub(crate) fn antigravity_lab_add_models(
         }
     }
 
-    write_lab_config_at(&root, &config)?;
+    write_bridge_config_at(&root, &config)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_update_model(
+pub(crate) fn antigravity_bridge_update_model(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
     input: UpdateModelInput,
-) -> Result<AntigravityLabStatus, String> {
-    let _guard = LAB_CONFIG_LOCK
+) -> Result<AntigravityBridgeStatus, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let mut config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let mut config = read_bridge_config_at(&root)?;
     let row = config
         .connections
         .iter_mut()
@@ -716,39 +717,39 @@ pub(crate) fn antigravity_lab_update_model(
         row.display_name = if t.is_empty() { None } else { Some(t) };
     }
 
-    write_lab_config_at(&root, &config)?;
+    write_bridge_config_at(&root, &config)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_remove_model(
+pub(crate) fn antigravity_bridge_remove_model(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
     id: String,
-) -> Result<AntigravityLabStatus, String> {
-    let _guard = LAB_CONFIG_LOCK
+) -> Result<AntigravityBridgeStatus, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let mut config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let mut config = read_bridge_config_at(&root)?;
     config.connections.retain(|item| item.id != id);
-    write_lab_config_at(&root, &config)?;
+    write_bridge_config_at(&root, &config)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn antigravity_lab_test_model(
+pub(crate) async fn antigravity_bridge_test_model(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
     id: String,
     mode: String,
 ) -> Result<wire::ModelTestResult, String> {
     let resolved = {
-        let _guard = LAB_CONFIG_LOCK
+        let _guard = BRIDGE_CONFIG_LOCK
             .lock()
-            .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-        let root = lab_root_dir()?;
-        let config = read_lab_config_at(&root)?;
+            .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+        let root = bridge_root_dir()?;
+        let config = read_bridge_config_at(&root)?;
         let gui = read_gui_snapshot(&gui_state)?;
         let cpa = cpa_summary_from_gui(&gui, config.default_cpa_api_key.as_deref());
         resolve_connections(&config, &cpa)
@@ -777,39 +778,49 @@ pub(crate) async fn antigravity_lab_test_model(
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn antigravity_lab_download_electron(
+pub(crate) async fn antigravity_bridge_download_electron(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<AntigravityLabStatus, String> {
-    let _build_guard = LAB_BUILD_LOCK.lock().await;
-    let root = lab_root_dir()?;
+) -> Result<AntigravityBridgeStatus, String> {
+    let _build_guard = BRIDGE_BUILD_LOCK.lock().await;
+    let root = bridge_root_dir()?;
     let cache_dir = cache_dir_path(&root);
     let mirror = {
         let gui = read_gui_snapshot(&gui_state)?;
         mirror_prefix_for_gui(&gui)
     };
     builder::download_electron_runtime(&cache_dir, mirror.as_deref()).await?;
-    let _guard = LAB_CONFIG_LOCK
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let config = read_bridge_config_at(&root)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn antigravity_lab_build_copy(
+pub(crate) async fn antigravity_bridge_build_copy(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<AntigravityLabStatus, String> {
+) -> Result<AntigravityBridgeStatus, String> {
     if !builder::platform_supported() {
-        return Err("Antigravity Lab copy building is currently supported on Windows x64 and macOS Apple Silicon.".to_string());
+        return Err("Antigravity CPA copy building is currently supported on Windows x64 and macOS Apple Silicon.".to_string());
     }
-    let _build_guard = LAB_BUILD_LOCK.lock().await;
-    let (root, source_path, output_dir, electron_archive, electron_checksums, bridge_cfg, diag_dir) = {
-        let _guard = LAB_CONFIG_LOCK
+    let _build_guard = BRIDGE_BUILD_LOCK.lock().await;
+    let (
+        root,
+        source_path,
+        output_dir,
+        cache_dir,
+        electron_override,
+        mirror,
+        bridge_cfg,
+        diag_dir,
+        profile_dir,
+    ) = {
+        let _guard = BRIDGE_CONFIG_LOCK
             .lock()
-            .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-        let root = lab_root_dir()?;
-        let config = read_lab_config_at(&root)?;
+            .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+        let root = bridge_root_dir()?;
+        let config = read_bridge_config_at(&root)?;
         let gui = read_gui_snapshot(&gui_state)?;
         let cpa = cpa_summary_from_gui(&gui, config.default_cpa_api_key.as_deref());
         sync_bridge_config_at(&root, &config, &cpa)?;
@@ -818,20 +829,38 @@ pub(crate) async fn antigravity_lab_build_copy(
         let output_dir = effective_output_dir(&root, &config);
         let cache_dir = cache_dir_path(&root);
         let electron_override = effective_electron_override(&config);
-        let electron_status = builder::inspect_electron_cache(&cache_dir, electron_override.as_deref());
-        if !electron_status.archive_exists || !electron_status.checksums_exists {
-            return Err("Electron 44.9.1 runtime archive or SHASUMS256.txt is missing. Download it first.".to_string());
-        }
+        let mirror = mirror_prefix_for_gui(&gui);
         (
             root.clone(),
             source_path,
             output_dir,
-            PathBuf::from(electron_status.archive_path),
-            PathBuf::from(electron_status.checksums_path),
+            cache_dir,
+            electron_override,
+            mirror,
             bridge_config_file_path(&root),
             diagnostics_dir_path(&root),
+            profile_dir_path(&root),
         )
     };
+
+    let mut electron_status =
+        builder::inspect_electron_cache(&cache_dir, electron_override.as_deref());
+    if !electron_status.verified {
+        if electron_override.is_some() && electron_status.archive_exists {
+            return Err(electron_status.error.unwrap_or_else(|| {
+                "Selected local Electron archive failed verification.".to_string()
+            }));
+        }
+        builder::download_electron_runtime(&cache_dir, mirror.as_deref()).await?;
+        electron_status = builder::inspect_electron_cache(&cache_dir, None);
+        if !electron_status.verified {
+            return Err(electron_status.error.unwrap_or_else(|| {
+                "Electron runtime verification failed after download.".to_string()
+            }));
+        }
+    }
+    let electron_archive = PathBuf::from(electron_status.archive_path);
+    let electron_checksums = PathBuf::from(electron_status.checksums_path);
 
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
@@ -843,6 +872,7 @@ pub(crate) async fn antigravity_lab_build_copy(
                 output_dir: &output_dir,
                 bridge_config_path: &bridge_cfg,
                 diagnostics_dir: &diag_dir,
+                profile_dir: &profile_dir,
                 skip_strict_source_hashes: false,
                 skip_binary_patch: false,
             })?;
@@ -857,30 +887,31 @@ pub(crate) async fn antigravity_lab_build_copy(
                 output_dir,
                 bridge_cfg,
                 diag_dir,
+                profile_dir,
             );
-            Err("macOS one-click bundle build requires Xcode Command Line Tools (clang & codesign); please run agy-lab build_app.py on macOS.".to_string())
+            Err("macOS one-click bundle build is not yet available in this build.".to_string())
         }
     })
     .await
-    .map_err(|e| format!("Antigravity Lab build worker panicked: {e}"))??;
+    .map_err(|e| format!("Antigravity CPA build worker panicked: {e}"))??;
 
-    let _guard = LAB_CONFIG_LOCK
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let config = read_bridge_config_at(&root)?;
     let gui = read_gui_snapshot(&gui_state)?;
     build_status_snapshot(&root, &config, &gui)
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_remove_copy(
+pub(crate) fn antigravity_bridge_remove_copy(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<AntigravityLabStatus, String> {
-    let _guard = LAB_CONFIG_LOCK
+) -> Result<AntigravityBridgeStatus, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let config = read_bridge_config_at(&root)?;
     let output_dir = effective_output_dir(&root, &config);
     builder::remove_isolated_copy(&output_dir)?;
     let gui = read_gui_snapshot(&gui_state)?;
@@ -888,14 +919,14 @@ pub(crate) fn antigravity_lab_remove_copy(
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_launch_copy(
+pub(crate) fn antigravity_bridge_launch_copy(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<AntigravityLabStatus, String> {
-    let _guard = LAB_CONFIG_LOCK
+) -> Result<AntigravityBridgeStatus, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let config = read_bridge_config_at(&root)?;
     let gui = read_gui_snapshot(&gui_state)?;
     let cpa = cpa_summary_from_gui(&gui, config.default_cpa_api_key.as_deref());
     sync_bridge_config_at(&root, &config, &cpa)?;
@@ -905,13 +936,14 @@ pub(crate) fn antigravity_lab_launch_copy(
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_open_directory(target: String) -> Result<(), String> {
-    let root = lab_root_dir()?;
-    let config = read_lab_config_at(&root)?;
+pub(crate) fn antigravity_bridge_open_directory(target: String) -> Result<(), String> {
+    let root = bridge_root_dir()?;
+    let config = read_bridge_config_at(&root)?;
     let path = match target.as_str() {
         "copy" => effective_output_dir(&root, &config),
         "diagnostics" => diagnostics_dir_path(&root),
         "cache" => cache_dir_path(&root),
+        "profile" => profile_dir_path(&root),
         _ => root,
     };
     fs::create_dir_all(&path)
@@ -920,14 +952,14 @@ pub(crate) fn antigravity_lab_open_directory(target: String) -> Result<(), Strin
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn antigravity_lab_get_diagnostics(
+pub(crate) fn antigravity_bridge_get_diagnostics(
     gui_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<wire::DiagnosticsSnapshot, String> {
-    let _guard = LAB_CONFIG_LOCK
+    let _guard = BRIDGE_CONFIG_LOCK
         .lock()
-        .map_err(|_| "Antigravity Lab lock is poisoned".to_string())?;
-    let root = lab_root_dir()?;
-    let config = read_lab_config_at(&root)?;
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let config = read_bridge_config_at(&root)?;
     let gui = read_gui_snapshot(&gui_state)?;
     let cpa = cpa_summary_from_gui(&gui, config.default_cpa_api_key.as_deref());
     let resolved = resolve_connections(&config, &cpa);
@@ -940,8 +972,8 @@ mod tests {
 
     #[test]
     fn config_roundtrip_and_bridge_sync_in_temp_dir() {
-        let root = crate::unique_test_temp_path("cpa-agy-lab-config");
-        let mut cfg = AntigravityLabConfig::default();
+        let root = crate::unique_test_temp_path("cpa-agy-bridge-config");
+        let mut cfg = AntigravityBridgeConfig::default();
         cfg.connections.push(StoredModelConnection {
             id: "test-conn-1".to_string(),
             source: "cpa".to_string(),
@@ -955,8 +987,8 @@ mod tests {
             supports_images: true,
             enabled: true,
         });
-        write_lab_config_at(&root, &cfg).unwrap();
-        let reloaded = read_lab_config_at(&root).unwrap();
+        write_bridge_config_at(&root, &cfg).unwrap();
+        let reloaded = read_bridge_config_at(&root).unwrap();
         assert_eq!(reloaded.connections.len(), 1);
         assert_eq!(reloaded.connections[0].model, "claude-opus-4-6");
 

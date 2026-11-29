@@ -23,35 +23,35 @@ function freeName(base) {
   return name;
 }
 
-function linkOne(labDir, originalDir, { rel, dir }, platform) {
+function linkOne(isolatedDir, originalDir, { rel, dir }, platform) {
   const source = path.join(originalDir, rel);
-  const target = path.join(labDir, rel);
+  const target = path.join(isolatedDir, rel);
   if (!fs.existsSync(source)) return 'missing';
   const current = fs.lstatSync(target, { throwIfNoEntry: false });
   if (current?.isSymbolicLink() && sameLink(target, source)) return 'linked';
 
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const pending = freeName(`${target}.agy-lab-link`);
+  const pending = freeName(`${target}.ecpa-link`);
   const type = dir ? (platform === 'win32' ? 'junction' : 'dir') : 'file';
   fs.symlinkSync(source, pending, type);
   let kept = null;
   if (current?.isSymbolicLink()) {
     fs.unlinkSync(target);
   } else if (current) {
-    kept = freeName(`${target}.lab-local`);
+    kept = freeName(`${target}.ecpa-local`);
     fs.renameSync(target, kept);
   }
   fs.renameSync(pending, target);
-  return kept ? `linked; previous Lab copy kept at ${kept}` : 'linked';
+  return kept ? `linked; previous local copy kept at ${kept}` : 'linked';
 }
 
-function linkSharedConfig(labDir, originalDir, { platform = process.platform, log = console } = {}) {
+function linkSharedConfig(isolatedDir, originalDir, { platform = process.platform, log = console } = {}) {
   for (const entry of SHARED) {
     try {
-      const result = linkOne(labDir, originalDir, entry, platform);
-      if (result.startsWith('linked;')) log.info(`[agy-lab] shared ${entry.rel}: ${result}`);
+      const result = linkOne(isolatedDir, originalDir, entry, platform);
+      if (result.startsWith('linked;')) log.info(`[ecpa-antigravity] shared ${entry.rel}: ${result}`);
     } catch (error) {
-      log.error(`[agy-lab] could not share ${entry.rel} with the original app: ${error.message}`);
+      log.error(`[ecpa-antigravity] could not share ${entry.rel} with the original app: ${error.message}`);
     }
   }
 }

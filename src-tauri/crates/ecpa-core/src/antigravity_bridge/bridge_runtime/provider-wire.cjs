@@ -184,7 +184,7 @@ async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETR
       if (attempt > CONNECT_RETRIES) {
         throw new Error(`${error.message}${cause ? ` (${cause})` : ''}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
       }
-      console.error(`[agy-lab] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
+      console.error(`[ecpa-antigravity] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
       await new Promise(resolve => setTimeout(resolve, delay * 2 ** (attempt - 1)));
       if (init.signal?.aborted) throw error;
     }
