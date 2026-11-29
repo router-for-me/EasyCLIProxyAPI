@@ -6,14 +6,10 @@
 // owning hub first when the page row is not on screen yet.
 
 const HUBS = [
-  { labels: ['接入与路由', 'Access & Routing'], pages: ['API 接入', 'API Access', '路由编排', 'Routing'] },
-  { labels: ['凭证与额度', 'Credentials & Quota'], pages: ['OAuth', '额度查询', 'Quota Lookup'] },
+  { labels: ['接入与路由', 'Access & Routing'], pages: ['API 接入', 'API Access', 'OAuth', '路由编排', 'Routing'] },
+  { labels: ['凭证与额度', 'Credentials & Quota'], pages: ['凭证文件', 'Auth Files', '额度查询', 'Quota Lookup'] },
   { labels: ['智能体', 'Agents'], pages: ['智能体配置', 'Agent Configuration', 'MCP与Skills', 'MCP & Skills'] },
   { labels: ['用量统计', 'Usage Stats'], pages: ['使用记录', 'Usage', 'Agent 使用记录', 'Agent Usage'] },
-  {
-    labels: ['设置', 'Settings'],
-    pages: ['快捷配置', 'Quick Configuration', '配置面板', 'Configuration Management', '版本管理', 'Version Management'],
-  },
 ];
 
 function hubFor(name) {

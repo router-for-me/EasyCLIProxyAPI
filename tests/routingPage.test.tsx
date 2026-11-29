@@ -302,3 +302,25 @@ it('resolves provider remarks and displays them on routing cards', async () => {
   expect(rendered).toContain('清汤面');
   expect(rendered).toContain('codex-4');
 });
+
+it('computes identical SHA-256 revision when crypto.subtle is unavailable (non-HTTPS HTTP context)', async () => {
+  const api = {
+    get: async <T,>(path: string) => (path === '/credentials' ? { files: [{ name: 'oauth.json', provider: 'codex' }] }
+      : path === '/config/routing' ? { strategy: 'round-robin' }
+      : []) as T,
+    put: async () => ({}), patch: async () => ({}),
+  };
+  const withSubtle = await readRoutingBoard(api);
+  const originalCrypto = globalThis.crypto;
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) },
+  });
+  try {
+    const withoutSubtle = await readRoutingBoard(api);
+    expect(withoutSubtle.revision).toBe(withSubtle.revision);
+    expect(withoutSubtle.revision).toMatch(/^[0-9a-f]{64}$/);
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto });
+  }
+});

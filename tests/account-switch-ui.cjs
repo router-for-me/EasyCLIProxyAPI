@@ -52,8 +52,8 @@ const path = require('node:path');
     );
     assert.deepEqual(
       topLevel,
-      ['首页', '接入与路由', '凭证与额度', '账号切换', '智能体', '用量统计', '插件', '设置'],
-      `Sidebar must expose exactly 8 top-level entries (${topLevel.join('|')})`,
+      ['首页', '接入与路由', '凭证与额度', '快捷配置', '账号切换（不反代）', '智能体', '用量统计', '插件', '高级设置', '版本管理'],
+      `Sidebar must expose exactly 10 top-level entries (${topLevel.join('|')})`,
     );
     assert.equal(await stoppedPage.locator('.nav-group, .nav-group-label, .nav-group-toggle, .nav-group-badge').count(), 0);
     assert.equal(await stoppedPage.locator('.nav-hub-children').count(), 0, 'No hub is expanded on the home page');
@@ -61,6 +61,9 @@ const path = require('node:path');
     // Locked hubs (core stopped) stay disabled; available hubs expand inline without hijacking the active page.
     assert.equal(await nav.getByRole('button', { name: '凭证与额度', exact: true }).isDisabled(), true);
     assert.equal(await nav.getByRole('button', { name: '接入与路由', exact: true }).isDisabled(), true);
+    assert.equal(await nav.getByRole('button', { name: '快捷配置', exact: true }).isDisabled(), false);
+    assert.equal(await nav.getByRole('button', { name: '高级设置', exact: true }).isDisabled(), false);
+    assert.equal(await nav.getByRole('button', { name: '版本管理', exact: true }).isDisabled(), false);
     const usageHub = nav.getByRole('button', { name: '用量统计', exact: true });
     await usageHub.click();
     assert.equal(await usageHub.getAttribute('aria-expanded'), 'true');
@@ -71,23 +74,57 @@ const path = require('node:path');
     await stoppedPage.locator('.agent-usage-standalone-page').waitFor();
     assert.equal(await stoppedPage.locator('.nav-section button.active').innerText(), 'Agent 使用记录');
 
-    const settingsHub = nav.getByRole('button', { name: '设置', exact: true });
-    await settingsHub.click();
+    const agentsHub = nav.getByRole('button', { name: '智能体', exact: true });
+    await agentsHub.click();
     assert.equal(await stoppedPage.locator('.nav-hub-children').count(), 2, 'Expanding a new hub keeps previously expanded hubs open');
     assert.equal(await usageHub.getAttribute('aria-expanded'), 'true', 'Previously expanded hub remains expanded');
     assert.deepEqual(
-      await stoppedPage.locator('[data-nav-hub-children="settings"] button').allInnerTexts(),
-      ['快捷配置', '配置面板', '版本管理'],
+      await stoppedPage.locator('[data-nav-hub-children="agents"] button').allInnerTexts(),
+      ['智能体配置', 'MCP与Skills'],
     );
     await usageHub.click();
     assert.equal(await usageHub.getAttribute('aria-expanded'), 'false', 'Clicking an expanded hub collapses only itself');
-    assert.equal(await settingsHub.getAttribute('aria-expanded'), 'true', 'Other expanded hubs stay open when one is collapsed');
+    assert.equal(await agentsHub.getAttribute('aria-expanded'), 'true', 'Other expanded hubs stay open when one is collapsed');
 
     // 2. Open Account Switching -> Overview + Persistent Native Pill Platform Strip + Cross-Platform "全部账号"
-    await nav.getByRole('button', { name: '账号切换', exact: true }).click();
+    await nav.getByRole('button', { name: '账号切换（不反代）', exact: true }).click();
     await stoppedPage.locator('.account-switch-page').waitFor();
     await stoppedPage.locator('.fd-deck-card[data-overview-card="codex"]').waitFor();
     assert.equal(await stoppedPage.locator('.fd-deck-card').count(), 5);
+
+    // Lightweight unconfigured platform grid: installed platforms sort first, clicking "添加" opens dialog directly
+    const availableCards = stoppedPage.locator('.fd-available-card');
+    assert.equal(await availableCards.count(), 6);
+    const availableOrder = await availableCards.evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-available-platform')),
+    );
+    assert.ok(
+      availableOrder.indexOf('zcode') < availableOrder.indexOf('workbuddy'),
+      `Installed platforms must sort before uninstalled ones (${availableOrder.join(', ')})`,
+    );
+    await stoppedPage
+      .locator('[data-available-platform="grok"]')
+      .getByRole('button', { name: '添加', exact: true })
+      .click();
+    const quickAddDialog = stoppedPage.getByRole('dialog');
+    await quickAddDialog.waitFor();
+    assert.ok((await quickAddDialog.innerText()).includes('Grok / xAI'));
+    assert.equal(await quickAddDialog.locator('.as-dialog-platform-select').count(), 0);
+    await stoppedPage.keyboard.press('Escape');
+    await quickAddDialog.waitFor({ state: 'detached' });
+    assert.equal(
+      await stoppedPage.locator('.fd-overview').count(),
+      1,
+      'Quick add from unconfigured platform card must stay on Overview instead of jumping to an empty page',
+    );
+
+    // Topbar "+ 添加 / 导入账号" on Overview exposes platform selector
+    await stoppedPage.locator('.fd-topbar-actions').getByRole('button', { name: '添加 / 导入账号' }).click();
+    const overviewAddDialog = stoppedPage.getByRole('dialog');
+    await overviewAddDialog.waitFor();
+    assert.equal(await overviewAddDialog.locator('.as-dialog-platform-select').count(), 1);
+    await stoppedPage.keyboard.press('Escape');
+    await overviewAddDialog.waitFor({ state: 'detached' });
 
     // Overview category segmented pills + Cross-platform All Accounts search & 1-click switch
     await stoppedPage.locator('.fd-underline-tabs').getByRole('tab', { name: /AI IDE/ }).click();
@@ -162,10 +199,22 @@ const path = require('node:path');
     await stoppedPage.setViewportSize({ width: 1366, height: 860 });
 
     // 1-Click Instant Switch on codex-2 automatically decouples CPA proxy + shows floating Chinese toast (ZERO dialog!)
+    // Switching an account must NOT change the card order in the list.
     assert.equal(await stoppedPage.locator('.fd-inline-alert.is-warning').count(), 1);
+    const orderBeforeSwitch = await stoppedPage
+      .locator('.fd-account-card')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-account-id')));
     const secondCard = stoppedPage.locator('[data-account-id="codex-2"]');
     await secondCard.getByRole('button', { name: '切换', exact: true }).click();
     await stoppedPage.locator('[data-account-id="codex-2"].is-active').waitFor();
+    const orderAfterSwitch = await stoppedPage
+      .locator('.fd-account-card')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-account-id')));
+    assert.deepEqual(
+      orderAfterSwitch,
+      orderBeforeSwitch,
+      `Switching account must preserve credential card order (${orderBeforeSwitch.join(',')} -> ${orderAfterSwitch.join(',')})`,
+    );
     assert.equal(await stoppedPage.getByRole('dialog').count(), 0, 'Default switch should be instant 1-click');
     assert.equal(await stoppedPage.locator('.fd-inline-alert.is-warning').count(), 0, 'CPA proxy should auto-decouple');
     const toastText = await stoppedPage.locator('.as-floating-toast').innerText();
@@ -300,9 +349,9 @@ const path = require('node:path');
     await stoppedPage.setViewportSize({ width: 1280, height: 800 });
     const navClipCheck = await stoppedPage.evaluate(() => {
       const nav = document.querySelector('.nav-section');
-      const settingsBtn = document.querySelector('.nav-section [data-nav-hub="settings"]');
+      const lastFooterBtn = document.querySelector('.nav-section > button:last-of-type');
       const navRect = nav ? nav.getBoundingClientRect() : null;
-      const btnRect = settingsBtn ? settingsBtn.getBoundingClientRect() : null;
+      const btnRect = lastFooterBtn ? lastFooterBtn.getBoundingClientRect() : null;
       return {
         navScrollH: nav ? nav.scrollHeight : 0,
         navClientH: nav ? nav.clientHeight : 0,
@@ -312,7 +361,7 @@ const path = require('node:path');
     });
     assert.ok(
       navClipCheck.btnBottom <= navClipCheck.navBottom + 1 && navClipCheck.navScrollH <= navClipCheck.navClientH + 2,
-      `All sidebar entries including 设置 must fit unclipped at 1280x800 (${JSON.stringify(navClipCheck)})`,
+      `All sidebar entries including 高级设置 & 版本管理 must fit unclipped at 1280x800 (${JSON.stringify(navClipCheck)})`,
     );
     await stoppedPage.setViewportSize({ width: 1366, height: 860 });
 
@@ -335,7 +384,7 @@ const path = require('node:path');
     await enPage.addInitScript(() => localStorage.setItem('easy-cli-proxy-api.locale', 'en'));
     await enPage.goto(`${base}?mock=stopped`, { waitUntil: 'domcontentloaded' });
     await enPage.locator('.app-shell').waitFor();
-    await enPage.locator('.nav-section').getByRole('button', { name: 'Account Switch', exact: true }).click();
+    await enPage.locator('.nav-section').getByRole('button', { name: 'Account Switch (No Proxy)', exact: true }).click();
     await enPage.locator('.as-platform-strip [data-platform-id="codex"]').click();
     await enPage.locator('[data-account-id="codex-1"]').waitFor();
     const enCardText = await enPage.locator('[data-account-id="codex-1"]').innerText();

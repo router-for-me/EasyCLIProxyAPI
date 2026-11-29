@@ -361,12 +361,7 @@ export function QuotaPage() {
           variant="ghost"
           size="compact"
           onClick={() => {
-            try {
-              window.sessionStorage.setItem('cpa-gui.oauth-initial-tab', 'authFiles');
-            } catch {
-              /* ignore storage failures */
-            }
-            window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'oauth' }));
+            window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'auth-files' }));
           }}
         >
           {t('ui.ux.openAuthFilesManage')}

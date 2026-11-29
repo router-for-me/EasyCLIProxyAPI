@@ -72,10 +72,8 @@ import {
   type QuickSettingsMap,
 } from './accountSwitch/SwitchQuickSettingsPopover';
 import {
-  averageRemainingQuota,
   BRAND_ICON_KEY,
   describeAccountExpiry,
-  effectiveExpiryMs,
   formatAbsoluteDateTime,
   formatRelativeTime,
   formatResetCountdown,
@@ -83,7 +81,10 @@ import {
   localizeQuotaMetricDetail,
   localizeQuotaMetricLabel,
   quotaTone,
+  sortAccountSummaries,
   tierBadgeVariant,
+  type AccountSortBy,
+  type AccountSortDir,
 } from './accountSwitch/AccountSwitchHelpers';
 import './accountSwitch/shell.css';
 import './accountSwitch/overview.css';
@@ -92,7 +93,7 @@ import './accountSwitch/dialogs.css';
 
 type ActiveView = 'overview' | SwitchPlatformId;
 type LayoutMode = 'compact' | 'list' | 'cards';
-type SortBy = 'default' | 'quota' | 'expires_at' | 'last_used' | 'label';
+type SortBy = AccountSortBy;
 
 const VIEW_MODE_KEY = 'cpa-gui.account-switch.layout-mode.v3';
 
@@ -120,6 +121,8 @@ export function AccountSwitchPage({
   const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(
     null,
   );
+  const [capturingPlatformId, setCapturingPlatformId] =
+    useState<SwitchPlatformId | null>(null);
   const [decouplingPlatform, setDecouplingPlatform] =
     useState<SwitchPlatformId | null>(null);
   const [restarting, setRestarting] = useState(false);
@@ -127,6 +130,9 @@ export function AccountSwitchPage({
   const [dismissedLocalNotice, setDismissedLocalNotice] = useState<Set<string>>(
     new Set(),
   );
+  const [dismissedExpiredNotice, setDismissedExpiredNotice] = useState<
+    Set<string>
+  >(new Set());
   const [notice, setNotice] = useState<{
     level: 'success' | 'error' | 'info';
     text: string;
@@ -154,7 +160,7 @@ export function AccountSwitchPage({
     new Set(),
   );
   const [sortBy, setSortBy] = useState<SortBy>('default');
-  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
+  const [sortDir, setSortDir] = useState<AccountSortDir>('desc');
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => {
     try {
       const saved = window.localStorage.getItem(VIEW_MODE_KEY);
@@ -175,6 +181,7 @@ export function AccountSwitchPage({
   const [addDialogTarget, setAddDialogTarget] = useState<{
     platform: SwitchPlatformId;
     tab: 'local' | 'oauth' | 'cpa' | 'json';
+    allowPlatformSelect?: boolean;
   } | null>(null);
   const [switchTarget, setSwitchTarget] = useState<{
     platform: SwitchPlatformId;
@@ -396,6 +403,20 @@ export function AccountSwitchPage({
     [accountsByPlatform, selectedPlatform],
   );
 
+  const expiredRefreshableIds = useMemo(() => {
+    const now = Date.now();
+    return currentAccounts
+      .filter((acc) => {
+        if (!acc.hasRefreshToken || !acc.tokenExpiresAt) return false;
+        const ms =
+          acc.tokenExpiresAt > 1_000_000_000_000
+            ? acc.tokenExpiresAt
+            : acc.tokenExpiresAt * 1000;
+        return ms <= now;
+      })
+      .map((acc) => acc.id);
+  }, [currentAccounts]);
+
   const quickNavPlatforms = useMemo(() => {
     const all = catalog?.platforms ?? [];
     return all.filter(
@@ -494,30 +515,7 @@ export function AccountSwitchPage({
       return true;
     });
 
-    const sorted = [...matched];
-    const dir = sortDir === 'desc' ? -1 : 1;
-    sorted.sort((left, right) => {
-      if (sortBy === 'default') {
-        if (left.isActive !== right.isActive) return left.isActive ? -1 : 1;
-        return (
-          (right.updatedAt - left.updatedAt) * (sortDir === 'desc' ? 1 : -1)
-        );
-      }
-      if (sortBy === 'quota') {
-        return (
-          (averageRemainingQuota(left) - averageRemainingQuota(right)) * dir
-        );
-      }
-      if (sortBy === 'expires_at') {
-        // desc => soonest expiring first so urgent renewals surface at top
-        return (effectiveExpiryMs(left) - effectiveExpiryMs(right)) * (sortDir === 'desc' ? 1 : -1);
-      }
-      if (sortBy === 'last_used') {
-        return ((left.lastUsedAt ?? 0) - (right.lastUsedAt ?? 0)) * dir;
-      }
-      return left.label.localeCompare(right.label) * dir;
-    });
-    return sorted;
+    return sortAccountSummaries(matched, sortBy, sortDir);
   }, [
     currentAccounts,
     groupFilter,
@@ -663,6 +661,7 @@ export function AccountSwitchPage({
   };
 
   const handleQuickCaptureLocal = async (platform: SwitchPlatformId) => {
+    setCapturingPlatformId(platform);
     setNotice(null);
     try {
       const captured = await accountSwitchApi.importLocal(platform);
@@ -678,6 +677,8 @@ export function AccountSwitchPage({
         level: 'error',
         text: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setCapturingPlatformId((curr) => (curr === platform ? null : curr));
     }
   };
 
@@ -1232,17 +1233,66 @@ export function AccountSwitchPage({
                 </div>
 
                 {/* Clean Account / Plan Expiration Line */}
-                <div
-                  className={`fd-card-expiry tone-${expiry.tone}`}
-                  data-account-expiry={account.id}
-                  title={expiry.tooltip}
-                >
-                  {expiry.kind === 'plan' ? (
-                    <CalendarClock size={12} aria-hidden="true" />
-                  ) : (
-                    <KeyRound size={12} aria-hidden="true" />
-                  )}
-                  <span>{expiry.label}</span>
+                <div className="fd-card-expiry-stack">
+                  <div className="fd-card-expiry-row">
+                    <div
+                      className={`fd-card-expiry tone-${expiry.tone}`}
+                      data-account-expiry={account.id}
+                      title={expiry.tooltip}
+                    >
+                      {expiry.kind === 'plan' ? (
+                        <CalendarClock size={12} aria-hidden="true" />
+                      ) : (
+                        <KeyRound size={12} aria-hidden="true" />
+                      )}
+                      <span>{expiry.label}</span>
+                    </div>
+                    {expiry.kind === 'token' && expiry.canManualRefreshToken ? (
+                      <button
+                        type="button"
+                        className="fd-expiry-refresh-btn"
+                        disabled={quotaBusyIds.has(account.id)}
+                        title={expiry.tooltip}
+                        onClick={() =>
+                          void handleRefreshQuota(platform, [account.id])
+                        }
+                      >
+                        <RotateCw
+                          size={11}
+                          className={quotaBusyIds.has(account.id) ? 'spin' : ''}
+                          aria-hidden="true"
+                        />
+                        <span>{t('accountSwitch.expiry.clickToRefresh')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                  {expiry.kind === 'plan' && expiry.canManualRefreshToken ? (
+                    <div className="fd-card-expiry-row">
+                      <div
+                        className="fd-card-expiry tone-soon"
+                        title={t('accountSwitch.expiry.tokenExpiredAutoTooltip')}
+                      >
+                        <KeyRound size={12} aria-hidden="true" />
+                        <span>{t('accountSwitch.expiry.tokenExpiredAuto')}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="fd-expiry-refresh-btn"
+                        disabled={quotaBusyIds.has(account.id)}
+                        title={t('accountSwitch.expiry.tokenExpiredAutoTooltip')}
+                        onClick={() =>
+                          void handleRefreshQuota(platform, [account.id])
+                        }
+                      >
+                        <RotateCw
+                          size={11}
+                          className={quotaBusyIds.has(account.id) ? 'spin' : ''}
+                          aria-hidden="true"
+                        />
+                        <span>{t('accountSwitch.expiry.clickToRefresh')}</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
                 {/* Balanced Footer: Quiet Tools on Left, Clear Action on Right */}
@@ -1369,17 +1419,38 @@ export function AccountSwitchPage({
                       )}
                     </td>
                     <td>
-                      <span
-                        className={`fd-expiry-pill tone-${expiry.tone}`}
-                        title={expiry.tooltip}
-                      >
-                        {expiry.kind === 'plan' ? (
-                          <CalendarClock size={11} aria-hidden="true" />
-                        ) : expiry.kind === 'token' ? (
-                          <KeyRound size={11} aria-hidden="true" />
-                        ) : null}
-                        <span>{expiry.compactLabel}</span>
-                      </span>
+                      {expiry.canManualRefreshToken ? (
+                        <button
+                          type="button"
+                          className="fd-expiry-pill is-action tone-soon"
+                          disabled={quotaBusyIds.has(account.id)}
+                          title={expiry.tooltip}
+                          onClick={() =>
+                            void handleRefreshQuota(platform, [account.id])
+                          }
+                        >
+                          <RotateCw
+                            size={11}
+                            className={
+                              quotaBusyIds.has(account.id) ? 'spin' : ''
+                            }
+                            aria-hidden="true"
+                          />
+                          <span>{t('accountSwitch.expiry.clickToRefresh')}</span>
+                        </button>
+                      ) : (
+                        <span
+                          className={`fd-expiry-pill tone-${expiry.tone}`}
+                          title={expiry.tooltip}
+                        >
+                          {expiry.kind === 'plan' ? (
+                            <CalendarClock size={11} aria-hidden="true" />
+                          ) : expiry.kind === 'token' ? (
+                            <KeyRound size={11} aria-hidden="true" />
+                          ) : null}
+                          <span>{expiry.compactLabel}</span>
+                        </span>
+                      )}
                     </td>
                     <td className="fd-card-time">
                       {account.lastUsedAt
@@ -1439,6 +1510,26 @@ export function AccountSwitchPage({
               <div className="fd-compact-quotas">
                 {(() => {
                   const expiry = describeAccountExpiry(account, locale, t);
+                  if (expiry.canManualRefreshToken) {
+                    return (
+                      <button
+                        type="button"
+                        className="fd-expiry-pill is-action tone-soon"
+                        disabled={quotaBusyIds.has(account.id)}
+                        title={expiry.tooltip}
+                        onClick={() =>
+                          void handleRefreshQuota(platform, [account.id])
+                        }
+                      >
+                        <RotateCw
+                          size={11}
+                          className={quotaBusyIds.has(account.id) ? 'spin' : ''}
+                          aria-hidden="true"
+                        />
+                        <span>{t('accountSwitch.expiry.clickToRefresh')}</span>
+                      </button>
+                    );
+                  }
                   return expiry.kind !== 'none' ? (
                     <span
                       className={`fd-expiry-pill tone-${expiry.tone}`}
@@ -1668,6 +1759,7 @@ export function AccountSwitchPage({
                 setAddDialogTarget({
                   platform: selectedPlatform ?? 'codex',
                   tab: 'cpa',
+                  allowPlatformSelect: !selectedPlatform,
                 })
               }
             >
@@ -1683,6 +1775,7 @@ export function AccountSwitchPage({
               setAddDialogTarget({
                 platform: selectedPlatform ?? 'codex',
                 tab: 'local',
+                allowPlatformSelect: !selectedPlatform,
               })
             }
           >
@@ -1768,14 +1861,18 @@ export function AccountSwitchPage({
           onQuickSwitch={(platform, account, forceDialog) =>
             handleRequestSwitch(platform, account, forceDialog)
           }
-          onQuickAdd={(platform) =>
-            setAddDialogTarget({ platform, tab: 'local' })
+          onQuickAdd={(platform, tab = 'local') =>
+            setAddDialogTarget({ platform, tab, allowPlatformSelect: false })
           }
+          onQuickCaptureLocal={(platform) => void handleQuickCaptureLocal(platform)}
           onDecoupleProxy={(platform) => void handleDecoupleProxy(platform)}
-          onRefreshPlatformQuota={(platform) => void handleRefreshQuota(platform)}
+          onRefreshPlatformQuota={(platform, ids) =>
+            void handleRefreshQuota(platform, ids)
+          }
           onCopyAccount={(account) => void handleCopyAccount(account)}
           copiedAccountId={copiedAccountId}
           switchingAccountId={switchingAccountId}
+          capturingPlatformId={capturingPlatformId}
           decouplingPlatform={decouplingPlatform}
           refreshingPlatformId={refreshingPlatformId}
         />
@@ -2156,6 +2253,63 @@ export function AccountSwitchPage({
             </div>
           ) : null}
 
+          {expiredRefreshableIds.length > 0 &&
+          !dismissedExpiredNotice.has(selectedPlatform) ? (
+            <div className="fd-inline-alert is-info" role="status">
+              <RotateCw
+                size={14}
+                className={
+                  expiredRefreshableIds.some((id) => quotaBusyIds.has(id))
+                    ? 'spin'
+                    : ''
+                }
+                aria-hidden="true"
+              />
+              <span className="fd-inline-alert-copy">
+                <strong>
+                  {t('accountSwitch.expiry.expiredBannerTitle', {
+                    count: expiredRefreshableIds.length,
+                  })}
+                </strong>
+                <small>{t('accountSwitch.expiry.expiredBannerDesc')}</small>
+              </span>
+              <button
+                type="button"
+                className="fd-subtle-btn is-accent"
+                disabled={quotaBusyIds.size > 0}
+                onClick={() =>
+                  void handleRefreshQuota(
+                    selectedPlatform,
+                    expiredRefreshableIds,
+                  )
+                }
+              >
+                <RotateCw
+                  size={12}
+                  className={
+                    expiredRefreshableIds.some((id) => quotaBusyIds.has(id))
+                      ? 'spin'
+                      : ''
+                  }
+                  aria-hidden="true"
+                />
+                <span>{t('accountSwitch.expiry.refreshExpiredNow')}</span>
+              </button>
+              <button
+                type="button"
+                className="fd-card-icon"
+                aria-label={t('common.close')}
+                onClick={() =>
+                  setDismissedExpiredNotice((prev) =>
+                    new Set([...prev, selectedPlatform]),
+                  )
+                }
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
           {/* Main Account Stage */}
           {filteredAccounts.length === 0 ? (
             <EmptyState
@@ -2344,6 +2498,17 @@ export function AccountSwitchPage({
         <AddAccountDialog
           platform={addDialogTarget.platform}
           status={addDialogStatus}
+          platforms={
+            addDialogTarget.allowPlatformSelect ? catalog?.platforms : undefined
+          }
+          onPlatformChange={
+            addDialogTarget.allowPlatformSelect
+              ? (nextPlatform) =>
+                  setAddDialogTarget((prev) =>
+                    prev ? { ...prev, platform: nextPlatform } : prev,
+                  )
+              : undefined
+          }
           initialTab={addDialogTarget.tab}
           remoteCpaActive={remoteCpaActive}
           onClose={() => setAddDialogTarget(null)}

@@ -166,10 +166,25 @@
     flex: 1 1 auto;
   }
 
+  .fd-card-expiry-stack {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .fd-card-expiry-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .fd-card-expiry {
     display: inline-flex;
     align-items: center;
     gap: 7px;
+    flex: 1 1 auto;
     min-width: 0;
     min-height: 22px;
     font-family: inherit;
@@ -195,7 +210,7 @@
   }
 
   .fd-card-expiry.tone-soon {
-    color: var(--color-danger-text);
+    color: var(--color-warning-text);
     font-weight: 500;
   }
 
@@ -204,11 +219,40 @@
     font-weight: 600;
   }
 
+  .fd-expiry-refresh-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid color-mix(in srgb, var(--color-warning) 36%, var(--color-border-default));
+    border-radius: var(--radius-full);
+    background: var(--color-warning-subtle);
+    color: var(--color-warning-text);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .fd-expiry-refresh-btn:hover:not(:disabled) {
+    border-color: var(--ui-accent);
+    background: color-mix(in srgb, var(--ui-accent) 12%, var(--color-surface));
+    color: var(--ui-accent-strong);
+  }
+
+  .fd-expiry-refresh-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
   .fd-expiry-pill {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     padding: 2px 8px;
+    border: 0;
     border-radius: var(--radius-sm);
     background: var(--color-surface-subtle);
     color: var(--color-text-secondary);
@@ -218,6 +262,24 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex: none;
+  }
+
+  .fd-expiry-pill.is-action {
+    cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--color-warning) 34%, transparent);
+    font-family: inherit;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .fd-expiry-pill.is-action:hover:not(:disabled) {
+    border-color: var(--ui-accent);
+    background: color-mix(in srgb, var(--ui-accent) 12%, var(--color-surface));
+    color: var(--ui-accent-strong);
+  }
+
+  .fd-expiry-pill.is-action:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .fd-expiry-pill.tone-muted {

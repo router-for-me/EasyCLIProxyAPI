@@ -270,11 +270,9 @@ impl AccountVault {
             }
         }
         records.sort_by(|a, b| {
-            b.last_used_at
-                .unwrap_or(0)
-                .cmp(&a.last_used_at.unwrap_or(0))
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
         });
         Ok(records)
     }

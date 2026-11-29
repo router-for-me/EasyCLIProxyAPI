@@ -569,7 +569,7 @@ export const ptBR: Record<MessageKey, string> = {
   'app.nav.versions': 'Gerenciamento de versões',
   'app.nav.kernel': 'Núcleo',
   'app.nav.config': 'Configuração rápida',
-  'app.nav.configManagement': 'Gerenciamento de configuração',
+  'app.nav.configManagement': 'Configurações avançadas',
   'app.nav.thinkingAliases': 'Aliases de modelos',
   'app.nav.oauth': 'OAuth',
   'app.nav.api': 'Acesso à API',

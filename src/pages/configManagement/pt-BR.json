@@ -1,6 +1,6 @@
 {
   "config_management": {
-    "title": "Painel de configuração",
+    "title": "Configurações avançadas",
     "meta_fields": "{{count}} configurações",
     "meta_dirty": "{{count}} não salvas",
     "meta_dirty_source": "Edições no código-fonte não salvas",

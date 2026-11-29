@@ -34,6 +34,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   FileDown,
   FolderOpen,
   Gauge,
@@ -202,6 +203,7 @@ export function AuthFileManagementPage({
   const feedback = useAppNotice();
   const { showNotice } = feedback;
   const [copied, setCopied] = useState('');
+  const [copiedModelId, setCopiedModelId] = useState('');
   const [settingsName, setSettingsName] = useState<string | null>(null);
   const [oauthModelTarget, setOauthModelTarget] = useState<OAuthModelTarget | null>(null);
   const [oauthModelSettings, setOauthModelSettings] = useState<OAuthModelSettings | null>(null);
@@ -451,6 +453,30 @@ export function AuthFileManagementPage({
   const { historyByKey, windowsByKey } = useCredentialQuotaUsage(pageFiles, quotas);
   useEffect(() => setPage(1), [filter, providerFilter, statusFilter, tagFilter, untaggedOnly, pageSize]);
   useEffect(() => setPage((current) => Math.min(current, pageCount)), [pageCount]);
+
+  const openCredentialModels = (file: AuthFile) => {
+    const name = fileName(file);
+    if (isOAuthCredentialFile(file)) {
+      void openOauthModelSettings({
+        provider: providerKey(file),
+        label: providerName(file),
+        scope: 'credential',
+        name,
+      });
+    } else {
+      setModelViewName(name);
+    }
+  };
+
+  const copyModelId = async (modelId: string) => {
+    try {
+      await navigator.clipboard.writeText(modelId);
+      setCopiedModelId(modelId);
+      window.setTimeout(() => setCopiedModelId((current) => (current === modelId ? '' : current)), 1500);
+    } catch {
+      setOauthModelError(t('common.copyFailed'));
+    }
+  };
 
   const openDetails = (key: string, tab?: AuthFileDetailTab) => {
     setDetailTarget((current) => (current?.key === key && !tab ? null : { key, tab }));
@@ -987,11 +1013,10 @@ export function AuthFileManagementPage({
                   <CredentialCardActions
                     identity={identity || displayName} disabled={disabled} busy={busy} resettingCooldown={resettingCooldown}
                     oauth={isOAuthCredentialFile(file)} runtimeOnly={isRuntimeOnly(file)} hasProvider={Boolean(providerKey(file))}
-                    canRefresh={Boolean(quotaProvider)} refreshing={quota.status === 'loading'} copied={copied === name}
+                    canRefresh={Boolean(quotaProvider)} refreshing={quota.status === 'loading'}
                     expanded={expanded} detailsId={detailsId}
                     onRefresh={() => void refreshQuota(file)} onSettings={() => setSettingsName(name)}
-                    onExclusions={() => void openOauthModelSettings({ provider: providerKey(file), label: providerName(file), scope: 'credential', name })}
-                    onModels={() => setModelViewName(name)} onCopy={() => void copyName(name)} onDelete={() => void deleteFile(file)}
+                    onModels={() => openCredentialModels(file)} onDelete={() => void deleteFile(file)}
                     onToggle={() => void toggleStatus(file)} onDetails={() => openDetails(key)} />
                   </div>
                 </article>
@@ -1069,8 +1094,7 @@ export function AuthFileManagementPage({
             onSignIn={() => void signInAgain(targetFile)}
             onCancelSignIn={reauth.cancel}
             onSettings={() => setSettingsName(targetName)}
-            onModels={() => setModelViewName(targetName)}
-            onExclusions={() => void openOauthModelSettings({ provider: providerKey(targetFile), label: providerName(targetFile), scope: 'credential', name: targetName })}
+            onModels={() => openCredentialModels(targetFile)}
             onCopy={() => void copyName(targetName)}
             onDelete={() => void deleteFile(targetFile)}
             onToggle={() => void toggleStatus(targetFile)}
@@ -1141,7 +1165,19 @@ export function AuthFileManagementPage({
                         <label className={['model-discovery-row', checked ? 'selected' : '', wildcardRule ? 'rule-blocked' : ''].join(' ')} key={model.id}>
                           <Checkbox checked={checked} disabled={oauthModelSaving || Boolean(wildcardRule)} onChange={(event) => setOauthModelsExcluded([model], event.currentTarget.checked)} />
                           <span><strong title={model.id}>{model.id}</strong>{model.displayName ? <small title={model.displayName}>{model.displayName}</small> : null}{wildcardRule ? <small>{t('authFiles.models.wildcardBlocked', { rule: wildcardRule })}</small> : null}</span>
-                          {checked ? <Check size={16} aria-hidden="true" /> : null}
+                          <button
+                            type="button"
+                            className="icon-button quiet tiny-button auth-model-copy-btn"
+                            title={t('authFiles.models.copyModel')}
+                            aria-label={`${t('authFiles.models.copyModel')}: ${model.id}`}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              void copyModelId(model.id);
+                            }}
+                          >
+                            {copiedModelId === model.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                          </button>
                         </label>
                       );
                     })}

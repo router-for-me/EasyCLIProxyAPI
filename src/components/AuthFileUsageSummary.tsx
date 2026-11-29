@@ -72,10 +72,34 @@ export function AuthFileUsageSummary({
         },
       ]
     : [
-        { key: 'total', Icon: Send, value: countText(total), caption: '', label: `${t('usage.stat.requests')}: ${exactCount(total)}` },
-        { key: 'rate', Icon: Percent, value: rateText, caption: '', label: t('authFiles.requests.rate', { rate: rateText }) },
-        { key: 'success', Icon: Check, value: countText(success), caption: '', label: t('authFiles.requests.success', { count: exactCount(success) }) },
-        { key: 'failure', Icon: X, value: countText(failure), caption: '', label: t('authFiles.requests.failure', { count: exactCount(failure) }) },
+        {
+          key: 'total',
+          Icon: Send,
+          value: countText(total),
+          caption: t('ui.credQuota.metricRequests'),
+          label: `${t('usage.stat.requests')}: ${exactCount(total)}`,
+        },
+        {
+          key: 'rate',
+          Icon: Percent,
+          value: rateText,
+          caption: t('ui.credQuota.metricSuccessRate'),
+          label: t('authFiles.requests.rate', { rate: rateText }),
+        },
+        {
+          key: 'success',
+          Icon: Check,
+          value: countText(success),
+          caption: t('ui.credQuota.metricSuccess'),
+          label: t('authFiles.requests.success', { count: exactCount(success) }),
+        },
+        {
+          key: 'failure',
+          Icon: X,
+          value: countText(failure),
+          caption: t('ui.credQuota.metricFailure'),
+          label: t('authFiles.requests.failure', { count: exactCount(failure) }),
+        },
       ];
 
   return (

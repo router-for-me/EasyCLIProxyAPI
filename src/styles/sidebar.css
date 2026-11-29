@@ -252,8 +252,17 @@
 
 .nav-section-divider {
   flex: none;
+  display: flex;
+  align-items: flex-end;
+  height: 13px;
+  margin: auto 10px 6px;
+  background: transparent;
+}
+
+.nav-section-divider::after {
+  content: '';
+  width: 100%;
   height: 1px;
-  margin: 6px 10px;
   background: color-mix(in srgb, var(--color-border-default) 72%, transparent);
 }
 
@@ -793,7 +802,7 @@
 
   .app-shell.app-shell-sidebar-collapsed .nav-section-divider {
     width: 24px;
-    margin: 4px auto;
+    margin: auto auto 4px;
   }
 
   .app-shell.app-shell-sidebar-collapsed .nav-section button,
@@ -926,7 +935,7 @@
 
   .nav-section-divider {
     width: 24px;
-    margin: 4px auto;
+    margin: auto auto 4px;
   }
 
   .nav-section button,

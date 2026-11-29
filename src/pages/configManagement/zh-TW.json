@@ -1,6 +1,6 @@
 {
   "config_management": {
-    "title": "設定面板",
+    "title": "進階設定",
     "meta_fields": "{{count}} 項設定",
     "meta_dirty": "{{count}} 項待儲存",
     "meta_dirty_source": "原始碼有未儲存修改",

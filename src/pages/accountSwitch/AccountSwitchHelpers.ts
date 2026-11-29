@@ -191,6 +191,10 @@ export interface AccountExpiryView {
   tooltip: string;
   /** Normalized timestamp in ms for sorting (Infinity when unknown) */
   sortMs: number;
+  /** True when the access token timestamp is already in the past */
+  tokenExpired: boolean;
+  /** True when the expired access token can be renewed via manual refresh */
+  canManualRefreshToken: boolean;
 }
 
 export function describeAccountExpiry(
@@ -201,12 +205,14 @@ export function describeAccountExpiry(
   const now = Date.now();
   const planMs = normalizeTimestampMs(account.planExpiresAt);
   const tokenMs = normalizeTimestampMs(account.tokenExpiresAt);
+  const tokenExpired = Boolean(tokenMs && tokenMs <= now);
+  const canManualRefreshToken = tokenExpired && account.hasRefreshToken;
 
   const tokenTip = tokenMs
     ? tokenMs <= now
       ? account.hasRefreshToken
-        ? t('accountSwitch.expiry.tokenExpiredAuto')
-        : t('accountSwitch.expiry.tokenExpired')
+        ? t('accountSwitch.expiry.tokenExpiredAutoTooltip')
+        : t('accountSwitch.expiry.tokenExpiredTooltip')
       : t('accountSwitch.expiry.tokenValidUntil', {
           time: formatAbsoluteDateTime(tokenMs, locale, false) ?? '',
         })
@@ -225,6 +231,8 @@ export function describeAccountExpiry(
         compactLabel: t('accountSwitch.expiry.compactExpired'),
         tooltip: tokenTip ? `${label} · ${tokenTip}` : label,
         sortMs: planMs,
+        tokenExpired,
+        canManualRefreshToken,
       };
     }
     const daysLeft = Math.ceil(deltaMs / 86_400_000);
@@ -248,6 +256,8 @@ export function describeAccountExpiry(
       compactLabel,
       tooltip: tokenTip ? `${label} · ${tokenTip}` : label,
       sortMs: planMs,
+      tokenExpired,
+      canManualRefreshToken,
     };
   }
 
@@ -258,13 +268,20 @@ export function describeAccountExpiry(
       const label = account.hasRefreshToken
         ? t('accountSwitch.expiry.tokenExpiredAuto')
         : t('accountSwitch.expiry.tokenExpired');
+      const tooltipBase = account.hasRefreshToken
+        ? t('accountSwitch.expiry.tokenExpiredAutoTooltip')
+        : t('accountSwitch.expiry.tokenExpiredTooltip');
       return {
         kind: 'token',
         tone: account.hasRefreshToken ? 'soon' : 'expired',
         label,
-        compactLabel: t('accountSwitch.expiry.compactExpired'),
-        tooltip: `${label} (${absTime})`,
+        compactLabel: account.hasRefreshToken
+          ? t('accountSwitch.expiry.compactRefreshable')
+          : t('accountSwitch.expiry.compactExpired'),
+        tooltip: absTime ? `${tooltipBase} (${absTime})` : tooltipBase,
         sortMs: tokenMs,
+        tokenExpired: true,
+        canManualRefreshToken,
       };
     }
     const remaining = formatLocalizedDuration(deltaMs, t);
@@ -280,6 +297,8 @@ export function describeAccountExpiry(
       compactLabel: t('accountSwitch.expiry.compactToken', { remaining }),
       tooltip: t('accountSwitch.expiry.tokenValidUntil', { time: absTime }),
       sortMs: tokenMs,
+      tokenExpired: false,
+      canManualRefreshToken: false,
     };
   }
 
@@ -290,6 +309,8 @@ export function describeAccountExpiry(
     compactLabel: '—',
     tooltip: t('accountSwitch.expiry.none'),
     sortMs: Number.POSITIVE_INFINITY,
+    tokenExpired: false,
+    canManualRefreshToken: false,
   };
 }
 
@@ -346,6 +367,45 @@ export function effectiveExpiryMs(account: AccountSummary): number {
     normalizeTimestampMs(account.tokenExpiresAt) ??
     Number.POSITIVE_INFINITY
   );
+}
+
+export type AccountSortBy =
+  | 'default'
+  | 'quota'
+  | 'expires_at'
+  | 'last_used'
+  | 'label';
+export type AccountSortDir = 'desc' | 'asc';
+
+export function sortAccountSummaries(
+  accounts: readonly AccountSummary[],
+  sortBy: AccountSortBy,
+  sortDir: AccountSortDir,
+): AccountSummary[] {
+  const sorted = [...accounts];
+  if (sortBy === 'default') {
+    return sortDir === 'asc' ? sorted.reverse() : sorted;
+  }
+  const dir = sortDir === 'desc' ? -1 : 1;
+  sorted.sort((left, right) => {
+    if (sortBy === 'quota') {
+      return (
+        (averageRemainingQuota(left) - averageRemainingQuota(right)) * dir
+      );
+    }
+    if (sortBy === 'expires_at') {
+      // desc => soonest expiring first so urgent renewals surface at top
+      return (
+        (effectiveExpiryMs(left) - effectiveExpiryMs(right)) *
+        (sortDir === 'desc' ? 1 : -1)
+      );
+    }
+    if (sortBy === 'last_used') {
+      return ((left.lastUsedAt ?? 0) - (right.lastUsedAt ?? 0)) * dir;
+    }
+    return left.label.localeCompare(right.label) * dir;
+  });
+  return sorted;
 }
 
 export function pickRecommendedAccount(

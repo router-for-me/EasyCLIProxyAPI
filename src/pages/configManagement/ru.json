@@ -1,6 +1,6 @@
 {
   "config_management": {
-    "title": "Панель конфигурации",
+    "title": "Расширенные настройки",
     "meta_fields": "Настроек: {{count}}",
     "meta_dirty": "Не сохранено: {{count}}",
     "meta_dirty_source": "Несохранённые правки исходника",
