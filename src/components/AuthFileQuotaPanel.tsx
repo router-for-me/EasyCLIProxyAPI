@@ -129,7 +129,8 @@ export function AuthFileQuotaPanel({
       || (percent === null && Boolean(row.detail))
       || Boolean(row.detail && row.detail.length > 24);
     const isRedundantRatio = Boolean(
-      dense
+      !row.preserveDetail
+      && dense
       && percent !== null
       && row.detail
       && /^\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?$/.test(row.detail.trim()),

@@ -23,6 +23,7 @@ import {
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
+import copilotIcon from '../assets/icons/copilot.svg';
 import grokIcon from '../assets/icons/grok.svg';
 import devinIcon from '../assets/icons/devin.svg';
 import kimiIcon from '../assets/icons/kimi-light.svg';
@@ -49,7 +50,7 @@ import { VertexLoginCard } from './VertexLoginCard';
 import { Select } from '../components/Select';
 import { AcpAccessPage } from './AcpAccessPage';
 
-type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'meta';
+type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'copilot' | 'meta';
 type OAuthFlowStatus = 'idle' | 'waiting' | 'success' | 'error';
 
 type OAuthProviderState = {
@@ -73,6 +74,7 @@ const oauthProviders = [
   { id: 'kimi' as const, name: 'Kimi OAuth', icon: kimiIcon },
   { id: 'xai' as const, name: 'xAI OAuth', icon: grokIcon },
   { id: 'devin' as const, name: 'Devin OAuth', icon: devinIcon },
+  { id: 'copilot' as const, name: 'GitHub Copilot OAuth', icon: copilotIcon },
   { id: 'meta' as const, name: 'Muse (Meta) OAuth', icon: metaIcon },
 ];
 
@@ -573,7 +575,7 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
                   src={provider.icon}
                   alt=""
                   className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
-                  data-monochrome={provider.id === 'kimi' || provider.id === 'xai' ? 'true' : undefined}
+                  data-monochrome={provider.id === 'kimi' || provider.id === 'xai' || provider.id === 'copilot' ? 'true' : undefined}
                 />
                 <div>
                   <h2>{provider.name}</h2>
@@ -624,8 +626,10 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
                 ) : state.status === 'error' ? (
                   <Notice tone="error" icon={<CircleAlert size={15} />}>{t('oauth.flow.error', { error: privacy.text(state.error || t('oauth.authFailed')) })}</Notice>
                 ) : null}
-                {provider.id === 'devin' || provider.id === 'meta' ? (
-                  <p className="oauth-hint">{t(provider.id === 'devin' ? 'oauth.devinHint' : 'oauth.metaHint')}</p>
+                {provider.id === 'devin' || provider.id === 'copilot' || provider.id === 'meta' ? (
+                  <p className="oauth-hint">
+                    {t(provider.id === 'devin' ? 'oauth.devinHint' : provider.id === 'copilot' ? 'oauth.copilotHint' : 'oauth.metaHint')}
+                  </p>
                 ) : null}
                 {state.url ? (
                   <div className="oauth-auth-url-box surface-sunken">

@@ -573,6 +573,7 @@ fn normalize_management_oauth_provider(provider: &str) -> Result<String, String>
         "anti-gravity" => "antigravity".to_string(),
         "cognition" => "devin".to_string(),
         "muse" => "meta".to_string(),
+        "github-copilot" => "copilot".to_string(),
         "grok" | "x-ai" | "x.ai" => "xai".to_string(),
         other => other.to_string(),
     };
@@ -870,6 +871,15 @@ mod tests {
         for provider in ["Meta", " muse "] {
             let key = normalize_management_oauth_provider(provider).unwrap();
             assert_eq!(key, "meta");
+            assert!(!management_oauth_uses_webui_callback(&key));
+        }
+    }
+
+    #[test]
+    fn copilot_oauth_uses_the_device_flow() {
+        for provider in ["Copilot", " github-copilot ", "github_copilot"] {
+            let key = normalize_management_oauth_provider(provider).unwrap();
+            assert_eq!(key, "copilot");
             assert!(!management_oauth_uses_webui_callback(&key));
         }
     }
