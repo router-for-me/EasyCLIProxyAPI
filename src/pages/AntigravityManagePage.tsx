@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  ArrowLeftRight,
   CheckCircle2,
   Download,
   FolderOpen,
@@ -51,6 +52,7 @@ import {
   downloadAntigravityElectron,
   getAntigravityBridgeStatus,
   launchAntigravityCopy,
+  mergeAntigravityHistoryToOriginal,
   openAntigravityDirectory,
   removeAntigravityCopy,
   removeAntigravityModel,
@@ -126,6 +128,7 @@ export function AntigravityManagePage() {
   // Copy settings inputs
   const [sourcePathDraft, setSourcePathDraft] = useState('');
   const [confirmRemoveCopy, setConfirmRemoveCopy] = useState(false);
+  const [syncHistoryDialogOpen, setSyncHistoryDialogOpen] = useState(false);
 
   const syncDrafts = useCallback((next: AntigravityBridgeStatus) => {
     setSourcePathDraft(next.source.path);
@@ -529,6 +532,60 @@ export function AntigravityManagePage() {
     }
   };
 
+  const openSyncHistoryDialog = () => {
+    setSyncHistoryDialogOpen(true);
+    void refreshStatus(true);
+  };
+
+  const handleMergeHistoryToOriginal = async () => {
+    if (!status) return;
+    setBusyAction('merge-history');
+    try {
+      const res = await mergeAntigravityHistoryToOriginal();
+      setStatus(res.status);
+      syncDrafts(res.status);
+      showNotice(
+        res.mergedConversations > 0
+          ? t('mergeHistoryDoneNotice', {
+              merged: res.mergedConversations,
+              skipped: res.skippedExisting,
+            })
+          : t('mergeHistoryNoneNotice', { skipped: res.skippedExisting }),
+        res.mergedConversations > 0 ? 'success' : 'info',
+      );
+    } catch (error) {
+      showNotice(errorMessage(error), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleSyncHistory = async () => {
+    if (!status) return;
+    const nextEnabled = !status.syncConversationHistory;
+    setBusyAction('sync-history');
+    try {
+      const next = await saveAntigravityBridgeSettings({
+        syncConversationHistory: nextEnabled,
+      });
+      setStatus(next);
+      syncDrafts(next);
+      setSyncHistoryDialogOpen(false);
+      showNotice(
+        next.copy.running
+          ? t('syncHistoryRestartNotice')
+          : nextEnabled
+            ? t('syncHistoryEnabledNotice')
+            : t('syncHistoryDisabledNotice'),
+        'success',
+      );
+    } catch (error) {
+      showNotice(errorMessage(error), 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const connectedCount = status?.connections.length ?? 0;
 
   const tabItems: TabItem<SubTab>[] = useMemo(
@@ -622,6 +679,21 @@ export function AntigravityManagePage() {
               }
             >
               {t('openDataDir')}
+            </Button>
+          ) : null}
+          {status ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className={`agy-sync-btn${status.syncConversationHistory ? ' is-synced' : ''}`}
+              icon={<ArrowLeftRight size={14} />}
+              loading={busyAction === 'sync-history' || busyAction === 'merge-history'}
+              disabled={Boolean(busyAction)}
+              onClick={openSyncHistoryDialog}
+            >
+              {status.syncConversationHistory
+                ? t('syncHistoryActiveButton')
+                : t('syncHistoryButton')}
             </Button>
           ) : null}
           {status?.copy.built && capabilities.canLaunchDesktopApps ? (
@@ -1781,6 +1853,131 @@ export function AntigravityManagePage() {
               label={t('imagesToggle')}
               onChange={(e) => setEditSupportsImages(e.target.checked)}
             />
+          </div>
+        </Dialog>
+      ) : null}
+
+      {/* Conversation history sync & merge dialog */}
+      {syncHistoryDialogOpen && status ? (
+        <Dialog
+          title={t('syncHistoryDialogTitle')}
+          size="md"
+          actionsClassName="agy-dialog-actions"
+          onClose={() => {
+            if (busyAction !== 'sync-history' && busyAction !== 'merge-history') {
+              setSyncHistoryDialogOpen(false);
+            }
+          }}
+          actions={
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busyAction === 'sync-history' || busyAction === 'merge-history'}
+                onClick={() => setSyncHistoryDialogOpen(false)}
+              >
+                {t('close')}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<ArrowLeftRight size={14} />}
+                loading={busyAction === 'sync-history'}
+                disabled={Boolean(busyAction)}
+                onClick={() => void handleToggleSyncHistory()}
+              >
+                {status.syncConversationHistory
+                  ? t('syncHistoryDisableAction')
+                  : t('syncHistoryEnableAction')}
+              </Button>
+            </>
+          }
+        >
+          <div className="agy-sync-dialog-body">
+            <div className="agy-sync-section">
+              <div>
+                <Badge
+                  tone={status.syncConversationHistory ? 'success' : 'neutral'}
+                  dot
+                >
+                  {status.syncConversationHistory
+                    ? t('syncHistoryStatusSynced')
+                    : t('syncHistoryStatusSeparate')}
+                </Badge>
+              </div>
+              <p className="agy-confirm-text">{t('syncHistoryDesc')}</p>
+              <p className="agy-hint-line">{t('syncHistoryBackupNote')}</p>
+              {status.originalRunning && !status.syncConversationHistory ? (
+                <Notice tone="warn" live={false}>
+                  {t('syncHistoryOriginalRunningWarning')}
+                </Notice>
+              ) : null}
+              {status.copy.running ? (
+                <Notice tone="info" live={false}>
+                  {t('syncHistoryRestartHint')}
+                </Notice>
+              ) : null}
+              <Notice tone="warn" live={false}>
+                {t('syncHistoryConcurrentWarning')}
+              </Notice>
+            </div>
+
+            <div className="agy-sync-section agy-sync-section-divider">
+              <div className="agy-sync-merge-head">
+                <strong>{t('mergeHistoryTitle')}</strong>
+                <Badge
+                  size="sm"
+                  tone={status.localHistory.mergeableCount > 0 ? 'accent' : 'neutral'}
+                >
+                  {status.localHistory.mergeableCount} / {status.localHistory.copyConversationCount}
+                </Badge>
+              </div>
+              <p className="agy-confirm-text">
+                {status.localHistory.copyConversationCount === 0
+                  ? t('mergeHistoryEmpty')
+                  : status.localHistory.mergeableCount === 0
+                    ? t('mergeHistoryAllMerged', {
+                        total: status.localHistory.copyConversationCount,
+                      })
+                    : t('mergeHistorySummary', {
+                        total: status.localHistory.copyConversationCount,
+                        mergeable: status.localHistory.mergeableCount,
+                      })}
+                {status.localHistory.fromBackup && status.localHistory.copyConversationCount > 0
+                  ? ` ${t('mergeHistoryFromBackupNote')}`
+                  : ''}
+              </p>
+              <p className="agy-hint-line">{t('mergeHistorySafetyNote')}</p>
+              {(status.copy.running || status.originalRunning) &&
+              status.localHistory.mergeableCount > 0 ? (
+                <Notice tone="warn" live={false}>
+                  {t('mergeHistoryCloseAppsFirst')}
+                </Notice>
+              ) : null}
+              <div className="agy-sync-merge-actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Download size={14} />}
+                  loading={busyAction === 'merge-history'}
+                  disabled={
+                    Boolean(busyAction) ||
+                    status.localHistory.mergeableCount === 0 ||
+                    status.copy.running ||
+                    status.originalRunning
+                  }
+                  onClick={() => void handleMergeHistoryToOriginal()}
+                >
+                  {busyAction === 'merge-history'
+                    ? t('mergingHistory')
+                    : status.localHistory.mergeableCount > 0
+                      ? t('mergeHistoryAction', {
+                          count: status.localHistory.mergeableCount,
+                        })
+                      : t('mergeHistoryActionEmpty')}
+                </Button>
+              </div>
+            </div>
           </div>
         </Dialog>
       ) : null}

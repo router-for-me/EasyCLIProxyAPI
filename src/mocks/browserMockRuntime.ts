@@ -2757,7 +2757,8 @@ export function createBrowserMockRuntime(
       case 'antigravity_bridge_download_electron':
       case 'antigravity_bridge_build_copy':
       case 'antigravity_bridge_remove_copy':
-      case 'antigravity_bridge_launch_copy': {
+      case 'antigravity_bridge_launch_copy':
+      case 'antigravity_bridge_merge_history_to_original': {
         const mockPort = state.guiSettings.port || 8317;
         const mockApiKeys = state.coreConfig.apiKeys.length
           ? state.coreConfig.apiKeys
@@ -2778,7 +2779,7 @@ export function createBrowserMockRuntime(
             enabled: true,
           },
         ];
-        return {
+        const statusSnapshot = {
           platformSupported: true,
           supportedVersions: ['2.35.1', '2.35.2', '2.36.0'],
           bridgeRootDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge',
@@ -2786,6 +2787,17 @@ export function createBrowserMockRuntime(
           diagnosticsDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics',
           profileDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\profile',
           shareGeminiConfig: true,
+          syncConversationHistory: Boolean(
+            (payload.settings as { syncConversationHistory?: boolean } | undefined)
+              ?.syncConversationHistory,
+          ),
+          originalRunning: false,
+          localHistory: {
+            copyConversationCount: 0,
+            mergeableCount: 0,
+            alreadyInOriginalCount: 0,
+            fromBackup: false,
+          },
           source: {
             path: 'C:\\Mock\\Programs\\antigravity',
             exists: true,
@@ -2864,6 +2876,15 @@ export function createBrowserMockRuntime(
             ],
           },
         };
+        if (command === 'antigravity_bridge_merge_history_to_original') {
+          return {
+            mergedConversations: 0,
+            skippedExisting: 0,
+            copiedFiles: 0,
+            status: statusSnapshot,
+          };
+        }
+        return statusSnapshot;
       }
       case 'antigravity_bridge_discover_models':
         return [

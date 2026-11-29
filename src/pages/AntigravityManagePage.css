@@ -69,6 +69,44 @@
     white-space: nowrap;
   }
 
+  .agy-sync-btn.is-synced {
+    border-color: color-mix(in srgb, var(--status-success, #16a34a) 45%, var(--border-color));
+    background: color-mix(in srgb, var(--status-success, #16a34a) 10%, var(--bg-secondary));
+    color: var(--text-primary);
+  }
+
+  .agy-sync-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .agy-sync-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .agy-sync-section-divider {
+    padding-top: 14px;
+    border-top: 1px solid var(--border-color);
+  }
+
+  .agy-sync-merge-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13.5px;
+    color: var(--text-primary);
+  }
+
+  .agy-sync-merge-actions {
+    display: flex;
+    justify-content: flex-start;
+    padding-top: 2px;
+  }
+
   /* Underline Tabs Navigation */
   .agy-tabs-bar {
     display: flex;

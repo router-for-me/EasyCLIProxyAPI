@@ -2,8 +2,7 @@
 
 const { createHash } = require('node:crypto');
 
-const HEADING = /^#{1,4} [A-Za-z][A-Za-z0-9 _/-]{0,60}$/;
-const TAG = /^<\/?([a-z][a-z0-9_-]{0,40})>/;
+const SECTION_LABELS = new Set(['<identity>', '# Task Context']);
 
 function digest(...values) {
   const hash = createHash('sha256');
@@ -13,8 +12,7 @@ function digest(...values) {
 
 function labelOf(paragraph) {
   const first = paragraph.trimStart().split('\n', 1)[0].trim();
-  if (HEADING.test(first)) return first;
-  return first.match(TAG)?.[0];
+  return SECTION_LABELS.has(first) ? first : undefined;
 }
 
 function systemSections(systemInstruction) {

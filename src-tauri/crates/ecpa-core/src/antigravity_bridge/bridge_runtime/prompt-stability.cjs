@@ -93,6 +93,11 @@ class PromptStability {
     };
   }
 
+  static unavailableTools(request, offered) {
+    const names = (request.tools || []).flatMap(group => group.functionDeclarations || []).map(item => item.name);
+    return names.filter(name => !offered.includes(name));
+  }
+
   touch(sessionId, value) {
     this.sessions.delete(sessionId);
     this.sessions.set(sessionId, value);
@@ -111,4 +116,10 @@ class PromptStability {
   }
 }
 
-module.exports = { PromptStability, systemDifference };
+function withUnavailableTools(update, unavailable) {
+  if (!unavailable.length) return update;
+  const note = `These tools are not available at this step; do not call them: ${unavailable.join(', ')}.`;
+  return update ? `${update}\n\n${note}` : `Note from the host application. ${note}`;
+}
+
+module.exports = { PromptStability, systemDifference, withUnavailableTools };

@@ -22,18 +22,29 @@ function readTarget() {
 function readBridgeConfig() {
   const target = readTarget();
   if (!target.bridgeConfigPath || !fs.existsSync(target.bridgeConfigPath)) {
-    return { connections: [], shareGeminiConfig: true, diagnosticsDir: target.diagnosticsDir };
+    return {
+      connections: [],
+      shareGeminiConfig: true,
+      syncConversationHistory: false,
+      diagnosticsDir: target.diagnosticsDir,
+    };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(target.bridgeConfigPath, 'utf8'));
     return {
       connections: Array.isArray(parsed.connections) ? parsed.connections : [],
       shareGeminiConfig: parsed.shareGeminiConfig !== false,
+      syncConversationHistory: parsed.syncConversationHistory === true,
       diagnosticsDir: parsed.diagnosticsDir || target.diagnosticsDir,
     };
   } catch (error) {
     console.error('[ecpa-antigravity] Failed to read EasyCLIProxyAPI bridge config:', error.message);
-    return { connections: [], shareGeminiConfig: true, diagnosticsDir: target.diagnosticsDir };
+    return {
+      connections: [],
+      shareGeminiConfig: true,
+      syncConversationHistory: false,
+      diagnosticsDir: target.diagnosticsDir,
+    };
   }
 }
 

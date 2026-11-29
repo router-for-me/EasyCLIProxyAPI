@@ -127,6 +127,20 @@ export type DiagnosticsSnapshot = {
   cataloguePreview: CataloguePreviewEntry[];
 };
 
+export type LocalHistorySummary = {
+  copyConversationCount: number;
+  mergeableCount: number;
+  alreadyInOriginalCount: number;
+  fromBackup: boolean;
+};
+
+export type MergeHistoryResponse = {
+  mergedConversations: number;
+  skippedExisting: number;
+  copiedFiles: number;
+  status: AntigravityBridgeStatus;
+};
+
 export type AntigravityBridgeStatus = {
   platformSupported: boolean;
   supportedVersions: string[];
@@ -135,6 +149,9 @@ export type AntigravityBridgeStatus = {
   diagnosticsDir: string;
   profileDir: string;
   shareGeminiConfig: boolean;
+  syncConversationHistory: boolean;
+  originalRunning: boolean;
+  localHistory: LocalHistorySummary;
   source: SourceInspection;
   electron: ElectronCacheStatus;
   copy: BuiltCopyStatus;
@@ -148,6 +165,7 @@ export type SaveBridgeSettingsInput = {
   outputDir?: string;
   electronArchivePath?: string;
   shareGeminiConfig?: boolean;
+  syncConversationHistory?: boolean;
   defaultCpaApiKey?: string;
 };
 
@@ -263,6 +281,10 @@ export async function openAntigravityDirectory(
   target: 'root' | 'copy' | 'diagnostics' | 'cache' | 'profile',
 ): Promise<void> {
   return invoke<void>('antigravity_bridge_open_directory', { target });
+}
+
+export async function mergeAntigravityHistoryToOriginal(): Promise<MergeHistoryResponse> {
+  return invoke<MergeHistoryResponse>('antigravity_bridge_merge_history_to_original');
 }
 
 export async function getAntigravityDiagnostics(): Promise<DiagnosticsSnapshot> {
