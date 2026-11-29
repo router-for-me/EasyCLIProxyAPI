@@ -4,11 +4,13 @@ export type SidebarHubId =
   | 'home'
   | 'access'
   | 'credentials'
+  | 'config'
   | 'account-switching'
   | 'agents'
   | 'usage'
   | 'plugins'
-  | 'settings';
+  | 'config-management'
+  | 'versions';
 
 /**
  * A sidebar entry. Single-page hubs render as a plain row; multi-page hubs
@@ -26,18 +28,15 @@ export type SidebarHubDefinition = {
 
 export const SIDEBAR_HUBS: readonly SidebarHubDefinition[] = [
   { id: 'home', pageIds: ['home'] },
-  { id: 'access', labelKey: 'app.nav.hub.access', pageIds: ['api', 'routing'] },
-  { id: 'credentials', labelKey: 'app.nav.hub.credentials', pageIds: ['oauth', 'quota'] },
+  { id: 'access', labelKey: 'app.nav.hub.access', pageIds: ['api', 'oauth', 'routing'] },
+  { id: 'credentials', labelKey: 'app.nav.hub.credentials', pageIds: ['auth-files', 'quota'] },
+  { id: 'config', pageIds: ['config'] },
   { id: 'account-switching', pageIds: ['account-switching'] },
   { id: 'agents', labelKey: 'app.nav.hub.agents', pageIds: ['agents', 'mcp-skills'] },
   { id: 'usage', labelKey: 'app.nav.hub.usage', pageIds: ['usage-records', 'agent-usage'] },
   { id: 'plugins', pageIds: ['plugins'] },
-  {
-    id: 'settings',
-    labelKey: 'app.nav.hub.settings',
-    pageIds: ['config', 'config-management', 'versions'],
-    footer: true,
-  },
+  { id: 'config-management', pageIds: ['config-management'], footer: true },
+  { id: 'versions', pageIds: ['versions'], footer: true },
 ] as const;
 
 export function findHubForPage(pageId: string): SidebarHubDefinition | undefined {

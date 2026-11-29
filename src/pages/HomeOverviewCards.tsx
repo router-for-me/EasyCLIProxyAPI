@@ -34,7 +34,7 @@ export function HomeOverviewCards({ snapshot, loading, coreReady, onRefresh, onN
     },
     {
       id: 'credentials', label: t('home.overview.credentials'),
-      targetPage: 'oauth',
+      targetPage: 'auth-files',
       canOpen: coreReady,
       value: credentials ? formatNumber(credentials.total) : '—',
       description: credentials ? t('home.overview.credentialSummary', credentials)

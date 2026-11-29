@@ -61,6 +61,26 @@
     overflow-y: auto;
   }
 
+  .as-dialog-platform-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: var(--font-size-label);
+    color: var(--color-text-secondary);
+  }
+
+  .as-dialog-platform-row > span {
+    flex: none;
+    font-weight: 500;
+  }
+
+  .as-dialog-platform-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 280px;
+  }
+
   .as-tab-panel {
     display: grid;
     gap: 12px;

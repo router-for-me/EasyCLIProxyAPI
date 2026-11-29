@@ -885,7 +885,7 @@ export const ru: Record<MessageKey, string> = {
   'app.nav.versions': 'Управление версиями',
   'app.nav.kernel': 'Ядро',
   'app.nav.config': 'Быстрая настройка',
-  'app.nav.configManagement': 'Управление конфигурацией',
+  'app.nav.configManagement': 'Расширенные настройки',
   'app.nav.thinkingAliases': 'Псевдонимы моделей',
   'app.nav.oauth': 'OAuth',
   'app.nav.api': 'Доступ к API',

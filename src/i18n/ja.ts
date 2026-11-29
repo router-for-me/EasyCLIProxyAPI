@@ -620,7 +620,7 @@ export const jaOverrides = {
   'app.nav.versions': 'バージョン管理',
   'app.nav.kernel': 'コア',
   'app.nav.config': 'クイック設定',
-  'app.nav.configManagement': '設定管理',
+  'app.nav.configManagement': '詳細設定',
   'app.nav.thinkingAliases': 'モデルエイリアス',
   'app.nav.oauth': 'OAuth',
   'app.nav.api': 'API 接続',

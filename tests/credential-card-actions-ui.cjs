@@ -49,26 +49,13 @@ const { openNav } = require('./support/sidebarNav.cjs');
         }
       }
       await page.setViewportSize({ width: 1280, height: 900 });
-      const more = card.getByRole('button', { name: zh ? '更多' : 'More', exact: true });
-      assert.equal(await card.locator('.auth-list-icon-actions > .auth-card-more').count(), 1);
+      assert.equal(await card.locator('.auth-card-more').count(), 0);
       assert.equal(await card.locator('.auth-list-main-actions button').count(), 0);
       assert.equal(await card.locator('.auth-list-main-actions [role="switch"]').count(), 1);
-      assert.equal(await card.locator('.auth-list-icon-actions').evaluate(group => group.children[2].classList.contains('auth-list-details-button') && group.children[3].classList.contains('auth-card-more')), true);
-      await more.focus(); await page.keyboard.press('ArrowDown');
-      const menu = card.getByRole('menu');
-      await menu.waitFor();
-      assert.equal(await menu.getByRole('menuitem').count(), 4);
-      assert.equal(await menu.getByRole('menuitem').first().evaluate(node => node === document.activeElement), true);
-      await page.keyboard.press('End');
-      assert.equal(await menu.getByRole('menuitem').last().evaluate(node => node === document.activeElement), true);
-      await page.keyboard.press('ArrowDown');
-      assert.equal(await menu.getByRole('menuitem').first().evaluate(node => node === document.activeElement), true);
-      await page.keyboard.press('Escape');
-      assert.equal(await menu.count(), 0); assert.equal(await more.evaluate(node => node === document.activeElement), true);
-      await page.keyboard.press('ArrowUp');
-      assert.equal(await menu.getByRole('menuitem').last().evaluate(node => node === document.activeElement), true);
-      await page.keyboard.press('Tab'); assert.equal(await menu.count(), 0);
-      await more.click(); await card.locator('.auth-card-identity').click(); assert.equal(await menu.count(), 0);
+      assert.equal(await card.locator('.auth-list-icon-actions').evaluate(group =>
+        group.children[2].classList.contains('auth-action-models')
+        && group.children[3].classList.contains('auth-list-details-button')
+        && group.children[4].classList.contains('auth-action-delete')), true);
       const details = card.locator('.auth-list-details-button');
       const before = await details.getAttribute('aria-expanded'); await details.click();
       assert.notEqual(await details.getAttribute('aria-expanded'), before);
@@ -81,10 +68,10 @@ const { openNav } = require('./support/sidebarNav.cjs');
       const checked = await toggle.isChecked(); await toggle.click();
       await page.waitForFunction(({ checked }) => document.querySelector('.auth-file-card input[role="switch"]')?.checked !== checked, { checked });
       await toggle.click();
-      await more.click(); await menu.getByRole('menuitem', { name: zh ? '模型' : 'Models', exact: true }).click();
-      await page.getByRole('dialog').waitFor(); assert.equal(await menu.count(), 0);
+      await card.getByRole('button', { name: zh ? '模型' : 'Models', exact: true }).click();
+      await page.getByRole('dialog').waitFor();
       await page.keyboard.press('Escape');
-      await more.click(); await menu.getByRole('menuitem', { name: zh ? '删除' : 'Delete', exact: true }).click();
+      await card.getByRole('button', { name: zh ? '删除' : 'Delete', exact: true }).click();
       const confirm = page.getByRole('alertdialog'); await confirm.waitFor();
       await confirm.getByRole('button', { name: zh ? '取消' : 'Cancel', exact: true }).click();
       assert.equal(await card.count(), 1);

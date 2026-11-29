@@ -23,6 +23,7 @@ import {
   ChevronsUpDown,
   Eye,
   EyeOff,
+  FileKey,
   FileSliders,
   Gauge,
   GitBranch,
@@ -41,7 +42,6 @@ import {
   Search,
   ServerCog,
   Settings,
-  Settings2,
   Sprout,
   X,
   type LucideIcon,
@@ -97,6 +97,7 @@ const ConfigPanelPage = lazy(() => import('./pages/ConfigPanel').then((m) => ({ 
 const ApiAccessPage = lazy(() => import('./pages/ApiAccessPage').then((m) => ({ default: m.ApiAccessPage })));
 const VersionManagementPage = lazy(() => import('./pages/VersionManagementPage').then((m) => ({ default: m.VersionManagementPage })));
 const OAuthManagementPage = lazy(() => import('./pages/ManagementPages').then((m) => ({ default: m.OAuthManagementPage })));
+const AuthFileManagementPage = lazy(() => import('./pages/AuthFileManagementPage').then((m) => ({ default: m.AuthFileManagementPage })));
 const QuotaPage = lazy(() => import('./pages/QuotaPage').then((m) => ({ default: m.QuotaPage })));
 const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
 const AccountSwitchPage = lazy(() => import('./pages/AccountSwitchPage').then((m) => ({ default: m.AccountSwitchPage })));
@@ -133,6 +134,12 @@ const pages = [
     labelKey: 'app.nav.oauth',
     icon: LogIn,
     component: OAuthManagementPage,
+  },
+  {
+    id: 'auth-files',
+    labelKey: 'app.nav.authFiles',
+    icon: FileKey,
+    component: AuthFileManagementPage,
   },
   {
     id: 'quota',
@@ -210,7 +217,6 @@ const HUB_ICONS: Partial<Record<SidebarHubId, LucideIcon>> = {
   credentials: KeyRound,
   agents: Bot,
   usage: ChartColumn,
-  settings: Settings2,
 };
 
 type WindowsClosePrompt = {
@@ -410,6 +416,11 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   }, [coreActionBusy, publishStatus, remote]);
   useCredentialSignInWatch(coreReady, remote ? connection.revision : undefined);
   const signInAlerts = useSignInAlerts();
+  const [authFilesNavIntent, setAuthFilesNavIntent] = useState<{
+    key: number;
+    provider?: string;
+    focusAlerts?: boolean;
+  }>({ key: 0 });
   const [navElement, setNavElement] = useState<HTMLElement | null>(null);
   const { entries: pluginEntries, plugins: installedPluginList, fetched: pluginEntriesFetched, pluginUpdates } = usePluginNavEntries(coreReady, remote ? connection.revision : undefined);
   const pluginEntry = findPluginNavEntry(pluginEntries, active);
@@ -593,9 +604,25 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
   useEffect(() => {
     const handleNavigate = (event: Event) => {
-      const customEvent = event as CustomEvent<AppPageId>;
-      if (customEvent.detail) {
-        select(customEvent.detail);
+      const customEvent = event as CustomEvent<
+        AppPageId | { page: AppPageId; provider?: string; focusAlerts?: boolean }
+      >;
+      const detail = customEvent.detail;
+      if (!detail) return;
+      if (typeof detail === 'string') {
+        if (detail === 'auth-files') {
+          setAuthFilesNavIntent((prev) => ({ key: prev.key + 1 }));
+        }
+        select(detail);
+      } else if (detail.page) {
+        if (detail.page === 'auth-files') {
+          setAuthFilesNavIntent((prev) => ({
+            key: prev.key + 1,
+            provider: detail.provider,
+            focusAlerts: detail.focusAlerts,
+          }));
+        }
+        select(detail.page);
       }
     };
     window.addEventListener('app:navigate', handleNavigate);
@@ -618,14 +645,14 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         ? appUpdateIndicatorState(hasUpdate, coreHasUpdate, appUpdateProcessing)
         : pageId === 'plugins'
           ? pluginUpdateIndicatorState(pluginUpdates)
-          : pageId === 'oauth' && signInAlerts.length > 0
+          : pageId === 'auth-files' && signInAlerts.length > 0
             ? 'attention'
             : null;
     const pluginUpdateCount = Object.keys(pluginUpdates).length;
     const label =
       state === 'processing'
         ? t('appUpdate.progressTitle')
-        : pageId === 'oauth'
+        : pageId === 'auth-files'
           ? t('authFiles.signIn.badge', { count: signInAlerts.length })
           : pageId === 'plugins'
             ? pluginUpdateCount > 0
@@ -688,13 +715,12 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         }
         onClick={() => {
           hideRailTooltip();
-          if (page.id === 'oauth' && signInAlerts.length > 0) {
-            try {
-              window.sessionStorage.setItem('cpa-gui.oauth-focus-alerts', '1');
-            } catch {
-              /* ignore storage failures */
-            }
-            window.dispatchEvent(new CustomEvent('cpa:oauth-focus-alerts'));
+          if (page.id === 'auth-files') {
+            setAuthFilesNavIntent((prev) => ({
+              key: prev.key + 1,
+              provider: undefined,
+              focusAlerts: signInAlerts.length > 0,
+            }));
           }
           if (hasPluginChildren && page.id === active) {
             setPluginNavExpanded((current) => !current);
@@ -1081,6 +1107,13 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                     setTheme={setTheme}
                     locale={locale}
                     setLocale={setLocale}
+                  />
+                ) : active === 'auth-files' ? (
+                  <AuthFileManagementPage
+                    key={`${authFilesNavIntent.key}:${authFilesNavIntent.provider ?? 'all'}:${authFilesNavIntent.focusAlerts ? 'problem' : 'all'}`}
+                    initialProvider={authFilesNavIntent.provider}
+                    initialStatusFilter={authFilesNavIntent.focusAlerts ? 'problem' : undefined}
+                    onOpenSignIn={() => select('oauth')}
                   />
                 ) : active === 'account-switching' ? (
                   <AccountSwitchPage remoteCpaActive={remote} />

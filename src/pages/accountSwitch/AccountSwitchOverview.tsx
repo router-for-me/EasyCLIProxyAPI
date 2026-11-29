@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   KeyRound,
   LoaderCircle,
   Plus,
@@ -39,6 +40,7 @@ import {
 } from './AccountSwitchHelpers';
 
 type OverviewTab = AccountSwitchCategoryFilter | 'all-accounts';
+type AddAccountTab = 'local' | 'oauth' | 'cpa' | 'json';
 
 interface AccountSwitchOverviewProps {
   platforms: PlatformRuntimeStatus[];
@@ -51,14 +53,23 @@ interface AccountSwitchOverviewProps {
     account: AccountSummary,
     forceDialog?: boolean,
   ) => void;
-  onQuickAdd: (platform: SwitchPlatformId) => void;
+  onQuickAdd: (platform: SwitchPlatformId, tab?: AddAccountTab) => void;
+  onQuickCaptureLocal: (platform: SwitchPlatformId) => void;
   onDecoupleProxy: (platform: SwitchPlatformId) => void;
-  onRefreshPlatformQuota: (platform: SwitchPlatformId) => void;
+  onRefreshPlatformQuota: (platform: SwitchPlatformId, accountIds?: string[]) => void;
   onCopyAccount: (account: AccountSummary) => void;
   copiedAccountId: string | null;
   switchingAccountId: string | null;
+  capturingPlatformId: SwitchPlatformId | null;
   decouplingPlatform: SwitchPlatformId | null;
   refreshingPlatformId: SwitchPlatformId | null;
+}
+
+function preferredAddTab(item: PlatformRuntimeStatus): AddAccountTab {
+  if (item.localCredential.detected || item.installed) return 'local';
+  if (item.supportsOauth) return 'oauth';
+  if (item.supportsCpaImport) return 'cpa';
+  return 'json';
 }
 
 export function AccountSwitchOverview({
@@ -69,11 +80,13 @@ export function AccountSwitchOverview({
   onSelectPlatform,
   onQuickSwitch,
   onQuickAdd,
+  onQuickCaptureLocal,
   onDecoupleProxy,
   onRefreshPlatformQuota,
   onCopyAccount,
   copiedAccountId,
   switchingAccountId,
+  capturingPlatformId,
   decouplingPlatform,
   refreshingPlatformId,
 }: AccountSwitchOverviewProps) {
@@ -90,10 +103,19 @@ export function AccountSwitchOverview({
   );
 
   const filteredConfigured = platformsInCategory(configuredPlatforms, categoryFilter);
-  const unconfiguredPlatforms = platformsInCategory(
-    platforms.filter((item) => item.accountCount === 0),
-    categoryFilter,
-  );
+  const unconfiguredPlatforms = useMemo(() => {
+    const raw = platformsInCategory(
+      platforms.filter((item) => item.accountCount === 0),
+      categoryFilter,
+    );
+    const rank = (item: PlatformRuntimeStatus) => {
+      if (item.localCredential.detected) return 0;
+      if (item.running) return 1;
+      if (item.installed) return 2;
+      return 3;
+    };
+    return [...raw].sort((a, b) => rank(a) - rank(b));
+  }, [platforms, categoryFilter]);
 
   const categoryCounts = {
     all: platforms.length,
@@ -125,12 +147,6 @@ export function AccountSwitchOverview({
         rows.push({ status, account });
       }
     }
-    rows.sort((a, b) => {
-      if (a.account.isActive !== b.account.isActive) {
-        return a.account.isActive ? -1 : 1;
-      }
-      return averageRemainingQuota(b.account) - averageRemainingQuota(a.account);
-    });
     return rows;
   }, [platforms, accountsByPlatform, globalSearch]);
 
@@ -311,6 +327,27 @@ export function AccountSwitchOverview({
                     <div className="fd-compact-quotas">
                       {(() => {
                         const expiry = describeAccountExpiry(account, locale, t);
+                        if (expiry.canManualRefreshToken) {
+                          const isRefreshingPlat = refreshingPlatformId === status.platform;
+                          return (
+                            <button
+                              type="button"
+                              className="fd-expiry-pill is-action tone-soon"
+                              title={expiry.tooltip}
+                              disabled={isRefreshingPlat}
+                              onClick={() =>
+                                onRefreshPlatformQuota(status.platform, [account.id])
+                              }
+                            >
+                              <RotateCw
+                                size={11}
+                                className={isRefreshingPlat ? 'spin' : ''}
+                                aria-hidden="true"
+                              />
+                              <span>{t('accountSwitch.expiry.clickToRefresh')}</span>
+                            </button>
+                          );
+                        }
                         return expiry.kind !== 'none' ? (
                           <span
                             className={`fd-expiry-pill tone-${expiry.tone}`}
@@ -582,18 +619,87 @@ export function AccountSwitchOverview({
                             locale,
                             t,
                           );
-                          if (expiry.kind === 'none') return null;
+                          if (expiry.kind === 'none' && !expiry.canManualRefreshToken) {
+                            return null;
+                          }
                           return (
-                            <div
-                              className={`fd-card-expiry tone-${expiry.tone}`}
-                              title={expiry.tooltip}
-                            >
-                              {expiry.kind === 'plan' ? (
-                                <CalendarClock size={12} aria-hidden="true" />
-                              ) : (
-                                <KeyRound size={12} aria-hidden="true" />
-                              )}
-                              <span>{expiry.label}</span>
+                            <div className="fd-card-expiry-stack">
+                              {expiry.kind !== 'none' ? (
+                                <div className="fd-card-expiry-row">
+                                  <div
+                                    className={`fd-card-expiry tone-${expiry.tone}`}
+                                    title={expiry.tooltip}
+                                  >
+                                    {expiry.kind === 'plan' ? (
+                                      <CalendarClock size={12} aria-hidden="true" />
+                                    ) : (
+                                      <KeyRound size={12} aria-hidden="true" />
+                                    )}
+                                    <span>{expiry.label}</span>
+                                  </div>
+                                  {expiry.kind === 'token' &&
+                                  expiry.canManualRefreshToken ? (
+                                    <button
+                                      type="button"
+                                      className="fd-expiry-refresh-btn"
+                                      disabled={isRefreshing}
+                                      title={expiry.tooltip}
+                                      onClick={() =>
+                                        onRefreshPlatformQuota(platform.platform, [
+                                          activeAccount.id,
+                                        ])
+                                      }
+                                    >
+                                      <RotateCw
+                                        size={11}
+                                        className={isRefreshing ? 'spin' : ''}
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {t('accountSwitch.expiry.clickToRefresh')}
+                                      </span>
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                              {expiry.kind === 'plan' &&
+                              expiry.canManualRefreshToken ? (
+                                <div className="fd-card-expiry-row">
+                                  <div
+                                    className="fd-card-expiry tone-soon"
+                                    title={t(
+                                      'accountSwitch.expiry.tokenExpiredAutoTooltip',
+                                    )}
+                                  >
+                                    <KeyRound size={12} aria-hidden="true" />
+                                    <span>
+                                      {t('accountSwitch.expiry.tokenExpiredAuto')}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="fd-expiry-refresh-btn"
+                                    disabled={isRefreshing}
+                                    title={t(
+                                      'accountSwitch.expiry.tokenExpiredAutoTooltip',
+                                    )}
+                                    onClick={() =>
+                                      onRefreshPlatformQuota(platform.platform, [
+                                        activeAccount.id,
+                                      ])
+                                    }
+                                  >
+                                    <RotateCw
+                                      size={11}
+                                      className={isRefreshing ? 'spin' : ''}
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {t('accountSwitch.expiry.clickToRefresh')}
+                                    </span>
+                                  </button>
+                                </div>
+                              ) : null}
                             </div>
                           );
                         })()}
@@ -711,38 +817,151 @@ export function AccountSwitchOverview({
             </div>
           ) : null}
 
-          {/* 3. Subtle Bottom Shelf for Unconfigured Platforms */}
+          {/* 3. Lightweight Platform Grid for Unconfigured Platforms */}
           {unconfiguredPlatforms.length > 0 ? (
-            <div className="fd-shelf">
-              <span className="fd-shelf-label">
-                {t('accountSwitch.overview.morePlatformsTitle')}
-              </span>
-              <div className="fd-shelf-items">
-                {unconfiguredPlatforms.map((item) => (
-                  <button
-                    key={item.platform}
-                    type="button"
-                    className="fd-shelf-pill"
-                    data-platform-id={item.platform}
-                    title={PLATFORM_VISUAL_META[item.platform].clientHint}
-                    onClick={() => onSelectPlatform(item.platform)}
-                  >
-                    <span
+            <section
+              className="fd-available-section"
+              aria-label={t('accountSwitch.overview.morePlatformsTitle')}
+            >
+              <div className="fd-available-header">
+                <h2>
+                  <span>{t('accountSwitch.overview.morePlatformsTitle')}</span>
+                  <em>{unconfiguredPlatforms.length}</em>
+                </h2>
+              </div>
+              <div className="fd-available-grid">
+                {unconfiguredPlatforms.map((item) => {
+                  const hasLocal = item.localCredential.detected;
+                  const isCapturing = capturingPlatformId === item.platform;
+                  const isUninstalled = !item.installed && !hasLocal;
+                  const localLabel =
+                    item.localCredential.label || item.localCredential.email;
+
+                  let statusTone: 'ready' | 'installed' | 'muted' = 'muted';
+                  let statusText = t('accountSwitch.status.notInstalled');
+                  if (hasLocal) {
+                    statusTone = 'ready';
+                    statusText = localLabel
+                      ? t('accountSwitch.overview.localReady', {
+                          label: mask.text(localLabel),
+                        })
+                      : t('accountSwitch.overview.localReadyShort');
+                  } else if (item.running) {
+                    statusTone = 'installed';
+                    statusText = t('accountSwitch.overview.statusRunning');
+                  } else if (item.installed) {
+                    statusTone = 'installed';
+                    statusText = t('accountSwitch.status.installed');
+                  }
+
+                  return (
+                    <article
+                      key={item.platform}
+                      data-available-platform={item.platform}
+                      data-platform-id={item.platform}
                       className={[
-                        'fd-icon-slot',
-                        isMonoDarkIcon(item.platform) ? 'fd-mono-icon' : '',
+                        'fd-available-card',
+                        hasLocal ? 'has-local' : '',
+                        isUninstalled ? 'is-uninstalled' : '',
                       ]
                         .filter(Boolean)
                         .join(' ')}
                     >
-                      <BrandIcon name={BRAND_ICON_KEY[item.platform]} size={15} />
-                    </span>
-                    <span>{item.displayName}</span>
-                    <Plus size={12} className="fd-shelf-plus" aria-hidden="true" />
-                  </button>
-                ))}
+                      <button
+                        type="button"
+                        className="fd-available-brand"
+                        title={t('accountSwitch.overview.openPlatformHint', {
+                          platform: item.displayName,
+                        })}
+                        onClick={() => onSelectPlatform(item.platform)}
+                      >
+                        <span
+                          className={[
+                            'fd-available-tile',
+                            isMonoDarkIcon(item.platform) ? 'fd-mono-icon' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                        >
+                          <BrandIcon
+                            name={BRAND_ICON_KEY[item.platform]}
+                            size={17}
+                          />
+                        </span>
+                        <span className="fd-available-meta">
+                          <strong>{item.displayName}</strong>
+                          <small>
+                            {PLATFORM_VISUAL_META[item.platform].clientHint}
+                          </small>
+                        </span>
+                      </button>
+
+                      <div className="fd-available-foot">
+                        <span
+                          className={`fd-available-status is-${statusTone}`}
+                          title={statusText}
+                        >
+                          <i className="fd-available-dot" aria-hidden="true" />
+                          <span>{statusText}</span>
+                        </span>
+
+                        <div className="fd-available-actions">
+                          {hasLocal ? (
+                            <>
+                              <button
+                                type="button"
+                                className="fd-available-cta is-capture"
+                                disabled={capturingPlatformId !== null}
+                                onClick={() => onQuickCaptureLocal(item.platform)}
+                              >
+                                {isCapturing ? (
+                                  <LoaderCircle
+                                    size={12}
+                                    className="spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Download size={12} aria-hidden="true" />
+                                )}
+                                <span>
+                                  {t(
+                                    isCapturing
+                                      ? 'accountSwitch.overview.capturing'
+                                      : 'accountSwitch.overview.quickCapture',
+                                  )}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="fd-available-more-add"
+                                title={t('accountSwitch.actions.addAccount')}
+                                aria-label={t('accountSwitch.actions.addAccount')}
+                                onClick={() =>
+                                  onQuickAdd(item.platform, preferredAddTab(item))
+                                }
+                              >
+                                <Plus size={13} aria-hidden="true" />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="fd-available-cta"
+                              onClick={() =>
+                                onQuickAdd(item.platform, preferredAddTab(item))
+                              }
+                            >
+                              <Plus size={12} aria-hidden="true" />
+                              <span>{t('accountSwitch.overview.addShort')}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
-            </div>
+            </section>
           ) : null}
         </>
       )}

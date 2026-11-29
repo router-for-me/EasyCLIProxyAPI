@@ -720,8 +720,18 @@ export function createAccountSwitchMock() {
         }
         case 'account_switch_refresh_quota': {
           const status = findPlatform(String(payload?.platform ?? 'codex'));
+          const requestedIds = Array.isArray(payload?.accountIds)
+            ? new Set((payload.accountIds as string[]).filter(Boolean))
+            : null;
           const list = accountsByPlatform[status.platform];
+          const updated: AccountSummary[] = [];
           for (const acc of list) {
+            if (requestedIds && requestedIds.size > 0 && !requestedIds.has(acc.id)) {
+              continue;
+            }
+            if (acc.hasRefreshToken) {
+              acc.tokenExpiresAt = Math.floor(Date.now() / 1000) + 10 * 86_400;
+            }
             acc.lastQuota = {
               fetchedAt: Date.now(),
               plan: acc.planType ?? 'Pro',
@@ -730,8 +740,9 @@ export function createAccountSwitchMock() {
                 : [{ id: 'main', label: 'Primary Window', remainingPercent: 92, usedPercent: 8, resetAt: Math.floor(Date.now() / 1000) + 14_400, detail: null }],
               error: null,
             };
+            updated.push(acc);
           }
-          return { platform: status.platform, updated: clone(list), errors: [] };
+          return { platform: status.platform, updated: clone(updated), errors: [] };
         }
         case 'account_switch_update_account_meta': {
           const status = findPlatform(String(payload?.platform ?? 'codex'));

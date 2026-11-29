@@ -138,43 +138,91 @@
 }
 
 .credential-quota-reset-bar {
+  position: relative;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 6px 10px;
   min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 82%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-secondary) 72%, var(--bg-card));
 }
 
 .credential-quota-reset-bar > .credential-quota-reset {
   margin-left: auto;
-  height: 22px;
-  min-height: 22px;
-  padding: 0 7px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 9px;
   font-size: 11px;
+  font-weight: 550;
   box-shadow: none;
 }
 
+.credential-quota-reset-bar.has-both > .credential-quota-reset {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+}
+
 .credential-quota-reset-disclosure {
+  width: 100%;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 100%;
 }
 
 .credential-quota-reset-disclosure > summary {
-  width: fit-content;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  line-height: 1.4;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.35;
   cursor: pointer;
   user-select: none;
+  transition: color 140ms ease;
+}
+
+.credential-quota-reset-bar.has-both .credential-quota-reset-disclosure > summary {
+  max-width: calc(100% - 76px);
+}
+
+.credential-quota-reset-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.credential-quota-reset-disclosure > summary > svg:first-child {
+  color: var(--text-tertiary);
+  flex: none;
 }
 
 .credential-quota-reset-disclosure > summary:hover {
-  color: var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.credential-quota-reset-disclosure > summary:hover > svg:first-child {
+  color: var(--primary-color);
+}
+
+.credential-quota-chevron {
+  color: var(--text-tertiary);
+  flex: none;
+  transition: transform 160ms ease, color 140ms ease;
 }
 
 .credential-quota-reset-disclosure[open] > summary {
-  margin-bottom: 4px;
+  margin-bottom: 6px;
+  color: var(--text-primary);
+}
+
+.credential-quota-reset-disclosure[open] > summary .credential-quota-chevron,
+.credential-quota-error-details[open] > summary .credential-quota-chevron {
+  transform: rotate(180deg);
 }
 
 .credential-quota-more > summary {
@@ -306,15 +354,101 @@
   gap: 5px;
 }
 
+.credential-quota-dense .credential-quota-error {
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-danger) 20%, var(--border-color));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-danger) 5%, var(--bg-card));
+}
+
+.credential-quota-error-box {
+  position: relative;
+  min-width: 0;
+}
+
+.credential-quota-error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.credential-quota-error-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--failure-badge-text);
+}
+
+.credential-quota-error-simple {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.credential-quota-error-details {
+  width: 100%;
+  min-width: 0;
+}
+
 .credential-quota-dense .credential-quota-error-details > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
   width: fit-content;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--failure-badge-text);
   cursor: pointer;
+  user-select: none;
+}
+
+.credential-quota-error-box.has-retry .credential-quota-error-details > summary {
+  max-width: calc(100% - 64px);
+}
+
+.credential-quota-dense .credential-quota-error-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.credential-quota-dense .credential-quota-error-details > summary > svg:first-child {
+  flex: none;
 }
 
 .credential-quota-dense .credential-quota-error-details > small {
   display: block;
-  padding-top: 5px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--color-danger) 16%, var(--border-color));
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
+}
+
+.credential-quota-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 550;
+  box-shadow: none;
+  flex: none;
+}
+
+.credential-quota-error-box.has-retry > .credential-quota-retry {
+  position: absolute;
+  top: 0;
+  right: 0;
 }
 
 .credential-quota-dense .credential-quota-more[open] > summary {

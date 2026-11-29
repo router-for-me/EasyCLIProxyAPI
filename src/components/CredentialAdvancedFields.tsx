@@ -102,8 +102,11 @@ export function CredentialAdvancedFields({
 
   return (
     <>
-      <details className="credential-settings-section">
-        <summary>{t('authFiles.policy.title')}</summary>
+      <details className="credential-settings-section credential-settings-disclosure">
+        <summary>
+          <ChevronDown size={15} className="credential-settings-disclosure-chevron" aria-hidden="true" />
+          <span>{t('authFiles.policy.title')}</span>
+        </summary>
         <p className="credential-settings-lead">{t('authFiles.policy.hint')}</p>
         <StructuredConfigEditor shape={{ type: 'object', fields: Object.fromEntries(
           ['request_retry', 'request_scoped_errors', ...(resolvedProvider === 'xai' ? ['using_api'] : [])]

@@ -46,6 +46,8 @@ type AddTab = 'local' | 'oauth' | 'cpa' | 'json';
 export function AddAccountDialog({
   platform,
   status,
+  platforms,
+  onPlatformChange,
   initialTab = 'local',
   remoteCpaActive = false,
   onClose,
@@ -53,6 +55,8 @@ export function AddAccountDialog({
 }: {
   platform: SwitchPlatformId;
   status: PlatformRuntimeStatus;
+  platforms?: PlatformRuntimeStatus[];
+  onPlatformChange?: (next: SwitchPlatformId) => void;
   initialTab?: AddTab;
   remoteCpaActive?: boolean;
   onClose: () => void;
@@ -260,6 +264,17 @@ export function AddAccountDialog({
     }
   };
 
+  const handleSelectPlatform = (nextPlatform: SwitchPlatformId) => {
+    if (nextPlatform === platform || !onPlatformChange) return;
+    if (oauthSession?.status === 'pending') {
+      void handleCancelOauth();
+    } else {
+      setOauthSession(null);
+    }
+    setError(null);
+    onPlatformChange(nextPlatform);
+  };
+
   return (
     <Dialog
       title={t('accountSwitch.addDialog.title', { platform: status.displayName })}
@@ -273,6 +288,26 @@ export function AddAccountDialog({
       dismissOnBackdrop
     >
       <div className="as-dialog-body">
+        {platforms && platforms.length > 1 && onPlatformChange ? (
+          <label className="as-dialog-platform-row">
+            <span>{t('accountSwitch.addDialog.platformLabel')}</span>
+            <Select
+              className="as-dialog-platform-select"
+              value={platform}
+              onChange={(event) =>
+                handleSelectPlatform(event.target.value as SwitchPlatformId)
+              }
+              aria-label={t('accountSwitch.addDialog.platformLabel')}
+            >
+              {platforms.map((item) => (
+                <option key={item.platform} value={item.platform}>
+                  {item.displayName}
+                </option>
+              ))}
+            </Select>
+          </label>
+        ) : null}
+
         <Tabs items={tabItems} value={tab} onChange={setTab} variant="segmented" />
 
         {error ? (
