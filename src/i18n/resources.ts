@@ -56,6 +56,8 @@ export const zhTW: Record<MessageKey, string> = {
   'agents.customArguments.deepseek': '額外參數依輸入順序附加一次，位於 headless 任務之前。--profile、--patch、--host、--port、--trusted-host、--open 和 --no-open 請使用上方控制項，不可在此重複。其他重複選項原樣傳遞，由 CLI 解釋。',
   'agents.customArguments.error': '請閉合引號並補全末尾反斜線跳脫。不允許換行或控制字元。',
   'agents.customArguments.conflict': '請使用上方控制項設定 profile、patch、host、port、trusted-host 和瀏覽器選項，不要在自訂參數中重複。',
+  'quota.service.copilot.premium': '月配額',
+  'quota.service.copilot.unavailable': '配額無法取得。請檢查 Copilot 憑證後重試。',
   'quota.service.kimi.monthlyTotal': '月總額度',
   'quota.service.kimi.monthlyCode': '月程式設計額度',
   'quota.service.kimi.domainUnavailable': '無法讀取 Kimi 憑證以確定額度查詢網域',

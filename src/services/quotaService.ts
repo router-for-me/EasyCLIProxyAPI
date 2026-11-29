@@ -12,7 +12,7 @@ import {
   readString,
 } from './managementApi';
 import { authFileName } from './authFiles';
-import { supportsPluginCredentialQuota, loadPluginCredentialQuota } from './pluginCredentialQuota';
+import { credentialQuotaPlugin, supportsPluginCredentialQuota, loadPluginCredentialQuota } from './pluginCredentialQuota';
 import { DEVIN_QUOTA_DATA, DEVIN_QUOTA_HEADERS, DEVIN_QUOTA_URL, readDevinQuota } from './devinQuota';
 import { antigravityProjectFor, codexOrganizationIdFor, isPaidXaiFile } from './quotaMetadata';
 import {
@@ -29,6 +29,7 @@ import {
 } from './codexSubscription';
 import { quotaResetFor, quotaResetInstant } from './quotaTime';
 import { parseKimiPlanName, parseKimiQuotaUrl } from './kimiQuota';
+import { parseCopilotQuotaPayload, type CopilotQuotaData } from './copilotQuota';
 import { parseMetaQuotaPayload, type MetaQuotaData } from './metaQuota';
 import { callZaiQuota, isZaiProviderAlias, zaiMonitorOrigin, zaiQuotaRows } from './zaiQuota';
 import { getCurrentLocale, translate, type AppLocale } from '../i18n';
@@ -39,7 +40,7 @@ const quotaText = (
 ) => translate(getCurrentLocale(), key, variables);
 
 export type AuthFile = Record<string, unknown>;
-export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' | 'devin' | 'meta' | 'zai';
+export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' | 'devin' | 'copilot' | 'meta' | 'zai';
 export type QuotaStatus = 'idle' | 'loading' | 'success' | 'error';
 export type QuotaRow = {
   kind?: 'cloud-credits';
@@ -52,6 +53,7 @@ export type QuotaRow = {
   reset?: string;
   resetAtMs?: number;
   detail?: string;
+  preserveDetail?: boolean;
 };
 export type QuotaState = {
   status: QuotaStatus;
@@ -103,6 +105,7 @@ export const readQuotaErrorStatus = (error: unknown): number | undefined => {
 };
 
 const endpointByProvider: Record<QuotaProvider, string> = {
+  copilot: 'https://api.github.com/copilot_internal/user',
   meta: 'https://api.meta.ai/muse-code/key',
   devin: DEVIN_QUOTA_URL,
   claude: 'https://api.anthropic.com/api/oauth/usage',
@@ -123,6 +126,10 @@ const ANTIGRAVITY_CODE_ASSIST_URL =
   'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
 
 const headersByProvider: Record<QuotaProvider, Record<string, string>> = {
+  copilot: {
+    'User-Agent': 'copilot/1.0.114',
+    Accept: 'application/json',
+  },
   meta: {
     Accept: 'application/json',
     'Content-Type': 'application/json',
@@ -164,16 +171,21 @@ export const providerForFile = (file: AuthFile): QuotaProvider | null => {
   if (value === 'anti-gravity') return 'antigravity';
   if (value === 'kimi-ai') return 'kimi';
   if (value === 'muse') return 'meta';
+  if (value === 'github-copilot') return 'copilot';
   if (isZaiProviderAlias(value)) return 'zai';
-  if (['claude', 'codex', 'kimi', 'xai', 'antigravity', 'devin', 'meta'].includes(value)) {
+  if (['claude', 'codex', 'kimi', 'xai', 'antigravity', 'devin', 'copilot', 'meta'].includes(value)) {
     return value as QuotaProvider;
   }
   return zaiMonitorOrigin(readString(file, 'base_url', 'base-url', 'baseUrl')) ? 'zai' : null;
 };
 
 export type QuotaDisplayProvider = QuotaProvider | 'plugin';
-export const quotaProviderForFile = (file: AuthFile): QuotaDisplayProvider | null =>
-  providerForFile(file) ?? (supportsPluginCredentialQuota(file) ? 'plugin' : null);
+export const quotaProviderForFile = (file: AuthFile): QuotaDisplayProvider | null => {
+  const provider = providerForFile(file);
+  // Built-ins win except when Copilot has an explicit host-selected plugin route.
+  if (provider === 'copilot' && credentialQuotaPlugin(file)) return 'plugin';
+  return provider ?? (supportsPluginCredentialQuota(file) ? 'plugin' : null);
+};
 
 export const fileName = authFileName;
 
@@ -442,6 +454,14 @@ export const codexResetCreditDetailsFor = (
   };
 };
 
+const copilotQuotaRows = (quota: CopilotQuotaData): QuotaRow[] => [{
+  label: quotaText('quota.service.copilot.premium'),
+  remainingPercent: Number(quota.percentRemaining.toFixed(1)),
+  ...(quota.remaining !== null && quota.entitlement !== null && quota.entitlement > 0
+    ? { detail: `${quota.remaining} / ${quota.entitlement}`, preserveDetail: true }
+    : {}),
+}];
+
 const metaQuotaRows = (quota: MetaQuotaData): QuotaRow[] => quota.windows.map((window) => ({
   label: window.id === 'weekly' ? quotaText('quota.service.weekly')
     : window.durationMinutes === undefined ? quotaText('quota.service.meta.window')
@@ -457,6 +477,10 @@ export const quotaRowsFor = (
   payload: unknown,
   locale: AppLocale = getCurrentLocale(),
 ): QuotaRow[] => {
+  if (provider === 'copilot') {
+    const quota = parseCopilotQuotaPayload(payload);
+    return quota ? copilotQuotaRows(quota) : [];
+  }
   if (provider === 'meta') {
     const quota = parseMetaQuotaPayload(payload);
     return quota ? metaQuotaRows(quota) : [];
@@ -1144,6 +1168,58 @@ async function callKimiQuota(file: AuthFile): Promise<{ payload: unknown; plan?:
   return { payload, plan };
 }
 
+async function callCopilotQuota(file: AuthFile): Promise<QuotaState> {
+  const unavailable = () => new Error(quotaText('quota.service.copilot.unavailable'));
+  const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
+  const credentialName = readString(file, 'name').trim();
+  if (
+    credentialQuotaPlugin(file)
+    || !authIndex
+    || !credentialName
+    || booleanValue(file.disabled) === true
+    || [file.runtimeOnly, file.runtime_only].some(value => value === true || value === 'true')
+  ) {
+    throw unavailable();
+  }
+  const generation = captureQuotaCacheGeneration();
+  const isCurrent = () => captureQuotaCacheGeneration() === generation;
+  try {
+    const credential = parseBody(await managementApi.get('/credentials/download', { name: credentialName }));
+    if (!isCurrent() || !isRecord(credential) || credential.type !== 'copilot') {
+      throw unavailable();
+    }
+    // Copilot access_token is for inference; only refresh_token holds the GitHub OAuth token.
+    const token = credential.refresh_token;
+    if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]+$/.test(token)) {
+      throw unavailable();
+    }
+    const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
+      authIndex,
+      method: 'GET',
+      url: endpointByProvider.copilot,
+      header: {
+        Authorization: `Bearer ${token}`,
+        ...headersByProvider.copilot,
+      },
+    });
+    if (!isCurrent()) throw unavailable();
+    const status = Number(response.status_code ?? response.statusCode ?? 0);
+    if (!(status >= 200 && status < 300)) {
+      throw new QuotaRequestError(
+        quotaText('quota.service.copilot.unavailable'),
+        Number.isFinite(status) ? status : undefined,
+      );
+    }
+    const quota = parseCopilotQuotaPayload(response.body ?? response.bodyText);
+    if (!quota) throw unavailable();
+    return { status: 'success', rows: copilotQuotaRows(quota), fetchedAt: Date.now() };
+  } catch (error) {
+    if (error instanceof QuotaRequestError) throw error;
+    // Transport and parse errors can contain credentials or raw upstream account data.
+    throw unavailable();
+  }
+}
+
 async function callMetaQuota(file: AuthFile): Promise<QuotaState> {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingAuthIndex'));
@@ -1203,6 +1279,7 @@ async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentL
   }
   try {
     if (booleanValue(file.disabled) === true) throw new Error(quotaText('quota.fileDisabled'));
+    if (provider === 'copilot') return await callCopilotQuota(file);
     if (provider === 'meta') return await callMetaQuota(file);
     const codexMetadata = provider === 'codex' ? resolveCodexMetadata(file) : undefined;
     const codexAccountId = codexMetadata?.accountId || '';

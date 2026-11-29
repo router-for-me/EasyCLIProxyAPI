@@ -12,6 +12,8 @@ describe('quota routing parity', () => {
     expect(quotaProviderForFile({ provider: 'gemini' })).toBeNull();
     expect(quotaProviderForFile({ provider: 'gemini', supports_quota: false })).toBeNull();
     expect(quotaProviderForFile({ provider: 'codex', supports_quota: true, quota_plugin_id: 'override' })).toBe('codex');
+    expect(quotaProviderForFile({ provider: 'copilot' })).toBe('copilot');
+    expect(quotaProviderForFile({ provider: 'copilot', supports_quota: true, quota_plugin_id: 'selected' })).toBe('plugin');
   });
   it('matches quota identity before plugin ID, OAuth identity, and a sole fallback', () => {
     expect(resolveQuotaPluginId([plugin('gemini'), plugin('actual', 'Gemini')], 'gemini')).toBe('actual');
