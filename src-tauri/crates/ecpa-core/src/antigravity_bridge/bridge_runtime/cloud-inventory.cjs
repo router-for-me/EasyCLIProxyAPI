@@ -13,9 +13,21 @@ const MAX_SAMPLE = 8 * 1024 * 1024;
 const MAX_DEPTH = 24;
 const MAX_VALUES = 64;
 const SENSITIVE_KEY = /project|email|user|account|secret|password|credential|cookie|session|^auth|(?:access|refresh|id|auth|bearer|oauth)_?token|(?:api|private|access)_?key/i;
-const ENUM_VALUE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const ROLE_VALUE = new Set(['user', 'model', 'function', 'system', 'tool']);
-const MODEL_NAME = /\b(?:gemini|claude|gpt|o\d|chat-bison|code-bison|imagen|gemma|agy-ext)-[a-z0-9][a-z0-9.-]{0,60}/gi;
+const ROLE_PATHS = new Set(['.request.contents[].role', '.request.systemInstruction.role', '.response.candidates[].content.role']);
+const ENUM_PATHS = new Set(['.request.toolConfig.functionCallingConfig.mode', '.response.candidates[].finishReason']);
+const TOOL_PATHS = new Set([
+  '.request.tools[].functionDeclarations[].name',
+  '.request.contents[].parts[].functionCall.name',
+  '.request.contents[].parts[].functionResponse.name',
+  '.response.candidates[].content.parts[].functionCall.name',
+]);
+const MODEL_FIELDS = /^\.models\..+\.(?:displayName|model|apiProvider|modelProvider|maxTokens|maxOutputTokens|supportsImages|supportsThinking|recommended)$/;
+
+function modelOf(document) {
+  const model = document?.model ?? document?.request?.model;
+  return typeof model === 'string' ? model : undefined;
+}
 
 function newShape() {
   return { types: new Set(), values: new Map(), fields: new Map(), items: undefined };
@@ -23,18 +35,20 @@ function newShape() {
 
 function keepValue(context, value) {
   if (context.sensitive) return false;
-  if (typeof value === 'string') {
-    if (ENUM_VALUE.test(value) || ROLE_VALUE.has(value)) return true;
-    if (context.key === 'name' && /functionDeclarations|functionCall/.test(context.path)) return true;
-    return context.catalogue && value.length <= 200;
+  if (context.catalogue && MODEL_FIELDS.test(context.path)) {
+    return typeof value !== 'string' || value.length <= 200;
   }
-  return context.catalogue;
+  if (typeof value !== 'string') return false;
+  if (ROLE_PATHS.has(context.path)) return ROLE_VALUE.has(value);
+  if (ENUM_PATHS.has(context.path)) return /^[A-Z][A-Z0-9_]{1,63}$/.test(value);
+  return TOOL_PATHS.has(context.path);
 }
 
 function addShape(shape, value, context) {
   const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
   shape.types.add(type);
-  if (context.depth >= MAX_DEPTH) return;
+  // Tool outputs can embed user data even in object keys (such as file paths).
+  if (context.depth >= MAX_DEPTH || context.path.endsWith('.functionResponse.response')) return;
   if (type === 'array') {
     shape.items ??= newShape();
     for (const item of value) addShape(shape.items, item, { ...context, path: context.path + '[]', depth: context.depth + 1 });
@@ -44,7 +58,7 @@ function addShape(shape, value, context) {
     for (const [key, child] of Object.entries(value)) {
       if (!shape.fields.has(key)) shape.fields.set(key, newShape());
       addShape(shape.fields.get(key), child, {
-        ...context, key, path: `${context.path}.${key}`, depth: context.depth + 1,
+        ...context, path: `${context.path}.${key}`, depth: context.depth + 1,
         sensitive: context.sensitive || SENSITIVE_KEY.test(key),
       });
     }
@@ -167,7 +181,7 @@ class Inventory {
     this.scheduleWrite();
   }
 
-  externalCall(url, { model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens }) {
+  externalCall(url, { model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: 0 };
     totals.promptTokens += usage?.promptTokenCount || 0;
@@ -178,6 +192,7 @@ class Inventory {
     const call = {
       session, requestType, userTurns, system: shape.system, tools: shape.tools, systemUpdate,
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
+      ...(unofferedCalls ? { unofferedCalls } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, model, call, shape);
@@ -188,39 +203,38 @@ class Inventory {
     return Boolean(SAMPLED[new URL(url, 'http://localhost').pathname]?.response);
   }
 
-  sampleRequest(method, url, body, contentType) {
+  sampleRequest(method, url, document) {
     const { entry, parsed } = this.entry(method, url);
-    if (!body.length) return;
-    const text = body.toString('utf8');
     entry.modelNamesInBody ??= {};
-    for (const name of new Set(text.match(MODEL_NAME) || [])) {
-      entry.modelNamesInBody[name] = (entry.modelNamesInBody[name] || 0) + 1;
-    }
+    const model = modelOf(document);
+    if (model) entry.modelNamesInBody[model] = (entry.modelNamesInBody[model] || 0) + 1;
     const target = SAMPLED[parsed.pathname];
     if (!target?.request) return;
-    this.addSample(entry, 'requestShape', () => payloads(text, contentType), target);
+    if (document === undefined) {
+      entry.sampleErrors = (entry.sampleErrors || 0) + 1;
+      return;
+    }
+    this.addSample(entry, 'requestShape', [document], false);
   }
 
   sampleResponse(method, url, body, headers) {
     const { entry, parsed } = this.entry(method, url);
     const target = SAMPLED[parsed.pathname];
     if (!target?.response || !body.length || body.length > MAX_SAMPLE) return;
-    this.addSample(entry, 'responseShape', () => payloads(
-      decodeBody(body, headers['content-encoding']).toString('utf8'), headers['content-type']), target);
-  }
-
-  addSample(entry, field, read, target) {
     let documents;
     try {
-      documents = read();
-    } catch (error) {
+      documents = payloads(decodeBody(body, headers['content-encoding']).toString('utf8'), headers['content-type']);
+    } catch {
       entry.sampleErrors = (entry.sampleErrors || 0) + 1;
-      console.error('无法解析云端请求结构：', entry.path, error.message);
       return;
     }
+    this.addSample(entry, 'responseShape', documents, Boolean(target.catalogue));
+  }
+
+  addSample(entry, field, documents, catalogue) {
     entry[field] ??= newShape();
     for (const document of documents) {
-      addShape(entry[field], document, { key: '', path: '', depth: 0, sensitive: false, catalogue: Boolean(target.catalogue) });
+      addShape(entry[field], document, { path: '', depth: 0, sensitive: false, catalogue });
     }
     this.scheduleWrite();
   }
@@ -262,4 +276,4 @@ class Inventory {
   }
 }
 
-module.exports = { Inventory, MAX_SAMPLE, decodeBody };
+module.exports = { Inventory, MAX_SAMPLE, decodeBody, modelOf };

@@ -1,12 +1,17 @@
 'use strict';
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { isOfficialOpenAI } = require('./reasoning.cjs');
 
 const SIGNATURE_PREFIX = 'ecpa-openai-reasoning-v1:';
 
+function isCompatible(connection) {
+  return !isOfficialOpenAI(connection);
+}
+
 function signatureFor(call, prefix) {
   if (prefix.some(item => item.type === 'reasoning' && !item.encrypted_content)) {
-    throw new Error('OpenAI did not return encrypted reasoning for the tool call');
+    throw new Error('The model provider did not return encrypted reasoning for the tool call');
   }
   return Buffer.from(SIGNATURE_PREFIX + JSON.stringify({ call, prefix })).toString('base64');
 }
@@ -57,7 +62,7 @@ function replayPrefix(input, content, prefix) {
   const expected = messages.flatMap(item => item.content).map(part => {
     if (part.type === 'output_text') return part.text;
     if (part.type === 'refusal') return part.refusal;
-    throw new Error(`Unsupported OpenAI message content: ${part.type}`);
+    throw new Error(`Unsupported assistant message content: ${part.type}`);
   }).join('');
   if (content && typeof content !== 'string') throw new Error('Cannot replay this assistant message');
   let actual = content || '';
@@ -140,7 +145,8 @@ function requestFor(connection, request, effort, cache = {}) {
     throw new Error('The selected provider does not support this response format');
   }
   const input = inputFor(request);
-  if (cache.systemUpdate) input.push({ role: 'developer', content: cache.systemUpdate });
+  const compatible = isCompatible(connection);
+  if (cache.systemUpdate) input.push({ role: compatible ? 'user' : 'developer', content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
   const payload = {
     model: connection.model,
@@ -148,52 +154,56 @@ function requestFor(connection, request, effort, cache = {}) {
     store: false,
     stream: true,
     parallel_tool_calls: false,
-    include: ['reasoning.encrypted_content'],
   };
+  if (!compatible) {
+    payload.include = ['reasoning.encrypted_content'];
+    if (cache.key) payload.prompt_cache_key = cache.key;
+  }
   if (effort) payload.reasoning = { effort };
-  if (cache.key) payload.prompt_cache_key = cache.key;
   if (request.generationConfig?.maxOutputTokens != null) {
     payload.max_output_tokens = request.generationConfig.maxOutputTokens;
   }
   return { ...payload, ...tools };
 }
 
-function toolParts(output) {
+function toolParts(output, openai) {
   const parts = [];
   let prefix = [];
   for (const item of output) {
+    if (item.type === 'reasoning' && !openai && !item.encrypted_content) continue;
     if (item.type === 'reasoning' || item.type === 'message') {
       prefix.push(item);
       continue;
     }
-    if (item.type !== 'function_call') throw new Error(`Unsupported OpenAI output item: ${item.type}`);
-    if (!item.call_id || !item.name) throw new Error('OpenAI returned an incomplete function call');
+    if (item.type !== 'function_call') {
+      if (!openai) continue;
+      throw new Error(`Unsupported OpenAI output item: ${item.type}`);
+    }
+    if (!item.call_id || !item.name) throw new Error('The model returned an incomplete function call');
     const args = JSON.parse(item.arguments || '{}');
     if (!args || Array.isArray(args) || typeof args !== 'object') {
-      throw new Error(`OpenAI returned non-object arguments for tool ${item.name}`);
+      throw new Error(`The model returned non-object arguments for tool ${item.name}`);
     }
     const part = { functionCall: { id: item.call_id, name: item.name, args } };
-    if (prefix.every(entry => entry.type !== 'reasoning' || entry.encrypted_content)) {
-      part.thoughtSignature = signatureFor(item, prefix);
-    }
+    part.thoughtSignature = signatureFor(item, prefix);
     prefix = [];
     parts.push(part);
   }
   return parts;
 }
 
-async function emitCompleted(response, onChunk) {
+async function emitCompleted(response, onChunk, openai) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
-    parts = toolParts(response.output || []);
+    parts = toolParts(response.output || [], openai);
     reason = 'STOP';
   } else if (response.status === 'incomplete' && response.incomplete_details?.reason === 'max_output_tokens') {
     reason = 'MAX_TOKENS';
   } else if (response.status === 'incomplete' && response.incomplete_details?.reason === 'content_filter') {
     reason = 'SAFETY';
   } else {
-    throw new Error(`OpenAI response did not complete: ${response.incomplete_details?.reason || response.status}`);
+    throw new Error(`The model response did not complete: ${response.incomplete_details?.reason || response.status}`);
   }
   await onChunk(responseChunk(parts, reason));
   const usage = response.usage;
@@ -209,9 +219,10 @@ async function emitCompleted(response, onChunk) {
 }
 
 async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache }) {
+  const openai = !isCompatible(connection);
   const url = normalizeBaseUrl(connection?.baseUrl) + '/responses';
   const payload = requestFor(connection, request, reasoningEffort, cache);
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
@@ -226,17 +237,18 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
     const event = JSON.parse(data);
     if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
       await onChunk(responseChunk([{ text: event.delta }]));
-    } else if (event.type === 'response.reasoning_summary_text.delta') {
+    } else if (event.type === 'response.reasoning_summary_text.delta' ||
+               (!openai && event.type === 'response.reasoning_text.delta')) {
       await onChunk(responseChunk([{ text: event.delta, thought: true }]));
     } else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
-      if (finished) throw new Error('OpenAI returned multiple finish events');
-      await emitCompleted(event.response, onChunk);
+      if (finished) throw new Error('The model returned multiple finish events');
+      await emitCompleted(event.response, onChunk, openai);
       completed = event.response;
       finished = true;
     } else if (event.type === 'response.failed' || event.type === 'error') {
       const error = event.error || event.response?.error || event;
       const detail = [error.code, error.message].filter(Boolean).join(': ') || JSON.stringify(event);
-      throw new Error(`OpenAI reported a response error${detail ? `: ${detail.slice(0, 500)}` : ''}`);
+      throw new Error(`The model provider reported a response error${detail ? `: ${detail.slice(0, 500)}` : ''}`);
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');

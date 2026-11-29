@@ -293,6 +293,7 @@ pub(crate) fn build_catalogue_preview(
 
 fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .user_agent("ecpa-antigravity")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(timeout_secs))
         .build()

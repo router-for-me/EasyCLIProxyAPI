@@ -55,30 +55,31 @@ class SlotTable {
     this.slots = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   }
 
+  // Reserve surviving bindings before assigning new ones, reclaiming removed entries.
   assign(ids, reserved) {
     const taken = new Set(reserved);
-    let changed = false;
+    const next = {};
+    let changed = ids.length !== Object.keys(this.slots).length;
     for (const id of ids) {
       const slot = this.slots[id];
-      if (slot !== undefined && !taken.has(slot)) {
-        taken.add(slot);
-        continue;
-      }
-      if (slot !== undefined) console.error(`外部模型 ${id} 的编号 M${slot} 已被官方目录占用，改用新编号。`);
-      const free = [];
-      for (let number = SLOT_FIRST; number <= SLOT_LAST && !free.length; number++) {
-        if (!taken.has(number) && !Object.values(this.slots).includes(number)) free.push(number);
-      }
-      if (!free.length) throw new Error('外部模型编号已用完。');
-      this.slots[id] = free[0];
-      taken.add(free[0]);
+      if (slot === undefined || taken.has(slot)) continue;
+      next[id] = slot;
+      taken.add(slot);
+    }
+    let free = SLOT_FIRST;
+    for (const id of ids) {
+      if (next[id] !== undefined) continue;
+      while (taken.has(free)) free++;
+      if (free > SLOT_LAST) throw new Error('外部模型编号已用完。');
+      next[id] = free++;
       changed = true;
     }
     if (changed && this.file) {
-      fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.slots), { mode: 0o600 });
+      fs.writeFileSync(this.file + '.tmp', JSON.stringify(next), { mode: 0o600 });
       fs.renameSync(this.file + '.tmp', this.file);
     }
-    return Object.fromEntries(ids.map(id => [id, this.slots[id]]));
+    this.slots = next;
+    return next;
   }
 }
 
@@ -111,8 +112,9 @@ function injectCatalogue(catalogue, connections, slotTable) {
     return !clash;
   });
   const variants = groups.flatMap(group => group.variants);
+  const ids = variants.map(variant => variant.id);
+  const slots = slotTable.assign(ids, reserved);
   if (!variants.length) return { catalogue, variants: new Map() };
-  const slots = slotTable.assign(variants.map(variant => variant.id), reserved);
   const models = { ...official };
   for (const variant of variants) models[variant.id] = catalogueEntry(variant, slots[variant.id]);
   const groupedModels = { ...catalogue.groupedModels };
@@ -122,7 +124,6 @@ function injectCatalogue(catalogue, connections, slotTable) {
       supportedThinkingLevels: group.efforts.map(effort => ({ thinkingSuffix: effort, thinkingDisplayName: title(effort) })),
     };
   }
-  const ids = variants.map(variant => variant.id);
   const agentModelSorts = (catalogue.agentModelSorts || []).map(sort => {
     const [first, ...rest] = sort.groups || [];
     return { ...sort, groups: [{ ...first, modelIds: [...(first?.modelIds || []), ...ids] }, ...rest] };

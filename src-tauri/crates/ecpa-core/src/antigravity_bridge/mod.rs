@@ -7,6 +7,7 @@
 mod asar;
 mod binary_patch;
 mod builder;
+mod history_sync;
 mod js_patch;
 mod wire;
 
@@ -86,6 +87,8 @@ pub(crate) struct AntigravityBridgeConfig {
     #[serde(default = "default_true")]
     pub share_gemini_config: bool,
     #[serde(default)]
+    pub sync_conversation_history: bool,
+    #[serde(default)]
     pub default_cpa_api_key: Option<String>,
     #[serde(default)]
     pub connections: Vec<StoredModelConnection>,
@@ -98,6 +101,7 @@ impl Default for AntigravityBridgeConfig {
             output_dir: None,
             electron_archive_path: None,
             share_gemini_config: true,
+            sync_conversation_history: false,
             default_cpa_api_key: None,
             connections: Vec::new(),
         }
@@ -163,12 +167,24 @@ pub(crate) struct AntigravityBridgeStatus {
     pub diagnostics_dir: String,
     pub profile_dir: String,
     pub share_gemini_config: bool,
+    pub sync_conversation_history: bool,
+    pub original_running: bool,
+    pub local_history: history_sync::LocalHistorySummary,
     pub source: builder::SourceInspection,
     pub electron: builder::ElectronCacheStatus,
     pub copy: builder::BuiltCopyStatus,
     pub cpa: CpaEndpointSummary,
     pub connections: Vec<PublicModelConnection>,
     pub diagnostics: wire::DiagnosticsSnapshot,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeHistoryResponse {
+    pub merged_conversations: usize,
+    pub skipped_existing: usize,
+    pub copied_files: usize,
+    pub status: AntigravityBridgeStatus,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -178,6 +194,7 @@ pub(crate) struct SaveBridgeSettingsInput {
     pub output_dir: Option<String>,
     pub electron_archive_path: Option<String>,
     pub share_gemini_config: Option<bool>,
+    pub sync_conversation_history: Option<bool>,
     pub default_cpa_api_key: Option<String>,
 }
 
@@ -386,6 +403,7 @@ fn sync_bridge_config_at(
     let payload = json!({
         "updatedAt": chrono::Utc::now().to_rfc3339(),
         "shareGeminiConfig": config.share_gemini_config,
+        "syncConversationHistory": config.sync_conversation_history,
         "diagnosticsDir": diag_dir.to_string_lossy(),
         "connections": resolved.iter().map(|c| json!({
             "id": c.id,
@@ -444,6 +462,33 @@ fn read_gui_snapshot(gui_state: &crate::runtime::State<'_, GuiConfigState>) -> R
         .map_err(|_| "GUI configuration lock is poisoned".to_string())
 }
 
+fn history_dirs_for(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| "Unable to determine user home directory for history sync".to_string())?;
+    let copy_app_dir = profile_dir_path(root)
+        .join("gemini")
+        .join("ecpa-antigravity");
+    let original_app_dir = home.join(".gemini").join("antigravity");
+    Ok((copy_app_dir, original_app_dir))
+}
+
+fn apply_history_mode_if_idle(
+    root: &Path,
+    config: &AntigravityBridgeConfig,
+) -> Result<bool, String> {
+    let output_dir = effective_output_dir(root, config);
+    if builder::inspect_built_copy(&output_dir).running {
+        return Ok(false);
+    }
+    let (copy_app_dir, original_app_dir) = history_dirs_for(root)?;
+    history_sync::apply_history_mode(
+        &copy_app_dir,
+        &original_app_dir,
+        config.sync_conversation_history,
+    )?;
+    Ok(true)
+}
+
 fn build_status_snapshot(
     root: &Path,
     config: &AntigravityBridgeConfig,
@@ -461,6 +506,11 @@ fn build_status_snapshot(
     let electron = builder::inspect_electron_cache(&cache_dir, electron_override.as_deref());
     let copy = builder::inspect_built_copy(&output_dir);
     let diagnostics = wire::read_diagnostics(&diag_dir, &resolved);
+    let local_history = history_dirs_for(root)
+        .map(|(copy_app_dir, original_app_dir)| {
+            history_sync::inspect_local_history(&copy_app_dir, &original_app_dir)
+        })
+        .unwrap_or_default();
 
     Ok(AntigravityBridgeStatus {
         platform_supported: builder::platform_supported(),
@@ -473,6 +523,9 @@ fn build_status_snapshot(
         diagnostics_dir: diag_dir.to_string_lossy().into_owned(),
         profile_dir: profile_dir_path(root).to_string_lossy().into_owned(),
         share_gemini_config: config.share_gemini_config,
+        sync_conversation_history: config.sync_conversation_history,
+        original_running: history_sync::is_original_antigravity_running(),
+        local_history,
         source,
         electron,
         copy,
@@ -532,9 +585,20 @@ pub(crate) fn antigravity_bridge_save_settings(
     if let Some(share) = settings.share_gemini_config {
         config.share_gemini_config = share;
     }
+    let history_changed = if let Some(sync_history) = settings.sync_conversation_history {
+        let changed = config.sync_conversation_history != sync_history;
+        config.sync_conversation_history = sync_history;
+        changed
+    } else {
+        false
+    };
     if let Some(cpa_key) = settings.default_cpa_api_key {
         let trimmed = cpa_key.trim().to_string();
         config.default_cpa_api_key = if trimmed.is_empty() { None } else { Some(trimmed) };
+    }
+
+    if history_changed {
+        apply_history_mode_if_idle(&root, &config)?;
     }
 
     write_bridge_config_at(&root, &config)?;
@@ -939,6 +1003,7 @@ pub(crate) fn antigravity_bridge_launch_copy(
     let gui = read_gui_snapshot(&gui_state)?;
     let cpa = cpa_summary_from_gui(&gui, config.default_cpa_api_key.as_deref());
     sync_bridge_config_at(&root, &config, &cpa)?;
+    apply_history_mode_if_idle(&root, &config)?;
     let output_dir = effective_output_dir(&root, &config);
     builder::launch_isolated_copy(&output_dir)?;
     build_status_snapshot(&root, &config, &gui)
@@ -958,6 +1023,34 @@ pub(crate) fn antigravity_bridge_open_directory(target: String) -> Result<(), St
     fs::create_dir_all(&path)
         .map_err(|e| format!("Failed to prepare directory '{}': {e}", path.display()))?;
     open_directory_in_file_manager(&path)
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) fn antigravity_bridge_merge_history_to_original(
+    gui_state: crate::runtime::State<'_, GuiConfigState>,
+) -> Result<MergeHistoryResponse, String> {
+    let _guard = BRIDGE_CONFIG_LOCK
+        .lock()
+        .map_err(|_| "Antigravity CPA lock is poisoned".to_string())?;
+    let root = bridge_root_dir()?;
+    let config = read_bridge_config_at(&root)?;
+    let output_dir = effective_output_dir(&root, &config);
+    if builder::inspect_built_copy(&output_dir).running {
+        return Err("请先关闭 Antigravity CPA 再合并会话数据。".to_string());
+    }
+    if history_sync::is_original_antigravity_running() {
+        return Err("请先关闭原版 Antigravity 再合并会话数据。".to_string());
+    }
+    let (copy_app_dir, original_app_dir) = history_dirs_for(&root)?;
+    let merged = history_sync::merge_local_history_to_original(&copy_app_dir, &original_app_dir)?;
+    let gui = read_gui_snapshot(&gui_state)?;
+    let status = build_status_snapshot(&root, &config, &gui)?;
+    Ok(MergeHistoryResponse {
+        merged_conversations: merged.merged_conversations,
+        skipped_existing: merged.skipped_existing,
+        copied_files: merged.copied_files,
+        status,
+    })
 }
 
 #[ecpa_macros::ecpa_command]

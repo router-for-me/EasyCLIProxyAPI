@@ -20,8 +20,10 @@ const BRIDGE_RUNTIME_FILES: &[(&str, &str)] = &[
     ("responses.cjs", include_str!("bridge_runtime/responses.cjs")),
     ("reasoning.cjs", include_str!("bridge_runtime/reasoning.cjs")),
     ("prompt-stability.cjs", include_str!("bridge_runtime/prompt-stability.cjs")),
+    ("unoffered-tools.cjs", include_str!("bridge_runtime/unoffered-tools.cjs")),
     ("prefix-shape.cjs", include_str!("bridge_runtime/prefix-shape.cjs")),
     ("shared-config.cjs", include_str!("bridge_runtime/shared-config.cjs")),
+    ("history-sync.cjs", include_str!("bridge_runtime/history-sync.cjs")),
     ("ls-restart.cjs", include_str!("bridge_runtime/ls-restart.cjs")),
 ];
 
@@ -70,11 +72,20 @@ fn patch_main(app_root: &Path) -> Result<(), String> {
     app.setPath("userData", profile);
     app.setPath("sessionData", session);
     app.setPath("logs", logs);
-    require("./ecpa-bridge/main.cjs");
 }
 "#;
+    let lock_guard = "if (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}";
+    let lock_init = format!(
+        "{lock_guard}\ntry {{\n    require(\"./ecpa-bridge/main.cjs\");\n}} catch (error) {{\n    console.error('[ecpa-antigravity] startup failed:', error);\n    electron_1.app.once('ready', () => {{\n        try {{\n            electron_1.dialog.showErrorBox('Antigravity CPA 无法启动', error.message);\n        }} finally {{\n            electron_1.app.exit(1);\n        }}\n    }});\n    return;\n}}"
+    );
     update_file(&path, |mut source| {
         source = replace_once(&source, "\"use strict\";\n", bootstrap, "main strict directive")?;
+        source = replace_once(
+            &source,
+            lock_guard,
+            &lock_init,
+            "bridge initialization after single-instance lock",
+        )?;
         source = replace_once(
             &source,
             "        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);",
@@ -311,7 +322,7 @@ pub(crate) mod tests {
         .unwrap();
         fs::write(
             dist.join("main.js"),
-            "\"use strict\";\nconst PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());\nasync function init() {\n        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);\n        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so\n}\n",
+            "\"use strict\";\nconst PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());\nif (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}\nasync function init() {\n        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);\n        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so\n}\n",
         )
         .unwrap();
         fs::write(
@@ -348,6 +359,8 @@ pub(crate) mod tests {
         install_bridge_runtime(&app_root, &bridge_cfg, &diag_dir, &profile_dir).unwrap();
 
         assert!(app_root.join("dist/ecpa-bridge/cloud-proxy.cjs").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/unoffered-tools.cjs").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/history-sync.cjs").is_file());
         assert!(app_root.join("dist/ecpa-bridge/bridge-target.json").is_file());
         let target: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(app_root.join("dist/ecpa-bridge/bridge-target.json")).unwrap(),
@@ -361,6 +374,10 @@ pub(crate) mod tests {
         assert!(main_js.contains("target.profileDir"));
         assert!(!main_js.contains("app.getPath(\"appData\")"));
         assert!(main_js.contains("addTrayMenu"));
+        let lock_pos = main_js.find("if (!gotTheLock)").unwrap();
+        let bridge_init_pos = main_js.find("require(\"./ecpa-bridge/main.cjs\")").unwrap();
+        assert!(bridge_init_pos > lock_pos);
+        assert!(main_js.contains("electron_1.app.once('ready'"));
 
         let ls_js = fs::read_to_string(app_root.join("dist/languageServer.js")).unwrap();
         assert!(ls_js.contains("cloud-proxy.cjs"));
