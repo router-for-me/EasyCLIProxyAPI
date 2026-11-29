@@ -71,6 +71,7 @@ export const jaOverrides = {
   'app.nav.plugins': 'プラグイン',
   'plugins.updateAvailable': 'プラグインの更新があります',
   'app.nav.mcpSkills': 'MCP & スキル',
+  'app.nav.antigravityManage': 'Antigravity 管理',
   'app.nav.pluginPages': 'プラグインページ',
   'oauth.vertex.title': 'Vertex JSON ログイン',
   'oauth.vertex.locationPlaceholder': 'us-central1',

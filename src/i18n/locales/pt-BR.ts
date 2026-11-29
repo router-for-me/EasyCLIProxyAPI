@@ -75,6 +75,7 @@ export const ptBR: Record<MessageKey, string> = {
   'app.nav.plugins': 'Plugins',
   'plugins.updateAvailable': 'Há atualizações de plugins disponíveis',
   'app.nav.mcpSkills': 'MCP e skills',
+  'app.nav.antigravityManage': 'Antigravity',
   'app.nav.pluginPages': 'Páginas de plugins',
   'oauth.vertex.title': 'Login no Vertex com JSON',
   'oauth.vertex.locationPlaceholder': 'us-central1',

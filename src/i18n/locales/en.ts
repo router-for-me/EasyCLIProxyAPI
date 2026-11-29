@@ -75,6 +75,7 @@ export const en: Record<MessageKey, string> = {
   'app.nav.plugins': 'Plugins',
   'plugins.updateAvailable': 'Plugin updates available',
   'app.nav.mcpSkills': 'MCP & Skills',
+  'app.nav.antigravityManage': 'Antigravity',
   'app.nav.pluginPages': 'Plugin pages',
   'oauth.vertex.title': 'Vertex JSON Login',
   'oauth.vertex.locationPlaceholder': 'us-central1',

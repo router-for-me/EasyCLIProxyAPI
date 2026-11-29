@@ -7,6 +7,8 @@ const alwaysAvailablePages = new Set([
   'usage-records',
   'agent-usage',
   'agents',
+  'mcp-skills',
+  'antigravity-manage',
   'account-switching',
 ]);
 const coreRequiredPages = new Set(['routing']);
