@@ -29,7 +29,7 @@
     position: absolute;
     z-index: var(--z-popover, 65);
     inset-block-start: calc(100% + 5px);
-    inset-inline-start: 0;
+    inset-inline: 0 auto;
     display: grid;
     gap: 2px;
     width: 100%;

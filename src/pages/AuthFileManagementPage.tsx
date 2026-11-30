@@ -714,6 +714,7 @@ export function AuthFileManagementPage({
               triggerRef={toolsTriggerRef}
               containerRef={toolsWrapRef}
               ariaLabel={t('ui.credQuota.toolsMenu')}
+              portal
               items={toolsMenuItems}
             />
           </div>

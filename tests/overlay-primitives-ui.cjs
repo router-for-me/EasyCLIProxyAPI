@@ -96,11 +96,24 @@ const path = require('node:path');
         'focus returns to Popover trigger',
       );
 
-      // 1c. DropdownMenu inside Dialog: ArrowDown skips disabled item, Escape closes only DropdownMenu
+      // 1c. DropdownMenu inside Dialog: stays out of flow, ArrowDown skips disabled item, Escape closes only DropdownMenu
       const menuTrigger = page.getByTestId('inner-menu-trigger');
+      const menuTriggerBefore = await menuTrigger.boundingBox();
       await menuTrigger.click();
       const menu = page.getByRole('menu', { name: 'Inner actions' });
       await menu.waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'First Action');
+      const menuTriggerAfter = await menuTrigger.boundingBox();
+      const menuBox = await menu.boundingBox();
+      assert.ok(
+        Math.abs(menuTriggerBefore.y - menuTriggerAfter.y) < 1
+        && Math.abs(menuTriggerBefore.x - menuTriggerAfter.x) < 1,
+        'opening DropdownMenu does not shift its trigger button',
+      );
+      assert.ok(
+        menuBox.y >= menuTriggerAfter.y + menuTriggerAfter.height,
+        'default DropdownMenu renders out-of-flow below its trigger',
+      );
       await page.keyboard.press('ArrowDown');
       assert.equal(
         await page.evaluate(() => document.activeElement?.textContent?.trim()),

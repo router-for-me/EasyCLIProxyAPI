@@ -198,6 +198,7 @@ export function DropdownMenu({
       role="menu"
       aria-label={ariaLabel}
       data-theme-surface="overlay"
+      data-align={align}
       data-upward={upward}
       className={menuClasses}
       style={portal ? (coords ?? { top: 0, left: 0, visibility: 'hidden' }) : undefined}
