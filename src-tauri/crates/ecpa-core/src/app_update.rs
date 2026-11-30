@@ -300,7 +300,10 @@ pub(crate) fn local_app_version_baselines() -> AppVersionBaselines {
     let marker = if family.is_none() {
         read_local_portable_app_manifest().filter(|manifest| {
             manifest.schema_version == 1
-                && manifest.application == "EasyCLIProxyAPI"
+                && matches!(
+                    manifest.application.as_str(),
+                    "EasyCLIProxyAPI" | "EasyCLIProxyAPI-web"
+                )
                 && portable_update_target().is_some_and(|(_, arch)| manifest.arch == arch)
                 && Some(manifest.platform.as_str()) == portable_update_platform_key()
         })
@@ -316,9 +319,40 @@ pub(crate) fn local_app_version_baselines() -> AppVersionBaselines {
     )
 }
 
+fn apply_webui_version_baseline(
+    app: &crate::runtime::AppHandle,
+    baselines: &mut AppVersionBaselines,
+) {
+    if app.capabilities().mode == "webui"
+        && baselines.stable.is_none()
+        && baselines.installed_series != Some(AppVersionSeries::Preview)
+        && AppVersionSeries::Stable.accepts(env!("CARGO_PKG_VERSION"))
+    {
+        baselines.stable = Some(normalize_version(env!("CARGO_PKG_VERSION")));
+        if baselines.installed_series.is_none() {
+            baselines.installed_series = Some(AppVersionSeries::Stable);
+        }
+    }
+}
+
+fn apply_host_update_capabilities(app: &crate::runtime::AppHandle, info: &mut AppUpdateInfo) {
+    if !app.capabilities().can_self_update {
+        info.auto_update_supported = false;
+        info.install_available = false;
+        info.preserve_core_supported = false;
+        info.download_url = None;
+        info.download_file_name = None;
+        info.unsupported_reason = Some(
+            "In-app self-update is disabled in headless WebUI mode; update the ecpa-web binary or container image instead".to_string(),
+        );
+    }
+}
+
 #[ecpa_macros::ecpa_command]
-pub(crate) fn get_app_version_baselines() -> AppVersionBaselines {
-    local_app_version_baselines()
+pub(crate) fn get_app_version_baselines(app: crate::runtime::AppHandle) -> AppVersionBaselines {
+    let mut baselines = local_app_version_baselines();
+    apply_webui_version_baseline(&app, &mut baselines);
+    baselines
 }
 
 pub(crate) fn validate_app_release_series(
@@ -394,15 +428,9 @@ pub(crate) async fn check_app_update(
     gui_config_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<AppUpdateInfo, String> {
     let config = gui_config_state.snapshot()?;
-    let (mut info, _) = resolve_app_update(&config).await?;
-    if !app.capabilities().can_self_update {
-        info.auto_update_supported = false;
-        info.install_available = false;
-        info.preserve_core_supported = false;
-        info.unsupported_reason = Some(
-            "In-app self-update is disabled in headless WebUI mode; update the ecpa-web binary or container image instead".to_string(),
-        );
-    }
+    let (mut info, _) =
+        resolve_app_update_for_variant(&config, AppUpdateVariant::from_app(&app)).await?;
+    apply_host_update_capabilities(&app, &mut info);
     state.set_available(AppUpdateTask {
         phase: if info.update_available {
             "available".to_string()
@@ -427,15 +455,27 @@ pub(crate) fn app_display_config(mut config: GuiConfigFile, series: &str) -> Res
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn check_app_version_display(
+    app: crate::runtime::AppHandle,
     gui_config_state: crate::runtime::State<'_, GuiConfigState>,
     series: String,
 ) -> Result<AppUpdateInfo, String> {
     let config = app_display_config(gui_config_state.snapshot()?, &series)?;
-    resolve_app_update(&config).await.map(|(info, _)| info)
+    let (mut info, _) =
+        resolve_app_update_for_variant(&config, AppUpdateVariant::from_app(&app)).await?;
+    apply_host_update_capabilities(&app, &mut info);
+    Ok(info)
 }
 
+#[allow(dead_code)]
 pub(crate) async fn resolve_app_update(
     config: &GuiConfigFile,
+) -> Result<(AppUpdateInfo, Option<PendingAppUpdate>), String> {
+    resolve_app_update_for_variant(config, AppUpdateVariant::Desktop).await
+}
+
+pub(crate) async fn resolve_app_update_for_variant(
+    config: &GuiConfigFile,
+    variant: AppUpdateVariant,
 ) -> Result<(AppUpdateInfo, Option<PendingAppUpdate>), String> {
     let _detection_guard = VERSION_SOURCE_DETECTION_LOCK.lock().await;
     let proxy_url = config.proxy_url.clone();
@@ -490,7 +530,17 @@ pub(crate) async fn resolve_app_update(
         .next()
         .unwrap_or_default();
     validate_app_release_series(series, channel_tag.as_deref(), &latest_version, release_tag)?;
-    let baselines = local_app_version_baselines();
+    let mut baselines = local_app_version_baselines();
+    if variant == AppUpdateVariant::WebUi
+        && baselines.stable.is_none()
+        && baselines.installed_series != Some(AppVersionSeries::Preview)
+        && AppVersionSeries::Stable.accepts(package_version)
+    {
+        baselines.stable = Some(normalize_version(package_version));
+        if baselines.installed_series.is_none() {
+            baselines.installed_series = Some(AppVersionSeries::Stable);
+        }
+    }
     let current_version = baselines.get(series).map(str::to_string);
     let AppUpdateAvailability {
         comparison_newer,
@@ -520,8 +570,16 @@ pub(crate) async fn resolve_app_update(
         (None, None)
     };
     let target = portable_update_target();
-    let asset_catalog = manifest.full_assets.as_ref().unwrap_or(&manifest.assets);
-    let asset = target.and_then(|(key, _)| asset_catalog.get(key)).cloned();
+    let asset = match variant {
+        AppUpdateVariant::Desktop => {
+            let asset_catalog = manifest.full_assets.as_ref().unwrap_or(&manifest.assets);
+            target.and_then(|(key, _)| asset_catalog.get(key)).cloned()
+        }
+        AppUpdateVariant::WebUi => manifest
+            .web_assets
+            .as_ref()
+            .and_then(|catalog| target.and_then(|(key, _)| catalog.get(key)).cloned()),
+    };
     let download_url = asset
         .as_ref()
         .map(|value| portable_update_download_url(value, &resolved_source))
@@ -531,24 +589,26 @@ pub(crate) async fn resolve_app_update(
         .and_then(portable_update_asset_file_name);
     let download_size_bytes = asset.as_ref().map(|value| value.size_bytes);
     let mut manifest_error = None;
-    let portable_support =
-        target.map(
-            |(_, arch)| match validate_local_portable_app_manifest(arch) {
-                Ok(supported) => supported || is_preview || is_test_env,
-                Err(_) if is_preview || is_test_env => true,
-                Err(error) => {
-                    manifest_error = Some(error);
-                    false
-                }
-            },
-        );
+    let portable_support = target.map(|(_, arch)| {
+        match validate_local_portable_app_manifest_for_variant(arch, variant) {
+            Ok(supported) => supported || (variant == AppUpdateVariant::Desktop && (is_preview || is_test_env)),
+            Err(_) if variant == AppUpdateVariant::Desktop && (is_preview || is_test_env) => true,
+            Err(error) => {
+                manifest_error = Some(error);
+                false
+            }
+        }
+    });
     let auto_update_supported = portable_support == Some(true) && asset.is_some();
     let unsupported_reason = if auto_update_supported {
         None
     } else if let Some(error) = manifest_error {
         Some(error)
     } else if portable_support != Some(true) {
-        Some("This application is not a portable version that supports automatic upgrades. Manually download the first supported version".to_string())
+        Some(match variant {
+            AppUpdateVariant::Desktop => "This application is not a portable version that supports automatic upgrades. Manually download the first supported version".to_string(),
+            AppUpdateVariant::WebUi => "In-app self-update requires a writable EasyCLIProxyAPI-web portable installation; update the binary or container image instead".to_string(),
+        })
     } else {
         Some(
             "The update manifest does not include the current platform or architecture".to_string(),
@@ -561,6 +621,7 @@ pub(crate) async fn resolve_app_update(
             version: latest_version.clone(),
             asset: asset.expect("portable asset checked above"),
             arch: arch.to_string(),
+            variant,
         })
     } else {
         None
@@ -865,6 +926,7 @@ pub(crate) fn validate_portable_update_manifest_for_repository(
         platform,
         display_platform,
         suffix,
+        AppUpdateVariant::Desktop.package_prefix(),
         platform == "windows",
         repository,
     )?;
@@ -875,6 +937,20 @@ pub(crate) fn validate_portable_update_manifest_for_repository(
             platform,
             display_platform,
             suffix,
+            AppUpdateVariant::Desktop.package_prefix(),
+            false,
+            repository,
+        )?;
+    }
+    if let Some(web_assets) = &manifest.web_assets {
+        let web_suffix = if platform == "windows" { "zip" } else { "tar.gz" };
+        validate_portable_update_asset_catalog(
+            web_assets,
+            manifest,
+            platform,
+            display_platform,
+            web_suffix,
+            AppUpdateVariant::WebUi.package_prefix(),
             false,
             repository,
         )?;
@@ -898,6 +974,7 @@ fn validate_portable_update_asset_catalog(
     platform: &str,
     display_platform: &str,
     suffix: &str,
+    package_prefix: &str,
     allow_windows_legacy: bool,
     repository: Option<&str>,
 ) -> Result<(), String> {
@@ -927,7 +1004,7 @@ fn validate_portable_update_asset_catalog(
             .ok_or_else(|| format!("Unexpected application update asset key: {key}"))?;
         validate_portable_update_asset(asset)?;
         let full_package_name =
-            format!("EasyCLIProxyAPI-v{version}-{display_platform}-{arch}.{suffix}");
+            format!("{package_prefix}-v{version}-{display_platform}-{arch}.{suffix}");
         let full_package_url = format!("{APP_RELEASE_DOWNLOAD_PREFIX}{tag}/{full_package_name}");
         let legacy_package_name = format!("EasyCLIProxyAPI-update-v{version}-Windows-{arch}.zip");
         let legacy_package_url =
@@ -1199,7 +1276,15 @@ pub(crate) fn is_test_or_prerelease_version(version: &str) -> bool {
             .unwrap_or(false)
 }
 
+#[allow(dead_code)]
 pub(crate) fn validate_local_portable_app_manifest(expected_arch: &str) -> Result<bool, String> {
+    validate_local_portable_app_manifest_for_variant(expected_arch, AppUpdateVariant::Desktop)
+}
+
+pub(crate) fn validate_local_portable_app_manifest_for_variant(
+    expected_arch: &str,
+    variant: AppUpdateVariant,
+) -> Result<bool, String> {
     let path = local_portable_app_manifest_path()?;
     if !path.is_file() {
         return Ok(false);
@@ -1213,12 +1298,21 @@ pub(crate) fn validate_local_portable_app_manifest(expected_arch: &str) -> Resul
     let is_test_environment = is_test_or_prerelease_version(&manifest.version)
         || is_test_or_prerelease_version(binary_version)
         || !version_matches;
+    let executable_matches = if variant == AppUpdateVariant::WebUi {
+        env::current_exe()
+            .ok()
+            .and_then(|exe| exe.file_name().map(|name| name == variant.binary_name()))
+            .unwrap_or(false)
+    } else {
+        true
+    };
 
     Ok(manifest.schema_version == 1
-        && manifest.application == "EasyCLIProxyAPI"
+        && manifest.application == variant.application_name()
         && Some(manifest.platform.as_str()) == portable_update_platform_key()
         && manifest.arch == expected_arch
         && manifest.auto_update
+        && executable_matches
         && (version_matches || is_test_environment))
 }
 
@@ -1282,9 +1376,10 @@ pub(crate) async fn start_app_update(
             } else {
                 return Err("The selected application update channel changed. Check for updates again".to_string());
             };
+            let variant = AppUpdateVariant::from_app(&update_app);
             let pending = refresh_app_update_for_install(state.inner(), &token, async {
                 let (info, pending) =
-                    resolve_app_update(&config).await?;
+                    resolve_app_update_for_variant(&config, variant).await?;
                 if info.latest_version != expected_version {
                     return Err("The application update target changed. Check for updates again".to_string());
                 }
@@ -1375,9 +1470,9 @@ pub(crate) async fn download_and_stage_portable_app_update(
         fs::create_dir_all(&work).map_err(|error| {
             format!("Failed to create temporary application update directory: {error}")
         })?;
-        let archive = work.join(match env::consts::OS {
-            "windows" => "update.zip",
-            "macos" => "update.dmg",
+        let archive = work.join(match (env::consts::OS, pending.variant) {
+            ("windows", _) => "update.zip",
+            ("macos", AppUpdateVariant::Desktop) => "update.dmg",
             _ => "update.tar.gz",
         });
         let result = async {
@@ -1423,24 +1518,74 @@ pub(crate) async fn download_and_stage_portable_app_update(
 
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) type UpdateDescriptor = PortableUpdateDescriptor;
-#[cfg(target_os = "macos")]
-pub(crate) type UpdateDescriptor = MacosUpdateDescriptor;
 
-#[cfg(any(windows, target_os = "linux"))]
-pub(super) fn stage_portable_update(
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum UpdateDescriptor {
+    Portable(PortableUpdateDescriptor),
+    Macos(MacosUpdateDescriptor),
+}
+
+pub(crate) fn collect_relaunch_args_from<I, S>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut result = Vec::new();
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let value = arg.as_ref();
+        if value == "--preserve-core" {
+            continue;
+        }
+        if value == "--portable-update-ack" || value == "--portable-update-helper" {
+            let _ = iter.next();
+            continue;
+        }
+        if value.starts_with("--portable-update-ack=")
+            || value.starts_with("--portable-update-helper=")
+        {
+            continue;
+        }
+        result.push(value.to_string());
+    }
+    result
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn collect_relaunch_args() -> Vec<String> {
+    collect_relaunch_args_from(env::args())
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn relaunch_args_are_safe(args: &[String]) -> bool {
+    args.iter().all(|arg| {
+        arg != "--portable-update-helper"
+            && arg != "--portable-update-ack"
+            && !arg.starts_with("--portable-update-helper=")
+            && !arg.starts_with("--portable-update-ack=")
+    })
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(super) fn stage_portable_file_update(
     work: &Path,
     archive: &Path,
     pending: &PendingAppUpdate,
     current_exe: PathBuf,
     preserve_core: bool,
-) -> Result<UpdateDescriptor, String> {
+) -> Result<PortableUpdateDescriptor, String> {
+    let variant = pending.variant;
     let staging = work.join("staging");
     #[cfg(windows)]
-    let package = extract_portable_update_archive(archive, &staging)?;
-    #[cfg(target_os = "linux")]
-    let package = extract_portable_update_tar_gz(archive, &staging)?;
+    let package = extract_portable_update_archive_for_variant(archive, &staging, variant)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let package = extract_portable_update_tar_gz_for_variant(archive, &staging, variant)?;
+    let expected_platform = portable_update_platform_key()
+        .ok_or("The current platform does not support in-app automatic upgrades")?;
     if normalize_version(&package.manifest.version) != normalize_version(&pending.version)
-        || package.manifest.platform != env::consts::OS
+        || package.manifest.platform != expected_platform
         || package.manifest.arch != pending.arch
     {
         return Err("Application update package version or architecture mismatch".into());
@@ -1453,18 +1598,24 @@ pub(super) fn stage_portable_update(
         Some(name) => name,
         #[cfg(windows)]
         None => stage_current_portable_core_payload(app_dir, &staging, &pending.arch)?,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         None => {
-            return Err("Linux application update package is missing the bundled kernel".into())
+            return Err("Application update package is missing the bundled kernel".into())
         }
     };
     let target_core_archive = app_dir.join("cpa-core").join(&core_archive);
-    let descriptor = UpdateDescriptor {
+    let binary_name = variant.binary_name();
+    let relaunch_args = if variant == AppUpdateVariant::WebUi {
+        collect_relaunch_args()
+    } else {
+        Vec::new()
+    };
+    let descriptor = PortableUpdateDescriptor {
         parent_pid: std::process::id(),
-        staged_exe: staging.join(PORTABLE_APP_BINARY),
+        staged_exe: staging.join(binary_name),
         current_manifest: app_dir.join(PORTABLE_APP_MANIFEST_FILE),
         staged_manifest: staging.join(PORTABLE_APP_MANIFEST_FILE),
-        backup_exe: app_dir.join(portable_update_backup_executable_name()),
+        backup_exe: app_dir.join(variant.backup_binary_name()),
         backup_manifest: app_dir.join(".portable-app.json.update-backup"),
         current_core_version: app_dir.join(CORE_VERSION_FILE),
         staged_core_version: staging.join(CORE_VERSION_FILE),
@@ -1477,10 +1628,24 @@ pub(super) fn stage_portable_update(
         target_version: pending.version.clone(),
         current_exe,
         preserve_core,
+        application: (variant == AppUpdateVariant::WebUi)
+            .then(|| variant.application_name().to_string()),
+        relaunch_args,
     };
-    fs::copy(&descriptor.current_exe, descriptor.helper_path())
+    fs::copy(&descriptor.current_exe, descriptor.portable_helper_path())
         .map_err(|error| format!("Failed to prepare application update helper: {error}"))?;
     Ok(descriptor)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn stage_portable_update(
+    work: &Path,
+    archive: &Path,
+    pending: &PendingAppUpdate,
+    current_exe: PathBuf,
+    preserve_core: bool,
+) -> Result<UpdateDescriptor, String> {
+    stage_portable_file_update(work, archive, pending, current_exe, preserve_core)
 }
 
 #[cfg(target_os = "macos")]
@@ -1491,6 +1656,10 @@ fn stage_portable_update(
     current_exe: PathBuf,
     preserve_core: bool,
 ) -> Result<UpdateDescriptor, String> {
+    if pending.variant == AppUpdateVariant::WebUi {
+        return stage_portable_file_update(work, archive, pending, current_exe, preserve_core)
+            .map(UpdateDescriptor::Portable);
+    }
     let staged_app = work.join("staging/EasyCLIProxyAPI.app");
     stage_macos_application_from_dmg(archive, work, &staged_app)?;
     validate_macos_staged_application(&staged_app, pending)?;
@@ -1504,7 +1673,7 @@ fn stage_portable_update(
         .parent()
         .ok_or("macOS application path has no parent directory")?
         .join(".EasyCLIProxyAPI.app.update-backup");
-    Ok(UpdateDescriptor {
+    Ok(UpdateDescriptor::Macos(MacosUpdateDescriptor {
         parent_pid: std::process::id(),
         current_app,
         staged_app,
@@ -1514,7 +1683,7 @@ fn stage_portable_update(
         work_dir: work.into(),
         target_version: pending.version.clone(),
         preserve_core,
-    })
+    }))
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -1556,7 +1725,7 @@ pub(crate) async fn launch_prepared_portable_update(
     app: &crate::runtime::AppHandle,
     descriptor: &UpdateDescriptor,
 ) -> Result<(), String> {
-    let work_dir = &descriptor.work_dir;
+    let work_dir = descriptor.work_dir();
     let descriptor_path = work_dir.join("update-descriptor.json");
     write_bytes_atomically(
         &descriptor_path,
@@ -1581,7 +1750,7 @@ pub(crate) async fn launch_prepared_portable_update(
         task.phase = "restarting".to_string();
         task.message = Some("Update is ready. The application will restart shortly".to_string());
     });
-    if descriptor.preserve_core {
+    if descriptor.preserve_core() {
         let process_state = app.state::<CoreProcessState>();
         if let Err(error) = prepare_core_for_app_update(process_state.inner()) {
             let _ = child.kill();
@@ -1612,68 +1781,133 @@ pub(crate) fn portable_update_helper_command(helper_path: &Path, descriptor_path
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-impl UpdateDescriptor {
-    fn helper_path(&self) -> PathBuf {
-        #[cfg(any(windows, target_os = "linux"))]
-        return self.work_dir.join(if cfg!(windows) {
-            "EasyCLIProxyAPI-updater.exe"
-        } else {
-            "EasyCLIProxyAPI-updater"
-        });
-        #[cfg(target_os = "macos")]
-        return macos_update_helper_path(&self.current_app.join(&self.executable_relative_path));
+impl PortableUpdateDescriptor {
+    pub(crate) fn portable_helper_path(&self) -> PathBuf {
+        self.work_dir.join(self.variant().updater_helper_name())
+    }
+
+    pub(crate) fn work_dir(&self) -> &Path {
+        &self.work_dir
+    }
+
+    pub(crate) fn target_version(&self) -> &str {
+        &self.target_version
+    }
+
+    pub(crate) fn preserve_core(&self) -> bool {
+        self.preserve_core
+    }
+
+    pub(crate) fn helper_path(&self) -> PathBuf {
+        self.portable_helper_path()
     }
 
     pub(crate) fn protected_files(&self) -> Vec<PathBuf> {
-        #[cfg(any(windows, target_os = "linux"))]
-        return vec![
-            self.helper_path(),
+        vec![
+            self.portable_helper_path(),
             self.staged_exe.clone(),
             self.staged_manifest.clone(),
             self.staged_core_version.clone(),
             self.staged_core_archive.clone(),
-        ];
-        #[cfg(target_os = "macos")]
-        return vec![
-            self.helper_path(),
-            self.staged_app.join(&self.executable_relative_path),
-            self.staged_app.join("Contents/Info.plist"),
-        ];
+        ]
     }
 
     pub(crate) fn refresh(&mut self) {
         self.parent_pid = std::process::id();
-        #[cfg(any(windows, target_os = "linux"))]
-        {
-            self.install_core_archive = !self.target_core_archive.is_file();
-        }
+        self.install_core_archive = !self.target_core_archive.is_file();
     }
 
     pub(crate) fn validate_cached(&self, executable: &Path) -> Result<(), String> {
         let work = validated_update_work_dir(&self.work_dir)?;
-        #[cfg(any(windows, target_os = "linux"))]
-        let target = &self.current_exe;
-        #[cfg(target_os = "macos")]
-        let target = &self.helper_path();
-        if fs::canonicalize(target).map_err(|error| error.to_string())?
+        if fs::canonicalize(&self.current_exe).map_err(|error| error.to_string())?
             != fs::canonicalize(executable).map_err(|error| error.to_string())?
         {
             return Err("Prepared application target changed".into());
         }
         let mut descriptor = self.clone();
         descriptor.refresh();
-        #[cfg(any(windows, target_os = "linux"))]
+        let helper = self.portable_helper_path();
+        if fs::canonicalize(&helper).map_err(|error| error.to_string())?
+            != work.join(helper.file_name().unwrap())
         {
-            let helper = self.helper_path();
-            if fs::canonicalize(&helper).map_err(|error| error.to_string())?
-                != work.join(helper.file_name().unwrap())
-            {
-                return Err("Prepared application helper is out of bounds".into());
-            }
-            validate_portable_update_payload(&descriptor, &work)
+            return Err("Prepared application helper is out of bounds".into());
         }
-        #[cfg(target_os = "macos")]
-        validate_macos_update_payload(&descriptor, &work)
+        validate_portable_update_payload(&descriptor, &work)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl UpdateDescriptor {
+    pub(crate) fn work_dir(&self) -> &Path {
+        match self {
+            Self::Portable(descriptor) => descriptor.work_dir(),
+            Self::Macos(descriptor) => &descriptor.work_dir,
+        }
+    }
+
+    pub(crate) fn target_version(&self) -> &str {
+        match self {
+            Self::Portable(descriptor) => descriptor.target_version(),
+            Self::Macos(descriptor) => &descriptor.target_version,
+        }
+    }
+
+    pub(crate) fn preserve_core(&self) -> bool {
+        match self {
+            Self::Portable(descriptor) => descriptor.preserve_core(),
+            Self::Macos(descriptor) => descriptor.preserve_core,
+        }
+    }
+
+    fn helper_path(&self) -> PathBuf {
+        match self {
+            Self::Portable(descriptor) => descriptor.portable_helper_path(),
+            Self::Macos(descriptor) => {
+                macos_update_helper_path(&descriptor.current_app.join(&descriptor.executable_relative_path))
+            }
+        }
+    }
+
+    pub(crate) fn protected_files(&self) -> Vec<PathBuf> {
+        match self {
+            Self::Portable(descriptor) => descriptor.protected_files(),
+            Self::Macos(descriptor) => vec![
+                macos_update_helper_path(
+                    &descriptor.current_app.join(&descriptor.executable_relative_path),
+                ),
+                descriptor.staged_app.join(&descriptor.executable_relative_path),
+                descriptor.staged_app.join("Contents/Info.plist"),
+            ],
+        }
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        match self {
+            Self::Portable(descriptor) => descriptor.refresh(),
+            Self::Macos(descriptor) => {
+                descriptor.parent_pid = std::process::id();
+            }
+        }
+    }
+
+    pub(crate) fn validate_cached(&self, executable: &Path) -> Result<(), String> {
+        match self {
+            Self::Portable(descriptor) => descriptor.validate_cached(executable),
+            Self::Macos(descriptor) => {
+                let work = validated_update_work_dir(&descriptor.work_dir)?;
+                let target = macos_update_helper_path(
+                    &descriptor.current_app.join(&descriptor.executable_relative_path),
+                );
+                if fs::canonicalize(&target).map_err(|error| error.to_string())?
+                    != fs::canonicalize(executable).map_err(|error| error.to_string())?
+                {
+                    return Err("Prepared application target changed".into());
+                }
+                let mut refreshed = descriptor.clone();
+                refreshed.parent_pid = std::process::id();
+                validate_macos_update_payload(&refreshed, &work)
+            }
+        }
     }
 }
 
@@ -1913,10 +2147,21 @@ pub(crate) fn format_byte_count(bytes: u64) -> String {
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 pub(crate) fn extract_portable_update_archive(
     archive_path: &Path,
     staging_dir: &Path,
 ) -> Result<PortablePackagePayload, String> {
+    extract_portable_update_archive_for_variant(archive_path, staging_dir, AppUpdateVariant::Desktop)
+}
+
+#[cfg(windows)]
+pub(crate) fn extract_portable_update_archive_for_variant(
+    archive_path: &Path,
+    staging_dir: &Path,
+    variant: AppUpdateVariant,
+) -> Result<PortablePackagePayload, String> {
+    let binary_name = variant.binary_name();
     fs::create_dir_all(staging_dir)
         .map_err(|error| format!("Failed to create application update staging directory: {error}"))?;
     let file = File::open(archive_path).map_err(|error| format!("Failed to open application update package: {error}"))?;
@@ -1926,8 +2171,9 @@ pub(crate) fn extract_portable_update_archive(
         .file_names()
         .map(|name| name.replace('\\', "/"))
         .collect::<Vec<_>>();
-    let legacy_layout = archive_names.len() == 2
-        && archive_names.iter().any(|name| name == PORTABLE_APP_BINARY)
+    let legacy_layout = variant == AppUpdateVariant::Desktop
+        && archive_names.len() == 2
+        && archive_names.iter().any(|name| name == binary_name)
         && archive_names
             .iter()
             .any(|name| name == PORTABLE_APP_MANIFEST_FILE);
@@ -1977,12 +2223,12 @@ pub(crate) fn extract_portable_update_archive(
             relative_name = relative.join("/");
         }
         let destination = match relative_name.as_str() {
-            PORTABLE_APP_BINARY if !seen_binary => {
+            name if name == binary_name && !seen_binary => {
                 if entry.size() == 0 || entry.size() > 256 * 1024 * 1024 {
                     return Err("Invalid application updater size".to_string());
                 }
                 seen_binary = true;
-                staging_dir.join(PORTABLE_APP_BINARY)
+                staging_dir.join(binary_name)
             }
             PORTABLE_APP_MANIFEST_FILE if !seen_manifest => {
                 if entry.size() == 0 || entry.size() > 64 * 1024 {
@@ -2040,14 +2286,15 @@ pub(crate) fn extract_portable_update_archive(
     let manifest = serde_json::from_str::<PortableAppManifest>(&manifest)
         .map_err(|error| format!("Failed to parse application update marker: {error}"))?;
     if manifest.schema_version != 1
-        || manifest.application != "EasyCLIProxyAPI"
+        || manifest.application != variant.application_name()
         || !manifest.auto_update
     {
         return Err("Invalid application update marker".to_string());
     }
     if !legacy_layout {
         let expected_root = format!(
-            "EasyCLIProxyAPI-v{}-Windows-{}",
+            "{}-v{}-Windows-{}",
+            variant.package_prefix(),
             manifest.version.trim().trim_start_matches('v'),
             manifest.arch
         );
@@ -2077,10 +2324,21 @@ pub(crate) fn extract_portable_update_archive(
 }
 
 #[cfg(target_os = "linux")]
+#[allow(dead_code)]
 pub(crate) fn extract_portable_update_tar_gz(
     archive_path: &Path,
     staging_dir: &Path,
 ) -> Result<PortablePackagePayload, String> {
+    extract_portable_update_tar_gz_for_variant(archive_path, staging_dir, AppUpdateVariant::Desktop)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn extract_portable_update_tar_gz_for_variant(
+    archive_path: &Path,
+    staging_dir: &Path,
+    variant: AppUpdateVariant,
+) -> Result<PortablePackagePayload, String> {
+    let binary_name = variant.binary_name();
     fs::create_dir_all(staging_dir)
         .map_err(|error| format!("Failed to create application update staging directory: {error}"))?;
     let file = File::open(archive_path).map_err(|error| format!("Failed to open application update package: {error}"))?;
@@ -2131,12 +2389,12 @@ pub(crate) fn extract_portable_update_tar_gz(
         regular_file_count = regular_file_count.saturating_add(1);
         let size = entry.size();
         let destination = match relative_name.as_str() {
-            PORTABLE_APP_BINARY if !seen_binary => {
+            name if name == binary_name && !seen_binary => {
                 if size == 0 || size > 256 * 1024 * 1024 {
                     return Err("Invalid application updater size".to_string());
                 }
                 seen_binary = true;
-                staging_dir.join(PORTABLE_APP_BINARY)
+                staging_dir.join(binary_name)
             }
             PORTABLE_APP_MANIFEST_FILE if !seen_manifest => {
                 if size == 0 || size > 64 * 1024 {
@@ -2191,7 +2449,7 @@ pub(crate) fn extract_portable_update_tar_gz(
     }
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(
-        staging_dir.join(PORTABLE_APP_BINARY),
+        staging_dir.join(binary_name),
         fs::Permissions::from_mode(0o755),
     )
     .map_err(|error| format!("Failed to set application updater permissions: {error}"))?;
@@ -2199,16 +2457,28 @@ pub(crate) fn extract_portable_update_tar_gz(
         .map_err(|error| format!("Failed to read application update marker: {error}"))?;
     let manifest = serde_json::from_str::<PortableAppManifest>(&manifest)
         .map_err(|error| format!("Failed to parse application update marker: {error}"))?;
+    let expected_platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let display_platform = if cfg!(target_os = "macos") {
+        "Darwin"
+    } else {
+        "Linux"
+    };
     if manifest.schema_version != 1
-        || manifest.application != "EasyCLIProxyAPI"
-        || manifest.platform != "linux"
+        || manifest.application != variant.application_name()
+        || manifest.platform != expected_platform
         || !manifest.auto_update
     {
         return Err("Invalid application update marker".to_string());
     }
     let expected_root = format!(
-        "EasyCLIProxyAPI-v{}-Linux-{}",
+        "{}-v{}-{}-{}",
+        variant.package_prefix(),
         manifest.version.trim().trim_start_matches('v'),
+        display_platform,
         manifest.arch
     );
     if package_root.as_deref() != Some(expected_root.as_str()) {
@@ -2225,7 +2495,7 @@ pub(crate) fn extract_portable_update_tar_gz(
         return Err("Invalid bundled kernel version in application update package".to_string());
     }
     let expected_core_archive =
-        format!("CLIProxyAPI_{core_version}_linux_{}.tar.gz", manifest.arch);
+        format!("CLIProxyAPI_{core_version}_{expected_platform}_{}.tar.gz", manifest.arch);
     if core_archive_name.as_deref() != Some(expected_core_archive.as_str()) {
         return Err("Bundled kernel version or architecture mismatch in application update package".to_string());
     }
@@ -2272,7 +2542,7 @@ pub(crate) fn stage_current_portable_core_payload(
     Ok(core_archive_name)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn preflight_portable_update_directory(app_dir: &Path) -> Result<(), String> {
     if !app_dir.join(CORE_VERSION_FILE).is_file() || !app_dir.join("cpa-core").is_dir() {
         return Err("The current portable directory is incomplete. Download the latest full package to upgrade".to_string());
@@ -2358,7 +2628,7 @@ pub(crate) fn wait_for_portable_parent_exit(pid: u32, timeout: Duration) -> Resu
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn validate_portable_update_descriptor(
     descriptor_path: &Path,
     descriptor: &PortableUpdateDescriptor,
@@ -2368,24 +2638,27 @@ pub(crate) fn validate_portable_update_descriptor(
     validate_portable_update_payload(descriptor, &work)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn validate_portable_update_payload(
     descriptor: &PortableUpdateDescriptor,
     work: &Path,
 ) -> Result<(), String> {
     if descriptor.parent_pid == 0
         || semver::Version::parse(descriptor.target_version.trim().trim_start_matches('v')).is_err()
+        || !relaunch_args_are_safe(&descriptor.relaunch_args)
     {
         return Err("Invalid application update descriptor".to_string());
     }
+    let variant = descriptor.variant();
+    let binary_name = variant.binary_name();
     let app_dir = descriptor
         .current_exe
         .parent()
         .ok_or_else(|| "Invalid application update target path".to_string())?;
     if !descriptor.current_exe.is_absolute()
-        || descriptor.current_exe != app_dir.join(PORTABLE_APP_BINARY)
+        || descriptor.current_exe != app_dir.join(binary_name)
         || descriptor.current_manifest != app_dir.join(PORTABLE_APP_MANIFEST_FILE)
-        || descriptor.backup_exe != app_dir.join(portable_update_backup_executable_name())
+        || descriptor.backup_exe != app_dir.join(variant.backup_binary_name())
         || descriptor.backup_manifest != app_dir.join(".portable-app.json.update-backup")
         || descriptor.current_core_version != app_dir.join(CORE_VERSION_FILE)
         || descriptor.backup_core_version != app_dir.join(".core-version.txt.update-backup")
@@ -2426,7 +2699,7 @@ fn validate_portable_update_payload(
         != descriptor
             .work_dir
             .join("staging")
-            .join(PORTABLE_APP_BINARY)
+            .join(binary_name)
         || descriptor.staged_manifest
             != descriptor
                 .work_dir
@@ -2446,25 +2719,7 @@ fn validate_portable_update_payload(
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-fn portable_update_backup_executable_name() -> &'static str {
-    if cfg!(windows) {
-        ".EasyCLIProxyAPI.exe.update-backup"
-    } else {
-        ".EasyCLIProxyAPI.update-backup"
-    }
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-fn portable_update_replacement_executable_name() -> &'static str {
-    if cfg!(windows) {
-        ".EasyCLIProxyAPI.exe.update-new"
-    } else {
-        ".EasyCLIProxyAPI.update-new"
-    }
-}
-
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn portable_update_core_archive_suffix() -> &'static str {
     if cfg!(windows) {
         ".zip"
@@ -2473,7 +2728,7 @@ fn portable_update_core_archive_suffix() -> &'static str {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn restore_portable_update_backup(
     descriptor: &PortableUpdateDescriptor,
 ) -> Result<(), String> {
@@ -2511,7 +2766,7 @@ pub(crate) fn restore_portable_update_backup(
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn replace_portable_update_files(
     descriptor: &PortableUpdateDescriptor,
 ) -> Result<(), String> {
@@ -2519,7 +2774,7 @@ pub(crate) fn replace_portable_update_files(
         .current_exe
         .parent()
         .ok_or_else(|| "Invalid application update target path".to_string())?;
-    let replacement_exe = app_dir.join(portable_update_replacement_executable_name());
+    let replacement_exe = app_dir.join(descriptor.variant().replacement_binary_name());
     let replacement_manifest = app_dir.join(".portable-app.json.update-new");
     let replacement_core_version = app_dir.join(".core-version.txt.update-new");
     let replacement_core_archive = app_dir.join(".cpa-core-archive.update-new");
@@ -2603,7 +2858,7 @@ pub(crate) fn replace_portable_update_files(
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn cleanup_superseded_bundled_core_archives(descriptor: &PortableUpdateDescriptor) {
     let Some(core_dir) = descriptor.target_core_archive.parent() else {
         return;
@@ -2637,7 +2892,7 @@ pub(crate) fn cleanup_superseded_bundled_core_archives(descriptor: &PortableUpda
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn cleanup_portable_update_payload(
     descriptor_path: &Path,
     descriptor: &PortableUpdateDescriptor,
@@ -2653,12 +2908,26 @@ pub(crate) fn cleanup_portable_update_payload(
     let _ = fs::remove_file(descriptor_path);
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-pub(crate) fn run_portable_update_helper(descriptor_path: &Path) -> Result<(), String> {
-    let descriptor = serde_json::from_slice::<PortableUpdateDescriptor>(
-        &fs::read(descriptor_path).map_err(|error| format!("Failed to read application update descriptor: {error}"))?,
-    )
-    .map_err(|error| format!("Failed to parse application update descriptor: {error}"))?;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn spawn_portable_rollback(descriptor: &PortableUpdateDescriptor) {
+    let mut rollback = Command::new(&descriptor.current_exe);
+    rollback.args(&descriptor.relaunch_args);
+    if descriptor.preserve_core {
+        rollback.arg("--preserve-core");
+    }
+    rollback
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    configure_background_command(&mut rollback);
+    let _ = rollback.spawn();
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn run_portable_file_update_helper(
+    descriptor_path: &Path,
+    descriptor: PortableUpdateDescriptor,
+) -> Result<(), String> {
     validate_portable_update_descriptor(descriptor_path, &descriptor)?;
     acknowledge_portable_update_helper_start(&descriptor.work_dir)?;
     if let Err(error) =
@@ -2669,16 +2938,14 @@ pub(crate) fn run_portable_update_helper(descriptor_path: &Path) -> Result<(), S
     }
 
     if let Err(error) = replace_portable_update_files(&descriptor) {
-        let mut rollback = Command::new(&descriptor.current_exe);
-        if descriptor.preserve_core { rollback.arg("--preserve-core"); }
-        configure_background_command(&mut rollback);
-        let _ = rollback.spawn();
+        spawn_portable_rollback(&descriptor);
         cleanup_portable_update_payload(descriptor_path, &descriptor);
         return Err(error);
     }
 
     let _ = fs::remove_file(&descriptor.ack_path);
     let mut command = Command::new(&descriptor.current_exe);
+    command.args(&descriptor.relaunch_args);
     if descriptor.preserve_core {
         command.arg("--preserve-core");
     }
@@ -2693,10 +2960,7 @@ pub(crate) fn run_portable_update_helper(descriptor_path: &Path) -> Result<(), S
         Ok(child) => child,
         Err(error) => {
             restore_portable_update_backup(&descriptor)?;
-            let mut rollback = Command::new(&descriptor.current_exe);
-            if descriptor.preserve_core { rollback.arg("--preserve-core"); }
-            configure_background_command(&mut rollback);
-            let _ = rollback.spawn();
+            spawn_portable_rollback(&descriptor);
             cleanup_portable_update_payload(descriptor_path, &descriptor);
             return Err(format!("Failed to start new application version: {error}"));
         }
@@ -2718,15 +2982,21 @@ pub(crate) fn run_portable_update_helper(descriptor_path: &Path) -> Result<(), S
     let _ = child.kill();
     let _ = child.wait();
     restore_portable_update_backup(&descriptor)?;
-    let mut rollback = Command::new(&descriptor.current_exe);
-    if descriptor.preserve_core { rollback.arg("--preserve-core"); }
-    configure_background_command(&mut rollback);
-    let _ = rollback.spawn();
+    spawn_portable_rollback(&descriptor);
     cleanup_portable_update_payload(descriptor_path, &descriptor);
     Err(format!(
         "New application version {} did not confirm startup within 60 seconds; rolled back",
         descriptor.target_version
     ))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn run_portable_update_helper(descriptor_path: &Path) -> Result<(), String> {
+    let descriptor = serde_json::from_slice::<PortableUpdateDescriptor>(
+        &fs::read(descriptor_path).map_err(|error| format!("Failed to read application update descriptor: {error}"))?,
+    )
+    .map_err(|error| format!("Failed to parse application update descriptor: {error}"))?;
+    run_portable_file_update_helper(descriptor_path, descriptor)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -3210,10 +3480,16 @@ fn cleanup_macos_update_payload(descriptor_path: &Path, descriptor: &MacosUpdate
 
 #[cfg(target_os = "macos")]
 pub(crate) fn run_portable_update_helper(descriptor_path: &Path) -> Result<(), String> {
-    let descriptor = serde_json::from_slice::<MacosUpdateDescriptor>(
-        &fs::read(descriptor_path).map_err(|error| format!("Failed to read application update descriptor: {error}"))?,
-    )
-    .map_err(|error| format!("Failed to parse application update descriptor: {error}"))?;
+    let bytes = fs::read(descriptor_path)
+        .map_err(|error| format!("Failed to read application update descriptor: {error}"))?;
+    let descriptor = serde_json::from_slice::<UpdateDescriptor>(&bytes)
+        .map_err(|error| format!("Failed to parse application update descriptor: {error}"))?;
+    let descriptor = match descriptor {
+        UpdateDescriptor::Portable(portable) => {
+            return run_portable_file_update_helper(descriptor_path, portable);
+        }
+        UpdateDescriptor::Macos(macos) => macos,
+    };
     validate_macos_update_descriptor(descriptor_path, &descriptor)?;
     acknowledge_portable_update_helper_start(&descriptor.work_dir)?;
     if let Err(error) =

@@ -13,7 +13,7 @@ pub fn lock_core_operation(
     Ok(guard)
 }
 
-pub(crate) struct CoreChild {
+pub struct CoreChild {
     child: Child,
     detached: bool,
     #[cfg(windows)]
@@ -81,7 +81,7 @@ static CORE_PROCESS_SPAWNER: LazyLock<Result<std::sync::mpsc::Sender<CoreSpawnRe
         Ok(sender)
     });
 
-pub(crate) fn spawn_core_child(command: Command) -> Result<CoreChild, String> {
+pub fn spawn_core_child(command: Command) -> Result<CoreChild, String> {
     #[cfg(target_os = "linux")]
     let child = spawn_core_child_on_lifetime_thread(command)?;
 
@@ -1322,7 +1322,7 @@ pub(crate) async fn fetch_release_cancelable(
     }
 }
 
-pub(crate) fn apply_configured_proxy(
+pub fn apply_configured_proxy(
     builder: reqwest::ClientBuilder,
     proxy_url: &str,
 ) -> Result<reqwest::ClientBuilder, String> {
@@ -2076,7 +2076,7 @@ fn configure_child_lifetime(command: &mut Command) {
     let _ = command;
 }
 
-pub(crate) fn configure_background_command(command: &mut Command) {
+pub fn configure_background_command(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2089,7 +2089,7 @@ pub(crate) fn configure_background_command(command: &mut Command) {
     let _ = command;
 }
 
-pub(crate) fn configure_networked_command(command: &mut Command, proxy_url: &str) {
+pub fn configure_networked_command(command: &mut Command, proxy_url: &str) {
     let proxy_url = proxy_url.trim();
     for variable in [
         "HTTP_PROXY",
@@ -2164,11 +2164,11 @@ pub(crate) fn stop_core_processes(process_state: &CoreProcessState, include_untr
     }
 }
 
-pub(crate) fn core_install_dir() -> Result<PathBuf, String> {
+pub fn core_install_dir() -> Result<PathBuf, String> {
     Ok(core_base_dir()?.join("cpa-core"))
 }
 
-pub(crate) fn executable_dir() -> Result<PathBuf, String> {
+pub fn executable_dir() -> Result<PathBuf, String> {
     let exe_path = env::current_exe().map_err(|err| format!("Failed to read current executable path: {err}"))?;
     exe_path
         .parent()
@@ -2916,7 +2916,7 @@ pub(crate) fn close_windows_handle(handle: isize) {
     }
 }
 
-pub(crate) fn terminate_child(child: &mut Child) -> Result<(), String> {
+pub fn terminate_child(child: &mut Child) -> Result<(), String> {
     if child
         .try_wait()
         .map_err(|error| format!("Failed to check CPA kernel process status: {error}"))?
@@ -3527,7 +3527,7 @@ pub(crate) fn checked_archive_path(base_dir: &Path, entry_path: &Path) -> Result
     Ok(base_dir.join(entry_path))
 }
 
-pub(crate) fn is_zip_symlink(file: &zip::read::ZipFile<'_>) -> bool {
+pub fn is_zip_symlink(file: &zip::read::ZipFile<'_>) -> bool {
     file.unix_mode()
         .map(|mode| mode & 0o170000 == 0o120000)
         .unwrap_or(false)

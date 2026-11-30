@@ -1,5 +1,6 @@
 import { onCoreInstallProgress, onConfigFilesChanged } from '../services/events';
 import { openExternalUrl } from '../services/appSettings';
+import { getVersion, useRuntimeCapabilities } from '../services/platform';
 import {
   getVersionSourceSettings,
   listCoreVersions,
@@ -119,6 +120,8 @@ export function selectAppVersionComparison(
 
 export function VersionManagementPage({ displaySeries = 'stable' }: { displaySeries?: AppVersionSeries }) {
   const external = Boolean(selectedRemoteEndpoint());
+  const capabilities = useRuntimeCapabilities();
+  const isWebUiMode = capabilities.mode === 'webui';
   const { t } = useI18n();
   const {
     task: appUpdateTask,
@@ -141,6 +144,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   } = useCoreUpdate();
 
   const [appBaselines, setAppBaselines] = useState<AppVersionBaselines | null>(null);
+  const [runtimeAppVersion, setRuntimeAppVersion] = useState(() => capabilities.appVersion || '');
   const [appCheck, setAppCheck] = useState<{ series: AppVersionSeries; info: AppUpdateInfo | null; error: string } | null>(null);
   const requestSequence = useRef(0);
   const checkAppUpdate = useCallback(async () => {
@@ -469,6 +473,12 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
       })
       .catch(() => undefined);
 
+    void getVersion()
+      .then((version) => {
+        if (!disposed && version) setRuntimeAppVersion(version);
+      })
+      .catch(() => undefined);
+
     return () => {
       disposed = true;
       unlisten?.();
@@ -483,8 +493,17 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const busy = checkingLatest || installing || coreProcessBusy;
   const installDisabled = installing || coreProcessBusy;
 
-  const currentAppVersion = resolvedAppVersion
-    ? (appIsPreview ? resolvedAppVersion : displayAppVersion(resolvedAppVersion))
+  const installedAppSeries = appUpdate?.installedSeries ?? appBaselines?.installedSeries ?? null;
+  const fallbackStableVersion = !appIsPreview
+    && !external
+    && installedAppSeries !== 'preview'
+    && runtimeAppVersion.trim()
+    && !runtimeAppVersion.includes('-preview')
+    ? runtimeAppVersion.trim()
+    : null;
+  const effectiveCurrentAppVersion = resolvedAppVersion ?? fallbackStableVersion;
+  const currentAppVersion = effectiveCurrentAppVersion
+    ? (appIsPreview ? effectiveCurrentAppVersion : displayAppVersion(effectiveCurrentAppVersion))
     : t(appBaselines || appUpdate ? 'appUpdate.baselineUnknown' : 'common.detecting');
   const latestPackageVersion = appUpdate?.latestVersion ? displayAppVersion(appUpdate.latestVersion) : '';
   const latestAppVersion = appUpdate?.latestSeriesVersion
@@ -494,13 +513,17 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const appHasUpdate = Boolean(appUpdate?.updateAvailable);
   const showInstallNow = !external && Boolean(appUpdate?.installAvailable && appUpdate.autoUpdateSupported);
   const appActionCount = showInstallNow ? 3 : 2;
-  const appDownloadLabel = t(appIsPreview ? 'appUpdate.downloadPreview' : 'appUpdate.downloadStable');
-  const appDownloadTitle = latestPackageVersion
-    ? [
-        t('appUpdate.downloadTitle', { version: latestPackageVersion }),
-        appUpdate?.downloadFileName,
-      ].filter(Boolean).join(' · ')
-    : appDownloadLabel;
+  const appDownloadLabel = isWebUiMode
+    ? t('appUpdate.openRelease')
+    : t(appIsPreview ? 'appUpdate.downloadPreview' : 'appUpdate.downloadStable');
+  const appDownloadTitle = isWebUiMode
+    ? t('appUpdate.openRelease')
+    : latestPackageVersion
+      ? [
+          t('appUpdate.downloadTitle', { version: latestPackageVersion }),
+          appUpdate?.downloadFileName,
+        ].filter(Boolean).join(' · ')
+      : appDownloadLabel;
   const appUnsupportedReason = localizeAppUpdateUnsupportedReason(appUpdate?.unsupportedReason, t);
   const appVersionStatusLabel: string | null = appUpdateTask.running
     ? t(`appUpdate.phase.${appUpdateTask.phase}` as Parameters<typeof t>[0])
@@ -661,7 +684,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
         <article className="version-list-item app-module-card surface-panel">
           <div className="version-item-content">
             <div className="version-card-top">
-              <h2>{t('kernel.versions.appCardTitle')}</h2>
+              <h2>{t(isWebUiMode ? 'kernel.versions.webCardTitle' : 'kernel.versions.appCardTitle')}</h2>
               {appVersionStatusLabel ? (
                 <span className={`version-row-status ${appVersionStatusTone}`} title={appUpdateError || appVersionStatusLabel}>
                   {appVersionStatusLabel}
@@ -720,9 +743,13 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
 
             <button
               type="button"
-              className={appUpdate?.autoUpdateSupported ? 'secondary-button' : 'primary-button'}
+              className={!appUpdate?.autoUpdateSupported && appHasUpdate ? 'primary-button' : 'secondary-button'}
               title={appDownloadTitle}
-              onClick={() => void openAppRelease(resolveAppDownloadUrl(appUpdate, displaySeries))}
+              onClick={() => void openAppRelease(
+                isWebUiMode
+                  ? (appUpdate?.releaseUrl || getAppReleaseUrl(displaySeries))
+                  : resolveAppDownloadUrl(appUpdate, displaySeries),
+              )}
             >
               <Download size={15} aria-hidden="true" />
               <span>{appDownloadLabel}</span>
@@ -1090,6 +1117,12 @@ function localizeAppUpdateUnsupportedReason(
   }
   if (trimmed === 'The update manifest does not include the current platform or architecture') {
     return t('appUpdate.unsupported.platformArch');
+  }
+  if (trimmed === 'In-app self-update is disabled in headless WebUI mode; update the ecpa-web binary or container image instead') {
+    return t('appUpdate.unsupported.webui');
+  }
+  if (trimmed === 'In-app self-update requires a writable EasyCLIProxyAPI-web portable installation; update the binary or container image instead') {
+    return t('appUpdate.unsupported.webuiPortable');
   }
   return trimmed;
 }

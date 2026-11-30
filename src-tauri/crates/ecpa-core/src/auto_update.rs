@@ -513,7 +513,9 @@ async fn download_target(
         }
         result?;
     } else {
-        let (info, pending) = metadata(token, app_update::resolve_app_update(config)).await?;
+        let variant = AppUpdateVariant::from_app(app);
+        let (info, pending) =
+            metadata(token, app_update::resolve_app_update_for_variant(config, variant)).await?;
         *version = info.latest_version;
         let Some(pending) = pending.filter(|_| info.update_available) else {
             return Ok(cached_version);

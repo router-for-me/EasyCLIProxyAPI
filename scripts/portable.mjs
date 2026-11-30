@@ -104,7 +104,7 @@ const manifest = isWebVariant
       builtAt: new Date().toISOString(),
       platform: targetOS,
       arch: targetArch,
-      autoUpdate: false,
+      autoUpdate: ['windows', 'linux', 'darwin'].includes(targetOS),
     }
   : {
       schemaVersion: 1,

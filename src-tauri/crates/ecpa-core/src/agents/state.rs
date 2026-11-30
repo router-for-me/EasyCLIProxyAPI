@@ -20,7 +20,7 @@ pub(crate) fn agent_state_path(paths: &[PathBuf]) -> Result<PathBuf, String> {
     Ok(primary.with_file_name(format!("{file_name}.cpa-gui.state.json")))
 }
 
-pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
+pub fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 

@@ -6,10 +6,12 @@ mod upload;
 
 use auth::{AuthManager, AuthMode, WebServerRuntimeInfo};
 use config::{parse_cli_args, resolve_config, usage_text};
+use ecpa_app::{
+    bootstrap_core_states, shutdown_core_services, start_local_background_services,
+    try_run_helper_subcommand,
+};
 use ecpa_core::{
-    acquire_app_instance_guard, bootstrap_core_states, set_data_dir_override,
-    shutdown_core_services, start_local_background_services, try_run_helper_subcommand,
-    AppHandle as CoreAppHandle,
+    acquire_app_instance_guard, set_data_dir_override, AppHandle as CoreAppHandle,
 };
 use server::{build_router, serve, AppState, WebHostPlatform};
 use std::{
@@ -113,6 +115,13 @@ fn main() {
 
     if remote_launch {
         ecpa_core::usage::start_usage_collector(core_app.clone());
+        if let Some(ack_path) = bootstrap.portable_update_ack.as_ref() {
+            if let Err(error) =
+                ecpa_core::acknowledge_update_runtime_with_probe(ack_path, false, || Ok((0, 0)))
+            {
+                eprintln!("Application update runtime acceptance failed: {error}");
+            }
+        }
     } else {
         start_local_background_services(
             &core_app,
@@ -128,6 +137,7 @@ fn main() {
         data_dir: web_config.data_dir.clone(),
         static_dir: web_config.static_dir.clone(),
         active_sse_clients,
+        shutdown: shutdown.clone(),
     };
     let auth_mode = app_state.auth.mode();
     let router = build_router(app_state);

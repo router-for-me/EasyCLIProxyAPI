@@ -224,3 +224,56 @@ for (const tag of ['preview-20261121-0146', 'v0.3.117-preview.20261121-0146']) {
     }
   });
 }
+
+describe('WebUI 便携更新清单', () => {
+  test.each([
+    ['windows', 'Windows', 'zip', 'zip'],
+    ['linux', 'Linux', 'tar.gz', 'tar.gz'],
+    ['darwin', 'Darwin', 'dmg', 'tar.gz'],
+  ] as const)('%s 清单在存在 WebUI 包时写入 webAssets', async (platform, display, suffix, webSuffix) => {
+    const root = await mkdtemp(join(tmpdir(), `easycli-web-manifest-${platform}-`));
+    try {
+      for (const arch of ['amd64', 'aarch64']) {
+        await writeFile(join(root, `EasyCLIProxyAPI-v1.2.3-${display}-${arch}.${suffix}`), `${platform} desktop ${arch}`);
+        await writeFile(join(root, `EasyCLIProxyAPI-web-v1.2.3-${display}-${arch}.${webSuffix}`), `${platform} web ${arch}`);
+      }
+      const manifest = await generatePortableUpdateManifest({
+        directory: root,
+        platform,
+        repository: 'router-for-me/EasyCLIProxyAPI',
+        gitcodeRepository: 'mirror-owner/EasyCLIProxyAPI',
+        tag: 'v1.2.3',
+        publishedAt: '2026-11-30T00:00:00.000Z',
+      });
+      expect(manifest.webAssets).toBeDefined();
+      for (const arch of ['amd64', 'aarch64']) {
+        const asset = manifest.webAssets[`${platform}-${arch}`];
+        expect(asset.url).toBe(
+          `https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v1.2.3/EasyCLIProxyAPI-web-v1.2.3-${display}-${arch}.${webSuffix}`,
+        );
+        expect(asset.fallbackUrls).toEqual([
+          `https://api.gitcode.com/api/v5/repos/mirror-owner/EasyCLIProxyAPI/releases/v1.2.3/attach_files/EasyCLIProxyAPI-web-v1.2.3-${display}-${arch}.${webSuffix}/download`,
+        ]);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test('WebUI 包只存在单一架构时拒绝生成不完整清单', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'easycli-web-manifest-partial-'));
+    try {
+      for (const arch of ['amd64', 'aarch64']) {
+        await writeFile(join(root, `EasyCLIProxyAPI-v1.2.3-Linux-${arch}.tar.gz`), `desktop ${arch}`);
+      }
+      await writeFile(join(root, 'EasyCLIProxyAPI-web-v1.2.3-Linux-amd64.tar.gz'), 'web amd64 only');
+      await expect(generatePortableUpdateManifest({
+        directory: root,
+        platform: 'linux',
+        tag: 'v1.2.3',
+      })).rejects.toThrow('Incomplete headless WebUI release assets');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
