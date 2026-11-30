@@ -38,6 +38,7 @@ const fixture = {
   port: 8317,
   refreshPanel: () => {},
   resolvePanel: () => {},
+  changeAgentConfig: () => emit('config-files-changed', { paths: ['C:/Users/demo/.codex/config.toml'], errors: [], affectsCoreConfig: false }),
   changeConfig: () => { fixture.port += 1; return emit('config-files-changed', {}); },
   reverseModels: () => { fixture.models = [...fixture.models].reverse(); },
   releaseModels: () => { fixture.holdModels = false; fixture.modelReleases.splice(0).forEach((release) => release()); },
