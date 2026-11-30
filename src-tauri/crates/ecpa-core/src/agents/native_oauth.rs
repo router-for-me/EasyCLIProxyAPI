@@ -68,8 +68,18 @@ pub(crate) fn codex_openai_proxy_enabled(home: &Path) -> Result<bool, String> {
     Ok(codex_uses_openai_proxy(&parse_codex_document(content.as_deref(), "Codex config.toml")?))
 }
 
+fn codex_uses_drifted_openai_proxy(document: &toml_edit::Document) -> bool {
+    document.get("model_provider").and_then(toml_edit::Item::as_str) == Some("openai")
+        && document
+            .get("openai_base_url")
+            .and_then(toml_edit::Item::as_str)
+            .is_some_and(is_managed_agent_base_url)
+}
+
 fn restore_cpa_provider_identity(document: &mut toml_edit::Document, state: &mut NativeOAuthState) -> Result<(), String> {
-    if !codex_uses_openai_proxy(document) { return Ok(()); }
+    if !codex_uses_openai_proxy(document) && !codex_uses_drifted_openai_proxy(document) {
+        return Ok(());
+    }
     let saved = parse_codex_document(state.original_openai_override.as_deref(), "Saved OpenAI provider")?;
     restore_codex_table_item(document.as_table_mut(), Some(saved.as_table()), "openai_base_url");
     document["model_provider"] = toml_edit::value(MANAGED_AGENT_PROVIDER_ID);
@@ -359,18 +369,71 @@ pub(crate) fn close_codex_configuration(home: &Path) -> Result<AgentConfigAction
     let mut state = parse_state(before[0].1.as_deref())?;
     let mut current = parse_codex_document(text(before[2].1.as_deref())?, "Codex config.toml")?;
     restore_cpa_provider_identity(&mut current, &mut state)?;
-    if current
+    let has_cpa_provider = current
         .get("model_provider")
         .and_then(toml_edit::Item::as_str)
-        != Some(MANAGED_AGENT_PROVIDER_ID)
-    {
-        return Ok(action_result(
-            "unchanged",
-            false,
-            None,
-            Vec::new(),
-            Vec::new(),
-        ));
+        == Some(MANAGED_AGENT_PROVIDER_ID);
+    let has_cpa_catalog = current
+        .get("model_catalog_json")
+        .and_then(toml_edit::Item::as_str)
+        == Some(CODEX_MODEL_CATALOG_FILE);
+    let has_cpa_model = current
+        .get("model")
+        .and_then(toml_edit::Item::as_str)
+        .is_some_and(|model| {
+            model == MANAGED_AGENT_PROVIDER_ID
+                || model.starts_with(&format!("{MANAGED_AGENT_PROVIDER_ID}/"))
+        });
+    if !has_cpa_provider {
+        if !has_cpa_catalog && !has_cpa_model && !state.enabled {
+            return Ok(action_result(
+                "unchanged",
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ));
+        }
+        if let Some(auth) = text(before[1].1.as_deref())? {
+            parse_agent_json_object(Some(auth), "Codex auth.json")?;
+        }
+        if has_cpa_catalog {
+            current.remove("model_catalog_json");
+        }
+        if has_cpa_model {
+            current.remove("model");
+        }
+        state.enabled = false;
+        state.original_settings = None;
+        state.original_auth = None;
+        state.restore_full_routing = false;
+        state.original_openai_override = None;
+        state.cpa_settings.clear();
+        state.cpa_auth = None;
+        let next_state = if before[0].1.is_some() {
+            Some(
+                serde_json::to_vec_pretty(&state)
+                    .map_err(|_| "Failed to save Codex switch record")?,
+            )
+        } else {
+            None
+        };
+        let rendered = current.to_string();
+        let after = vec![
+            (paths[0].clone(), next_state),
+            (paths[1].clone(), before[1].1.clone()),
+            (
+                paths[2].clone(),
+                if rendered.trim().is_empty() {
+                    None
+                } else {
+                    Some(rendered.into_bytes())
+                },
+            ),
+        ];
+        let mut result = commit_config("codex", &paths, &before, &after, "close", None)?;
+        result.enabled = false;
+        return Ok(result);
     }
     let original = state.original_settings.as_deref();
     let restored = build_restored_codex_agent_config(Some(&current.to_string()), original)?;

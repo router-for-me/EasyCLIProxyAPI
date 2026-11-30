@@ -5714,7 +5714,7 @@ textarea:focus-visible {
   width: 8px;
   height: 8px;
   border-radius: var(--radius-full);
-  background: var(--color-surface-subtle);
+  background: var(--color-success);
 }
 
 .agent-config-panel {
@@ -6570,9 +6570,14 @@ textarea:focus-visible {
   overflow: hidden;
 }
 
+.agent-status-grid.triple-status-grid,
 .agent-status-grid.dual-install-status-grid,
 .agent-status-grid.pi-status-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.agent-status-grid.quad-status-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .agent-status-grid > div {
@@ -6608,6 +6613,34 @@ textarea:focus-visible {
 
 .agent-status-grid .agent-status-install.is-missing strong {
   color: var(--color-warning-text);
+}
+
+.agent-status-grid .agent-status-connection.is-connected .agent-status-icon {
+  color: var(--color-success);
+}
+
+.agent-status-grid .agent-status-connection.is-connected strong {
+  color: var(--color-success-text);
+}
+
+.agent-status-grid .agent-status-connection.is-needs-repair .agent-status-icon {
+  color: var(--color-warning);
+}
+
+.agent-status-grid .agent-status-connection.is-needs-repair strong {
+  color: var(--color-warning-text);
+}
+
+.agent-status-grid .agent-status-connection.is-invalid .agent-status-icon {
+  color: var(--color-danger);
+}
+
+.agent-status-grid .agent-status-connection.is-invalid strong {
+  color: var(--color-danger-text);
+}
+
+.agent-status-grid .agent-status-connection.is-disconnected .agent-status-icon {
+  color: var(--color-indicator-neutral);
 }
 
 .agent-status-grid .agent-version-update-label {
@@ -11409,6 +11442,7 @@ textarea:focus-visible {
   }
 
   .agent-status-grid,
+  .agent-status-grid.triple-status-grid,
   .agent-status-grid.dual-install-status-grid,
   .agent-status-grid.pi-status-grid {
     grid-template-columns: 1fr;
@@ -11417,6 +11451,24 @@ textarea:focus-visible {
 
   .agent-status-grid > div + div {
     border-left: 0;
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
+  }
+
+  .agent-status-grid.quad-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-height: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div + div {
+    border-left: 1px solid var(--surface-section-border, var(--color-border-default));
+    border-top: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div:nth-child(n + 3) {
     border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
 
@@ -11968,7 +12020,9 @@ textarea:focus-visible {
   }
 
   .agent-list-items,
-  .agent-status-grid {
+  .agent-status-grid,
+  .agent-status-grid.triple-status-grid,
+  .agent-status-grid.quad-status-grid {
     grid-template-columns: 1fr;
   }
 
@@ -11976,7 +12030,8 @@ textarea:focus-visible {
     height: auto;
   }
 
-  .agent-status-grid > div + div {
+  .agent-status-grid > div + div,
+  .agent-status-grid.quad-status-grid > div + div {
     border-left: 0;
     border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }

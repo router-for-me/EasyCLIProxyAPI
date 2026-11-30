@@ -139,22 +139,22 @@ export function AgentConnectBlockNotice({
     : '';
   const actions = [
     reason === 'configInvalid' && canTemplate && onTemplate
-      ? <button key="template" type="button" className="link-button" onClick={onTemplate}>{t('agents.modify.default')}</button>
+      ? <button key="template" type="button" className="secondary-button compact-button" onClick={onTemplate}>{t('agents.modify.default')}</button>
       : null,
     (reason === 'configInvalid' || reason === 'clientUnavailable') && onOpenManagement
-      ? <button key="management" type="button" className="link-button" onClick={onOpenManagement}>{t('agents.executablePath.openManagement')}</button>
+      ? <button key="management" type="button" className="secondary-button compact-button" onClick={onOpenManagement}>{t('agents.executablePath.openManagement')}</button>
       : null,
     (reason === 'noModels' || reason === 'modelSelectionGone') && onRefreshModels
-      ? <button key="refresh" type="button" className="link-button" onClick={onRefreshModels}>{t('agents.model.refresh')}</button>
+      ? <button key="refresh" type="button" className="secondary-button compact-button" onClick={onRefreshModels}>{t('agents.model.refresh')}</button>
       : null,
     reason === 'noModels' && onNavigateToSource
-      ? <button key="oauth" type="button" className="link-button" onClick={() => onNavigateToSource('oauth')}>{t('ui.ux.homeQuickStartOAuth')}</button>
+      ? <button key="oauth" type="button" className="secondary-button compact-button" onClick={() => onNavigateToSource('oauth')}>{t('ui.ux.homeQuickStartOAuth')}</button>
       : null,
     reason === 'noModels' && onNavigateToSource
-      ? <button key="api" type="button" className="link-button" onClick={() => onNavigateToSource('api')}>{t('ui.ux.homeQuickStartApi')}</button>
+      ? <button key="api" type="button" className="secondary-button compact-button" onClick={() => onNavigateToSource('api')}>{t('ui.ux.homeQuickStartApi')}</button>
       : null,
   ].filter(Boolean);
-  return <Notice id={id} tone="warn" variant="text" className="agent-connect-block"
+  return <Notice id={id} tone="warn" variant="box" className="agent-connect-block"
     action={actions.length ? <div className="agent-connect-block-actions">{actions}</div> : undefined}>
     <span>{connectBlockNoticeText(reason, t)}</span>
     {modelList ? <span className="agent-connect-block-models">{modelList}</span> : null}
@@ -164,7 +164,7 @@ export function AgentConnectBlockNotice({
 export function AgentConfigManagementPanel({
   codexProviderControl, codexRemoteCompactionControl, codexApprovalModelControl,
   pi, codex, busyAction, canTemplate, canUpdatePi, canUninstallPi, pluginInstalled, pluginVersion, updateLabel,
-  executablePath, onChooseExecutablePath, onClearExecutablePath, onBackup, onRestore, onTemplate, onClear, onUpdatePi, onUninstallPi, canClearIntegration, onClearIntegration,
+  executablePath, onChooseExecutablePath, onClearExecutablePath, onBackup, onRestore, onTemplate, onClear, onUpdatePi, onUninstallPi, canClearIntegration, onClearIntegration, canDisconnect, onDisconnect,
   dualTargets, desktopExecutablePath, onChooseDesktopExecutablePath, onClearDesktopExecutablePath,
   client, configDirectory, onSaveConfigDirectory, onChooseConfigDirectory,
 }: {
@@ -179,6 +179,7 @@ export function AgentConfigManagementPanel({
   onBackup: () => void; onRestore: () => void; onTemplate: () => void; onClear: () => void;
   onUpdatePi: () => void; onUninstallPi: () => void;
   canClearIntegration: boolean; onClearIntegration: () => void;
+  canDisconnect?: boolean; onDisconnect?: () => void;
   client: AgentClientId; configDirectory: string; onSaveConfigDirectory: (directory: string) => void; onChooseConfigDirectory: () => void;
 }) {
   const { t } = useI18n();
@@ -229,6 +230,15 @@ export function AgentConfigManagementPanel({
     </section> : null}
     {codex && codexProviderControl ? <section className="agent-management-row agent-management-provider">
       <div>{codexProviderControl}</div>
+    </section> : null}
+    {codex && onDisconnect ? <section className="agent-management-row agent-management-disconnect">
+      <div><h3>{t('agents.modify.close')}</h3><p>{t('agents.modify.closeHint')}</p></div>
+      <div className="agent-management-actions">
+        <button type="button" className="secondary-button" onClick={onDisconnect} disabled={busy || !canDisconnect}>
+          {busyAction === 'close-config' ? <LoaderCircle size={16} className="spin" /> : null}
+          {t('agents.modify.close')}
+        </button>
+      </div>
     </section> : null}
     {codex ? <section className="agent-management-row agent-management-clear-integration">
       <div><h3>{t('agents.nativeOAuth.restoreTitle')}</h3><p>{t('agents.nativeOAuth.restoreHint')}</p></div>

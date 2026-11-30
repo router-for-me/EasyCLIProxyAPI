@@ -66,6 +66,7 @@ import {
   Check,
   ChevronDown,
   FileText,
+  Link2Off,
   LoaderCircle,
   MessageSquareText,
   SlidersHorizontal,
@@ -552,6 +553,7 @@ const listStatusText = (status: AgentConfigStatus | undefined) => {
   }
   if (status.modificationState === 'invalid') return translate(locale, 'agents.status.invalid');
   if (status.id === 'codex' && status.codexNativeOauth) return translate(locale, 'agents.nativeOAuth.status');
+  if (status.connectionState === 'needs-update') return translate(locale, 'agents.connectionState.needsRepair');
   if (status.modificationState === 'applied') return translate(locale, 'agents.list.modified', { model: status.appliedModel ?? '—' });
   return status.version
     ? translate(locale, 'agents.list.installedVersion', { version: status.version })
@@ -1042,12 +1044,12 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
 
   const connectionState = activeStatus?.connectionState ?? 'invalid';
   const appliedModel = activeStatus?.currentModel ?? activeStatus?.appliedModel ?? '';
-  const canCloseConfiguration = !isPiClient && !nativeOauth
-    && (connectionState === 'configured' || (selected !== 'codex' && connectionState === 'needs-update'));
+  const canShowCloseConfiguration = !isPiClient;
   const configurationActionLabel = t(nativeOauth ? 'agents.modify.update'
     : connectionState === 'not-configured' ? selected === 'codex' ? 'agents.modify.apply' : 'agents.modify.connect'
     : connectionState === 'needs-update' ? 'agents.modify.repair' : 'agents.modify.update');
   const configurationWriteBlocked = loading || !activeStatus || connectionState === 'invalid';
+  const closeConfigurationDisabled = busy || configurationWriteBlocked || !activeStatus?.supportedPlatform;
   const formValues: AgentFormValues = {
     model: isClaudeModelMappingClient ? '' : selectedModel,
     oauthConfiguration: selected === 'codex' && oauthConfiguration,
@@ -1360,14 +1362,19 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
     setConfigurationNotice('');
     setClearNotice('');
     try {
-      await removeSelectedConfiguration();
+      const result = await removeSelectedConfiguration();
       clearPendingChanges();
       if (isClaudeModelMappingClient) claudeModelMappingsDirtyRef.current[selected] = false;
       await reloadStatusesAfterAction();
       setModelSelectionError('');
       setModelError('');
-      setConfigurationNotice(selected === 'codex' ? t('agents.modify.closed')
-        : t('agents.clearIntegration.success', { name: activeDefinition.name }));
+      setConfigurationNotice(
+        result.outcome === 'unchanged'
+          ? t('agents.modify.alreadyDisconnected')
+          : selected === 'codex'
+            ? t('agents.modify.closed')
+            : t('agents.clearIntegration.success', { name: activeDefinition.name }),
+      );
     } catch (cause) {
       setConfigurationError(String(cause));
     } finally {
@@ -1965,15 +1972,28 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
     </section>
   ) : null;
 
-  const closeConfigurationButton = canCloseConfiguration ? (
+  const closeConfigurationButton = canShowCloseConfiguration ? (
     <button type="button" className="secondary-button agent-close-configuration"
-      title={t(selected === 'codex' ? 'agents.modify.closeHint' : 'agents.clearIntegration.description')}
-      disabled={busy || configurationWriteBlocked}
+      title={connectionState === 'invalid'
+        ? t('agents.modify.invalid')
+        : t(selected === 'codex' ? 'agents.modify.closeHint' : 'agents.clearIntegration.description')}
+      disabled={closeConfigurationDisabled}
       onClick={() => void closeConfigurationChanges()}>
       {busyAction === 'close-config' ? <LoaderCircle size={16} className="spin" /> : null}
       {t('agents.modify.close')}
     </button>
   ) : null;
+
+  const connectionStatusMeta = loading || !activeStatus
+    ? { modifier: 'is-disconnected', label: t('agents.status.detecting'), muted: true, icon: <Link2Off size={14} className="agent-status-icon" aria-hidden="true" /> }
+    : connectionState === 'configured'
+      ? { modifier: 'is-connected', label: t('agents.connectionState.connected'), muted: false, icon: <BadgeCheck size={14} className="agent-status-icon" aria-hidden="true" /> }
+      : connectionState === 'needs-update'
+        ? { modifier: 'is-needs-repair', label: t('agents.connectionState.needsRepair'), muted: false, icon: <AlertTriangle size={14} className="agent-status-icon" aria-hidden="true" /> }
+        : connectionState === 'invalid'
+          ? { modifier: 'is-invalid', label: t('agents.connectionState.invalid'), muted: false, icon: <AlertTriangle size={14} className="agent-status-icon" aria-hidden="true" /> }
+          : { modifier: 'is-disconnected', label: t('agents.connectionState.disconnected'), muted: true, icon: <Link2Off size={14} className="agent-status-icon" aria-hidden="true" /> };
+  const hasQuadStatusGrid = !isPiClient && (hasIndependentCliAndApp || selected === 'vscode-copilot');
 
   // The blocked reason repeats the invalid-config guidance in its own notice.
   const configurationFeedback = <AgentConfigurationFeedback pending={hasPendingChanges}
@@ -2142,7 +2162,10 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
                 <span className="agent-minimal-client-icon"><AgentMark definition={activeDefinition} size={24} /></span>
                 <div>
                   <strong>{activeDefinition.name}</strong>
-                  <span>{activeStatus?.installed ? t('agents.clientDetected') : t('agents.clientNotDetected')}</span>
+                  <span>
+                    {activeStatus?.installed ? t('agents.clientDetected') : t('agents.clientNotDetected')}
+                    {!isPiClient && activeStatus ? ` · ${connectionStatusMeta.label}` : ''}
+                  </span>
                 </div>
                 <span className="agent-minimal-version" title={activeStatus?.version ?? undefined}>
                   {activeStatus?.version ?? activeStatus?.appVersion ?? activeStatus?.cliVersion ?? t('agents.notFetched')}
@@ -2175,7 +2198,6 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
 
               <div className="agent-save-bar">
                 {configurationFeedback}
-                {shownBlockVisible ? <span className="agent-connect-block-slot" title={shownBlockReasonText} aria-hidden="true" /> : null}
                 <div className={`agent-save-actions${!isPiClient ? " agent-codex-save-actions" : ""}`}>
                   {closeConfigurationButton}
                   <button
@@ -2204,7 +2226,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
               role="tabpanel"
               aria-labelledby="agent-subpage-tab-core"
             >
-              <div className={`agent-status-grid ${hasIndependentCliAndApp ? 'dual-install-status-grid' : isPiClient || selected === 'vscode-copilot' ? 'pi-status-grid' : ''}`}>
+              <div className={`agent-status-grid ${hasQuadStatusGrid ? 'quad-status-grid' : 'triple-status-grid'} ${hasIndependentCliAndApp ? 'dual-install-status-grid' : isPiClient || selected === 'vscode-copilot' ? 'pi-status-grid' : ''}`}>
                 <div className={`agent-status-install ${activeStatus?.installed ? 'is-detected' : 'is-missing'}`}>
                   <span>
                     {activeStatus?.installed
@@ -2214,6 +2236,17 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
                   </span>
                   <strong>{activeStatus?.installed ? t('agents.clientDetected') : t('agents.clientNotDetected')}</strong>
                 </div>
+                {!isPiClient ? (
+                  <div className={`agent-status-connection ${connectionStatusMeta.modifier}`}>
+                    <span>
+                      {connectionStatusMeta.icon}
+                      {t('agents.connectionStatus')}
+                    </span>
+                    <strong className={connectionStatusMeta.muted ? 'is-muted' : undefined} title={connectionStatusMeta.label}>
+                      {connectionStatusMeta.label}
+                    </strong>
+                  </div>
+                ) : null}
                 {hasIndependentCliAndApp ? (
                   <>
                     <div>
@@ -2442,8 +2475,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
 
               <div className="agent-save-bar">
                 {configurationFeedback}
-                {shownBlockVisible ? <span className="agent-connect-block-slot" title={shownBlockReasonText} aria-hidden="true" /> : null}
-                  <div className={`agent-save-actions${!isPiClient ? " agent-codex-save-actions" : ""}`}>
+                <div className={`agent-save-actions${!isPiClient ? " agent-codex-save-actions" : ""}`}>
                   {closeConfigurationButton}
                   <button type="button" className="primary-button" onClick={applySelectedConfiguration}
                     disabled={connectDisabled}
@@ -2570,6 +2602,8 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
                 onTemplate={() => void openDefaultConfirmation()} onClear={openClearConfirmation}
                 canClearIntegration={!loading && Boolean(activeStatus?.configValid && activeStatus.supportedPlatform)}
                 onClearIntegration={() => void clearCodexIntegration()}
+                canDisconnect={!closeConfigurationDisabled}
+                onDisconnect={() => void closeConfigurationChanges()}
                 onUpdatePi={() => void updatePiProvider()}
                 onUninstallPi={() => void uninstallPiProvider()} />
             </div>
