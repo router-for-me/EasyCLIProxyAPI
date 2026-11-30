@@ -9,6 +9,7 @@ const phraseReplacements: ReadonlyArray<readonly [string, string]> = [
   ['兼容格式', '相容格式'],
   ['历史', '歷史'],
   ['高级功能', '進階功能'],
+  ['高级设置', '進階設定'],
   ['快捷配置', '快速設定'],
   ['配置面板', '設定面板'],
   ['配置管理', '設定管理'],

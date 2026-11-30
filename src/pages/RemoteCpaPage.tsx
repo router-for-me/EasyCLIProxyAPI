@@ -1,8 +1,13 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { CpaTargetSwitcher } from '../components/CpaTargetSwitcher';
+import { CpaTargetSwitcher, type CpaTargetRuntimeTone } from '../components/CpaTargetSwitcher';
 import { Dialog } from '../components/Dialog';
+import { publishGlobalNotice } from '../appNotice';
+import { useCoreRuntime } from '../coreRuntime';
 import { requestAppNavigation } from '../navigation';
 import { useI18n } from '../i18n';
+import { getGuiSettings } from '../services/appSettings';
+import { restartCoreProcess, startCoreProcess } from '../services/coreLifecycle';
+import { onConfigFilesChanged } from '../services/events';
 import {
   forgetCpaInstance, remoteCpaErrorKey, selectCpaConnection, type CpaConnection,
 } from '../services/remoteCpa';
@@ -117,10 +122,40 @@ export function CpaWorkspaceTarget({ connection, openConnection, onChange, child
   connection: CpaConnection; openConnection: (endpoint?: string) => void; onChange: (connection: CpaConnection) => void;
 }) {
   const { t } = useI18n();
+  const { status: coreStatus, statusError, publishStatus, refreshStatus } = useCoreRuntime();
   const [decision, setDecision] = useState<'local'>();
   const [busy, setBusy] = useState(false);
+  const [coreActionBusy, setCoreActionBusy] = useState(false);
+  const [localPort, setLocalPort] = useState<number | null>(null);
   const [error, setError] = useState<string>();
   const task = useRef(false);
+
+  useEffect(() => {
+    if (connection.remoteActive) return undefined;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const syncPort = () => {
+      void getGuiSettings()
+        .then((settings) => {
+          if (!cancelled && Number.isInteger(settings.port)) setLocalPort(settings.port);
+        })
+        .catch(() => undefined);
+    };
+    syncPort();
+    void onConfigFilesChanged(() => {
+      if (!cancelled) syncPort();
+    })
+      .then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [connection.remoteActive]);
+
   function choose(next: 'change' | 'local') {
     if (task.current) return;
     requestAppNavigation(() => { if (next === 'change') openConnection(); else setDecision('local'); });
@@ -143,12 +178,75 @@ export function CpaWorkspaceTarget({ connection, openConnection, onChange, child
     }
   }
 
-  const saved = { endpoints: connection.savedEndpoints ?? [], onPick: (endpoint: string) => requestAppNavigation(() => openConnection(endpoint)) };
+  async function runQuickCoreAction(action: 'start' | 'restart') {
+    if (coreActionBusy) return;
+    setCoreActionBusy(true);
+    try {
+      const result = action === 'start' ? await startCoreProcess() : await restartCoreProcess();
+      publishStatus(result);
+      if (action === 'restart') {
+        publishGlobalNotice({ key: 'kernel.notice.restarted' }, 'success');
+      }
+    } catch (failure) {
+      await refreshStatus();
+      publishGlobalNotice(
+        {
+          key: 'kernel.notice.actionFailed',
+          variables: {
+            action: t(action === 'start' ? 'kernel.action.start' : 'kernel.action.restart'),
+            error: String(failure),
+          },
+        },
+        'error',
+      );
+    } finally {
+      setCoreActionBusy(false);
+    }
+  }
+
+  const recovering = coreStatus?.recovery?.phase === 'waiting' || coreStatus?.recovery?.phase === 'restarting';
+  const runtimeBusy = coreActionBusy || Boolean(coreStatus?.starting) || coreStatus?.recovery?.phase === 'restarting';
+  const runtimeTone: CpaTargetRuntimeTone = statusError || coreStatus?.recovery?.phase === 'failed'
+    ? 'error'
+    : runtimeBusy || recovering
+      ? 'busy'
+      : coreStatus?.ready || coreStatus?.running
+        ? 'running'
+        : 'stopped';
+  const runtimeStatusHint = connection.remoteActive
+    ? t(statusError ? 'home.runtime.connectionFailed' : coreStatus?.ready ? 'remote.apiReady' : 'common.detecting')
+    : !coreStatus
+      ? t(statusError ? 'common.detectionFailed' : 'common.detecting')
+      : coreStatus.running
+        ? `${t('kernel.status.running')}${localPort ? ` :${localPort}` : ''}`
+        : t(coreStatus.installed ? 'kernel.status.stopped' : 'kernel.status.notInstalled');
+  const runtimeBadge = !connection.remoteActive && coreStatus?.running && localPort
+    ? `:${localPort}`
+    : undefined;
+
+  const openRuntime = () => requestAppNavigation(() => {
+    window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'home' }));
+  });
+
+  const saved = {
+    endpoints: connection.savedEndpoints ?? [],
+    onPick: (endpoint: string) => requestAppNavigation(() => openConnection(endpoint)),
+    runtimeTone,
+    runtimeBadge,
+    runtimeStatusHint,
+    onOpenRuntime: openRuntime,
+  };
   const close = () => { setDecision(undefined); setError(undefined); };
   return (
     <>
       {children(connection.remoteActive ? <CpaTargetSwitcher {...saved} remote endpoint={connection.endpoint} disabled={busy}
-        onChangeServer={() => choose('change')} onReturnLocal={() => choose('local')} /> : <CpaTargetSwitcher {...saved} onConnect={() => requestAppNavigation(openConnection)} />)}
+        onChangeServer={() => choose('change')} onReturnLocal={() => choose('local')} /> : <CpaTargetSwitcher
+        {...saved}
+        disabled={busy || runtimeBusy}
+        onConnect={() => requestAppNavigation(openConnection)}
+        onStartCore={coreStatus?.installed && !coreStatus.running ? () => void runQuickCoreAction('start') : undefined}
+        onRestartCore={coreStatus?.installed && coreStatus.running ? () => void runQuickCoreAction('restart') : undefined}
+      />)}
       {decision === 'local' ? <RemoteDecision key="return-local" title={t('remote.returnLocal')} confirm={t('remote.returnLocal')}
         onClose={close} onConfirm={() => void selectLocal()} busy={busy}>
         <p>{t('remote.returnConfirm')}</p>

@@ -1,21 +1,22 @@
 @use '../styles' as *;
 
+@layer pages {
 /* 分区卡片：自然高度，无固定高度/无滚动吸附（旧轮播已退役） */
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: clamp(16px, 2vw, 22px);
+  gap: 14px;
   min-width: 0;
   box-sizing: border-box;
-  padding: clamp(20px, 2.4vw, 28px);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 
   @include mobile {
-    gap: 14px;
-    padding: 16px;
+    gap: 12px;
+    padding: 0;
   }
 }
 
@@ -34,16 +35,26 @@
 
 .header {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 10px;
-  /* 说明收进 InfoTip 后标题只占一行：徽标与标题垂直居中。 */
   align-items: center;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-color);
+  padding: 2px 2px 4px;
+  border-bottom: 0;
 
   @include mobile {
     grid-template-columns: minmax(0, 1fr);
-    padding-bottom: 12px;
+    padding: 0 2px 4px;
+  }
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: end;
+
+  @include mobile {
+    justify-self: start;
   }
 }
 
@@ -65,7 +76,7 @@
   border-radius: 8px;
   color: var(--text-secondary);
   font-family: $font-mono;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.08em;
@@ -135,4 +146,5 @@
   .cardEnter {
     animation: none;
   }
+}
 }

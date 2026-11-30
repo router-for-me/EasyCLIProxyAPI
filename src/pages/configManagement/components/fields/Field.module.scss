@@ -1,5 +1,6 @@
 @use '../../styles' as *;
 
+@layer pages {
 /* 字段原语：设置行（开关 / 输入 / 下拉 / 区块编辑器共用一副骨架）+ 区块编辑器的 scoped 覆盖。
    交互反馈一律引用全局动效 tokens（--dur-* / --ease-out-strong）。 */
 
@@ -117,7 +118,7 @@
   min-width: 0;
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
+  background: var(--bg-card);
   /* 裁掉分隔线越界的部分 + 圆角；下拉菜单走 portal，不受影响。 */
   overflow: hidden;
 }
@@ -288,7 +289,7 @@
   border-radius: 6px;
   background: var(--bg-primary);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   pointer-events: none;
@@ -437,4 +438,5 @@
     outline: 2px solid color-mix(in srgb, var(--text-primary) 32%, transparent);
     outline-offset: -2px;
   }
+}
 }

@@ -1,23 +1,56 @@
 .agent-system-prompt-setting {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
+  gap: 12px 16px;
   min-width: 0;
-  padding: 12px 16px;
+  padding: 14px 16px;
+}
+
+.agent-system-prompt-lead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.agent-system-prompt-icon {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--surface-section-border, var(--color-border-default));
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  color: var(--color-text-secondary);
+}
+
+.agent-system-prompt-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
 }
 
 .agent-system-prompt-setting h3 {
   margin: 0;
   color: var(--color-text-primary);
   font-size: var(--font-size-section);
+  line-height: 1.35;
 }
 
 .agent-system-prompt-setting p {
-  margin: 2px 0 0;
-  color: var(--color-text-secondary);
+  margin: 0;
+  color: var(--color-text-muted);
   font-size: var(--font-size-meta);
+  line-height: 1.45;
+}
+
+.agents-page-embedded .agent-system-prompt-setting {
+  padding: 12px 14px;
 }
 
 .config-dialog.agent-prompt-dialog {
@@ -182,9 +215,20 @@
 .agent-system-prompt-setting > button,
 .agent-prompt-footer button,
 .agent-prompt-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: auto;
   max-width: 100%;
   white-space: normal;
+}
+
+.agent-system-prompt-setting > button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  white-space: nowrap;
 }
 
 @media (max-width: 760px) {

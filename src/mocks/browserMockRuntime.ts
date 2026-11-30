@@ -4,10 +4,11 @@ import { defaultAutoUpdateSettings, validateAutoUpdateSettings, type AutoUpdateS
 import { applyTemplateChanges, readTemplatePath, sameTemplateValue, type TemplateConfigChange } from '../services/templateConfig';
 import { requestBucketRangeLabel } from '../services/authFileRequests';
 import { createPluginMock, type PluginWebviewMockState } from './pluginMock';
+import { createAccountSwitchMock } from './accountSwitchMock';
 import { createQuotaMock, createQuotaMockFiles } from './quotaMock';
 import { normalizeAuthFileTags } from '../services/authFiles';
 import { hasDeepSeekArgumentConflict, parseAgentLaunchArguments } from '../services/agentLaunchArguments';
-import type { AcpStatus } from '../services/acp';
+import { DEFAULT_ACP_POOL_SETTINGS, type AcpAccountRuntime, type AcpPoolSettings, type AcpStatus } from '../services/acp';
 import type { UsageQuery } from '../services/usage';
 import { filterMockUsage, mockUsageAnalysis, mockUsageOverview, mockUsagePricing } from './usageMock';
 import { initialMockConfigYaml } from './configDocumentFixture';
@@ -30,6 +31,11 @@ export type BrowserMockOptions = {
 export type BrowserMockRuntime = {
   scenario: BrowserMockScenario;
   invoke: (command: string, payload?: unknown) => Promise<unknown>;
+};
+
+export type BrowserMockNetworkOptions = {
+  host?: string;
+  lanIp?: string | null;
 };
 
 const SCENARIOS = new Set<BrowserMockScenario>(['running', 'stopped', 'empty', 'error']);
@@ -153,16 +159,16 @@ function createCoreStatus(scenario: BrowserMockScenario) {
 function createUsageEvents() {
   const models = ['gpt-5.2-codex', 'claude-sonnet-4-6', 'gemini-3-pro'];
   const longError = 'Mock upstream rate limit exceeded: this preview account reached its per-minute request allowance while several parallel jobs were active. The proxy retried the request three times, but every attempt received HTTP 429. Retry after 45 seconds or reduce the number of concurrent requests. If this keeps happening, check the provider quota and the client retry policy. Diagnostic context: route=/v1/responses, attempt=3/3, window=60s, trace=preview_long_error_0123456789abcdefghijklmnopqrstuvwxyz_0123456789abcdefghijklmnopqrstuvwxyz.';
-  return Array.from({ length: 18 }, (_, index) => {
+  const recentEvents = Array.from({ length: 18 }, (_, index) => {
     const failed = index === 5 || index === 13;
-    const input = 1_200 + index * 137;
-    const output = failed ? 0 : 380 + index * 31;
-    const reasoning = failed ? 0 : 160 + index * 19;
-    const cacheRead = index % 3 === 0 ? 640 : 0;
+    const input = 12_400 + index * 2_850;
+    const output = failed ? 0 : 3_200 + index * 410;
+    const reasoning = failed ? 0 : 960 + index * 110;
+    const cacheRead = index % 3 === 0 ? 4_200 : 0;
     return {
       id: `mock-event-${index + 1}`,
       row_id: String(index + 1),
-      timestamp: isoHoursAgo(index < 5 ? (index + 1) / 120 : index / 2),
+      timestamp: isoHoursAgo(index < 5 ? (index + 1) / 450 : index / 2),
       latency_ms: 620 + index * 47,
       ttft_ms: failed ? null : 180 + index * 9,
       source: index % 2 === 0 ? 'codex' : 'claude-code',
@@ -196,6 +202,158 @@ function createUsageEvents() {
       },
     };
   });
+
+  // Multi-window historical records across current and previous 5h/daily/weekly/monthly cycles.
+  const windowSeeds: Array<{
+    authIndex: string;
+    provider: string;
+    source: string;
+    sourceDisplay: string;
+    model: string;
+    endpoint: string;
+    hoursAgo: number[];
+    inputBase: number;
+    outputBase: number;
+  }> = [
+    {
+      authIndex: 'mock-codex-1',
+      provider: 'openai-oauth',
+      source: 'codex',
+      sourceDisplay: 'Codex',
+      model: 'gpt-5.2-codex',
+      endpoint: '/v1/responses',
+      hoursAgo: [0.6, 1.4, 2.2, 4.8, 6.2, 7.1, 26, 54, 110, 148, 196],
+      inputBase: 148_000,
+      outputBase: 32_000,
+    },
+    {
+      authIndex: 'mock-claude-1',
+      provider: 'claude-oauth',
+      source: 'claude-code',
+      sourceDisplay: 'Claude Code',
+      model: 'claude-sonnet-4-6',
+      endpoint: '/v1/messages',
+      hoursAgo: [0.4, 1.1, 1.8, 3.6, 5.8, 7.4, 30, 68, 124, 182],
+      inputBase: 112_000,
+      outputBase: 26_000,
+    },
+    {
+      authIndex: 'mock-codex-exhausted',
+      provider: 'openai-oauth',
+      source: 'codex',
+      sourceDisplay: 'Codex',
+      model: 'gpt-5.2-codex',
+      endpoint: '/v1/responses',
+      hoursAgo: [0.3, 0.9, 1.7, 2.8, 3.5, 5.4, 6.9, 36, 84, 152, 210],
+      inputBase: 260_000,
+      outputBase: 58_000,
+    },
+    {
+      authIndex: 'mock-antigravity-team-with-a-long-account-name',
+      provider: 'antigravity',
+      source: 'antigravity-cli',
+      sourceDisplay: 'Antigravity CLI',
+      model: 'gemini-3-pro',
+      endpoint: '/v1/chat/completions',
+      hoursAgo: [0.5, 1.5, 5.6, 42, 136],
+      inputBase: 94_000,
+      outputBase: 21_000,
+    },
+    {
+      authIndex: 'mock-antigravity-team-with-a-long-account-name',
+      provider: 'antigravity',
+      source: 'antigravity-cli',
+      sourceDisplay: 'Antigravity CLI',
+      model: 'claude-sonnet-4-6',
+      endpoint: '/v1/messages',
+      hoursAgo: [0.7, 1.6, 6.1, 48, 142],
+      inputBase: 135_000,
+      outputBase: 29_000,
+    },
+    {
+      authIndex: 'mock-kimi-personal',
+      provider: 'kimi',
+      source: 'kimi-code',
+      sourceDisplay: 'Kimi Code',
+      model: 'kimi-k2-5',
+      endpoint: '/v1/chat/completions',
+      hoursAgo: [0.8, 2.4, 6.5, 38, 130, 260],
+      inputBase: 88_000,
+      outputBase: 19_000,
+    },
+    {
+      authIndex: 'mock-xai-subscription',
+      provider: 'xai',
+      source: 'grok-build',
+      sourceDisplay: 'Grok Build',
+      model: 'grok-code',
+      endpoint: '/v1/chat/completions',
+      hoursAgo: [1.2, 4.5, 28, 76, 168],
+      inputBase: 76_000,
+      outputBase: 18_000,
+    },
+    {
+      authIndex: 'mock-devin-team',
+      provider: 'devin',
+      source: 'opencode',
+      sourceDisplay: 'OpenCode',
+      model: 'claude-sonnet-4-6',
+      endpoint: '/v1/messages',
+      hoursAgo: [1.0, 3.8, 14, 32, 92, 176],
+      inputBase: 92_000,
+      outputBase: 22_000,
+    },
+  ];
+
+  let nextId = recentEvents.length + 1;
+  const historicalEvents = windowSeeds.flatMap((seed) =>
+    seed.hoursAgo.map((hours, offset) => {
+      const id = nextId++;
+      const input = seed.inputBase + offset * 14_500;
+      const output = seed.outputBase + offset * 3_200;
+      const cacheRead = Math.round(input * 0.35);
+      return {
+        id: `mock-window-event-${id}`,
+        row_id: String(id),
+        timestamp: isoHoursAgo(hours),
+        latency_ms: 740 + offset * 55,
+        ttft_ms: 210 + offset * 12,
+        source: seed.source,
+        source_display: seed.sourceDisplay,
+        failed: false,
+        canceled: false,
+        failure_status: 0,
+        failure_body: '',
+        provider: seed.provider,
+        auth_index: seed.authIndex,
+        auth_type: 'oauth',
+        client_agent: seed.source,
+        request_id: `mock-window-req-${id}`,
+        response_model: seed.model,
+        model: seed.model,
+        alias: '',
+        reasoning_effort: 'medium',
+        service_tier: 'default',
+        response_service_tier: 'default',
+        endpoint: seed.endpoint,
+        api_key_hash: 'mock-key-hash',
+        api_key_display: 'sk-mock••••••••2026',
+        api_key_remark: 'Browser Mock key',
+        tokens: {
+          input_tokens: input,
+          output_tokens: output,
+          reasoning_tokens: Math.round(output * 0.25),
+          cache_read_tokens: cacheRead,
+          cache_creation_tokens: 0,
+          total_tokens: input + output,
+        },
+      };
+    }),
+  );
+
+  return [...recentEvents, ...historicalEvents].sort(
+    (left, right) => Date.parse(right.timestamp) - Date.parse(left.timestamp),
+  );
 }
 
 function createAgentStatuses() {
@@ -294,6 +452,7 @@ function createState(scenario: BrowserMockScenario) {
       auth_index: 'mock-codex-1',
       account_id: 'acct_mock_codex',
       email: 'codex.mock@example.com',
+      status: 'active',
       disabled: false,
       priority: 0,
       success: 138,
@@ -315,6 +474,7 @@ function createState(scenario: BrowserMockScenario) {
       path: 'C:\\EasyCLIProxyAPI\\oauth\\claude-team.json',
       auth_index: 'mock-claude-1',
       email: 'claude.mock@example.com',
+      status: 'active',
       disabled: false,
       priority: 0,
       success: 92,
@@ -395,6 +555,7 @@ function createState(scenario: BrowserMockScenario) {
   };
   return {
     scenario,
+    managementSecretKey: 'webui-mock-preview-0123456789abcdef0123456789abcdef',
     coreStatus: createCoreStatus(scenario),
     guiSettings: {
       host: '127.0.0.1',
@@ -417,6 +578,9 @@ function createState(scenario: BrowserMockScenario) {
       requestLog: false,
       pluginsEnabled: false,
       managementSecretConfigured: true,
+      managementSecretIsLegacyDefault: false,
+      managementSecretReadable: true,
+      managementSecretMasked: 'we••••••ef' as string | null,
       host: '127.0.0.1',
       port: 8317,
       allowLan: false,
@@ -538,6 +702,21 @@ function createState(scenario: BrowserMockScenario) {
         model: 'claude-sonnet-4-6', prompt: 3, completion: 15, cacheRead: 0.3, cacheCreation: 3.75,
         promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: true,
         source: 'mock', sourceModelId: 'claude-sonnet-4-6', updatedAtMs: Date.now(),
+      },
+      {
+        model: 'gemini-3-pro', prompt: 1.25, completion: 10, cacheRead: 0.3, cacheCreation: 0,
+        promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: false,
+        source: 'mock', sourceModelId: 'gemini-3-pro', updatedAtMs: Date.now(),
+      },
+      {
+        model: 'kimi-k2-5', prompt: 0.6, completion: 2.5, cacheRead: 0.15, cacheCreation: 0,
+        promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: false,
+        source: 'mock', sourceModelId: 'kimi-k2-5', updatedAtMs: Date.now(),
+      },
+      {
+        model: 'grok-code', prompt: 0.2, completion: 1.5, cacheRead: 0.05, cacheCreation: 0,
+        promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: false,
+        source: 'mock', sourceModelId: 'grok-code', updatedAtMs: Date.now(),
       },
     ],
     usageStorage: { maxDatabaseSizeMb: 512, databaseSizeBytes: 84 * 1024 * 1024, totalRecords: events.length, deletedRecords: 0 },
@@ -990,7 +1169,7 @@ const ERROR_SCENARIO_COMMANDS = new Set([
 ]);
 
 
-const MOCK_AGENT_SOURCES = ['claude', 'codex', 'mcode', 'opencode', 'omp', 'pi', 'copilot', 'gemini', 'antigravity', 'kimi', 'zcode'];
+const MOCK_AGENT_SOURCES = ['claude', 'codex', 'mcode', 'opencode', 'omp', 'pi', 'copilot', 'gemini', 'antigravity', 'kimi', 'workbuddy', 'codebuddy', 'dsh', 'grokbuild', 'zcode'];
 
 type MockAgentCounter = {
   inputTokens: number;
@@ -1244,13 +1423,24 @@ export function createBrowserMockRuntime(
   delayMs = 0,
   pluginPages = 0,
   onPluginWebview?: (state: PluginWebviewMockState) => void,
+  networkOptions?: BrowserMockNetworkOptions,
 ): BrowserMockRuntime {
   const claudePromptEditors = new Map<string, { overridesEnabled?: boolean | null }>();
   const state = createState(scenario);
+  if (networkOptions?.host !== undefined) {
+    updateCoreConfig(state, { settings: { host: networkOptions.host } });
+  }
+  const mockLanIpv4 = networkOptions && 'lanIp' in networkOptions
+    ? networkOptions.lanIp
+    : '192.168.100.100';
   const acp: AcpStatus = {
     executable: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe', profile: 'C:/ECPA/acp/antigravity',
     authenticated: false, busy: false, operation: '', models: [], selectedModel: '', error: null, latestProbe: null, upstreamEnabled: false, upstreamUrl: null,
     accounts: [{ id: 'default', label: 'Default', email: null as string | null, saved: false }], activeAccount: 'default',
+    poolSettings: clone(DEFAULT_ACP_POOL_SETTINGS),
+    activeRequests: 0,
+    liveSessions: 0,
+    accountRuntime: {},
   };
   const acpAccountModels = new Map<string, string>();
   let acpCancelled = false;
@@ -1260,6 +1450,34 @@ export function createBrowserMockRuntime(
     const raw = readString(value); const label = raw.trim();
     if (!label || [...label].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(raw)) throw new Error('Enter an ACP account label of 1–80 characters without control characters');
     return label;
+  };
+  const ensureMockRuntime = (id: string): AcpAccountRuntime => {
+    acp.accountRuntime ??= {};
+    if (!acp.accountRuntime[id]) {
+      acp.accountRuntime[id] = { authState: 'unknown', modelCount: 0, activeRequests: 0, liveSessions: 0, operating: false, cooldowns: [] };
+    }
+    return acp.accountRuntime[id];
+  };
+  const markMockAccountReady = (id: string) => {
+    const rt = ensureMockRuntime(id);
+    rt.authState = 'ready';
+    rt.modelCount = mockAcpModels.length;
+    rt.lastVerifiedAt = Math.floor(Date.now() / 1000);
+    rt.lastError = null;
+    rt.cooldowns = [];
+  };
+  const validateMockProxy = (value: unknown): string | null => {
+    const raw = readString(value).trim();
+    if (!raw) return null;
+    if (raw.length > 512 || /[\u0000-\u001f\u007f\s]/u.test(raw)) {
+      throw new Error("Enter a valid proxy URL (http://, https://, socks5://, socks5h://) or 'direct'");
+    }
+    if (raw.toLowerCase() === 'direct') return 'direct';
+    const lower = raw.toLowerCase();
+    if (!['http://', 'https://', 'socks5://', 'socks5h://', 'socks4://'].some(prefix => lower.startsWith(prefix) && raw.length > prefix.length)) {
+      throw new Error("Enter a valid proxy URL (http://, https://, socks5://, socks5h://) or 'direct'");
+    }
+    return raw;
   };
   const clearMockAcp = () => Object.assign(acp, { authenticated: false, models: [], selectedModel: '', latestProbe: null });
   const mockAcpOperation = async (operation: string, action: () => void) => {
@@ -1323,6 +1541,30 @@ export function createBrowserMockRuntime(
   }
   const pluginMock = createPluginMock(state, pluginPages, onPluginWebview);
   const emit = (event: string, payload: unknown) => emitEvent(event, clone(payload));
+  if (scenario === 'running' && delayMs === 0 && typeof window !== 'undefined') {
+    let pulseSeq = 100;
+    window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (!state.coreStatus.ready || state.usageEvents.length < 3) return;
+      const slot = pulseSeq % 3;
+      pulseSeq += 1;
+      const template = state.usageEvents[slot];
+      const latency = 460 + (pulseSeq % 5) * 65;
+      state.usageEvents[slot] = {
+        ...template,
+        id: `mock-live-${pulseSeq}`,
+        row_id: `live-${pulseSeq}`,
+        request_id: `mock-live-req-${pulseSeq}`,
+        timestamp: new Date(Date.now() - latency).toISOString(),
+        latency_ms: latency,
+        failed: false,
+        canceled: false,
+        failure_status: 0,
+        failure_body: '',
+      };
+      emit('usage-records-updated', {});
+    }, 4200);
+  }
   let configVersion = 1;
   const configDocument: ConfigDocument = { yaml: initialMockConfigYaml, etag: `"${'1'.padStart(64, '0')}"`, remarks: [], remarksUnavailable: false };
   let reverseProxyConfig = {
@@ -1398,6 +1640,8 @@ export function createBrowserMockRuntime(
     },
   ];
 
+  const accountSwitchMock = createAccountSwitchMock();
+
   const invoke = async (command: string, rawPayload?: unknown): Promise<unknown> => {
     await sleep(delayMs);
     const payload = asObject(rawPayload);
@@ -1407,6 +1651,9 @@ export function createBrowserMockRuntime(
 
     const pluginResponse = pluginMock.handle(command, payload);
     if (pluginResponse.handled) return pluginResponse.value;
+
+    const accountSwitchResponse = accountSwitchMock.handle(command, payload);
+    if (accountSwitchResponse !== undefined) return accountSwitchResponse;
 
     switch (command) {
       case 'plugin:app|version': return '0.2.97-mock';
@@ -1652,12 +1899,26 @@ export function createBrowserMockRuntime(
         state.coreConfig.apiKeys = state.coreConfig.apiKeys.filter((item) => item.apiKey !== payload.apiKey);
         return clone(state.coreConfig);
       }
+      case 'get_core_management_secret_key': {
+        return state.coreConfig.managementSecretConfigured ? state.managementSecretKey : null;
+      }
       case 'set_core_management_secret_key': {
-        state.coreConfig.managementSecretConfigured = true;
+        const nextSecret = readString(payload.secretKey).trim();
+        state.managementSecretKey = nextSecret;
+        state.coreConfig.managementSecretConfigured = Boolean(nextSecret);
+        state.coreConfig.managementSecretIsLegacyDefault = nextSecret === '123456';
+        state.coreConfig.managementSecretReadable = Boolean(nextSecret);
+        state.coreConfig.managementSecretMasked = nextSecret
+          ? (nextSecret.length < 4 ? '••••••••' : `${nextSecret.slice(0, 2)}••••••${nextSecret.slice(-2)}`)
+          : null;
         return clone(state.coreConfig);
       }
       case 'clear_core_management_secret_key': {
+        state.managementSecretKey = '';
         state.coreConfig.managementSecretConfigured = false;
+        state.coreConfig.managementSecretIsLegacyDefault = false;
+        state.coreConfig.managementSecretReadable = false;
+        state.coreConfig.managementSecretMasked = null;
         return clone(state.coreConfig);
       }
 
@@ -1814,13 +2075,14 @@ export function createBrowserMockRuntime(
       case 'add_acp_account': {
         const label = validateAcpLabel(payload.label);
         if (!acp.executable) throw new Error('Install official Antigravity CLI before adding an account');
-        if (acp.accounts.filter(a => a.saved).length >= 32) throw new Error('Up to 32 ACP accounts can be saved');
+        if (acp.accounts.filter(a => a.saved).length >= 64) throw new Error('Up to 64 ACP accounts can be saved');
         return mockAcpOperation('login', () => {
           const id = (++acpSequence).toString(16).padStart(32, '0');
           acpAccountModels.set(acp.activeAccount, acp.selectedModel);
           acp.accounts = acp.accounts.filter(a => a.id !== 'default' || a.saved);
           acp.accounts.push({ id, label, email: 'work.acp@example.test', saved: true });
           acp.activeAccount = id;
+          markMockAccountReady(id);
           Object.assign(acp, { authenticated: true, models: clone(mockAcpModels), selectedModel: mockAcpModels[0].id, latestProbe: null });
         });
       }
@@ -1832,18 +2094,98 @@ export function createBrowserMockRuntime(
           account.label = label;
         });
       }
+      case 'update_acp_account_settings': {
+        const id = readString(payload.accountId);
+        const patch = asObject(payload.patch);
+        const account = acp.accounts.find(a => a.id === id);
+        if (!account) throw new Error('Unknown ACP account');
+        if (patch.label !== undefined) account.label = validateAcpLabel(patch.label);
+        if (patch.enabled !== undefined) account.enabled = Boolean(patch.enabled);
+        if (patch.priority !== undefined) {
+          const priority = Math.max(0, Math.floor(readNumber(patch.priority, 0)));
+          account.priority = priority;
+        }
+        if (patch.weight !== undefined) {
+          const weight = Math.floor(readNumber(patch.weight, 1));
+          if (weight < 1 || weight > 100) throw new Error('ACP account weight must be between 1 and 100');
+          account.weight = weight;
+        }
+        if (patch.maxConcurrency !== undefined) {
+          const limit = Math.floor(readNumber(patch.maxConcurrency, 1));
+          if (limit < 1 || limit > 16) throw new Error('ACP account max concurrency must be between 1 and 16');
+          account.maxConcurrency = limit;
+        }
+        if (patch.proxyUrl !== undefined) {
+          account.proxyUrl = validateMockProxy(patch.proxyUrl);
+        }
+        return clone(acp);
+      }
+      case 'update_acp_pool_settings': {
+        const next = asObject(payload.settings) as Partial<AcpPoolSettings>;
+        const merged: AcpPoolSettings = { ...(acp.poolSettings || DEFAULT_ACP_POOL_SETTINGS), ...next };
+        if (merged.maxGlobalConcurrency < 1 || merged.maxGlobalConcurrency > 128) throw new Error('ACP global max concurrency must be between 1 and 128');
+        if (merged.maxLiveSessions < 4 || merged.maxLiveSessions > 256) throw new Error('ACP max live sessions must be between 4 and 256');
+        if (merged.queueWaitMs < 0 || merged.queueWaitMs > 60000) throw new Error('ACP queue wait timeout must be between 0 and 60000 ms');
+        if (merged.maxFailoverAttempts < 0 || merged.maxFailoverAttempts > 8) throw new Error('ACP failover attempts must be between 0 and 8');
+        if (merged.cooldownBaseSecs < 5 || merged.cooldownBaseSecs > 3600) throw new Error('ACP cooldown base must be between 5 and 3600 seconds');
+        if (merged.cooldownMaxSecs < merged.cooldownBaseSecs || merged.cooldownMaxSecs > 86400) throw new Error('ACP cooldown max must be between 10 and 86400 seconds');
+        acp.poolSettings = merged;
+        return clone(acp);
+      }
+      case 'verify_acp_account': {
+        const id = readString(payload.accountId);
+        const account = acp.accounts.find(a => a.id === id);
+        if (!account) throw new Error('Unknown ACP account');
+        if (!acp.executable) throw new Error('Install official Antigravity CLI before connecting');
+        return mockAcpOperation('refresh', () => {
+          account.saved = true;
+          markMockAccountReady(id);
+          if (acp.activeAccount === id) {
+            Object.assign(acp, { authenticated: true, models: clone(mockAcpModels), selectedModel: acp.selectedModel || mockAcpModels[0].id });
+          }
+        });
+      }
+      case 'verify_all_acp_accounts': {
+        if (!acp.executable) throw new Error('Install official Antigravity CLI before connecting');
+        return mockAcpOperation('verify_all', () => {
+          for (const account of acp.accounts) {
+            if (account.enabled !== false && (account.saved || account.id === acp.activeAccount)) {
+              markMockAccountReady(account.id);
+              if (account.id === acp.activeAccount) {
+                Object.assign(acp, { authenticated: true, models: clone(mockAcpModels), selectedModel: acp.selectedModel || mockAcpModels[0].id });
+              }
+            }
+          }
+        });
+      }
+      case 'reset_acp_account_cooldown': {
+        const id = payload.accountId ? readString(payload.accountId) : null;
+        acp.accountRuntime ??= {};
+        for (const [key, rt] of Object.entries(acp.accountRuntime)) {
+          if (!id || key === id) {
+            rt.cooldowns = [];
+            if (rt.authState === 'auth_required' || rt.authState === 'error') rt.authState = 'unknown';
+            rt.lastError = null;
+          }
+        }
+        return clone(acp);
+      }
       case 'remove_acp_account': return mockAcpOperation('remove', () => {
         const id = readString(payload.accountId);
         if (!acp.accounts.some(a => a.id === id)) throw new Error('Unknown ACP account');
         acp.accounts = acp.accounts.filter(a => a.id !== id);
         acpAccountModels.delete(id);
+        if (acp.accountRuntime) delete acp.accountRuntime[id];
         if (!acp.accounts.length) acp.accounts = [{ id: 'default', label: 'Default', email: null, saved: false }];
         if (acp.activeAccount === id) { acp.activeAccount = acp.accounts[0].id; clearMockAcp(); }
       });
       case 'logout_acp_account': return mockAcpOperation('logout', () => {
-        clearMockAcp();
-        const account = acp.accounts.find(a => a.id === acp.activeAccount);
-        if (account) account.email = null;
+        const id = payload.accountId ? readString(payload.accountId) : acp.activeAccount;
+        const account = acp.accounts.find(a => a.id === id);
+        if (!account) throw new Error('Unknown ACP account');
+        if (acp.accountRuntime) delete acp.accountRuntime[id];
+        if (id === acp.activeAccount) clearMockAcp();
+        account.email = null;
       });
       case 'switch_acp_account': {
         const id = readString(payload.accountId);
@@ -1851,13 +2193,25 @@ export function createBrowserMockRuntime(
         return mockAcpOperation('refresh', () => {
           acpAccountModels.set(acp.activeAccount, acp.selectedModel);
           acp.activeAccount = id;
+          markMockAccountReady(id);
           Object.assign(acp, { authenticated: true, models: clone(mockAcpModels), selectedModel: acpAccountModels.get(id) || mockAcpModels[0].id, latestProbe: null });
         });
       }
-      case 'relogin_acp_account':
+      case 'relogin_acp_account': return mockAcpOperation('login', () => {
+        const id = payload.accountId ? readString(payload.accountId) : acp.activeAccount;
+        const account = acp.accounts.find(a => a.id === id);
+        if (!account) throw new Error('Unknown ACP account');
+        account.saved = true;
+        account.email = account.id === 'default' ? 'personal.acp@example.test' : 'work.acp@example.test';
+        markMockAccountReady(account.id);
+        if (id === acp.activeAccount) {
+          Object.assign(acp, { authenticated: true, error: null, latestProbe: null, models: clone(mockAcpModels) });
+          if (!acp.models.some(model => model.id === acp.selectedModel)) acp.selectedModel = acp.models[0].id;
+        }
+      });
       case 'acp_connect': return mockAcpOperation('login', () => {
         const account = acp.accounts.find(account => account.id === acp.activeAccount);
-        if (account) { account.saved = true; account.email = account.id === 'default' ? 'personal.acp@example.test' : 'work.acp@example.test'; }
+        if (account) { account.saved = true; account.email = account.id === 'default' ? 'personal.acp@example.test' : 'work.acp@example.test'; markMockAccountReady(account.id); }
         Object.assign(acp, { authenticated: true, error: null, latestProbe: null, models: clone(mockAcpModels) });
         if (!acp.models.some(model => model.id === acp.selectedModel)) acp.selectedModel = acp.models[0].id;
       });
@@ -1870,12 +2224,14 @@ export function createBrowserMockRuntime(
       }
       case 'test_acp_connection': {
         if (acp.busy) throw new Error('An ACP operation is already running');
-        if (!acp.authenticated || !acp.selectedModel) throw new Error('Refresh available ACP models first');
+        const targetId = payload.accountId ? readString(payload.accountId) : acp.activeAccount;
+        const targetModel = payload.model ? readString(payload.model) : acp.selectedModel;
+        if (!acp.authenticated || !targetModel) throw new Error('Refresh available ACP models first');
         acp.busy = true; acp.operation = 'test'; acp.error = null; acp.latestProbe = null; acpCancelled = false;
         try {
           await sleep(Math.max(delayMs, 250));
           if (acpCancelled) throw new Error('ACP request cancelled');
-          acp.latestProbe = { text: 'ACP_OK', model: acp.selectedModel, durationMs: 9214, firstTextMs: 8780, stopReason: 'end_turn' };
+          acp.latestProbe = { text: 'ACP_OK', model: targetModel, durationMs: 9214, firstTextMs: 8780, stopReason: 'end_turn', accountId: targetId };
           return clone(acp.latestProbe);
         } catch (cause) {
           acp.error = cause instanceof Error ? cause.message : String(cause);
@@ -1890,18 +2246,23 @@ export function createBrowserMockRuntime(
       ];
       case 'start_oauth_login': {
         const provider = readString(payload.provider) || 'codex';
+        const browser = readString(payload.browser);
         const session = `mock-oauth-${provider}-${Date.now()}`;
         state.oauthSessions.set(session, provider);
-        return { url: `https://example.com/mock-oauth/${provider}?state=${session}`, state: session, opened: true, openError: null };
+        return { url: `https://example.com/mock-oauth/${provider}?state=${session}`, state: session, opened: browser !== 'none', openError: null };
       }
       case 'get_oauth_status': {
         const session = readString(payload.state);
         const provider = state.oauthSessions.get(session);
         if (!provider) return { status: 'error', error: 'Unknown or canceled mock OAuth session' };
         if (provider && !state.authFiles.some((file) => file.name === `${provider}-mock-login.json`)) {
+          // Like the core, a re-login can land in a new file for the same account
+          // (Codex names files after the plan), next to the expired one.
+          const expired = state.authFiles.find((file) => file.provider === provider && file.status === 'error');
           state.authFiles.push({
             name: `${provider}-mock-login.json`, provider, type: provider, source: 'file',
             auth_index: `mock-${provider}-${state.authFiles.length + 1}`, priority: 0, disabled: false, modtime: Date.now(),
+            ...(expired ? { email: expired.email, account_id: expired.account_id, status: 'active' } : {}),
           });
         }
         return { status: 'ok', error: null };
@@ -2304,7 +2665,7 @@ export function createBrowserMockRuntime(
       case 'apply_codex_session_index_cleanup': return { prunedEntries: asArray(asObject(payload.request).threadIds).length, backupPath: 'C:\\Users\\Mock\\.codex\\backups\\index.json' };
 
       case 'get_codex_cli_daemon_running': return true;
-      case 'get_lan_ipv4': return ['192.168.100.100'];
+      case 'get_lan_ipv4': return mockLanIpv4 ? [mockLanIpv4] : [];
       case 'reverse_proxy_get_state': return reverseProxyState();
       case 'reverse_proxy_apply':
       case 'reverse_proxy_start': {
@@ -2418,6 +2779,212 @@ export function createBrowserMockRuntime(
         if (skill) skill.enabled = Boolean(payload.enabled);
         return null;
       }
+      case 'antigravity_bridge_get_status':
+      case 'antigravity_bridge_save_settings':
+      case 'antigravity_bridge_add_models':
+      case 'antigravity_bridge_update_model':
+      case 'antigravity_bridge_remove_model':
+      case 'antigravity_bridge_download_electron':
+      case 'antigravity_bridge_build_copy':
+      case 'antigravity_bridge_remove_copy':
+      case 'antigravity_bridge_launch_copy':
+      case 'antigravity_bridge_merge_history_to_original': {
+        const mockPort = state.guiSettings.port || 8317;
+        const mockApiKeys = state.coreConfig.apiKeys.length
+          ? state.coreConfig.apiKeys
+          : [{ apiKey: '123456', remark: 'Default' }];
+        const defaultConnections = [
+          {
+            id: 'mock-agy-cpa-1',
+            source: 'cpa',
+            model: 'claude-opus-4-6',
+            displayName: null,
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+            hasApiKey: true,
+            wireMode: 'auto',
+            contextTokens: 512000,
+            reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+            defaultReasoningEfforts: [],
+            supportsImages: true,
+            enabled: true,
+          },
+        ];
+        const statusSnapshot = {
+          platformSupported: true,
+          supportedVersions: ['2.35.1', '2.35.2', '2.36.0'],
+          bridgeRootDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge',
+          bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\bridge-config.json',
+          diagnosticsDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics',
+          profileDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\profile',
+          shareGeminiConfig: true,
+          syncConversationHistory: Boolean(
+            (payload.settings as { syncConversationHistory?: boolean } | undefined)
+              ?.syncConversationHistory,
+          ),
+          originalRunning: false,
+          localHistory: {
+            copyConversationCount: 0,
+            mergeableCount: 0,
+            alreadyInOriginalCount: 0,
+            fromBackup: false,
+          },
+          source: {
+            path: 'C:\\Mock\\Programs\\antigravity',
+            exists: true,
+            version: '2.36.0',
+            supportedVersion: true,
+            hashVerified: true,
+            message: null,
+          },
+          electron: {
+            expectedVersion: '44.9.1',
+            archiveName: 'electron-v44.9.1-win32-x64.zip',
+            archivePath: 'C:\\Mock\\cache\\electron-v44.9.1-win32-x64.zip',
+            checksumsPath: 'C:\\Mock\\cache\\electron-44.9.1-SHASUMS256.txt',
+            archiveExists: true,
+            checksumsExists: true,
+            verified: true,
+            sizeBytes: 118489088,
+            error: null,
+          },
+          copy: {
+            outputDir: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\dist\\Antigravity CPA',
+            built: command === 'antigravity_bridge_build_copy' || command === 'antigravity_bridge_launch_copy',
+            executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\dist\\Antigravity CPA\\Antigravity CPA.exe',
+            running: command === 'antigravity_bridge_launch_copy',
+            metadata:
+              command === 'antigravity_bridge_build_copy' || command === 'antigravity_bridge_launch_copy'
+                ? {
+                    version: '2.36.0',
+                    sourcePath: 'C:\\Mock\\Programs\\antigravity',
+                    builtAt: new Date().toISOString(),
+                    executablePath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\dist\\Antigravity CPA\\Antigravity CPA.exe',
+                    bridgeConfigPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\bridge-config.json',
+                    loginIsolated: true,
+                    contextCapLifted: true,
+                    rendererPatched: true,
+                  }
+                : null,
+          },
+          cpa: {
+            baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+            port: mockPort,
+            selectedApiKey: mockApiKeys[0]?.apiKey || '123456',
+            availableKeys: mockApiKeys.map((k: { apiKey: string; remark?: string }) => ({
+              key: k.apiKey,
+              masked: `${k.apiKey.slice(0, 3)}***`,
+              remark: k.remark || 'Default',
+            })),
+          },
+          connections: defaultConnections,
+          diagnostics: {
+            inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\cloud-request-inventory.json',
+            callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\external-calls.jsonl',
+            updatedAt: null,
+            totalRequests: 0,
+            externalRequests: 0,
+            promptTokens: 0,
+            cachedTokens: 0,
+            cacheHitRate: 0,
+            recentCalls: [],
+            cataloguePreview: [
+              {
+                id: 'ecpa-ext-mockagycpa1',
+                groupId: 'ecpa-ext-mockagycpa1',
+                connectionId: 'mock-agy-cpa-1',
+                displayName: 'claude-opus-4-6 · CPA',
+                placeholderModel: 'MODEL_PLACEHOLDER_M1200',
+                model: 'claude-opus-4-6',
+                source: 'cpa',
+                effort: null,
+                contextTokens: 512000,
+                maxTokens: 552000,
+                maxOutputTokens: 32768,
+                supportsImages: true,
+                supportsThinking: false,
+              },
+            ],
+          },
+        };
+        if (command === 'antigravity_bridge_merge_history_to_original') {
+          return {
+            mergedConversations: 0,
+            skippedExisting: 0,
+            copiedFiles: 0,
+            status: statusSnapshot,
+          };
+        }
+        return statusSnapshot;
+      }
+      case 'antigravity_bridge_discover_models':
+        return [
+          { id: 'claude-opus-4-6', contextTokens: 200000 },
+          { id: 'gpt-5.4', reasoningEfforts: ['none', 'low', 'medium', 'high', 'xhigh'], contextTokens: 400000 },
+          { id: 'gemini-2.5-pro', contextTokens: 1000000 },
+        ];
+      case 'antigravity_bridge_test_model':
+        return {
+          ok: true,
+          mode: readString(payload.mode) === 'tools' ? 'tools' : 'chat',
+          wireUsed: 'chat_completions',
+          message: readString(payload.mode) === 'tools' ? 'Tool call and result roundtrip succeeded.' : 'OK',
+          responsePreview: 'OK',
+          latencyMs: 120,
+        };
+      case 'antigravity_bridge_open_directory':
+        return null;
+      case 'antigravity_bridge_get_diagnostics':
+        return {
+          inventoryPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\cloud-request-inventory.json',
+          callsPath: 'C:\\Mock\\EasyCLIProxyAPI\\antigravity-bridge\\diagnostics\\external-calls.jsonl',
+          updatedAt: null,
+          totalRequests: 0,
+          externalRequests: 0,
+          promptTokens: 0,
+          cachedTokens: 0,
+          cacheHitRate: 0,
+          recentCalls: [],
+          cataloguePreview: [],
+        };
+      case 'get_runtime_capabilities':
+        return {
+          mode: 'desktop',
+          canOpenLocalBrowser: true,
+          canOpenFileManager: true,
+          canLaunchDesktopApps: true,
+          canSelfUpdate: true,
+          supportsNativePluginWebview: true,
+          supportsNativeDialog: true,
+          supportsTray: true,
+          supportsAutostart: true,
+          supportsWindowMaterial: true,
+          appVersion: '0.0.0-mock',
+          dataDir: '/mock/data',
+        };
+      case 'browse_server_path':
+        return {
+          currentPath: readString(payload.path) || '/mock/data',
+          parentPath: '/mock',
+          entries: [
+            { name: 'certs', path: '/mock/data/certs', isDir: true, size: null },
+            { name: 'config.yaml', path: '/mock/data/config.yaml', isDir: false, size: 1024 },
+          ],
+        };
+      case 'resolve_plugin_entry_path':
+        return `/v0/resource/plugins/${encodeURIComponent(readString(payload.pluginId) || 'demo')}/index.html`;
+      case 'submit_acp_account_authorization':
+        return null;
+      case 'remote_core_settings':
+        return null;
+      case 'forget_cpa_instance':
+        return {
+          remoteActive: false,
+          remoteSelected: false,
+          endpoint: null,
+          savedEndpoints: [],
+          needsRepair: false,
+          revision: 0,
+        };
       default:
         if (command.startsWith('plugin:window|') || command.startsWith('plugin:webview|')) return null;
         console.warn(`[Browser Mock] Command not implemented: ${command}`, rawPayload);

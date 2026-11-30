@@ -1,4 +1,7 @@
 import { EmptyState } from '../components/EmptyState';
+import { Button } from '../components/Button';
+import { SearchInput } from '../components/SearchInput';
+import { ResourceSkeleton } from '../components/Skeleton';
 import { Switch } from '../components/Switch';
 import { resolveApiAccessRemarks, saveApiAccessRemark } from '../services/apiAccessRemarks';
 import type { ProviderSection, ApiAccessRemarkLocator } from '../services/apiAccessRemarks';
@@ -1278,6 +1281,7 @@ export function ApiAccessPage() {
   const { showNotice: setNotice } = feedback;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingRow, setEditingRow] = useState<ProviderRow | null>(null);
+  const [dialogCategory, setDialogCategory] = useState<ProviderCategory>(activeCategory);
   const [dialogDraft, setDialogDraft] = useState<ProviderDraft>(emptyProviderDraft);
   const [apiAccessRemarks, setApiAccessRemarks] = useState<Record<string, string>>({});
   const [healthDialogRow, setHealthDialogRow] = useState<ProviderRow | null>(null);
@@ -1356,31 +1360,61 @@ export function ApiAccessPage() {
     };
   }, [records]);
 
+  const allDecoratedRows = useMemo(
+    () =>
+      providerDefinitions.flatMap((definition) =>
+        providerRowsFromGroups(definition.section, records[definition.section])
+          .filter((row) => row.category === definition.id)
+          .map((row) => ({
+            ...row,
+            remark: apiAccessRemarks[
+              providerRemarkIdentity(row.section, apiAccessRemarkLocatorFromRow(row))
+            ] ?? '',
+          })),
+      ),
+    [apiAccessRemarks, records],
+  );
+
+  const matchesProviderFilter = useCallback((row: ProviderRow, rawQuery: string) => {
+    const query = rawQuery.trim().toLowerCase();
+    if (!query) return true;
+    const excludedText = Array.isArray(row.record['excluded-models'])
+      ? row.record['excluded-models'].map(String).join(' ')
+      : '';
+    return [
+      row.remark,
+      row.name,
+      ...row.apiKeys,
+      row.baseUrl,
+      row.models.map(modelSearchText).join(' '),
+      excludedText,
+      providerLabel(definitionFor(row.category ?? row.section)),
+    ]
+      .join(' ')
+      .toLowerCase()
+      .includes(query);
+  }, []);
+
   const rows = useMemo(
     () =>
-      providerRowsFromGroups(activeSection, records[activeSection])
-        .map((row) => ({
-          ...row,
-          remark: apiAccessRemarks[
-            providerRemarkIdentity(row.section, apiAccessRemarkLocatorFromRow(row))
-          ] ?? '',
-        }))
+      allDecoratedRows
         .filter((row) => row.category === activeCategory)
-        .filter((row) => {
-          const query = filter.trim().toLowerCase();
-          if (!query) return true;
-          return [row.remark, row.name, ...row.apiKeys, row.baseUrl, row.models.map(modelSearchText).join(' ')]
-            .join(' ')
-            .toLowerCase()
-            .includes(query);
-        }),
-    [activeCategory, activeSection, apiAccessRemarks, filter, records, t],
+        .filter((row) => matchesProviderFilter(row, filter)),
+    [activeCategory, allDecoratedRows, filter, matchesProviderFilter],
   );
+
+  const crossCategoryRows = useMemo(() => {
+    if (!filter.trim()) return [];
+    return allDecoratedRows
+      .filter((row) => row.category !== activeCategory)
+      .filter((row) => matchesProviderFilter(row, filter));
+  }, [activeCategory, allDecoratedRows, filter, matchesProviderFilter]);
 
   const openCreate = () => {
     feedback.clearNotice();
     setError('');
     setEditingRow(null);
+    setDialogCategory(activeCategory);
     setDialogDraft({ ...createProviderDraft(activeCategory), ...(activeDefinition.openAi ? { groupKeys: [providerKeyDraft({ 'api-key': '' })] } : {}) });
     setDialogOpen(true);
   };
@@ -1389,6 +1423,7 @@ export function ApiAccessPage() {
     feedback.clearNotice();
     setError('');
     setEditingRow(row);
+    setDialogCategory(row.category ?? row.section);
     const draft = draftFromRow(row);
     setDialogDraft(draft);
     setDialogOpen(true);
@@ -1432,10 +1467,12 @@ export function ApiAccessPage() {
   const saveProvider = async (
     nextDraft: ProviderDraft,
   ): Promise<ProviderSaveResult> => {
-    const definition = activeDefinition;
+    const targetCategory = editingRow?.category ?? dialogCategory;
+    const definition = definitionFor(targetCategory);
+    const targetSection = definition.section;
     const preparedDraft = applyProviderRemarkIdentity(
-      activeCategory,
-      applyProviderPreset(activeCategory, nextDraft),
+      targetCategory,
+      applyProviderPreset(targetCategory, nextDraft),
     );
     const preparedDraftForSave = {
       ...preparedDraft,
@@ -1465,7 +1502,7 @@ export function ApiAccessPage() {
       };
     }
     if (
-      activeCategory === 'deepseek'
+      targetCategory === 'deepseek'
       && preparedDraftForSave.models.length === 0
     ) {
       return {
@@ -1500,7 +1537,7 @@ export function ApiAccessPage() {
       let draftToSave: ProviderDraft = { ...preparedDraftForSave, baseUrl, proxyUrl };
       if (
         definition.openAi
-        && activeCategory !== 'deepseek'
+        && targetCategory !== 'deepseek'
         && !editingRow && draftToSave.models.length === 0
       ) {
         let fetchedModels: ModelOption[];
@@ -1526,35 +1563,35 @@ export function ApiAccessPage() {
             error: requestErrorMessage(requestError),
           };
         }
-        draftToSave = applyProviderPreset(activeCategory, {
+        draftToSave = applyProviderPreset(targetCategory, {
           ...draftToSave,
           models: fetchedModels,
         });
       }
-      const current = await providerGroupsApi.get(activeSection);
+      const current = await providerGroupsApi.get(targetSection);
       let nextList: Record<string, unknown>[];
       const location = editingRow?.source ? locateProviderEntry(current, editingRow.source) : undefined;
       const currentRecord = editingRow?.record;
       const savedRecord = definition.openAi
-        ? buildProviderGroupRecord(activeSection, draftToSave, currentRecord)
-        : buildProviderKeyRecord(activeSection, draftToSave, currentRecord);
-      const currentEntries = providerRowsFromGroups(activeSection, current);
+        ? buildProviderGroupRecord(targetSection, draftToSave, currentRecord)
+        : buildProviderKeyRecord(targetSection, draftToSave, currentRecord);
+      const currentEntries = providerRowsFromGroups(targetSection, current);
       const targetIndex = location ? currentEntries.findIndex((row) => {
         return row.source?.groupIndex === location.groupIndex && row.source?.keyIndex === location.keyIndex;
       }) : -1;
-      if (hasDuplicateProviderRecord(activeSection, currentEntries.map((row) => row.record), [savedRecord], targetIndex)) {
+      if (hasDuplicateProviderRecord(targetSection, currentEntries.map((row) => row.record), [savedRecord], targetIndex)) {
         throw new Error(t('apiAccess.error.duplicate'));
       }
       nextList = editingRow?.source
         ? updateProviderEntry(current, editingRow.source, editingRow.record, savedRecord)
-        : appendProviderEntry(current, activeCategory === 'deepseek' ? 'deepseek' : activeSection, savedRecord);
+        : appendProviderEntry(current, targetCategory === 'deepseek' ? 'deepseek' : targetSection, savedRecord);
 
-      await providerGroupsApi.put(activeSection, nextList.map(stripResponseFields));
+      await providerGroupsApi.put(targetSection, nextList.map(stripResponseFields));
       const detached = location && nextList.length > current.length;
       const savedGroupIndex = location ? location.groupIndex + (detached ? 1 : 0) : nextList.length - 1;
       const savedKeyIndex = definition.openAi ? undefined : location && !detached ? location.keyIndex : 0;
-      const savedRow = providerRowsFromGroups(activeSection, nextList).find((row) => row.source?.groupIndex === savedGroupIndex && row.source?.keyIndex === savedKeyIndex)!;
-      await persistEntryRemarks(activeSection, current, nextList, { row: savedRow, remark: draftToSave.remark });
+      const savedRow = providerRowsFromGroups(targetSection, nextList).find((row) => row.source?.groupIndex === savedGroupIndex && row.source?.keyIndex === savedKeyIndex)!;
+      await persistEntryRemarks(targetSection, current, nextList, { row: savedRow, remark: draftToSave.remark });
       setNotice(editingRow ? t('apiAccess.notice.updated') : t('apiAccess.notice.added'));
       await loadProviders();
       return { saved: true };
@@ -1655,8 +1692,11 @@ export function ApiAccessPage() {
     void reorderProviders(source, target);
   };
 
-  const countForDefinition = (definition: ProviderDefinition) =>
-    providerRowsFromGroups(definition.section, records[definition.section]).filter((row) => row.category === definition.id).length;
+  const countForDefinition = (definition: ProviderDefinition) => {
+    const categoryRows = allDecoratedRows.filter((row) => row.category === definition.id);
+    if (!filter.trim()) return categoryRows.length;
+    return categoryRows.filter((row) => matchesProviderFilter(row, filter)).length;
+  };
 
   return (
     <section className="page management-page api-access-page">
@@ -1680,7 +1720,12 @@ export function ApiAccessPage() {
                 }}
                 disabled={busy}
               >
-                <img src={definition.icon} alt="" className="provider-logo" />
+                <img
+                  src={definition.icon}
+                  alt=""
+                  className="provider-logo"
+                  data-monochrome={definition.id === 'openai-compatibility' || definition.id === 'xai-api-key' ? 'true' : undefined}
+                />
                 <span title={providerLabel(definition)}>{providerLabel(definition)}</span>
                 <strong>{count}</strong>
               </button>
@@ -1694,31 +1739,51 @@ export function ApiAccessPage() {
               <h2 title={providerLabel(activeDefinition)}>{providerLabel(activeDefinition)}</h2>
               <span>{t(activeDefinition.openAi ? 'apiAccess.entries.summaryProviders' : 'apiAccess.entries.summaryKeys', { count: rows.length })}</span>
             </div>
-            <div className="management-toolbar compact-toolbar api-access-search search-control" data-size="default">
-              <Search size={16} aria-hidden="true" />
-              <input value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder={t('apiAccess.search')} aria-label={t('apiAccess.search')} />
-            </div>
+            <SearchInput
+              containerClassName="management-toolbar compact-toolbar api-access-search"
+              value={filter}
+              onChange={setFilter}
+              placeholder={t('apiAccess.search')}
+              aria-label={t('apiAccess.search')}
+              clearLabel={t('common.clear')}
+            />
             <div className="api-access-heading-tools">
-              <button type="button" className="secondary-button compact-button" onClick={() => void loadProviders()} disabled={loading || busy}>
-                <RefreshCw size={16} aria-hidden="true" />
+              <Button variant="secondary" size="compact" onClick={() => void loadProviders()} disabled={loading || busy} icon={<RefreshCw size={16} aria-hidden="true" />}>
                 {t('common.refresh')}
-              </button>
-              <button type="button" className="primary-button compact-button" onClick={openCreate} disabled={loading || busy}>
-                <Plus size={16} aria-hidden="true" />
+              </Button>
+              <Button variant="primary" size="compact" onClick={openCreate} disabled={loading || busy} icon={<Plus size={16} aria-hidden="true" />}>
                 {t(activeDefinition.openAi ? 'apiAccess.entries.addProvider' : 'apiAccess.entries.addKey')}
-              </button>
+              </Button>
             </div>
           </div>
 
           {loading ? (
-            <div className="management-loading"><LoaderCircle size={20} className="spin" />{t('apiAccess.loading')}</div>
-          ) : rows.length === 0 ? (
-            <EmptyState className="management-empty" icon={<Filter size={24} />} title={filter ? t('apiAccess.empty.filtered') : t('apiAccess.empty.none')}>
+            <ResourceSkeleton variant="rows" rows={4} label={t('apiAccess.loading')} />
+          ) : rows.length === 0 && crossCategoryRows.length === 0 ? (
+            <EmptyState
+              className="management-empty"
+              icon={<Filter size={24} />}
+              title={filter ? t('apiAccess.empty.filtered') : t('apiAccess.empty.none')}
+              action={
+                filter ? (
+                  <button type="button" className="secondary-button compact-button" onClick={() => setFilter('')}>
+                    {t('ui.ux.clearFilters')}
+                  </button>
+                ) : (
+                  <button type="button" className="primary-button compact-button" disabled={busy} onClick={openCreate}>
+                    <Plus size={15} aria-hidden="true" />
+                    <span>{t(activeDefinition.openAi ? 'apiAccess.entries.addProvider' : 'apiAccess.entries.addKey')}</span>
+                  </button>
+                )
+              }
+            >
               {filter ? t('apiAccess.empty.tryKeyword') : t('apiAccess.empty.addFirst', {
                 action: t(activeDefinition.openAi ? 'apiAccess.entries.addProvider' : 'apiAccess.entries.addKey'),
               })}
             </EmptyState>
           ) : (
+            <>
+            {rows.length > 0 ? (
             <DndContext
               sensors={dragSensors}
               collisionDetection={closestCenter}
@@ -1783,13 +1848,86 @@ export function ApiAccessPage() {
                 </div>
               </SortableContext>
             </DndContext>
+            ) : null}
+
+            {crossCategoryRows.length > 0 ? (
+              <div className="api-cross-category-section">
+                <div className="api-cross-category-heading">
+                  <strong>{t('ui.phase3.crossCategoryTitle', { count: crossCategoryRows.length })}</strong>
+                </div>
+                <div className="real-provider-list api-cross-category-list">
+                  {crossCategoryRows.map((row) => {
+                    const rowCategory: ProviderCategory = row.category ?? row.section;
+                    const rowDefinition = definitionFor(rowCategory);
+                    const categoryTitle = providerLabel(rowDefinition);
+                    return (
+                      <div className="real-provider-row api-cross-category-row" key={`cross-${rowCategory}-${providerDragId(row)}`}>
+                        <img
+                          src={rowDefinition.icon}
+                          alt=""
+                          className="provider-logo api-cross-category-logo"
+                          data-monochrome={rowDefinition.id === 'openai-compatibility' || rowDefinition.id === 'xai-api-key' ? 'true' : undefined}
+                        />
+                        <div className="provider-row-main">
+                          <div className="provider-row-title">
+                            <strong title={row.remark || row.name}>{row.remark || row.name}</strong>
+                            <button
+                              type="button"
+                              className="filter-chip api-cross-category-chip"
+                              title={t('ui.phase3.switchCategory', { category: categoryTitle })}
+                              onClick={() => {
+                                setActiveCategory(rowCategory);
+                                writeSelectedCategory(rowCategory);
+                              }}
+                            >
+                              {categoryTitle}
+                            </button>
+                          </div>
+                          <span className="provider-row-url" title={row.baseUrl || undefined}>{row.baseUrl || t('apiAccess.defaultUrl')}</span>
+                          <div className="provider-row-meta">
+                            <code title={t('apiAccess.keys.count', { count: row.apiKeys.length })}>
+                              {row.apiKeys.length > 1
+                                ? t('apiAccess.keys.summary', { key: maskSecret(row.apiKey), count: row.apiKeys.length })
+                                : maskSecret(row.apiKey)}
+                            </code>
+                            {row.models.length > 0 ? <span className="provider-row-models">{t('apiAccess.models.summary', { count: row.models.length })}</span> : null}
+                            {row.priority === null ? null : <span>{t('apiAccess.priorityValue', { priority: row.priority })}</span>}
+                          </div>
+                        </div>
+                        <div className="provider-row-actions">
+                          <button
+                            type="button"
+                            className="secondary-button small-button provider-health-button"
+                            onClick={() => setHealthDialogRow(row)}
+                            disabled={busy}
+                          >
+                            {t('apiAccess.health.action')}
+                          </button>
+                          <label className="provider-enabled-control">
+                            <span>{t(row.disabled ? 'apiAccess.status.disabled' : 'apiAccess.status.enabled')}</span>
+                            <Switch checked={!row.disabled} onChange={() => void toggleProvider(row)} disabled={busy} aria-label={t('apiAccess.toggleAria', { remark: row.remark || row.name, action: row.disabled ? t('common.enable') : t('common.disable') })} />
+                          </label>
+                          <button type="button" className="icon-button quiet small-button" onClick={() => openEdit(row)} disabled={busy} title={t('common.edit')} aria-label={t('common.edit')}>
+                            <Edit3 size={16} aria-hidden="true" />
+                          </button>
+                          <button type="button" className="icon-button danger small-button" onClick={() => void deleteRow(row)} disabled={busy} title={t('common.delete')} aria-label={t('common.delete')}>
+                            <Trash2 size={16} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            </>
           )}
         </section>
       </div>
 
       {dialogOpen ? (
         <ApiProviderDialog
-          activeCategory={activeCategory}
+          activeCategory={editingRow?.category ?? dialogCategory}
           editingRow={editingRow}
           initialDraft={dialogDraft}
           busy={busy}
@@ -1962,10 +2100,13 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
       </div>
 
       {keySelector}
-      <div className="model-discovery-search search-control" data-size="default">
-        <Search size={16} aria-hidden="true" />
-        <input value={search} onChange={(event) => setSearch(event.currentTarget.value)} placeholder={t('apiAccess.health.search')} />
-      </div>
+      <SearchInput
+        containerClassName="model-discovery-search"
+        value={search}
+        onChange={setSearch}
+        placeholder={t('apiAccess.health.search')}
+        aria-label={t('apiAccess.health.search')}
+      />
 
       <div className="provider-health-overview">
         <p>{t('apiAccess.health.warning')}</p>
@@ -2103,6 +2244,7 @@ export function ApiProviderDialog({
   const [discoveredModels, setDiscoveredModels] = useState<ModelOption[] | null>(null);
   const [modelDiscoveryOpen, setModelDiscoveryOpen] = useState(false);
   const [thinkingLevelInput, setThinkingLevelInput] = useState('');
+  const [excludedRuleInput, setExcludedRuleInput] = useState('');
   const [selectedModelNames, setSelectedModelNames] = useState<Set<string>>(
     () => new Set(mergeModelOptions(initialDraft.models).map((model) => model.name.toLowerCase())),
   );
@@ -2222,6 +2364,30 @@ export function ApiProviderDialog({
       thinkingLevels: (current.thinkingLevels ?? []).filter((item) => item !== level),
       thinkingLevelsEdited: true,
     }));
+  };
+
+  const excludedModelRules = useMemo(
+    () =>
+      (draft.excludedModelsText ?? '')
+        .split(/\r?\n|,/)
+        .map((rule) => rule.trim())
+        .filter((rule) => rule && rule !== '*'),
+    [draft.excludedModelsText],
+  );
+
+  const addExcludedModelRule = () => {
+    const rule = excludedRuleInput.trim();
+    if (!rule || rule === '*') return;
+    if (!excludedModelRules.some((existing) => existing.toLowerCase() === rule.toLowerCase())) {
+      const nextRules = [...excludedModelRules, rule];
+      updateTextField('excludedModelsText', nextRules.join('\n'));
+    }
+    setExcludedRuleInput('');
+  };
+
+  const removeExcludedModelRule = (targetRule: string) => {
+    const nextRules = excludedModelRules.filter((rule) => rule.toLowerCase() !== targetRule.toLowerCase());
+    updateTextField('excludedModelsText', nextRules.join('\n'));
   };
 
   const discoverModels = async () => {
@@ -2438,6 +2604,52 @@ export function ApiProviderDialog({
               <Plus size={14} />{t('apiAccess.models.add')}
             </button>
           </div>
+          {!definition.openAi ? (
+            <div className="thinking-level-config provider-excluded-quick surface-sunken">
+              <div className="thinking-level-heading">
+                <strong>{t('ui.phase3.excludedModelsQuickTitle')}</strong>
+                <span>{t('ui.phase3.excludedModelsQuickDesc')}</span>
+              </div>
+              <div className="thinking-level-entry">
+                <input
+                  value={excludedRuleInput}
+                  onChange={(event) => setExcludedRuleInput(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      addExcludedModelRule();
+                    }
+                  }}
+                  placeholder={t('ui.phase3.excludedModelsPlaceholder')}
+                  aria-label={t('ui.phase3.excludedModelsQuickTitle')}
+                  disabled={busy}
+                />
+                <button type="button" className="secondary-button compact-button" onClick={addExcludedModelRule} disabled={busy || !excludedRuleInput.trim()}>
+                  <Plus size={14} aria-hidden="true" />{t('ui.phase3.excludedModelsAdd')}
+                </button>
+              </div>
+              {excludedModelRules.length > 0 ? (
+                <div className="thinking-level-tags">
+                  {excludedModelRules.map((rule) => (
+                    <span key={rule}>
+                      {rule}
+                      <button
+                        type="button"
+                        onClick={() => removeExcludedModelRule(rule)}
+                        title={t('ui.phase3.excludedModelsRemove', { rule })}
+                        aria-label={t('ui.phase3.excludedModelsRemove', { rule })}
+                        disabled={busy}
+                      >
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <small className="thinking-level-empty">{t('ui.phase3.excludedModelsEmpty')}</small>
+              )}
+            </div>
+          ) : null}
           {modelError && !modelDiscoveryOpen ? <MessageNotice message={modelError} onDismiss={() => setModelError('')} /> : null}
         </div>
         <details className="provider-advanced-settings surface-sunken">

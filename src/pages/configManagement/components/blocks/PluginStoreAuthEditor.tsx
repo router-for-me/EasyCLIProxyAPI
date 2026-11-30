@@ -1,4 +1,5 @@
 import { memo, useId } from 'react';
+import { Checkbox } from '../../../../components/Checkbox';
 import { useTranslation } from '../../translation';
 import { Button } from '../../primitives';
 import { Select } from '../../primitives';
@@ -145,8 +146,7 @@ export const PluginStoreAuthEditor = memo(function PluginStoreAuthEditor({
               <div className={styles.storeAuthCheckboxes}>
                 {PLUGIN_STORE_AUTH_APPLY_TO_OPTIONS.map((option) => (
                   <label key={option.value} className={styles.storeAuthCheckbox}>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={rule.applyTo.includes(option.value)}
                       disabled={disabled}
                       onChange={() => toggleApplyTo(rule, option.value)}
@@ -228,8 +228,7 @@ export const PluginStoreAuthEditor = memo(function PluginStoreAuthEditor({
             ) : null}
 
             <label className={styles.storeAuthCheckbox}>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={rule.allowInsecure}
                 disabled={disabled}
                 onChange={(event) => updateRule(rule.id, { allowInsecure: event.target.checked })}

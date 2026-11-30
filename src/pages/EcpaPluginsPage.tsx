@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Check, ChevronDown, Copy, Download, ExternalLink, KeyRound, Puzzle, RefreshCw, Search, TriangleAlert, X } from 'lucide-react';
-import { createPortal } from 'react-dom';
 import { EmptyState } from '../components/EmptyState';
+import { Button } from '../components/Button';
 import { Notice } from '../components/Notice';
+import { Popover } from '../components/Popover';
 import { PluginLogo } from '../components/ProviderLogo';
+import { SearchInput } from '../components/SearchInput';
 import { useI18n } from '../i18n';
 import { openExternalUrl } from '../services/appSettings';
 import {
@@ -76,10 +78,10 @@ function synthesizeEcpaStoreEntry(plugin: InstallableEcpaPlugin): PluginStoreEnt
   };
 }
 
-// Floating multi-select panel for the tag filter. It is portalled so the results
-// grid can never be pushed down by it, anchored under its trigger, and it closes
-// on an outside click or Escape (handled by the page).
+// Floating multi-select panel for the tag filter backed by the shared Popover primitive.
 function TagPickerPanel({
+  open,
+  onClose,
   anchorRef,
   allTags,
   selectedTags,
@@ -89,6 +91,8 @@ function TagPickerPanel({
   clearLabel,
   emptyLabel,
 }: {
+  open: boolean;
+  onClose: () => void;
   anchorRef: RefObject<HTMLButtonElement | null>;
   allTags: string[];
   selectedTags: string[];
@@ -98,63 +102,37 @@ function TagPickerPanel({
   clearLabel: string;
   emptyLabel: string;
 }) {
-  const [position, setPosition] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<HTMLDivElement>(null);
 
-  // The panel follows its trigger while it is open (the row gains a selection
-  // badge, and cards may reflow), and it never runs past the viewport: when the
-  // space below is short it opens upwards, and the option list scrolls inside the
-  // panel instead of clipping its last row.
-  useLayoutEffect(() => {
-    const place = () => {
-      const anchor = anchorRef.current;
-      if (!anchor) return;
-      const rect = anchor.getBoundingClientRect();
-      const edgeGap = 12;
-      const triggerGap = 6;
-      const width = Math.min(320, Math.max(240, rect.width * 3));
-      const left = Math.min(Math.max(edgeGap, rect.left - width + rect.width), window.innerWidth - edgeGap - width);
-      const spaceBelow = window.innerHeight - rect.bottom - triggerGap - edgeGap;
-      const spaceAbove = rect.top - triggerGap - edgeGap;
-      const openUp = spaceBelow < 260 && spaceAbove > spaceBelow;
-      const maxHeight = Math.max(160, Math.min(420, openUp ? spaceAbove : spaceBelow));
-      const top = openUp ? Math.max(edgeGap, rect.top - triggerGap - maxHeight) : rect.bottom + triggerGap;
-      setPosition({ top, left, width, maxHeight });
-    };
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
-    };
-  }, [anchorRef, selectedTags]);
-
-  // Keep the focused option visible after each toggle rather than letting the
-  // list jump back to the top.
   useEffect(() => {
-    const active = panelRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option.selected');
+    if (!open) return;
+    const active = optionsRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option.selected');
     active?.scrollIntoView({ block: 'nearest' });
-  }, [selectedTags]);
+  }, [open, selectedTags]);
 
   useEffect(() => {
-    panelRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option')?.focus();
-  }, []);
-
-  if (!position) return null;
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      optionsRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option')?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open]);
 
   return (
-    <div
-      ref={panelRef}
+    <Popover
+      open={open}
+      onClose={onClose}
+      anchor={anchorRef}
       className="ecpa-tag-picker-panel"
-      role="dialog"
-      aria-label={label}
-      style={{ top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}
+      ariaLabel={label}
+      align="end"
+      width={280}
+      maxHeight={420}
     >
       {allTags.length === 0 ? (
         <p className="ecpa-tag-picker-empty">{emptyLabel}</p>
       ) : (
-        <div className="ecpa-tag-picker-options" role="group" aria-label={label}>
+        <div ref={optionsRef} className="ecpa-tag-picker-options" role="group" aria-label={label}>
           {allTags.map((tag) => {
             const active = selectedTags.includes(tag);
             return (
@@ -179,7 +157,7 @@ function TagPickerPanel({
       <div className="ecpa-tag-picker-footer">
         <button type="button" className="link-button muted ecpa-tag-picker-clear" onClick={onClear}>{clearLabel}</button>
       </div>
-    </div>
+    </Popover>
   );
 }
 
@@ -209,27 +187,6 @@ export function TagFilterRow({
 }) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('.ecpa-tag-picker') || target?.closest('.ecpa-tag-picker-panel')) return;
-      setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      setOpen(false);
-      buttonRef.current?.focus();
-    };
-    document.addEventListener('pointerdown', onPointer, true);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onPointer, true);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
 
   const visibleTags = useMemo(() => {
     const picked = selectedTags.filter((tag) => allTags.includes(tag));
@@ -280,19 +237,18 @@ export function TagFilterRow({
             {selectedTags.length > 0 ? <span className="ecpa-tag-picker-count">{selectedTags.length}</span> : null}
             <ChevronDown size={13} aria-hidden="true" />
           </button>
-          {open ? createPortal(
-            <TagPickerPanel
-              anchorRef={buttonRef}
-              allTags={allTags}
-              selectedTags={selectedTags}
-              onToggle={onToggle}
-              onClear={onClear}
-              label={label}
-              clearLabel={clearLabel}
-              emptyLabel={emptyLabel}
-            />,
-            document.body,
-          ) : null}
+          <TagPickerPanel
+            open={open}
+            onClose={() => setOpen(false)}
+            anchorRef={buttonRef}
+            allTags={allTags}
+            selectedTags={selectedTags}
+            onToggle={onToggle}
+            onClear={onClear}
+            label={label}
+            clearLabel={clearLabel}
+            emptyLabel={emptyLabel}
+          />
         </div>
       ) : null}
     </div>
@@ -703,40 +659,27 @@ export function EcpaPluginsPage() {
         </Notice>
       ) : null}
       <div className="ecpa-plugins-controls">
-        <div className="ecpa-plugin-search search-control" data-size="default">
-          <Search size={17} aria-hidden="true" />
-          <input
-            ref={searchRef}
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={t('ecpaPlugins.search')}
-            aria-label={t('ecpaPlugins.search')}
-            title={t('ecpaPlugins.searchHint')}
-          />
-          <button
-            type="button"
-            className="icon-button quiet ghost tiny-button ecpa-plugin-search-clear"
-            disabled={!search}
-            aria-label={t('common.clear')}
-            title={t('common.clear')}
-            onClick={() => {
-              setSearch('');
-              searchRef.current?.focus();
-            }}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <button
-          type="button"
-          className="secondary-button compact-button ecpa-plugin-refresh"
+        <SearchInput
+          ref={searchRef}
+          containerClassName="ecpa-plugin-search"
+          clearButtonClassName="ecpa-plugin-search-clear"
+          clearLabel={t('common.clear')}
+          value={search}
+          onChange={setSearch}
+          placeholder={t('ecpaPlugins.search')}
+          aria-label={t('ecpaPlugins.search')}
+          title={t('ecpaPlugins.searchHint')}
+        />
+        <Button
+          variant="secondary"
+          size="compact"
+          className="ecpa-plugin-refresh"
           disabled={refreshing}
+          icon={<RefreshCw size={15} aria-hidden="true" />}
           onClick={() => void refreshRegistry()}
         >
-          <RefreshCw size={15} aria-hidden="true" />
           {t('common.refresh')}
-        </button>
+        </Button>
       </div>
 
       <div className="ecpa-results-bar">

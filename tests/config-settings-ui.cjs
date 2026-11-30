@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { createServer: createPortProbe } = require('node:net');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { openNav } = require('./support/sidebarNav.cjs');
 
 (async () => {
   const { createServer } = await import('vite');
@@ -25,16 +26,16 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await page.addInitScript(language => localStorage.setItem('easy-cli-proxy-api.locale', language), locale);
       await page.goto(`${base}/?mock=running`);
       await page.addStyleTag({ content: '#browser-mock-toolbar { display: none; }' });
-      const quick = page.locator('.nav-section').getByRole('button', { name: locale === 'en' ? 'Quick Configuration' : '快捷配置', exact: true });
-      await quick.click();
+      await openNav(page, locale === 'en' ? 'Quick Configuration' : '快捷配置');
       const panel = page.locator('#config-subpage-panel');
       const tab = id => page.locator(`#config-subpage-tab-${id}`);
       const group = id => panel.locator(`#config-group-${id}`);
 
       // 1. General: native quick cards present, low-level server/management template bloat absent
-      for (const id of ['keys', 'management', 'network', 'system-proxy', 'tls']) {
-        await panel.locator(`#config-native-${id === 'system-proxy' ? 'management' : id}`).waitFor();
-        assert.equal(await panel.locator(`#${id === 'system-proxy' ? 'config-system-proxy' : `config-native-${id}`}`).count(), 1);
+      for (const id of ['keys', 'network', 'system-proxy', 'tls']) {
+        const selector = id === 'system-proxy' ? '#config-system-proxy' : `#config-native-${id}`;
+        await panel.locator(selector).waitFor();
+        assert.equal(await panel.locator(selector).count(), 1);
       }
       assert.equal(await group('server').count(), 0);
       assert.equal(await group('management').count(), 0);
@@ -83,15 +84,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       assert.equal(await group('extensions-inflight').count(), 0);
       assert.equal(await group('diagnostics').count(), 0);
 
-      // 6. Software preferences draft persistence & no horizontal overflow
+      // 6. Software preferences auto-save persistence & no horizontal overflow
       await tab('software').click();
       const firstSwitch = panel.locator('#config-native-software input[type="checkbox"]').first();
       await firstSwitch.waitFor();
       await firstSwitch.setChecked(!(await firstSwitch.isChecked()));
-      const draft = await firstSwitch.isChecked();
+      const nextChecked = await firstSwitch.isChecked();
+      await page.waitForFunction(async expected => (await window.__TAURI_INTERNALS__.invoke('get_software_settings')).autostartEnabled === expected, nextChecked);
+      assert.equal(await page.locator('.config-sticky-save-bar').count(), 0);
       await tab('general').click();
       await tab('software').click();
-      assert.equal(await firstSwitch.isChecked(), draft);
+      assert.equal(await firstSwitch.isChecked(), nextChecked);
       assert.equal(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
 
       assert.deepEqual(errors, []);

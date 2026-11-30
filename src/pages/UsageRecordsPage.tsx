@@ -30,6 +30,7 @@ import type {
   ModelPriceSyncPreview,
 } from '../services/usage';
 import { usagePreferences } from '../services/usagePreferences';
+import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
@@ -53,6 +54,7 @@ import { MessageNotice, FloatingNotice, useAppNotice } from '../appNotice';
 import { calculateTokenComposition, getSpeedMode } from '../services/usageMetrics';
 import { formatDuration, formatUsageNumber } from '../services/usageNumber';
 import { Tabs } from '../components/Tabs';
+import { PageHeader } from '../components/PageHeader';
 import {
   OTHER_TREND_MODEL_KEY,
   buildUsageTrendSeries,
@@ -74,7 +76,6 @@ import { SelectMenu } from '../components/SelectMenu';
 import { Dialog } from '../components/Dialog';
 import { UsageAnalysisView, type UsageAnalysis, type UsageCategory } from './UsageAnalysisView';
 import { Select } from '../components/Select';
-import { AgentUsageView } from './AgentUsageView';
 import {
   clearAgentUsageHistory,
   getAgentUsageStorage,
@@ -96,7 +97,7 @@ const AGENT_INTERVAL_LABELS = {
   3600000: 'usage.agentUsage.refreshFrequency.1h',
 } as const;
 
-type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'agent-usage' | 'data-management';
+type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'data-management';
 type UsageRange = '4h' | '24h' | 'today' | '7d' | '30d' | 'all' | 'custom';
 
 const USAGE_TABS = [
@@ -105,7 +106,6 @@ const USAGE_TABS = [
   { value: 'analysis', labelKey: 'usage.tab.analysis' },
   { value: 'events', labelKey: 'usage.tab.events' },
   { value: 'pricing', labelKey: 'usage.tab.pricing' },
-  { value: 'agent-usage', labelKey: 'usage.tab.agentUsage' },
   { value: 'data-management', labelKey: 'usage.tab.dataManagement' },
 ] as const;
 
@@ -158,7 +158,7 @@ const emptyOverview: UsageOverview = {
 const loadTab = (): UsageTab => {
   try {
     const saved = usagePreferences.getItem(TAB_KEY);
-    return saved === 'live-routing' || saved === 'analysis' || saved === 'events' || saved === 'pricing' || saved === 'agent-usage' || saved === 'data-management'
+    return saved === 'live-routing' || saved === 'analysis' || saved === 'events' || saved === 'pricing' || saved === 'data-management'
       ? saved
       : 'overview';
   } catch {
@@ -250,8 +250,6 @@ export function UsageRecordsPage() {
   const [optionsAnalysis, setOptionsAnalysis] = useState<UsageAnalysis>(emptyAnalysis);
   const [events, setEvents] = useState<UsageEventPage | null>(null);
   const [pricing, setPricing] = useState<UsagePricing | null>(null);
-  const [agentUsageRefreshKey, setAgentUsageRefreshKey] = useState(0);
-  const [agentUsageLoading, setAgentUsageLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const loadedFilterScopeKeyRef = useRef('');
@@ -315,15 +313,6 @@ export function UsageRecordsPage() {
       const requestId = ++requestIdRef.current;
       const { timeQuery, query } = buildQueries();
       if (!quiet) setLoading(true);
-      if (activeTab === 'agent-usage') {
-        setLoading(false);
-        try {
-          const nextStatus = await getUsageCollectorStatus();
-          if (requestId === requestIdRef.current) setStatus(nextStatus);
-        } catch {
-        }
-        return;
-      }
       try {
         const statusRequest = getUsageCollectorStatus();
         const filtersChanged = loadedFilterScopeKeyRef.current !== filterScopeKey;
@@ -448,7 +437,6 @@ export function UsageRecordsPage() {
   const collectorTone = status?.state === 'error' ? 'error' : status?.state === 'collecting' ? 'success' : '';
   const showInitialLoading =
     activeTab !== 'data-management' &&
-    activeTab !== 'agent-usage' &&
     !error &&
     loading &&
     ((activeTab === 'overview' && !overview) ||
@@ -546,40 +534,51 @@ export function UsageRecordsPage() {
     <section className="page management-page usage-records-page" data-active-tab={activeTab}>
       {error ? <MessageNotice message={error} onDismiss={() => setError('')} /> : null}
 
-      <div className="usage-topbar">
-        <div className="usage-page-navigation">
-          <h1 className="sr-only">{t('usage.title')}</h1>
+      <PageHeader
+        className="usage-topbar"
+        navClassName="usage-page-navigation"
+        actionsClassName="usage-topbar-actions"
+        title={t('usage.title')}
+        hideTitleVisually
+        tabs={(
           <Tabs className="usage-tabs secondary-page-tabs" aria-label={t('usage.pageLabel')} value={activeTab} onChange={setActiveTab}
             items={USAGE_TABS.map(({ value, labelKey }) => ({ value, id: `usage-tab-${value}`, panelId: 'usage-tab-panel', label: <span>{t(labelKey)}</span> }))} />
-        </div>
-
-        <div className="usage-topbar-actions">
-          <div className={`usage-collector-state ${collectorTone}`} title={status?.message}>
-            <span className="status-dot" />
-            <strong>
-              {status?.state === 'collecting'
-                ? t('usage.collector.collecting')
-                : status?.state === 'disabled' ? t('remote.usageDisabled')
-                : status?.state === 'error'
-                ? t('usage.collector.error')
-                : t('usage.collector.waiting')}
-            </strong>
-            <span>{t('usage.longTermRecords', { count: compactNumber(status?.totalRecords ?? 0) })}</span>
-          </div>
-          <button
-            type="button"
-            className="icon-button quiet usage-refresh-btn"
-            onClick={() => activeTab === 'agent-usage'
-              ? setAgentUsageRefreshKey((current) => current + 1)
-              : void loadData(false)}
-            disabled={loading || agentUsageLoading}
-            title={t('usage.refresh')}
-            aria-label={t('usage.refresh')}
-          >
-            <RefreshCw size={15} className={loading ? 'spin' : ''} />
-          </button>
-        </div>
-      </div>
+        )}
+        actions={(
+          <>
+            <button
+              type="button"
+              className="link-button muted"
+              title={t('ui.ux.usageScopeProxy')}
+              onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'agent-usage' }))}
+            >
+              {t('ui.ux.usageSwitchToAgent')}
+            </button>
+            <div className={`usage-collector-state ${collectorTone}`} title={status?.message}>
+              <span className="status-dot" />
+              <strong>
+                {status?.state === 'collecting'
+                  ? t('usage.collector.collecting')
+                  : status?.state === 'disabled' ? t('remote.usageDisabled')
+                  : status?.state === 'error'
+                  ? t('usage.collector.error')
+                  : t('usage.collector.waiting')}
+              </strong>
+              <span>{t('usage.longTermRecords', { count: compactNumber(status?.totalRecords ?? 0) })}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-button quiet usage-refresh-btn"
+              onClick={() => void loadData(false)}
+              disabled={loading}
+              title={t('usage.refresh')}
+              aria-label={t('usage.refresh')}
+            >
+              <RefreshCw size={15} className={loading ? 'spin' : ''} />
+            </button>
+          </>
+        )}
+      />
 
       <div
         className="usage-tab-panel"
@@ -587,7 +586,31 @@ export function UsageRecordsPage() {
         role="tabpanel"
         aria-labelledby={`usage-tab-${activeTab}`}
       >
-      {activeTab !== 'data-management' && activeTab !== 'agent-usage' && activeTab !== 'live-routing' ? filterPanel : null}
+      {status?.state === 'disabled' && !selectedRemoteEndpoint() ? (
+        <Notice
+          tone="warn"
+          variant="box"
+          action={(
+            <button
+              type="button"
+              className="secondary-button compact-button"
+              onClick={() => {
+                try {
+                  window.sessionStorage.setItem('cpa-gui.config-initial-subpage', 'diagnostics');
+                } catch {
+                  /* ignore storage failures */
+                }
+                window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config' }));
+              }}
+            >
+              {t('ui.ux.usageGoToSettings')}
+            </button>
+          )}
+        >
+          <span>{t('ui.ux.usageDisabledBanner')}</span>
+        </Notice>
+      ) : null}
+      {activeTab !== 'data-management' && activeTab !== 'live-routing' ? filterPanel : null}
 
       {showInitialLoading && activeTab !== 'events' ? (
         <EmptyState className="usage-initial-loading" icon={<Database size={22} />}>{t('usage.loading')}</EmptyState>
@@ -612,7 +635,6 @@ export function UsageRecordsPage() {
       {activeTab === 'pricing' && pricing ? (
         <PricingView pricing={pricing} query={buildQueries().query} onChanged={() => loadData(true)} />
       ) : null}
-      {activeTab === 'agent-usage' ? <AgentUsageView refreshKey={agentUsageRefreshKey} onLoadingChange={setAgentUsageLoading} /> : null}
       {activeTab === 'data-management' ? <UsageDataManagementView /> : null}
       </div>
     </section>
@@ -632,17 +654,6 @@ function UsageDataManagementView() {
   const [shrinkDraft, setShrinkDraft] = useState('');
   const [shrinking, setShrinking] = useState(false);
   const [storageNotice, setStorageNotice] = useState('');
-  const [agentStorage, setAgentStorage] = useState<AgentUsageStorage | null>(null);
-  const [agentSyncing, setAgentSyncing] = useState(false);
-  const [agentNotice, setAgentNotice] = useState('');
-  const [agentInterval, setAgentInterval] = useState<AgentUsageRefreshInterval>(loadAgentUsageRefreshInterval);
-
-  const changeAgentInterval = (value: string) => {
-    const next = Number(value) as AgentUsageRefreshInterval;
-    if (!AGENT_USAGE_REFRESH_INTERVALS.includes(next)) return;
-    setAgentInterval(next);
-    saveAgentUsageRefreshInterval(next);
-  };
 
   useEffect(() => {
     let disposed = false;
@@ -662,52 +673,6 @@ function UsageDataManagementView() {
       disposed = true;
     };
   }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    getAgentUsageStorage()
-      .then((next) => {
-        if (!disposed) setAgentStorage(next);
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-    };
-  }, []);
-
-  const syncAgentHistory = async () => {
-    setAgentSyncing(true);
-    setError('');
-    setAgentNotice('');
-    try {
-      await syncAgentUsage();
-      setAgentStorage(await getAgentUsageStorage());
-    } catch (requestError) {
-      setError(String(requestError));
-    } finally {
-      setAgentSyncing(false);
-    }
-  };
-
-  const clearAgentHistory = async () => {
-    const confirmed = await askConfirmation({
-      title: t('usage.dataManagement.agentStorageClearConfirmTitle'),
-      message: t('usage.dataManagement.agentStorageClearConfirm'),
-    });
-    if (!confirmed) return;
-    setAgentSyncing(true);
-    setError('');
-    setAgentNotice('');
-    try {
-      await clearAgentUsageHistory();
-      setAgentStorage(await getAgentUsageStorage());
-      setAgentNotice(t('usage.dataManagement.agentStorageCleared'));
-    } catch (requestError) {
-      setError(String(requestError));
-    } finally {
-      setAgentSyncing(false);
-    }
-  };
 
   const saveStorageLimit = async () => {
     const normalized = limitDraft.trim();
@@ -873,44 +838,26 @@ function UsageDataManagementView() {
 
       {storageNotice ? <MessageNotice tone="success" message={storageNotice} onDismiss={() => setStorageNotice('')} /> : null}
 
-      <div className="surface-card usage-data-management-action agent-usage-storage-action">
+      <div className="surface-card usage-data-management-action">
         <div>
           <strong>{t('usage.dataManagement.agentStorageTitle')}</strong>
-          <span>{t('usage.dataManagement.agentStorageDescription')}</span>
-          <small>
-            {[
-              agentStorage ? t('usage.dataManagement.agentStorageCurrent', {
-                size: formatStorageBytes(agentStorage.databaseSizeBytes),
-                daily: compactNumber(agentStorage.dailyRows),
-                hourly: compactNumber(agentStorage.hourlyRows),
-              }) : '',
-              agentStorage?.lastSyncAt
-                ? t('usage.dataManagement.agentStorageLastSync', {
-                  time: new Intl.DateTimeFormat(getCurrentLocale(), { dateStyle: 'short', timeStyle: 'short' }).format(new Date(agentStorage.lastSyncAt)),
-                })
-                : t('usage.dataManagement.agentStorageNeverSynced'),
-            ].filter(Boolean).join(' · ')}
-          </small>
+          <span>{t('ui.ux.usageAgentStorageMovedDesc')}</span>
         </div>
-        <div className="usage-storage-limit-editor">
-          <label className="agent-usage-interval-setting">
-            <span>{t('usage.dataManagement.agentStorageInterval')}</span>
-            <Select value={agentInterval} onChange={(event) => changeAgentInterval(event.currentTarget.value)}>
-              {AGENT_USAGE_REFRESH_INTERVALS.map((interval) => (
-                <option key={interval} value={interval}>{t(AGENT_INTERVAL_LABELS[interval])}</option>
-              ))}
-            </Select>
-          </label>
-          <button type="button" className="primary-button" onClick={() => void syncAgentHistory()} disabled={agentSyncing}>
-            {agentSyncing ? t('usage.dataManagement.agentStorageSyncing') : t('usage.dataManagement.agentStorageSync')}
-          </button>
-          <button type="button" className="secondary-button" onClick={() => void clearAgentHistory()} disabled={agentSyncing}>
-            {t('usage.dataManagement.agentStorageClear')}
-          </button>
-        </div>
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => {
+            try {
+              window.sessionStorage.setItem('cpa-gui.agent-usage-initial-tab', 'storage');
+            } catch {
+              /* ignore storage failures */
+            }
+            window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'agent-usage' }));
+          }}
+        >
+          {t('ui.ux.usageSwitchToAgent')}
+        </button>
       </div>
-
-      {agentNotice ? <MessageNotice tone="success" message={agentNotice} onDismiss={() => setAgentNotice('')} /> : null}
 
       <div className="surface-card usage-data-management-action">
         <div>
@@ -1171,9 +1118,11 @@ function UsageTrend({
       const left = trendTimePosition(point.start, start, end) * VIEWBOX_W;
       const right = trendTimePosition(point.end, start, end) * VIEWBOX_W;
       const gap = Math.min((right - left) * 0.2, 6);
+      const barWidth = Math.max(1, right - left - gap);
+      const x = Math.max(0, Math.min(VIEWBOX_W - barWidth, left + gap / 2));
       return {
-        x: left + gap / 2,
-        width: right - left - gap,
+        x,
+        width: barWidth,
         center: (left + right) / 2,
         layers: stacked[index].filter((layer) => layer.tokens > 0).map((layer) => ({
           ...layer,
@@ -1185,7 +1134,8 @@ function UsageTrend({
     });
     const yTicks = trendAxisTicks(maxTokens);
     const compactSameDay = start.toDateString() === end.toDateString();
-    const timeTicks = trendTimeAxisTicks(start, end, plotWidth, compactSameDay ? 64 : 112);
+    // Edge labels are anchored inward, so space ticks by 1.5 label widths to avoid colliding with neighbors.
+    const timeTicks = trendTimeAxisTicks(start, end, plotWidth, (compactSameDay ? 68 : 112) * 1.5);
     const showAxisTime = timeTicks.length > 1 && timeTicks[1].getTime() - timeTicks[0].getTime() < 24 * 60 * 60 * 1000;
 
     return {
@@ -1430,9 +1380,9 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
   const { t, locale } = useI18n();
   const composition = calculateTokenComposition(overview);
   const unpricedRequests = Math.max(overview.totalRequests - overview.pricedRequests, 0);
-  const pricingLabel = unpricedRequests > 0
+  const pricingTitle = unpricedRequests > 0
     ? t('usage.token.pricingNeedsUpdate')
-    : t('usage.token.pricing');
+    : t('usage.stat.costNote');
   const labels = {
     input: t('usage.token.uncachedInput'),
     'cache-read': t('usage.token.cacheRead'),
@@ -1510,8 +1460,8 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
               <div><dt>{t('usage.stat.averageLatency')}</dt><dd>{compactDuration(overview.averageLatencyMs)}</dd></div>
             </dl>
           </section>
-          <section className="usage-token-context-group surface-sunken" aria-labelledby="usage-token-pricing-title" title={t('usage.stat.costNote')}>
-            <h3 id="usage-token-pricing-title"><Wallet size={14} aria-hidden="true" />{pricingLabel}</h3>
+          <section className="usage-token-context-group surface-sunken" aria-labelledby="usage-token-pricing-title" title={pricingTitle}>
+            <h3 id="usage-token-pricing-title"><Wallet size={14} aria-hidden="true" />{t('usage.token.pricing')}</h3>
             <dl className="usage-token-context-metrics">
               <div><dt>{t('usage.token.priced')}</dt><dd>{compactNumber(overview.pricedRequests)}</dd></div>
               <div><dt>{t('usage.token.unpriced')}</dt><dd>{compactNumber(unpricedRequests)}</dd></div>

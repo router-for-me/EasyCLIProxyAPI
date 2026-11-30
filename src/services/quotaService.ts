@@ -12,11 +12,24 @@ import {
   readString,
 } from './managementApi';
 import { authFileName } from './authFiles';
-import { supportsPluginCredentialQuota, loadPluginCredentialQuota } from './pluginCredentialQuota';
+import { credentialQuotaPlugin, supportsPluginCredentialQuota, loadPluginCredentialQuota } from './pluginCredentialQuota';
 import { DEVIN_QUOTA_DATA, DEVIN_QUOTA_HEADERS, DEVIN_QUOTA_URL, readDevinQuota } from './devinQuota';
-import { antigravityProjectFor, codexMetadataFor, isPaidXaiFile } from './quotaMetadata';
+import { antigravityProjectFor, codexOrganizationIdFor, isPaidXaiFile } from './quotaMetadata';
+import {
+  CODEX_ACCOUNTS_CHECK_PATH,
+  CODEX_SUBSCRIPTION_PATH,
+  codexAccountsCheckUrl,
+  codexSubscriptionHeaders,
+  codexSubscriptionsUrl,
+  isFreeWithoutActiveSubscription,
+  parseCodexSubscriptionSnapshot,
+  resolveCodexMetadata,
+  resolveCodexSubscriptionStatus,
+  type CodexSubscriptionSnapshot,
+} from './codexSubscription';
 import { quotaResetFor, quotaResetInstant } from './quotaTime';
 import { parseKimiPlanName, parseKimiQuotaUrl } from './kimiQuota';
+import { parseCopilotQuotaPayload, type CopilotQuotaData } from './copilotQuota';
 import { parseMetaQuotaPayload, type MetaQuotaData } from './metaQuota';
 import { callZaiQuota, isZaiProviderAlias, zaiMonitorOrigin, zaiQuotaRows } from './zaiQuota';
 import { getCurrentLocale, translate, type AppLocale } from '../i18n';
@@ -27,7 +40,7 @@ const quotaText = (
 ) => translate(getCurrentLocale(), key, variables);
 
 export type AuthFile = Record<string, unknown>;
-export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' | 'devin' | 'meta' | 'zai';
+export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' | 'devin' | 'copilot' | 'meta' | 'zai';
 export type QuotaStatus = 'idle' | 'loading' | 'success' | 'error';
 export type QuotaRow = {
   kind?: 'cloud-credits';
@@ -40,11 +53,14 @@ export type QuotaRow = {
   reset?: string;
   resetAtMs?: number;
   detail?: string;
+  preserveDetail?: boolean;
 };
 export type QuotaState = {
   status: QuotaStatus;
   rows: QuotaRow[];
   error?: string;
+  errorStatus?: number;
+  failedAtMs?: number;
   plan?: string;
   creditBalance?: string;
   creditsUnlimited?: boolean;
@@ -55,6 +71,9 @@ export type QuotaState = {
   resetCreditsEarliestExpiry?: string;
   resetCreditExpiries?: string[];
   subscriptionActiveUntil?: string;
+  subscriptionSyncedAt?: number;
+  subscriptionConfirmedFree?: boolean;
+  codexAccountId?: string;
   serverTimeOffsetMs?: number;
   fetchedAt?: number;
   pendingAction?: 'reset';
@@ -63,7 +82,30 @@ export type QuotaState = {
 
 export const idleQuota = (): QuotaState => ({ status: 'idle', rows: [] });
 
+export class QuotaRequestError extends Error {
+  readonly statusCode?: number;
+
+  constructor(message: string, statusCode?: number) {
+    super(message);
+    this.name = 'QuotaRequestError';
+    if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599) {
+      this.statusCode = statusCode;
+    }
+  }
+}
+
+export const readQuotaErrorStatus = (error: unknown): number | undefined => {
+  if (!error || typeof error !== 'object') return undefined;
+  const candidate = (error as { statusCode?: unknown; status_code?: unknown }).statusCode
+    ?? (error as { status_code?: unknown }).status_code;
+  if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 100 && candidate <= 599) {
+    return candidate;
+  }
+  return undefined;
+};
+
 const endpointByProvider: Record<QuotaProvider, string> = {
+  copilot: 'https://api.github.com/copilot_internal/user',
   meta: 'https://api.meta.ai/muse-code/key',
   devin: DEVIN_QUOTA_URL,
   claude: 'https://api.anthropic.com/api/oauth/usage',
@@ -80,11 +122,14 @@ const CODEX_RESET_CREDITS_URL =
   'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
 const CODEX_RESET_CREDITS_CONSUME_URL =
   'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume';
-const CODEX_SUBSCRIPTION_URL = 'https://chatgpt.com/backend-api/subscriptions';
 const ANTIGRAVITY_CODE_ASSIST_URL =
   'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
 
 const headersByProvider: Record<QuotaProvider, Record<string, string>> = {
+  copilot: {
+    'User-Agent': 'copilot/1.0.114',
+    Accept: 'application/json',
+  },
   meta: {
     Accept: 'application/json',
     'Content-Type': 'application/json',
@@ -126,16 +171,21 @@ export const providerForFile = (file: AuthFile): QuotaProvider | null => {
   if (value === 'anti-gravity') return 'antigravity';
   if (value === 'kimi-ai') return 'kimi';
   if (value === 'muse') return 'meta';
+  if (value === 'github-copilot') return 'copilot';
   if (isZaiProviderAlias(value)) return 'zai';
-  if (['claude', 'codex', 'kimi', 'xai', 'antigravity', 'devin', 'meta'].includes(value)) {
+  if (['claude', 'codex', 'kimi', 'xai', 'antigravity', 'devin', 'copilot', 'meta'].includes(value)) {
     return value as QuotaProvider;
   }
   return zaiMonitorOrigin(readString(file, 'base_url', 'base-url', 'baseUrl')) ? 'zai' : null;
 };
 
 export type QuotaDisplayProvider = QuotaProvider | 'plugin';
-export const quotaProviderForFile = (file: AuthFile): QuotaDisplayProvider | null =>
-  providerForFile(file) ?? (supportsPluginCredentialQuota(file) ? 'plugin' : null);
+export const quotaProviderForFile = (file: AuthFile): QuotaDisplayProvider | null => {
+  const provider = providerForFile(file);
+  // Built-ins win except when Copilot has an explicit host-selected plugin route.
+  if (provider === 'copilot' && credentialQuotaPlugin(file)) return 'plugin';
+  return provider ?? (supportsPluginCredentialQuota(file) ? 'plugin' : null);
+};
 
 export const fileName = authFileName;
 
@@ -404,6 +454,14 @@ export const codexResetCreditDetailsFor = (
   };
 };
 
+const copilotQuotaRows = (quota: CopilotQuotaData): QuotaRow[] => [{
+  label: quotaText('quota.service.copilot.premium'),
+  remainingPercent: Number(quota.percentRemaining.toFixed(1)),
+  ...(quota.remaining !== null && quota.entitlement !== null && quota.entitlement > 0
+    ? { detail: `${quota.remaining} / ${quota.entitlement}`, preserveDetail: true }
+    : {}),
+}];
+
 const metaQuotaRows = (quota: MetaQuotaData): QuotaRow[] => quota.windows.map((window) => ({
   label: window.id === 'weekly' ? quotaText('quota.service.weekly')
     : window.durationMinutes === undefined ? quotaText('quota.service.meta.window')
@@ -419,6 +477,10 @@ export const quotaRowsFor = (
   payload: unknown,
   locale: AppLocale = getCurrentLocale(),
 ): QuotaRow[] => {
+  if (provider === 'copilot') {
+    const quota = parseCopilotQuotaPayload(payload);
+    return quota ? copilotQuotaRows(quota) : [];
+  }
   if (provider === 'meta') {
     const quota = parseMetaQuotaPayload(payload);
     return quota ? metaQuotaRows(quota) : [];
@@ -756,7 +818,7 @@ const resolveProjectId = async (file: AuthFile): Promise<string> => {
   }
 };
 
-const resolveCodexAccountId = (file: AuthFile): string => codexMetadataFor(file).accountId;
+const resolveCodexAccountId = (file: AuthFile): string => resolveCodexMetadata(file).accountId;
 
 const xaiUserIdFromRecord = (record: Record<string, unknown>): string => {
   const nestedRecords = [record, record.metadata, record.attributes]
@@ -794,7 +856,7 @@ const requestQuotaPayload = async (
   }, { timeoutMs });
   const status = Number(response.status_code ?? response.statusCode ?? 0);
   if (status < 200 || status >= 300) {
-    throw new Error(apiCallErrorMessage(response));
+    throw new QuotaRequestError(apiCallErrorMessage(response), status);
   }
   if (responseClock) {
     const header = isRecord(response.header) ? response.header : {};
@@ -990,6 +1052,7 @@ async function callUpstreamQuota(
     ? [endpointByProvider.antigravity, 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary', 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary']
     : [endpointByProvider[provider]];
   let lastError = '';
+  let lastErrorStatus: number | undefined;
   let hadSuccessfulResponse = false;
   for (const url of urls) {
     try {
@@ -1006,21 +1069,22 @@ async function callUpstreamQuota(
         hadSuccessfulResponse = true;
         if (quotaRowsFor('antigravity', payload).length === 0) {
           lastError = quotaText('quota.service.error.antigravityEmpty');
+          lastErrorStatus = undefined;
           continue;
         }
       }
       return payload;
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
+      lastErrorStatus = readQuotaErrorStatus(error);
     }
   }
-  throw new Error(
-    lastError || quotaText(
-      hadSuccessfulResponse
-        ? 'quota.service.error.upstreamEmpty'
-        : 'quota.service.error.noResponse',
-    ),
+  const message = lastError || quotaText(
+    hadSuccessfulResponse
+      ? 'quota.service.error.upstreamEmpty'
+      : 'quota.service.error.noResponse',
   );
+  throw lastErrorStatus !== undefined ? new QuotaRequestError(message, lastErrorStatus) : new Error(message);
 }
 
 const callCodexResetCredits = async (
@@ -1043,16 +1107,37 @@ const callCodexResetCredits = async (
   return codexResetCreditDetailsFor(payload);
 };
 
-const callCodexSubscription = async (authIndex: string, accountId: string, header: Record<string, string>): Promise<string | undefined> => {
-  const payload = await requestQuotaPayload(
+const callCodexAccountCheck = async (authIndex: string): Promise<unknown> =>
+  requestQuotaPayload(
     authIndex,
-    `${CODEX_SUBSCRIPTION_URL}?account_id=${encodeURIComponent(accountId)}`,
-    header, 'GET', undefined, 8_000,
+    codexAccountsCheckUrl(),
+    codexSubscriptionHeaders(CODEX_ACCOUNTS_CHECK_PATH),
+    'GET',
+    undefined,
+    8_000,
   );
-  if (!isRecord(payload)) return undefined;
-  const raw = payload.active_until ?? payload.activeUntil;
-  const ms = quotaResetInstant(raw);
-  return ms === undefined ? undefined : new Date(ms).toISOString();
+
+const callCodexSubscriptions = async (authIndex: string, accountId: string): Promise<unknown> =>
+  requestQuotaPayload(
+    authIndex,
+    codexSubscriptionsUrl(accountId),
+    codexSubscriptionHeaders(CODEX_SUBSCRIPTION_PATH),
+    'GET',
+    undefined,
+    8_000,
+  );
+
+const loadCodexSubscription = async (
+  authIndex: string,
+  accountId: string,
+  organizationId: string,
+): Promise<CodexSubscriptionSnapshot | undefined> => {
+  if (!authIndex) return undefined;
+  return resolveCodexSubscriptionStatus(
+    { accountId, organizationId },
+    () => callCodexAccountCheck(authIndex),
+    (resolvedAccountId) => callCodexSubscriptions(authIndex, resolvedAccountId),
+  );
 };
 
 async function callKimiQuota(file: AuthFile): Promise<{ payload: unknown; plan?: string }> {
@@ -1081,6 +1166,58 @@ async function callKimiQuota(file: AuthFile): Promise<{ payload: unknown; plan?:
   } catch { /* Optional profile failures must not hide valid quota data. */ }
   assertCurrent();
   return { payload, plan };
+}
+
+async function callCopilotQuota(file: AuthFile): Promise<QuotaState> {
+  const unavailable = () => new Error(quotaText('quota.service.copilot.unavailable'));
+  const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
+  const credentialName = readString(file, 'name').trim();
+  if (
+    credentialQuotaPlugin(file)
+    || !authIndex
+    || !credentialName
+    || booleanValue(file.disabled) === true
+    || [file.runtimeOnly, file.runtime_only].some(value => value === true || value === 'true')
+  ) {
+    throw unavailable();
+  }
+  const generation = captureQuotaCacheGeneration();
+  const isCurrent = () => captureQuotaCacheGeneration() === generation;
+  try {
+    const credential = parseBody(await managementApi.get('/credentials/download', { name: credentialName }));
+    if (!isCurrent() || !isRecord(credential) || credential.type !== 'copilot') {
+      throw unavailable();
+    }
+    // Copilot access_token is for inference; only refresh_token holds the GitHub OAuth token.
+    const token = credential.refresh_token;
+    if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]+$/.test(token)) {
+      throw unavailable();
+    }
+    const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
+      authIndex,
+      method: 'GET',
+      url: endpointByProvider.copilot,
+      header: {
+        Authorization: `Bearer ${token}`,
+        ...headersByProvider.copilot,
+      },
+    });
+    if (!isCurrent()) throw unavailable();
+    const status = Number(response.status_code ?? response.statusCode ?? 0);
+    if (!(status >= 200 && status < 300)) {
+      throw new QuotaRequestError(
+        quotaText('quota.service.copilot.unavailable'),
+        Number.isFinite(status) ? status : undefined,
+      );
+    }
+    const quota = parseCopilotQuotaPayload(response.body ?? response.bodyText);
+    if (!quota) throw unavailable();
+    return { status: 'success', rows: copilotQuotaRows(quota), fetchedAt: Date.now() };
+  } catch (error) {
+    if (error instanceof QuotaRequestError) throw error;
+    // Transport and parse errors can contain credentials or raw upstream account data.
+    throw unavailable();
+  }
 }
 
 async function callMetaQuota(file: AuthFile): Promise<QuotaState> {
@@ -1120,7 +1257,10 @@ async function callMetaQuota(file: AuthFile): Promise<QuotaState> {
   assertCurrent();
   const status = Number(response.status_code ?? response.statusCode ?? 0);
   if (!(status >= 200 && status < 300)) {
-    throw new Error(`${quotaText('quota.service.meta.requestFailed')} (${Number.isFinite(status) ? status : 0})`);
+    throw new QuotaRequestError(
+      `${quotaText('quota.service.meta.requestFailed')} (${Number.isFinite(status) ? status : 0})`,
+      Number.isFinite(status) ? status : undefined,
+    );
   }
   const quota = parseMetaQuotaPayload(response.body ?? response.bodyText);
   if (!quota) throw new Error(quotaText('quota.service.meta.invalidResponse'));
@@ -1139,9 +1279,11 @@ async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentL
   }
   try {
     if (booleanValue(file.disabled) === true) throw new Error(quotaText('quota.fileDisabled'));
+    if (provider === 'copilot') return await callCopilotQuota(file);
     if (provider === 'meta') return await callMetaQuota(file);
-    const codexMetadata = provider === 'codex' ? codexMetadataFor(file) : undefined;
+    const codexMetadata = provider === 'codex' ? resolveCodexMetadata(file) : undefined;
     const codexAccountId = codexMetadata?.accountId || '';
+    const codexOrganizationId = provider === 'codex' ? codexOrganizationIdFor(file) : '';
     const responseClock: { serverTimeOffsetMs?: number } = {};
     const kimi = provider === 'kimi' ? await callKimiQuota(file) : undefined;
     const zai = provider === 'zai' ? await callZaiQuota(file, locale) : undefined;
@@ -1165,18 +1307,36 @@ async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentL
         resetCreditsError = quotaText('quota.claude.readError');
         return undefined;
       }) : Promise.resolve(undefined);
-    const subscriptionPromise = provider === 'codex' && codexAccountId
-      ? callCodexSubscription(normalizeAuthIndex(file.auth_index ?? file.authIndex), codexAccountId,
-          { ...headersByProvider.codex, Accept: 'application/json' })
-          .catch(() => undefined)
+    const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
+    const subscriptionPromise = provider === 'codex'
+      ? loadCodexSubscription(authIndex, codexAccountId, codexOrganizationId).catch(() => undefined)
       : Promise.resolve(undefined);
-    const [payload, detectedPlan, resetCreditDetails, claudeResetGrants, liveSubscription] = await Promise.all([
+    const [payload, detectedPlan, resetCreditDetails, claudeResetGrants, initialLiveSubscription] = await Promise.all([
       payloadPromise,
       planPromise,
       resetCreditsPromise,
       claudeGrantsPromise,
       subscriptionPromise,
     ]);
+    let liveSubscription = initialLiveSubscription;
+    if (provider === 'codex' && !liveSubscription && !codexAccountId && authIndex && isRecord(payload)) {
+      const usageAccountId = readString(payload, 'account_id', 'accountId');
+      if (usageAccountId) {
+        try {
+          const parsed = parseCodexSubscriptionSnapshot(
+            await callCodexSubscriptions(authIndex, usageAccountId),
+            usageAccountId,
+          );
+          if (isFreeWithoutActiveSubscription(parsed)) {
+            liveSubscription = { accountId: usageAccountId, plan: 'free', confirmedFree: true };
+          } else if (parsed.subscriptionActiveUntil || parsed.plan) {
+            liveSubscription = { ...parsed, confirmedFree: false };
+          }
+        } catch {
+          /* Optional subscription fallback must not fail a valid quota snapshot. */
+        }
+      }
+    }
     const rows = quotaRowsFor(provider, payload, locale);
     if (rows.length === 0) {
       return {
@@ -1192,17 +1352,29 @@ async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentL
       ? codexResetCreditDetailsFor(payload.rate_limit_reset_credits ?? payload.rateLimitResetCredits)
       : {};
     const accountCredits = provider === 'codex' ? codexAccountCreditsFor(payload) : { unlimited: false };
+    const liveSubscriptionVerified = Boolean(
+      provider === 'codex'
+      && liveSubscription
+      && (liveSubscription.confirmedFree || liveSubscription.subscriptionActiveUntil),
+    );
+    const resolvedCodexAccountId = liveSubscription?.accountId || codexAccountId;
+    const fetchedAt = Date.now();
     return {
       status: 'success',
       rows,
       plan: (provider === 'devin' ? readDevinQuota(payload).plan : detectedPlan)
         ?? (provider === 'xai' ? xaiBillingPlan(payload) : undefined)
-        ?? (readString(isRecord(payload) ? payload : {}, 'plan_type', 'planType') || codexMetadata?.plan),
+        ?? (readString(isRecord(payload) ? payload : {}, 'plan_type', 'planType') || liveSubscription?.plan || codexMetadata?.plan),
       creditBalance: accountCredits.balance,
       creditsUnlimited: accountCredits.unlimited,
       subscriptionActiveUntil: provider === 'devin'
         ? readDevinQuota(payload).subscriptionActiveUntil
-        : liveSubscription ?? codexMetadata?.subscriptionActiveUntil,
+        : liveSubscription?.confirmedFree
+          ? undefined
+          : liveSubscription?.subscriptionActiveUntil ?? codexMetadata?.subscriptionActiveUntil,
+      ...(liveSubscriptionVerified ? { subscriptionSyncedAt: fetchedAt } : {}),
+      ...(liveSubscription?.confirmedFree ? { subscriptionConfirmedFree: true } : {}),
+      ...(provider === 'codex' && resolvedCodexAccountId ? { codexAccountId: resolvedCodexAccountId } : {}),
       claudeResetGrants,
       resetCreditsError,
       resetCreditsApplicable: provider === 'claude' ? undefined : usageCreditDetails.applicableAvailableCount
@@ -1211,13 +1383,16 @@ async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentL
       resetCreditExpiries: resetCreditDetails?.expiries ?? usageCreditDetails.expiries,
       resetCreditsEarliestExpiry: resetCreditDetails?.earliestExpiry ?? claudeResetGrants?.grants.filter(grant => grant.resetsLeft > 0 && grant.endsAt).map(grant => grant.endsAt!).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
       serverTimeOffsetMs: responseClock.serverTimeOffsetMs,
-      fetchedAt: Date.now(),
+      fetchedAt,
     };
   } catch (error) {
+    const errorStatus = readQuotaErrorStatus(error);
     return {
       status: 'error',
       rows: [],
       error: error instanceof Error ? error.message : String(error),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      failedAtMs: Date.now(),
     };
   }
 }
@@ -1259,9 +1434,16 @@ const quotaMutationRequests = new Map<string, Promise<QuotaState>>();
 export function loadQuota(file: AuthFile, locale: AppLocale = getCurrentLocale()): Promise<QuotaState> {
   const key = quotaKey(file);
   const reset = quotaMutationRequests.get(key);
-  if (reset) return reset.catch((error): QuotaState => ({
-    status: 'error', rows: [], error: error instanceof Error ? error.message : String(error),
-  }));
+  if (reset) return reset.catch((error): QuotaState => {
+    const errorStatus = readQuotaErrorStatus(error);
+    return {
+      status: 'error',
+      rows: [],
+      error: error instanceof Error ? error.message : String(error),
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
+      failedAtMs: Date.now(),
+    };
+  });
   const existing = quotaRequests.get(key);
   if (existing) return existing;
   const request = loadQuotaSnapshot(file, locale).finally(() => {

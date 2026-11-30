@@ -27,7 +27,7 @@
   .cpa-target-trigger-text small { color: var(--color-text-secondary); }
   .cpa-target-menu {
     position: absolute;
-    z-index: 65;
+    z-index: var(--z-popover, 65);
     inset-block-start: calc(100% + 5px);
     inset-inline-start: 0;
     display: grid;
@@ -70,12 +70,64 @@
 
   /* The local selector belongs to the sidebar, not the workspace card palette. */
   .sidebar .cpa-target-trigger {
+    min-height: 32px;
+    padding: 0 10px;
     border-color: var(--sidebar-edge);
+    border-radius: var(--radius-md);
     background: transparent;
     color: var(--sidebar-text);
+    font-weight: var(--font-weight-medium);
+    transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
   }
+  .sidebar .cpa-target-trigger > svg:first-child,
+  .sidebar .cpa-target-icon-wrap > svg { color: var(--sidebar-icon); }
+  .sidebar .cpa-target-trigger > svg:last-child { color: var(--sidebar-icon); opacity: 0.78; }
+  .cpa-target-icon-wrap {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .cpa-target-status-dot {
+    position: absolute;
+    inset-block-end: -2px;
+    inset-inline-end: -3px;
+    width: 7px;
+    height: 7px;
+    border: 1.5px solid var(--sidebar-bg, var(--color-surface));
+    border-radius: var(--radius-full);
+    background: var(--color-indicator-neutral);
+  }
+  .cpa-target-status-dot.running { background: var(--color-success); }
+  .cpa-target-status-dot.busy { background: var(--color-warning); }
+  .cpa-target-status-dot.error { background: var(--color-danger); }
+  .cpa-target-runtime-badge {
+    flex: none;
+    margin-inline-start: auto;
+    padding: 1px 6px;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--sidebar-text-strong, var(--color-text-primary)) 6%, transparent);
+    color: var(--sidebar-text-subtle, var(--color-text-muted));
+    font-family: var(--font-family-mono, monospace);
+    font-size: 11px;
+    font-weight: var(--font-weight-medium);
+    line-height: 1.4;
+  }
+  .cpa-target-runtime-badge.running {
+    background: var(--color-success-subtle);
+    color: var(--color-success-text);
+  }
+  .cpa-target-runtime-badge.error {
+    background: var(--color-danger-subtle);
+    color: var(--color-danger-text);
+  }
+  .cpa-target-runtime-badge + svg:last-child { margin-inline-start: 2px; }
   .sidebar .cpa-target-trigger-text small { color: var(--sidebar-text-subtle); }
-  .sidebar .cpa-target-trigger:hover:not(:disabled) { background: var(--sidebar-hover-bg); color: var(--sidebar-text-strong); }
+  .sidebar .cpa-target-trigger:hover:not(:disabled) {
+    background: var(--sidebar-hover-bg);
+    color: var(--sidebar-text-strong);
+  }
   .sidebar .cpa-target-trigger[aria-expanded='true'] {
     background: var(--sidebar-selected-bg);
     color: var(--sidebar-text-strong);
@@ -100,12 +152,18 @@
   .cpa-remote-header > .cpa-target-switcher { max-width: min(300px, 100%); margin-inline-start: auto; }
   .cpa-remote-header .cpa-target-menu { inset-inline: auto 0; }
   @media (min-width: 901px) and (max-width: 1100px) {
-    .sidebar .cpa-target-trigger { padding-inline: 5px; gap: 4px; }
-    .sidebar .cpa-target-trigger-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+    .sidebar .cpa-target-trigger { justify-content: center; padding-inline: 5px; gap: 4px; }
+    .sidebar .cpa-target-trigger-text,
+    .sidebar .cpa-target-runtime-badge { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
-  @media (max-width: 900px) {
-    .sidebar > .cpa-target-switcher { grid-column: 2; grid-row: 1; justify-self: start; margin: 0; max-width: min(220px, 100%); }
-    .sidebar .cpa-target-trigger { min-height: 30px; padding: 4px 8px; gap: 6px; font-size: 12px; }
-    .sidebar > .cpa-target-switcher + .nav-section { grid-row: 2; }
+  @media (min-width: 1101px) {
+    .app-shell.app-shell-sidebar-collapsed .sidebar .cpa-target-runtime-badge {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 }

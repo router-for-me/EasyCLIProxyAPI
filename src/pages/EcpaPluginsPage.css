@@ -56,67 +56,9 @@
 }
 
 .ecpa-plugin-search.search-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   flex: 1 1 240px;
   width: auto;
   max-width: none;
-  min-width: 0;
-  height: 40px;
-  min-height: 40px;
-  box-sizing: border-box;
-  padding: 0 8px 0 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
-  color: var(--text-tertiary);
-}
-
-.ecpa-plugin-search > svg {
-  flex: none;
-}
-
-.ecpa-plugin-search input {
-  appearance: none;
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
-  color: var(--text-primary);
-  flex: 1;
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  padding: 9px 0;
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-}
-
-.ecpa-plugin-search input:focus,
-.ecpa-plugin-search input:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-.ecpa-plugin-search input::-webkit-search-cancel-button,
-.ecpa-plugin-search input::-webkit-search-decoration {
-  -webkit-appearance: none;
-}
-
-.ecpa-plugin-search.search-control:focus-within {
-  border-color: var(--primary-color);
-  outline: 2px solid var(--primary-color);
-  outline-offset: 2px;
-  box-shadow: none;
-}
-
-.ecpa-plugin-search-clear {
-  flex: none;
-}
-
-.ecpa-plugin-search-clear:disabled {
-  visibility: hidden;
 }
 
 .ecpa-token-settings-link {
@@ -259,14 +201,14 @@
 /* Floating multi-select panel: portalled to the body so the grid never reflows. */
 .ecpa-tag-picker-panel {
   position: fixed;
-  z-index: 1200;
+  z-index: var(--z-floating-picker, 1200);
   display: flex;
   flex-direction: column;
   gap: 8px;
   box-sizing: border-box;
   padding: 12px;
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--bg-card);
   box-shadow: var(--shadow-sm);
   animation: ecpa-tag-picker-in var(--motion-fast) ease;
@@ -481,6 +423,7 @@
 }
 
 .ecpa-plugin-icon {
+  position: relative;
   display: grid;
   place-items: center;
   width: 40px;
@@ -630,8 +573,8 @@
 }
 
 .ecpa-plugin-installed-badge.has-update {
-  background: var(--warning-badge-bg, #fff4e5);
-  color: var(--warning-badge-text, #9a5b00);
+  background: var(--warning-badge-bg);
+  color: var(--warning-badge-text);
 }
 
 .ecpa-plugin-installed-badge {

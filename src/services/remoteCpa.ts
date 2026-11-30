@@ -1,4 +1,6 @@
-import { invoke, isTauri } from './platform';
+import { hasBackend, invoke } from './platform';
+import { selectCodexSubscriptionStore } from './codexSubscription';
+import { selectCredentialSignInStore } from './credentialSignIn';
 import { resetTargetQuotaCache } from './quotaCache';
 import { selectCredentialTagStore } from './credentialTags';
 
@@ -30,11 +32,14 @@ export const remoteTargetRevision = () => current.remoteActive ? current.revisio
 export function useConnectionTarget(connection: CpaConnection) {
   if (current.endpoint !== connection.endpoint || current.revision !== connection.revision) resetTargetQuotaCache();
   current = connection;
-  selectCredentialTagStore(connection.remoteActive ? connection.endpoint : null);
+  const endpoint = connection.remoteActive ? connection.endpoint : null;
+  selectCredentialTagStore(endpoint);
+  selectCodexSubscriptionStore(endpoint);
+  selectCredentialSignInStore(endpoint);
   return connection;
 }
 export const getCpaConnection = async () => {
-  const connection = isTauri() ? await invoke<CpaConnection>('get_cpa_connection') : localCpaConnection;
+  const connection = hasBackend() ? await invoke<CpaConnection>('get_cpa_connection') : localCpaConnection;
   return useConnectionTarget(connection);
 };
 export const testRemoteCpa = ({ revision, endpoint, key }: ConnectionDraft) =>

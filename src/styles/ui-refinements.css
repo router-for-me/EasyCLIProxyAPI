@@ -61,7 +61,7 @@ body, html, #root {
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
-/* 5. Home Page Layout & Quick Navigation */
+/* 5. Home Page Layout & Runtime Control */
 .home-page-header,
 .config-page-header,
 .version-page-header {
@@ -70,24 +70,6 @@ body, html, #root {
 
 .home-page-header {
   grid-column: 1 / -1;
-}
-
-@container workspace (min-width: 840px) {
-  .home-page > .home-layout,
-  .home-page > .client-api-panel {
-    grid-row: 1;
-  }
-
-  .home-page > .home-quick-actions {
-    grid-row: 2;
-    grid-column: 1 / -1;
-  }
-}
-
-@container workspace (max-width: 1080px) {
-  .home-quick-actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 /* Home Page Runtime Control & Detail Grid */
@@ -131,110 +113,11 @@ body, html, #root {
   font-size: var(--font-size-meta);
 }
 
-/* Home Page API Access Panel */
-.client-api-panel .client-api-key-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 6px 12px;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
-.client-api-panel .client-api-meta {
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.client-api-card-heading {
-  min-width: 144px;
-  width: auto;
-  flex: 0 1 auto;
-}
-
-.client-api-card-heading .client-api-format-tag,
-.client-api-card-heading span {
-  font-size: var(--font-size-caption);
-  white-space: nowrap;
-  overflow: visible;
-}
-
-.client-api-card-heading .client-api-format-tag,
-.client-api-card-heading span {
-  font-size: var(--font-size-caption);
-}
-
 .client-api-value-row code {
   background: var(--theme-surface, var(--color-surface));
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   cursor: text;
-}
-
-/* Home Quick Actions Grid */
-.home-quick-actions {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin-top: 8px;
-}
-
-.home-quick-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  min-height: 92px;
-  padding: 16px 18px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  background: var(--bg-card);
-  text-align: left;
-  cursor: pointer;
-  box-shadow: var(--ui-panel-shadow);
-  transition: all 0.2s ease;
-}
-
-.home-quick-card:hover {
-  border-color: var(--ui-accent);
-  background: var(--theme-hover-background, var(--color-surface));
-  transform: translateY(-2px);
-  box-shadow: var(--ui-card-hover-shadow);
-}
-
-.home-quick-icon {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  background: var(--ui-accent-soft);
-  color: var(--ui-accent);
-  flex: none;
-}
-
-.home-quick-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.home-quick-info strong {
-  color: var(--text-primary);
-  font-size: var(--font-size-label);
-  font-weight: 600;
-}
-
-.home-quick-info p {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-caption);
-  line-height: 1.45;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 /* 6. Subpage navigation */
@@ -285,7 +168,7 @@ body, html, #root {
 }
 
 .oauth-management-page .management-header {
-  min-height: 40px;
+  min-height: 36px;
   justify-content: flex-end;
   margin-bottom: 4px;
 }
@@ -296,6 +179,10 @@ body, html, #root {
   column-gap: 16px;
 }
 
+.oauth-management-page:has(.oauth-login-page) > .oauth-subpage-tabs {
+  align-self: center;
+}
+
 .oauth-subpage-panel:has(.oauth-login-page),
 .oauth-login-page {
   display: contents;
@@ -304,9 +191,34 @@ body, html, #root {
 .oauth-login-page > .management-header {
   grid-column: 2;
   grid-row: 1;
+  align-self: center;
   min-height: 0;
   margin: 0;
+  gap: 8px;
   justify-self: end;
+}
+
+.oauth-login-page > .management-header .oauth-browser-picker {
+  gap: 8px;
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-medium);
+}
+
+.oauth-login-page > .management-header .oauth-browser-picker select {
+  width: 210px;
+  height: 34px;
+  font-size: var(--font-size-meta);
+}
+
+.oauth-login-page > .management-header > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+:root[data-theme='dark'] img[data-monochrome='true'] {
+  filter: invert(1);
 }
 
 .oauth-login-page > .oauth-intro {
@@ -317,6 +229,45 @@ body, html, #root {
 .oauth-login-page > .oauth-grid {
   grid-column: 1 / -1;
   grid-row: 3;
+}
+
+.oauth-intro {
+  margin-bottom: 0;
+}
+
+.oauth-intro.notice {
+  flex-wrap: nowrap;
+  align-items: center;
+  padding: 12px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--text-primary) 2.2%, var(--bg-card));
+  box-shadow: none;
+}
+
+.oauth-intro .notice-main {
+  align-items: center;
+  gap: 12px;
+}
+
+.oauth-intro .notice-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.oauth-intro .notice-title {
+  font-size: var(--font-size-meta);
+}
+
+.oauth-intro .notice-body p {
+  font-size: var(--font-size-caption);
+  color: var(--text-tertiary);
+}
+
+.oauth-intro .oauth-intro-action {
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: 16px;
 }
 
 @container workspace (max-width: 760px) {
@@ -337,11 +288,17 @@ body, html, #root {
   .oauth-intro.notice {
     flex-wrap: wrap;
     align-items: flex-start;
+    gap: 10px 12px;
+  }
+
+  .oauth-intro .notice-main {
+    flex: 1 1 220px;
+    align-items: flex-start;
   }
 
   .oauth-intro .oauth-intro-action {
     margin-left: 0;
-    margin-top: 8px;
+    margin-top: 0;
   }
 
   .oauth-login-page > .oauth-grid {
@@ -349,66 +306,153 @@ body, html, #root {
   }
 }
 
-.oauth-intro {
-  margin-bottom: 4px;
-}
-
-.oauth-intro.notice {
-  flex-wrap: nowrap;
-  align-items: center;
-  padding: 12px 16px;
-}
-
-.oauth-intro .notice-main {
-  align-items: center;
+.oauth-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(370px, 100%), 1fr));
   gap: 14px;
+  align-items: start;
 }
 
-.oauth-intro .notice-icon svg {
-  width: 20px;
-  height: 20px;
+.oauth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
-.oauth-intro .oauth-intro-action {
-  white-space: nowrap;
-  flex-shrink: 0;
-  margin-left: 16px;
+.oauth-card.has-body {
+  align-self: stretch;
 }
-.oauth-card .provider-title-row .oauth-account-count {
+
+.oauth-grid:has(.oauth-auth-url-box, .oauth-card.is-waiting) .oauth-card {
+  align-self: start;
+}
+
+.oauth-card:hover {
+  border-color: var(--border-primary);
+  box-shadow: var(--ui-card-hover-shadow);
+  transform: translateY(-1px);
+}
+
+.oauth-card.is-waiting {
+  border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border-color));
+}
+
+.oauth-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+.oauth-card .provider-title-row {
+  display: flex;
+  flex: 1 1 190px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.oauth-provider-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--text-primary) 2.5%, var(--bg-card));
+  color: var(--text-secondary);
+}
+
+.oauth-card .oauth-provider-icon .provider-logo {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+.oauth-card .provider-title-row > .oauth-provider-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.oauth-card .provider-title-row h2 {
+  max-width: 100%;
+  font-size: var(--font-size-section);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.oauth-card .oauth-provider-meta .oauth-account-count {
   display: inline-flex;
   width: auto;
   max-width: 100%;
   align-items: center;
   gap: 4px;
-  margin-top: 5px;
-  padding: 2px 8px;
-  border: 1px solid var(--border-color);
+  margin-top: 0;
+  padding: 0;
+  border: 0;
   border-radius: var(--radius-full);
-  background: var(--bg-tertiary);
+  background: transparent;
   color: var(--text-tertiary);
   font: inherit;
-  font-size: var(--font-size-meta);
-  line-height: 1.5;
+  font-size: var(--font-size-caption);
+  line-height: 1.45;
+}
+
+.oauth-card .oauth-provider-meta .oauth-provider-subtitle {
+  display: block;
+  max-width: 100%;
+  margin-top: 0;
+  color: var(--text-tertiary);
+  font-size: var(--font-size-caption);
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 button.oauth-account-count {
   cursor: pointer;
 }
 
-.oauth-card .provider-title-row .oauth-account-count.has-accounts {
-  border-color: var(--success-badge-border);
+.oauth-card .oauth-provider-meta .oauth-account-count.has-accounts {
+  padding: 1px 8px;
+  border: 1px solid var(--success-badge-border);
   background: var(--success-badge-bg);
   color: var(--success-badge-text);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
+  transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease;
 }
 
-.oauth-card .provider-title-row button.oauth-account-count:not(:disabled):hover {
+.oauth-card .oauth-provider-meta button.oauth-account-count:not(:disabled):hover {
   border-color: var(--success-color);
 }
 
 button.oauth-account-count:focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 2px;
+}
+
+.oauth-card .oauth-card-body {
+  display: grid;
+  flex: none;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-secondary);
 }
 
 .oauth-account-list {
@@ -427,10 +471,10 @@ button.oauth-account-count:focus-visible {
   gap: 6px;
   max-width: 100%;
   overflow: hidden;
-  padding: 3px 10px;
+  padding: 3px 9px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-full);
-  background: var(--bg-tertiary);
+  background: color-mix(in srgb, var(--text-primary) 2.5%, var(--bg-card));
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
   line-height: 1.45;
@@ -470,36 +514,13 @@ button.oauth-account-count:focus-visible {
   color: var(--text-tertiary);
 }
 
-.oauth-card.is-waiting {
-  border-color: color-mix(in srgb, var(--primary-color) 45%, var(--border-color));
-}
-
-.oauth-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-  gap: 16px;
-}
-
-.oauth-card {
-  display: flex;
-  flex-direction: column;
-  padding: 22px;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
-}
-
-.oauth-card .oauth-card-body,
-.oauth-card .oauth-hint {
-  flex: 1;
-}
-
-.oauth-card .oauth-card-actions,
-.oauth-card > button.primary-button {
-  margin-top: auto;
+.oauth-card .management-card-actions {
+  margin-left: auto;
 }
 
 .oauth-card .management-card-actions > .primary-button {
-  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-tertiary));
-  border: 1px solid color-mix(in srgb, var(--primary-color) 22%, var(--border-color));
+  background: var(--bg-card);
+  border: 1px solid var(--border-primary);
   color: var(--text-primary);
   box-shadow: var(--shadow-xs);
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
@@ -508,26 +529,14 @@ button.oauth-account-count:focus-visible {
 .oauth-card .management-card-actions > .primary-button:hover:not(:disabled) {
   background: var(--primary-color);
   border-color: var(--primary-color);
-  color: var(--color-accent-contrast);
+  color: var(--color-text-on-accent);
   box-shadow: var(--shadow-sm);
-}
-.oauth-card:hover {
-  border-color: var(--border-primary);
-  box-shadow: var(--ui-card-hover-shadow);
-  transform: translateY(-1px);
-}
-
-.oauth-card .provider-logo {
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-secondary);
-  padding: 4px;
-  background: var(--bg-tertiary);
 }
 
 .oauth-hint {
   color: var(--text-tertiary);
-  font-size: var(--font-size-meta);
-  line-height: 1.5;
+  font-size: var(--font-size-caption);
+  line-height: 1.55;
 }
 
 /* 8. Usage Records Page Polish */
@@ -780,6 +789,14 @@ button.oauth-account-count:focus-visible {
   color: var(--usage-tone);
 }
 
+:root:not([data-theme='dark']) .usage-stat-card.tone-success .usage-stat-card-value {
+  color: var(--usage-result-success-text);
+}
+
+:root:not([data-theme='dark']) .usage-stat-card.tone-cache .usage-stat-card-value {
+  color: color-mix(in srgb, var(--usage-tone-cache) 64%, var(--text-primary));
+}
+
 .usage-metrics-grid .metric-card {
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
@@ -831,10 +848,11 @@ button.oauth-account-count:focus-visible {
   font-weight: 500;
 }
 
-.state-pill.warn {
-  background: var(--color-surface-subtle);
-  color: var(--color-text-secondary);
-  border: 1px solid var(--color-border-default);
+.state-pill.warn,
+.state-pill.warning {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning-text);
+  border: 1px solid var(--color-warning-border);
   font-weight: 500;
 }
 
@@ -920,6 +938,14 @@ button.oauth-account-count:focus-visible {
 /* Agent List & Config Scrollbar Polish */
 .agent-list-items::-webkit-scrollbar {
   width: 6px;
+}
+
+.agents-page .panel.agent-config-panel {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
 }
 
 .agent-config-scroll-region {
@@ -1089,14 +1115,22 @@ button.oauth-account-count:focus-visible {
   max-width: 100%;
 }
 
-:where(*) {
-  scrollbar-width: thin;
-  scrollbar-color: var(--theme-scrollbar-thumb) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  :where(*) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--theme-scrollbar-thumb) transparent;
+  }
 }
 
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 ::-webkit-scrollbar-track,

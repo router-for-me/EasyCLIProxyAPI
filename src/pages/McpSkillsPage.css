@@ -16,9 +16,11 @@
   .mcp-header {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 16px;
+    align-items: center;
+    gap: 12px 16px;
     flex-wrap: wrap;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-color);
   }
 
   .mcp-header-title {
@@ -53,20 +55,25 @@
   .mcp-header-actions button {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     height: 32px;
-    font-size: 13px;
+    min-height: 32px;
+    margin: 0;
+    padding: 0 11px;
+    font-size: 12.5px;
     font-weight: 500;
   }
 
   .mcp-header-actions .secondary-button.ghost {
     background: transparent;
-    border-color: var(--border-color);
+    border-color: transparent;
+    box-shadow: none;
   }
 
   .mcp-header-actions .secondary-button.ghost:hover {
     background: var(--bg-hover);
-    border-color: var(--border-hover);
+    border-color: var(--border-color);
   }
 
   /* "More" dropdown menu */
@@ -79,13 +86,13 @@
     position: absolute;
     top: calc(100% + 4px);
     right: 0;
-    z-index: 50;
+    z-index: var(--z-popover, 65);
     min-width: 140px;
     padding: 4px;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-md);
     background: var(--bg-card);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    box-shadow: var(--shadow-popover);
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -125,12 +132,9 @@
   /* Nav tabs bar */
   .mcp-nav-bar {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
     flex-wrap: wrap;
-    padding-bottom: 4px;
-    border-bottom: 1px solid var(--border-color);
   }
 
   /* Filter chips */
@@ -146,7 +150,7 @@
     border: 1px solid var(--border-color);
     background: var(--bg-card);
     color: var(--text-secondary);
-    border-radius: 9999px;
+    border-radius: var(--radius-full);
     padding: 3px 10px;
     font-size: 12px;
     font-weight: 500;
@@ -177,8 +181,8 @@
   }
 
   .mcp-chip-count {
-    font-size: 11px;
-    opacity: 0.75;
+    font-size: 11.5px;
+    opacity: 0.78;
     font-weight: 600;
   }
 
@@ -328,9 +332,9 @@
   }
 
   .mcp-server-row-button.active {
-    border-color: var(--primary-color);
+    border-color: color-mix(in srgb, var(--ui-accent) 42%, var(--border-color));
     background: var(--ui-accent-soft);
-    box-shadow: 0 0 0 1px var(--primary-color);
+    box-shadow: inset 3px 0 0 var(--ui-accent);
   }
 
   .mcp-server-row-select {
@@ -357,7 +361,7 @@
   .mcp-status-dot {
     width: 8px;
     height: 8px;
-    border-radius: 50%;
+    border-radius: var(--radius-full);
     flex-shrink: 0;
   }
 
@@ -404,33 +408,33 @@
   .mcp-transport-badge {
     display: inline-flex;
     align-items: center;
-    padding: 1px 6px;
+    padding: 2px 7px;
     border-radius: var(--radius-sm);
-    font-size: 10px;
-    font-weight: 700;
+    font-size: 11.5px;
+    font-weight: 650;
     text-transform: uppercase;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.03em;
     flex-shrink: 0;
   }
 
   .mcp-transport-badge.transport-stdio {
-    background: var(--theme-soft-surface);
-    color: #3b82f6;
+    background: color-mix(in srgb, var(--request-log-input) 12%, var(--bg-card));
+    color: var(--request-log-input);
   }
 
   .mcp-transport-badge.transport-http {
-    background: var(--theme-soft-surface);
-    color: #10b981;
+    background: color-mix(in srgb, var(--color-success-text) 12%, var(--bg-card));
+    color: var(--color-success-text);
   }
 
   .mcp-transport-badge.transport-sse {
-    background: var(--theme-soft-surface);
-    color: #f59e0b;
+    background: color-mix(in srgb, var(--color-warning-text) 12%, var(--bg-card));
+    color: var(--color-warning-text);
   }
 
   .mcp-server-row-desc-line {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-tertiary);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -484,15 +488,15 @@
   }
 
   .mcp-row-action-btn--danger:hover {
-    color: var(--danger-color, #ef4444);
-    border-color: color-mix(in srgb, var(--danger-color, #ef4444) 40%, transparent);
-    background: color-mix(in srgb, var(--danger-color, #ef4444) 10%, transparent);
+    color: var(--color-danger-text);
+    border-color: color-mix(in srgb, var(--color-danger) 40%, transparent);
+    background: color-mix(in srgb, var(--color-danger) 10%, transparent);
   }
 
   .mcp-row-error {
-    font-size: 11px;
-    color: var(--danger-color, #ef4444);
-    background: color-mix(in srgb, var(--danger-color, #ef4444) 10%, transparent);
+    font-size: var(--font-size-caption);
+    color: var(--color-danger-text);
+    background: color-mix(in srgb, var(--color-danger) 10%, transparent);
     padding: 1px 6px;
     border-radius: var(--radius-sm);
     display: -webkit-box;
@@ -524,16 +528,16 @@
     gap: 8px;
     padding: 8px 12px;
     border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--danger-color, #ef4444) 10%, var(--bg-secondary));
-    border: 1px solid color-mix(in srgb, var(--danger-color, #ef4444) 25%, transparent);
+    background: color-mix(in srgb, var(--color-danger) 10%, var(--bg-secondary));
+    border: 1px solid color-mix(in srgb, var(--color-danger) 25%, transparent);
     color: var(--text-primary);
-    font-size: 12px;
+    font-size: var(--font-size-caption);
     line-height: 1.4;
   }
 
   .mcp-inline-error-strip--warn {
-    background: color-mix(in srgb, var(--warning-color, #f59e0b) 10%, var(--bg-secondary));
-    border-color: color-mix(in srgb, var(--warning-color, #f59e0b) 25%, transparent);
+    background: color-mix(in srgb, var(--color-warning) 10%, var(--bg-secondary));
+    border-color: color-mix(in srgb, var(--color-warning) 25%, transparent);
   }
 
   .mcp-inline-error-body {
@@ -546,7 +550,7 @@
 
   .mcp-inline-error-icon {
     flex-shrink: 0;
-    color: var(--danger-color, #ef4444);
+    color: var(--color-danger-text);
   }
 
   .mcp-inline-error-strip--spaced {
@@ -554,7 +558,7 @@
   }
 
   .mcp-inline-error-strip--warn .mcp-inline-error-icon {
-    color: var(--warning-color, #f59e0b);
+    color: var(--color-warning-text);
   }
 
   .mcp-inline-error-msg {
@@ -647,8 +651,8 @@
     gap: 10px;
     padding: 10px 14px;
     border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--danger-color, #ef4444) 10%, var(--bg-secondary));
-    border: 1px solid color-mix(in srgb, var(--danger-color, #ef4444) 30%, transparent);
+    background: color-mix(in srgb, var(--color-danger) 10%, var(--bg-secondary));
+    border: 1px solid color-mix(in srgb, var(--color-danger) 30%, transparent);
     color: var(--text-primary);
     font-size: 12px;
     min-width: 0;
@@ -725,7 +729,6 @@
     margin: 0;
     color: var(--text-primary);
     overflow-wrap: anywhere;
-    word-break: break-all;
     min-width: 0;
   }
 
@@ -818,13 +821,13 @@
     background: transparent;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-sm);
-    padding: 2px 7px;
-    font-size: 11px;
+    padding: 3px 8px;
+    font-size: 11.5px;
     color: var(--text-secondary);
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
   }
 
   .mcp-copy-json-btn:hover {
@@ -876,8 +879,21 @@
   .skills-toolbar-right {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 14px;
     flex-shrink: 0;
+  }
+
+  .skills-toolbar-right > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    min-height: 32px;
+    margin: 0;
+    padding: 0 11px;
+    font-size: 12.5px;
+    font-weight: 500;
   }
 
   .skills-count-text {
@@ -922,7 +938,7 @@
       position: fixed;
       inset: 0;
       background: var(--theme-scrim);
-      z-index: 1000;
+      z-index: var(--z-drawer, 1000);
       display: flex;
       justify-content: flex-end;
       backdrop-filter: blur(2px);
@@ -932,13 +948,13 @@
       width: min(720px, 100%);
       height: 100%;
       max-height: 100dvh;
-      border-radius: 0;
+      border-radius: var(--radius-none);
       border-right: 0;
       border-top: 0;
       border-bottom: 0;
       position: relative;
       top: 0;
-      box-shadow: -4px 0 24px rgba(0, 0, 0, 0.3);
+      box-shadow: var(--shadow-dialog);
       animation: mcpSlideLeft 200ms ease;
     }
   }
@@ -979,8 +995,8 @@
   }
 
   .skill-card.active {
-    border-color: var(--primary-color);
-    box-shadow: 0 0 0 1px var(--primary-color);
+    border-color: color-mix(in srgb, var(--ui-accent) 42%, var(--border-color));
+    box-shadow: inset 3px 0 0 var(--ui-accent);
     background: var(--ui-accent-soft);
   }
 
@@ -1035,33 +1051,33 @@
   .skill-source-badge {
     display: inline-flex;
     align-items: center;
-    padding: 1px 6px;
+    padding: 2px 7px;
     border-radius: var(--radius-sm);
-    font-size: 11px;
-    font-weight: 500;
+    font-size: 11.5px;
+    font-weight: 550;
     line-height: 16px;
     letter-spacing: 0.02em;
     flex-shrink: 0;
   }
 
   .skill-source-badge.source-openclaw {
-    background: var(--theme-soft-surface);
-    color: #a855f7;
+    background: color-mix(in srgb, var(--auth-rate-accent) 12%, var(--bg-card));
+    color: var(--auth-rate-accent);
   }
 
   .skill-source-badge.source-workshop {
-    background: var(--theme-soft-surface);
-    color: #ec4899;
+    background: color-mix(in srgb, var(--color-danger-text) 12%, var(--bg-card));
+    color: var(--color-danger-text);
   }
 
   .skill-source-badge.source-project {
-    background: var(--theme-soft-surface);
-    color: #3b82f6;
+    background: color-mix(in srgb, var(--request-log-input) 12%, var(--bg-card));
+    color: var(--request-log-input);
   }
 
   .skill-source-badge.source-custom {
-    background: var(--theme-soft-surface);
-    color: #10b981;
+    background: color-mix(in srgb, var(--color-success-text) 12%, var(--bg-card));
+    color: var(--color-success-text);
   }
 
   .skill-card-description {
@@ -1103,7 +1119,7 @@
 
   .skill-card-path {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 11px;
+    font-size: 12px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1271,7 +1287,7 @@
     padding: 6px 12px;
     border-left: 3px solid var(--primary-color);
     background: var(--bg-secondary);
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    border-radius: var(--radius-none) var(--radius-sm) var(--radius-sm) var(--radius-none);
     color: var(--text-secondary);
     font-size: 12px;
   }
@@ -1514,8 +1530,8 @@
   }
 
   .mcp-field-error {
-    font-size: 12px;
-    color: var(--danger-color, #ef4444);
+    font-size: var(--font-size-caption);
+    color: var(--color-danger-text);
     font-weight: 500;
   }
 
@@ -1592,8 +1608,8 @@
   .mcp-import-error-list {
     margin: 0;
     padding-left: 20px;
-    font-size: 12px;
-    color: var(--danger-color, #ef4444);
+    font-size: var(--font-size-caption);
+    color: var(--color-danger-text);
     max-height: 140px;
     overflow-y: auto;
   }
@@ -1646,39 +1662,36 @@
       width: 100%;
     }
   }
-}
 
-/* These overrides must stay outside `@layer components`: .config-dialog in
-   src/styles.css is unlayered, and layered rules lose to unlayered ones no
-   matter how specific they are. */
-.mcp-form-dialog.config-dialog {
-  display: flex;
-  flex-direction: column;
-  grid-template-rows: none;
-  height: auto;
-  width: min(600px, 100%);
-  max-height: calc(100dvh - 40px);
-  padding: 0;
-  overflow: hidden;
-}
+  .mcp-form-dialog.config-dialog {
+    display: flex;
+    flex-direction: column;
+    grid-template-rows: none;
+    height: auto;
+    width: min(600px, 100%);
+    max-height: calc(100dvh - 40px);
+    padding: 0;
+    overflow: hidden;
+  }
 
-.mcp-form-dialog.config-dialog > .mcp-dialog-header {
-  flex: 0 0 auto;
-}
+  .mcp-form-dialog.config-dialog > .mcp-dialog-header {
+    flex: 0 0 auto;
+  }
 
-.mcp-form-dialog.config-dialog > .mcp-dialog-scroll-body {
-  flex: 1 1 auto;
-  min-height: 0;
-}
+  .mcp-form-dialog.config-dialog > .mcp-dialog-scroll-body {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
 
-.mcp-form-dialog.config-dialog > .config-dialog-actions {
-  flex: 0 0 auto;
-  padding: 16px 20px;
-  border-top: 1px solid var(--border-color);
-}
+  .mcp-form-dialog.config-dialog > .config-dialog-actions {
+    flex: 0 0 auto;
+    padding: 16px 20px;
+    border-top: 1px solid var(--border-color);
+  }
 
-.mcp-form-dialog.config-dialog > .config-dialog-actions button {
-  height: auto;
-  min-height: 36px;
+  .mcp-form-dialog.config-dialog > .config-dialog-actions button {
+    height: auto;
+    min-height: 36px;
+  }
 }
 

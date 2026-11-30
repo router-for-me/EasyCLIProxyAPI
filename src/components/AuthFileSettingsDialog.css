@@ -22,6 +22,42 @@
 .credential-settings-body fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .credential-settings-section + .credential-settings-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border-color); }
 .credential-settings-section h3 { margin: 0 0 8px; font-size: var(--font-size-section); line-height: var(--line-height-tight); }
+.credential-settings-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  margin: -7px -10px;
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-size: var(--font-size-section);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.credential-settings-disclosure > summary::-webkit-details-marker { display: none; }
+.credential-settings-disclosure > summary:hover {
+  background: var(--bg-hover);
+  color: var(--primary-color);
+}
+.credential-settings-disclosure-chevron {
+  flex: none;
+  color: var(--text-tertiary);
+  transform: rotate(-90deg);
+  transition: transform 160ms ease, color 140ms ease;
+}
+.credential-settings-disclosure > summary:hover .credential-settings-disclosure-chevron {
+  color: var(--primary-color);
+}
+.credential-settings-disclosure[open] > summary {
+  margin-bottom: 10px;
+}
+.credential-settings-disclosure[open] > summary .credential-settings-disclosure-chevron {
+  transform: rotate(0deg);
+}
 .credential-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
 .credential-settings-field { display: grid; align-content: start; gap: 7px; min-width: 0; font-size: var(--font-size-label); }
 .credential-settings-field > span { font-weight: var(--font-weight-medium); }
@@ -162,8 +198,6 @@
   color: var(--primary-color);
 }
 
-}
-
 .credential-settings-sync-checkbox {
   display: flex;
   align-items: center;
@@ -176,4 +210,6 @@
 .credential-settings-models .rule-hint {
   color: var(--text-tertiary);
   margin-left: 6px;
+}
+
 }

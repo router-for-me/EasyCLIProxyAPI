@@ -3,12 +3,15 @@ import { createTraditionalMessages } from './traditional';
 import { themeDiyZhTW } from './themeDiy';
 import { agentSystemPromptsZhTW } from './agentSystemPrompts';
 import { authFileTagsZhTW } from './authFileList';
+import { accountSwitchZhTW } from './accountSwitch';
+import { uiPrimitivesZhTW } from './uiPrimitives';
 import { jaOverrides } from './ja';
 import { en } from './locales/en';
 import { zhCN, type MessageKey } from './locales/zh-CN';
 
 export { en, zhCN };
 export { ru } from './ru';
+export { ptBR } from './locales/pt-BR';
 export type { MessageKey };
 export type MessageVariables = Record<string, string | number>;
 
@@ -39,7 +42,10 @@ export const zhTW: Record<MessageKey, string> = {
   ...themeDiyZhTW,
   ...agentSystemPromptsZhTW,
   ...authFileTagsZhTW,
+  ...accountSwitchZhTW,
+  ...uiPrimitivesZhTW,
   'app.nav.mcpSkills': 'MCP 與技能',
+  'app.nav.antigravityManage': 'Antigravity管理',
   'quota.service.cloud.label': '雲端工作階段額度',
   'quota.service.cloud.used': '已用 {value}',
   'quota.service.cloud.limit': '上限 {value}',
@@ -51,6 +57,8 @@ export const zhTW: Record<MessageKey, string> = {
   'agents.customArguments.deepseek': '額外參數依輸入順序附加一次，位於 headless 任務之前。--profile、--patch、--host、--port、--trusted-host、--open 和 --no-open 請使用上方控制項，不可在此重複。其他重複選項原樣傳遞，由 CLI 解釋。',
   'agents.customArguments.error': '請閉合引號並補全末尾反斜線跳脫。不允許換行或控制字元。',
   'agents.customArguments.conflict': '請使用上方控制項設定 profile、patch、host、port、trusted-host 和瀏覽器選項，不要在自訂參數中重複。',
+  'quota.service.copilot.premium': '月配額',
+  'quota.service.copilot.unavailable': '配額無法取得。請檢查 Copilot 憑證後重試。',
   'quota.service.kimi.monthlyTotal': '月總額度',
   'quota.service.kimi.monthlyCode': '月程式設計額度',
   'quota.service.kimi.domainUnavailable': '無法讀取 Kimi 憑證以確定額度查詢網域',
@@ -111,6 +119,10 @@ export const zhTW: Record<MessageKey, string> = {
   "app.theme.retrySave": "重試儲存",
   'app.theme.warmSand.name': '暖砂',
   'app.theme.warmSand.description': '奶油紙色與陶土色，溫潤清晰',
+  'app.theme.cpaWarmPaper.name': '極簡暖灰',
+  'app.theme.cpaWarmPaper.description': '參考 CPA 管理中心的紙感暖灰與淺石紋卡片，溫潤克制',
+  'app.theme.cpaWarmDark.name': '極簡暖炭',
+  'app.theme.cpaWarmDark.description': '參考 CPA 管理中心的暖炭深底與柔和石階，沉靜護眼',
   'app.theme.graphite.name': '石墨',
   'app.theme.graphite.description': '炭灰底色與柔和藍調，沉穩清晰',
   'app.theme.midnight.name': '午夜藍',

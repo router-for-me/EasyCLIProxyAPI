@@ -3,22 +3,27 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useDialogFocusTrap } from './useDialogFocusTrap';
+import './Dialog.css';
 
-export type DialogSize = 'sm';
+export type DialogSize = 'sm' | 'md' | 'lg' | 'xl';
 
 type DialogProps = {
   children?: ReactNode;
   id?: string;
   className?: string;
   backdropClassName?: string;
+  bodyClassName?: string;
   size?: DialogSize;
   tone?: 'danger';
   alert?: boolean;
   as?: 'section' | 'form' | 'div';
   title?: ReactNode;
+  subtitle?: ReactNode;
+  headerExtra?: ReactNode;
   icon?: ReactNode;
   actions?: ReactNode;
   actionsClassName?: string;
+  scrollable?: boolean;
   labelledBy?: string;
   describedBy?: string;
   label?: string;
@@ -38,14 +43,18 @@ export function Dialog({
   id,
   className = 'config-dialog',
   backdropClassName,
+  bodyClassName,
   size,
   tone,
   alert = false,
   as: Element = 'section',
   title,
+  subtitle,
+  headerExtra,
   icon,
   actions,
   actionsClassName,
+  scrollable = false,
   labelledBy,
   describedBy,
   label,
@@ -66,7 +75,17 @@ export function Dialog({
     preventEscape: closeDisabled,
     initialFocusRef,
   });
-  const classes = ['app-dialog', className, size ? `config-dialog-${size}` : ''].filter(Boolean).join(' ');
+  const classes = [
+    'app-dialog',
+    className,
+    size ? `config-dialog-${size}` : '',
+    scrollable ? 'config-dialog-scrollable' : '',
+  ].filter(Boolean).join(' ');
+  const closeButton = onClose ? (
+    <button type="button" className="icon-button quiet" onClick={onClose} disabled={closeDisabled} title={t('common.close')} aria-label={t('common.close')}>
+      <X size={18} aria-hidden="true" />
+    </button>
+  ) : null;
   const content = (
     <div className={['config-dialog-backdrop', backdropClassName].filter(Boolean).join(' ')} onMouseDown={(event) => {
       if (event.currentTarget !== event.target || !dismissOnBackdrop || closeDisabled || !onBackdropClose) return;
@@ -90,11 +109,26 @@ export function Dialog({
       >
         {title ? (
           <div className="config-dialog-heading">
-            <div>{icon}<h2 id={titleId}>{title}</h2></div>
-            {onClose ? <button type="button" className="icon-button quiet" onClick={onClose} disabled={closeDisabled} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button> : null}
+            <div>
+              {icon}
+              {subtitle ? (
+                <div className="config-dialog-heading-text">
+                  <h2 id={titleId}>{title}</h2>
+                  <p className="config-dialog-subtitle">{subtitle}</p>
+                </div>
+              ) : (
+                <h2 id={titleId}>{title}</h2>
+              )}
+            </div>
+            {headerExtra ? (
+              <div className="config-dialog-heading-controls">
+                {headerExtra}
+                {closeButton}
+              </div>
+            ) : closeButton}
           </div>
         ) : null}
-        {children}
+        {scrollable ? <div className={['config-dialog-body', bodyClassName].filter(Boolean).join(' ')}>{children}</div> : children}
         {actions ? <div className={['config-dialog-actions', actionsClassName].filter(Boolean).join(' ')}>{actions}</div> : null}
       </Element>
     </div>

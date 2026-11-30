@@ -4,6 +4,7 @@ import { diffLines } from 'diff';
 import { isMap, parseDocument } from 'yaml';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { Dialog } from '../../components/Dialog';
+import { PageHeader } from '../../components/PageHeader';
 import { Tabs } from '../../components/Tabs';
 import { useI18n } from '../../i18n';
 import { APP_NAVIGATION_REQUEST_EVENT, requestAppNavigation, type AppNavigationRequest } from '../../navigation';
@@ -48,6 +49,7 @@ const previewCopy = {
   'zh-CN': { hint: '仅浏览器预览。修改不会应用到 CPA 实例，刷新页面后恢复示例配置。', validation: '请先修正标记的配置项。', applyError: '无法将表单更改写入当前 YAML 文档。' },
   'zh-TW': { hint: '僅供瀏覽器預覽。修改不會套用至 CPA 執行個體，重新整理後恢復範例設定。', validation: '請先修正標記的設定項目。', applyError: '無法將表單變更寫入目前的 YAML 文件。' },
   ja: { hint: 'ブラウザーでのプレビュー専用です。変更は CPA に反映されず、再読み込みでリセットされます。', validation: 'マークされた設定を修正してください。', applyError: 'フォームの変更を YAML に適用できませんでした。' },
+  'pt-BR': { hint: 'Somente pré-visualização no navegador. As alterações não afetam nenhuma instância CPA e voltam ao original quando você recarrega a página.', validation: 'Corrija as configurações destacadas antes de continuar.', applyError: 'Não foi possível aplicar as alterações do formulário a este documento YAML.' },
   ru: { hint: 'Только предпросмотр. Изменения не влияют на CPA и сбрасываются при обновлении страницы.', validation: 'Исправьте отмеченные параметры.', applyError: 'Не удалось применить изменения формы к документу YAML.' },
 };
 
@@ -380,10 +382,24 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
 
   const notes = new Map(document?.remarks.map(({ key, remark }) => [key, remark]));
   return <section className="mock-config-page" data-config-management data-mock-config-management={preview ? '' : undefined} aria-label={title} aria-busy={busy}>
-    <header className="mock-config-header">
-      <div><h1>{title}</h1>{preview && <p>{copy.hint}</p>}</div>
-      <button type="button" className="secondary-button" disabled={busy} onClick={() => void reset(true)}><RefreshCw size={15} aria-hidden="true" />{t('config_management.reload')}</button>
-    </header>
+    <PageHeader
+      className="mock-config-header"
+      title={title}
+      subtitle={preview ? copy.hint : undefined}
+      actions={<>
+        {!preview ? (
+          <button
+            type="button"
+            className="secondary-button compact-button"
+            disabled={busy}
+            onClick={() => requestAppNavigation(() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config' })))}
+          >
+            {appText('ui.ux.openQuickConfig')}
+          </button>
+        ) : null}
+        <button type="button" className="secondary-button compact-button" disabled={busy} onClick={() => void reset(true)}><RefreshCw size={15} aria-hidden="true" />{t('config_management.reload')}</button>
+      </>}
+    />
     {busy && !document && <p role="status">{appText('common.loading')}</p>}
     {requestError && <p role="alert" className="mock-config-error">{messages[requestError]}</p>}
     {requestError === 'startCore' && !remote && <div><button type="button" className="secondary-button" disabled={busy} onClick={() => void changeCore(false)}>{messages.start}</button></div>}
@@ -394,17 +410,16 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     {document?.remarksUnavailable && <p role="status">{messages.remarksUnavailable}</p>}
     {!document && validationNotice}
     {document && (mode === 'source' ? <ConfigSourceEditor value={source} onChange={setSourceDraft} modeSwitch={modeSwitch} validationNotice={validationNotice} readOnly={readOnly} /> : <>
-      <div className="mock-config-toolbar"><ConfigSearch onJump={jumpToField} />{modeSwitch}</div>
+      <div className="mock-config-navrow">
+        <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
+          items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
+            {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
+              : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
+          </> }))} />
+        <div className="mock-config-toolbar"><ConfigSearch onJump={jumpToField} />{modeSwitch}</div>
+      </div>
       {validationNotice}
-      <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
-        items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
-          {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
-            : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
-        </> }))} />
       <div id={panelId} role="tabpanel" aria-labelledby={tabId(section)}>
-        {section === 'advanced' && <button type="button" className="secondary-button compact-button" disabled={readOnly || verify} onClick={() => void importCloudRules()}>
-          {templateText(sensitiveWordsMessages.addLatest, locale)}
-        </button>}
         <KeyRemarksContext.Provider value={{
           get: (key) => remarkDraft.get(key) ?? notes.get(key),
           set: (key, remark) => setRemarkDraft(previous => {
@@ -414,8 +429,17 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
             return next;
           }),
         }}>
-          <ActiveSection values={visualValues} validationErrors={visualValidationErrors} disabled={readOnly}
-            onChange={(changes) => { setVisualValues(changes); setNotice(''); setError(''); }} />
+          <ActiveSection
+            values={visualValues}
+            validationErrors={visualValidationErrors}
+            disabled={readOnly}
+            headerAction={section === 'advanced' ? (
+              <button type="button" className="secondary-button compact-button" disabled={readOnly || verify} onClick={() => void importCloudRules()}>
+                {templateText(sensitiveWordsMessages.addLatest, locale)}
+              </button>
+            ) : undefined}
+            onChange={(changes) => { setVisualValues(changes); setNotice(''); setError(''); }}
+          />
         </KeyRemarksContext.Provider>
       </div>
     </>)}

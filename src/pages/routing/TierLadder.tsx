@@ -16,10 +16,11 @@ import copilot from '../../assets/icons/copilot.svg';
 import openai from '../../assets/icons/openai-light.svg';
 import grok from '../../assets/icons/grok.svg';
 
-const brands: [string, string][] = [['antigravity', antigravity], ['copilot', copilot], ['codex', codex], ['claude', claude], ['deepseek', deepseek], ['kimi', kimi], ['vertex', vertex], ['gemini', gemini], ['meta', meta], ['xai', grok], ['grok', grok]];
-function brandIcon(member: RoutingMember) {
+const brands: [string, string, boolean?][] = [['antigravity', antigravity], ['copilot', copilot, true], ['codex', codex], ['claude', claude], ['deepseek', deepseek], ['kimi', kimi, true], ['vertex', vertex], ['gemini', gemini], ['meta', meta], ['xai', grok, true], ['grok', grok, true]];
+function brandIcon(member: RoutingMember): { src: string; monochrome: boolean } {
   const identity = `${member.family} ${member.name} ${member.remark ?? ''}`.toLowerCase();
-  return brands.find(([brand]) => identity.includes(brand))?.[1] ?? openai;
+  const match = brands.find(([brand]) => identity.includes(brand));
+  return match ? { src: match[1], monochrome: Boolean(match[2]) } : { src: openai, monochrome: true };
 }
 
 function MemberCard({ member, draft, routeMember, disabled, isAlone, onChange }: {
@@ -41,7 +42,10 @@ function MemberCard({ member, draft, routeMember, disabled, isAlone, onChange }:
     }}>
     <div className="routing-card-face">
       <button type="button" className="icon-button quiet tiny-button routing-grip" {...attributes} {...listeners} disabled={locked} aria-label={t('routing.drag', { name: displayName })}><GripVertical size={15} /></button>
-      <img className="routing-brand" src={brandIcon(member)} alt="" width={20} height={20} />
+      {(() => {
+        const icon = brandIcon(member);
+        return <img className="routing-brand" src={icon.src} data-monochrome={icon.monochrome ? 'true' : undefined} alt="" width={20} height={20} />;
+      })()}
       <div className="routing-card-text"><strong className="routing-card-name" title={hasDistinctRemark ? `${member.remark} (${member.name})` : member.name}>{displayName}</strong><span className="routing-card-sub">
         {hasDistinctRemark && <span className="routing-card-raw-name">{member.name} · </span>}
         {t(member.kind === 'credential' || member.credentialName ? 'routing.oauth' : 'routing.apiKey')}{t('routing.familyDetail', { family: member.family })}

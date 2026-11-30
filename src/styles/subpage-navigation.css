@@ -19,7 +19,7 @@
   min-height: 32px;
   margin: 0;
   padding: 0 14px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
@@ -27,7 +27,7 @@
   font-weight: var(--font-weight-medium);
   box-shadow: none;
   white-space: nowrap;
-  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
 
 .tabs-control[data-variant='segmented'] > button:hover:not(:disabled) {
@@ -36,10 +36,16 @@
 }
 
 .tabs-control[data-variant='segmented'] > button.active {
+  border-color: color-mix(in srgb, var(--ui-accent) 26%, var(--border-color));
   background: var(--bg-card);
-  color: var(--primary-color);
-  box-shadow: var(--shadow-xs);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
   font-weight: var(--font-weight-semibold);
+}
+
+:root[data-theme='dark'] .tabs-control[data-variant='segmented'] > button.active {
+  border-color: var(--border-hover);
+  background: var(--bg-hover);
 }
 
 .tabs-control[data-variant] > button:focus-visible {
@@ -53,8 +59,15 @@
   }
 }
 
-.app-shell:has(:is(.oauth-management-page, .usage-records-page, .config-page, .agents-page:not(.agents-page-embedded), .api-access-page, .quota-page, .version-page, .plugins-page)) .content {
+.app-shell:not(.app-shell-easy-mode) .content {
   padding: clamp(12px, 1.5vw, 20px) clamp(12px, 1.5vw, 20px) 16px;
+}
+
+.version-management-page,
+.config-page > .config-settings-layout {
+  width: 100%;
+  max-width: 1240px;
+  margin-inline: auto;
 }
 
 .oauth-management-page,
@@ -87,11 +100,26 @@
   box-shadow: none;
   overflow-x: auto;
   scroll-padding-inline: 24px;
+  scrollbar-width: none;
 }
 
-.tabs-control.secondary-page-tabs[data-overflowing='true']:not([data-at-end='true']) {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent 100%);
+.tabs-control.secondary-page-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tabs-control.secondary-page-tabs[data-overflowing='true'][data-at-start='true']:not([data-at-end='true']) {
+  -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent 100%);
+  mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent 100%);
+}
+
+.tabs-control.secondary-page-tabs[data-overflowing='true']:not([data-at-start='true'])[data-at-end='true'] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, currentColor 32px);
+  mask-image: linear-gradient(to right, transparent 0%, currentColor 32px);
+}
+
+.tabs-control.secondary-page-tabs[data-overflowing='true']:not([data-at-start='true']):not([data-at-end='true']) {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, currentColor 28px, currentColor calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, currentColor 28px, currentColor calc(100% - 28px), transparent 100%);
 }
 
 .tabs-control.secondary-page-tabs > button {

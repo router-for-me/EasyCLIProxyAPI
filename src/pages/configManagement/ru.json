@@ -1,6 +1,6 @@
 {
   "config_management": {
-    "title": "Панель конфигурации",
+    "title": "Расширенные настройки",
     "meta_fields": "Настроек: {{count}}",
     "meta_dirty": "Не сохранено: {{count}}",
     "meta_dirty_source": "Несохранённые правки исходника",
@@ -253,8 +253,8 @@
           "disable_panel": "Отключить панель",
           "disable_auto_update_panel": "Отключить автообновление панели",
           "disable_auto_update_panel_desc": "Скачивать панель при первом отсутствии, но не обновлять её автоматически с GitHub",
-          "secret_key": "Ключ управления",
-          "secret_key_placeholder": "Задайте ключ управления",
+          "secret_key": "Ключ управления ядром",
+          "secret_key_placeholder": "Задайте ключ управления ядром",
           "panel_repo": "Репозиторий панели"
         },
         "auth": {

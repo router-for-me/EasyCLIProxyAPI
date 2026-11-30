@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Blocks,
   Check,
@@ -21,7 +21,11 @@ import { Switch } from '../components/Switch';
 import { Notice, type NoticeLevel } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
 import { Dialog } from '../components/Dialog';
+import { DropdownMenu } from '../components/DropdownMenu';
+import { MarkdownView } from '../components/MarkdownView';
+import { openExternalUrl } from '../services/appSettings';
 import { useI18n } from '../i18n';
+import { useRuntimeCapabilities } from '../services/platform';
 import { mcpSkillsText, type McpSkillsMessageKey } from '../i18n/mcpSkills';
 import {
   createEmptyMcpServer,
@@ -96,200 +100,19 @@ function formatExportMcpServers(servers: McpServer[]): string {
   return JSON.stringify({ mcpServers }, null, 2);
 }
 
-// Lightweight Markdown Renderer (no dependencies)
-type MarkdownBlock =
-  | { type: 'h1' | 'h2' | 'h3' | 'h4' | 'quote' | 'p'; text: string }
-  | { type: 'code'; lang?: string; text: string }
-  | { type: 'ul' | 'ol'; items: string[] }
-  | { type: 'hr' };
-
-function parseMarkdown(md: string): MarkdownBlock[] {
-  const lines = md.split(/\r?\n/);
-  const blocks: MarkdownBlock[] = [];
-  let inCode = false;
-  let codeBuffer: string[] = [];
-  let codeLang = '';
-  let listBuffer: { type: 'ul' | 'ol'; items: string[] } | null = null;
-
-  const flushList = () => {
-    if (listBuffer) {
-      blocks.push(listBuffer);
-      listBuffer = null;
-    }
-  };
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (line.trim().startsWith('```')) {
-      if (inCode) {
-        blocks.push({ type: 'code', lang: codeLang, text: codeBuffer.join('\n') });
-        codeBuffer = [];
-        codeLang = '';
-        inCode = false;
-      } else {
-        flushList();
-        inCode = true;
-        codeLang = line.trim().slice(3).trim();
-      }
-      continue;
-    }
-
-    if (inCode) {
-      codeBuffer.push(line);
-      continue;
-    }
-
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      flushList();
-      continue;
-    }
-
-    if (/^#{1,4}\s/.test(trimmed)) {
-      flushList();
-      if (trimmed.startsWith('# ')) blocks.push({ type: 'h1', text: trimmed.slice(2) });
-      else if (trimmed.startsWith('## ')) blocks.push({ type: 'h2', text: trimmed.slice(3) });
-      else if (trimmed.startsWith('### ')) blocks.push({ type: 'h3', text: trimmed.slice(4) });
-      else if (trimmed.startsWith('#### ')) blocks.push({ type: 'h4', text: trimmed.slice(5) });
-      continue;
-    }
-
-    if (/^[-*+]\s/.test(trimmed)) {
-      const itemText = trimmed.replace(/^[-*+]\s+/, '');
-      if (listBuffer && listBuffer.type === 'ul') {
-        listBuffer.items.push(itemText);
-      } else {
-        flushList();
-        listBuffer = { type: 'ul', items: [itemText] };
-      }
-      continue;
-    }
-
-    if (/^\d+\.\s/.test(trimmed)) {
-      const itemText = trimmed.replace(/^\d+\.\s+/, '');
-      if (listBuffer && listBuffer.type === 'ol') {
-        listBuffer.items.push(itemText);
-      } else {
-        flushList();
-        listBuffer = { type: 'ol', items: [itemText] };
-      }
-      continue;
-    }
-
-    flushList();
-
-    if (/^(\*\*\*|---|___)$/.test(trimmed)) {
-      blocks.push({ type: 'hr' });
-      continue;
-    }
-
-    if (trimmed.startsWith('>')) {
-      blocks.push({ type: 'quote', text: trimmed.replace(/^>\s*/, '') });
-      continue;
-    }
-
-    blocks.push({ type: 'p', text: trimmed });
-  }
-
-  flushList();
-  if (inCode && codeBuffer.length > 0) {
-    blocks.push({ type: 'code', lang: codeLang, text: codeBuffer.join('\n') });
-  }
-
-  return blocks;
-}
-
-function renderInline(text: string): ReactNode[] {
-  const parts: ReactNode[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith('`') && token.endsWith('`')) {
-      parts.push(<code key={match.index}>{token.slice(1, -1)}</code>);
-    } else if (token.startsWith('**') && token.endsWith('**')) {
-      parts.push(<strong key={match.index}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith('[')) {
-      const linkMatch = token.match(/\[([^\]]+)\]\(([^)]+)\)/);
-      if (linkMatch) {
-        parts.push(
-          <a key={match.index} href={linkMatch[2]} target="_blank" rel="noopener noreferrer">
-            {linkMatch[1]}
-          </a>
-        );
-      } else {
-        parts.push(token);
-      }
-    }
-    lastIndex = regex.lastIndex;
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-
-  return parts.length ? parts : [text];
-}
-
 function MarkdownProse({ content }: { content: string }) {
-  const blocks = useMemo(() => parseMarkdown(content), [content]);
-
   return (
-    <div className="mcp-markdown-prose">
-      {blocks.map((block, idx) => {
-        switch (block.type) {
-          case 'h1':
-            return <h1 key={idx}>{renderInline(block.text)}</h1>;
-          case 'h2':
-            return <h2 key={idx}>{renderInline(block.text)}</h2>;
-          case 'h3':
-            return <h3 key={idx}>{renderInline(block.text)}</h3>;
-          case 'h4':
-            return <h4 key={idx}>{renderInline(block.text)}</h4>;
-          case 'code':
-            return (
-              <pre key={idx}>
-                <code>{block.text}</code>
-              </pre>
-            );
-          case 'quote':
-            return <blockquote key={idx}>{renderInline(block.text)}</blockquote>;
-          case 'ul':
-            return (
-              <ul key={idx}>
-                {block.items.map((item, itemIdx) => (
-                  <li key={itemIdx}>{renderInline(item)}</li>
-                ))}
-              </ul>
-            );
-          case 'ol':
-            return (
-              <ol key={idx}>
-                {block.items.map((item, itemIdx) => (
-                  <li key={itemIdx}>{renderInline(item)}</li>
-                ))}
-              </ol>
-            );
-          case 'hr':
-            return <hr key={idx} />;
-          case 'p':
-          default:
-            return <p key={idx}>{renderInline(block.text)}</p>;
-        }
-      })}
-    </div>
+    <MarkdownView
+      className="mcp-markdown-prose"
+      content={content}
+      onOpenUrl={(url) => void openExternalUrl({ url }).catch(() => undefined)}
+    />
   );
 }
 
 export function McpSkillsPage() {
   const { locale } = useI18n();
+  const capabilities = useRuntimeCapabilities();
   const t = (key: McpSkillsMessageKey, vars?: Record<string, string | number>) =>
     mcpSkillsText(key, locale, vars);
 
@@ -310,6 +133,7 @@ export function McpSkillsPage() {
   const [exportCopied, setExportCopied] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
 
   // MCP Servers master-detail state
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
@@ -353,27 +177,6 @@ export function McpSkillsPage() {
   const [loadingSkillDetail, setLoadingSkillDetail] = useState(false);
   const [skillDetailError, setSkillDetailError] = useState<string | null>(null);
   const [skillPathCopied, setSkillPathCopied] = useState(false);
-
-  // Close more menu on click outside or Escape
-  useEffect(() => {
-    if (!moreOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', handleOutsideClick);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', handleOutsideClick);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [moreOpen]);
 
   // Close selected skill on Escape
   useEffect(() => {
@@ -991,12 +794,32 @@ export function McpSkillsPage() {
 
   return (
     <div className="mcp-skills-page">
-      {/* Header */}
+      {/* Compact single-row header with segmented view tabs */}
       <header className="mcp-header">
         <div className="mcp-header-title">
           <h1>{t('title')}</h1>
-          <p>{t('description')}</p>
         </div>
+        <nav className="mcp-nav-bar" aria-label={t('title')}>
+          <Tabs
+            variant="segmented"
+            value={activeTab}
+            onChange={setActiveTab}
+            items={[
+              {
+                value: 'mcp',
+                id: 'mcp-subpage-tab-servers',
+                panelId: 'mcp-panel-servers',
+                label: `${t('tabMcp')} (${servers.length})`,
+              },
+              {
+                value: 'skills',
+                id: 'mcp-subpage-tab-skills',
+                panelId: 'mcp-panel-skills',
+                label: `${t('tabSkills')} (${skills.length})`,
+              },
+            ]}
+          />
+        </nav>
       </header>
 
       {/* Action error notice */}
@@ -1011,29 +834,6 @@ export function McpSkillsPage() {
           </Notice>
         </div>
       )}
-
-      {/* Segmented Navigation Tabs */}
-      <nav className="mcp-nav-bar" aria-label={t('title')}>
-        <Tabs
-          variant="segmented"
-          value={activeTab}
-          onChange={setActiveTab}
-          items={[
-            {
-              value: 'mcp',
-              id: 'mcp-subpage-tab-servers',
-              panelId: 'mcp-panel-servers',
-              label: `${t('tabMcp')} (${servers.length})`,
-            },
-            {
-              value: 'skills',
-              id: 'mcp-subpage-tab-skills',
-              panelId: 'mcp-panel-skills',
-              label: `${t('tabSkills')} (${skills.length})`,
-            },
-          ]}
-        />
-      </nav>
 
       {/* MCP Servers Tab Panel */}
       {activeTab === 'mcp' && (
@@ -1097,31 +897,42 @@ export function McpSkillsPage() {
                 </button>
                 <div className="mcp-more-menu-wrap" ref={moreMenuRef}>
                   <button
+                    ref={moreButtonRef}
                     type="button"
                     className="secondary-button compact-button"
                     aria-haspopup="menu"
                     aria-expanded={moreOpen}
                     onClick={() => setMoreOpen((v) => !v)}
+                    onKeyDown={(event) => {
+                      if (!moreOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                        event.preventDefault();
+                        setMoreOpen(true);
+                      }
+                    }}
                   >
                     <span>{t('more')}</span>
                     <ChevronDown size={13} aria-hidden="true" />
                   </button>
-                  {moreOpen && (
-                    <div className="mcp-more-dropdown surface-panel" role="menu">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="mcp-menu-item"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          void handleOpenFolder();
-                        }}
-                      >
-                        <FolderOpen size={14} aria-hidden="true" />
-                        <span>{t('openFolder')}</span>
-                      </button>
-                    </div>
-                  )}
+                  <DropdownMenu
+                    open={moreOpen && capabilities.canOpenFileManager}
+                    onClose={(restore) => {
+                      setMoreOpen(false);
+                      if (restore) moreButtonRef.current?.focus();
+                    }}
+                    triggerRef={moreButtonRef}
+                    containerRef={moreMenuRef}
+                    ariaLabel={t('more')}
+                    className="mcp-more-dropdown surface-panel"
+                    itemClassName="mcp-menu-item"
+                    items={[
+                      {
+                        key: 'openFolder',
+                        label: t('openFolder'),
+                        icon: <FolderOpen size={14} aria-hidden="true" />,
+                        onSelect: () => void handleOpenFolder(),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
 
@@ -1619,6 +1430,7 @@ export function McpSkillsPage() {
               </div>
 
               <div className="skills-toolbar-right">
+                {capabilities.canOpenFileManager ? (
                 <button
                   type="button"
                   className="secondary-button ghost"
@@ -1627,6 +1439,7 @@ export function McpSkillsPage() {
                   <FolderOpen size={14} aria-hidden="true" />
                   <span>{t('openFolder')}</span>
                 </button>
+                ) : null}
                 {skills.length > 0 && (
                   <>
                     <span className="skills-count-text">
@@ -1686,6 +1499,7 @@ export function McpSkillsPage() {
                         icon={<Sparkles size={36} />}
                         title={t('noSkills')}
                         action={
+                          capabilities.canOpenFileManager ? (
                           <button
                             type="button"
                             className="primary-button"
@@ -1694,6 +1508,7 @@ export function McpSkillsPage() {
                             <FolderOpen size={14} aria-hidden="true" />
                             <span>{t('openFolder')}</span>
                           </button>
+                          ) : undefined
                         }
                       >
                         {t('noSkillsHint')}

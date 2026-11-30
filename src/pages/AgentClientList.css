@@ -3,18 +3,35 @@
   contain: size;
 }
 
+.agent-client-quick-search {
+  flex: none;
+  margin-bottom: 6px;
+}
+
 .agents-page .agent-client-list .agent-list-items {
   gap: 4px;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  align-content: start;
   grid-auto-flow: row;
   grid-auto-columns: auto;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: none;
-  grid-auto-rows: 56px;
+  grid-auto-rows: max-content;
   min-height: 56px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: auto;
-  padding: 0;
+  padding: 0 2px 2px 0;
+}
+
+.agent-hidden-matches-heading {
+  margin-top: 6px;
+  padding: 4px 6px 2px;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-caption, 12px);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.4;
 }
 
 .agents-page .agent-client-list .agent-list-items button {

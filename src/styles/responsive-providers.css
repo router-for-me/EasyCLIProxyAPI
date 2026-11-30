@@ -9,16 +9,20 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   height: auto;
-  padding: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
 }
 
 .api-access-page .provider-category-panel button {
   grid-template-columns: 24px minmax(0, 1fr) auto;
   justify-content: stretch;
   gap: 8px;
-  height: 50px;
-  min-height: 50px;
-  padding: 8px 10px;
+  height: auto;
+  min-height: 52px;
+  padding: 8px 11px;
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--bg-card));
@@ -48,6 +52,7 @@
 }
 
 .api-access-page .provider-category-panel span {
+  line-height: 1.25;
   white-space: normal;
   overflow-wrap: normal;
   overflow: hidden;
@@ -145,7 +150,7 @@
   min-width: 24px;
   padding: 0;
   margin: 0;
-  align-self: start;
+  align-self: center;
 }
 
 .api-access-page .provider-row-main {
@@ -337,7 +342,7 @@
 }
 
 .oauth-login-page > .oauth-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(370px, 100%), 1fr));
 }
 
 .oauth-browser-picker {
@@ -349,18 +354,20 @@
 .oauth-browser-picker select {
   min-width: 0;
   max-width: 100%;
-  flex: 0 1 240px;
+  flex: 0 1 210px;
 }
 
 .oauth-card .oauth-auth-url-actions,
 .oauth-card .management-card-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
 .oauth-card .management-card-actions > button {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 .oauth-card .oauth-callback-row {
@@ -442,6 +449,53 @@
 .api-provider-dialog .model-config-heading,
 .api-provider-dialog .thinking-level-heading {
   flex-wrap: wrap;
+}
+
+.api-provider-dialog .provider-excluded-quick {
+  margin-top: 10px;
+}
+
+.api-access-page .api-cross-category-section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+
+.api-access-page .api-cross-category-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-meta);
+}
+
+.api-access-page .api-cross-category-list {
+  margin-top: 4px;
+}
+
+.api-access-page .api-cross-category-logo {
+  width: 22px;
+  height: 22px;
+  align-self: center;
+  object-fit: contain;
+}
+
+.api-access-page .filter-chip.api-cross-category-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-full);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--font-size-caption);
+  cursor: pointer;
+}
+
+.api-access-page .filter-chip.api-cross-category-chip:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
 }
 
 @container workspace (max-width: 760px) {

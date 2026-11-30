@@ -1,6 +1,7 @@
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { openNav } = require('./support/sidebarNav.cjs');
 
 const viewports = [
   { width: 640, height: 600 },
@@ -41,7 +42,7 @@ const viewports = [
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
     const open = async (label, ready) => {
-      await page.locator('.nav-section button').filter({ has: page.getByText(label, { exact: true }) }).click();
+      await openNav(page, label);
       await page.locator(ready).first().waitFor();
       await settle();
     };
@@ -168,13 +169,15 @@ const viewports = [
       await assertReachable(page.locator('.provider-row-actions button').first(), `${label} provider action`);
 
       await open('OAuth', '.oauth-subpage-tabs');
+      assert.equal(await page.locator('#oauth-subpage-tab-authFiles').count(), 0, `${label}: auth files has a separate sidebar entry`);
       assert.equal(await page.locator('#oauth-subpage-tab-quota').count(), 0, `${label}: quota has a separate sidebar entry`);
       await tab('oauth-subpage-tab-login', '.oauth-card');
       await assertNoPageOverflow(`${label} OAuth login`);
-      await tab('oauth-subpage-tab-authFiles', '.auth-file-card');
+      await open('凭证文件', '.auth-files-page .auth-file-card');
+      assert.equal((await page.locator('.nav-section button.active').textContent()).trim(), '凭证文件', `${label}: auth files activates its sidebar entry`);
       await assertNoPageOverflow(`${label} OAuth credentials`);
       await open('额度查询', '.quota-page .real-quota-card');
-      assert.equal(await page.locator('.nav-section button.active').innerText(), '额度查询', `${label}: quota activates its sidebar entry`);
+      assert.equal((await page.locator('.nav-section button.active').textContent()).trim(), '额度查询', `${label}: quota activates its sidebar entry`);
       assert.equal(await page.locator('.quota-page').getAttribute('aria-label'), '额度查询', `${label}: standalone quota page has its own accessible label`);
       assert.equal(await page.locator('.oauth-subpage-tabs').count(), 0, `${label}: standalone quota page does not contain OAuth navigation`);
       await assertNoPageOverflow(`${label} quota`);

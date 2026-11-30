@@ -173,13 +173,13 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 3px solid var(--ui-focus-ring);
-  outline-offset: 2px;
+  outline: 2px solid var(--ui-focus-ring);
+  outline-offset: 1px;
 }
 
 /* Sidebar width shared by the app layout. */
 :root {
-  --app-sidebar-width: 264px;
+  --app-sidebar-width: 220px;
 }
 
 .app-shell {
@@ -1609,6 +1609,7 @@ textarea:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   min-height: 42px;
   min-width: 0;
   overflow: hidden;
@@ -2381,7 +2382,7 @@ textarea:focus-visible {
   gap: 7px;
   width: auto;
   min-height: 34px;
-  margin-top: 3px;
+  margin-top: 0;
   padding: 0 12px;
   font-size: var(--font-size-body);
 }
@@ -2492,7 +2493,7 @@ textarea:focus-visible {
 .config-dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: var(--z-dialog, 70);
   display: grid;
   place-items: center;
   padding: 20px;
@@ -2502,15 +2503,20 @@ textarea:focus-visible {
 
 .config-dialog {
   display: grid;
-  grid-template-rows: 40px 72px 72px 20px 40px;
   gap: 16px;
   width: min(460px, 100%);
-  height: 340px;
+  height: auto;
+  max-height: calc(100dvh - 40px);
   padding: 22px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   box-shadow: var(--config-dialog-shadow);
+}
+
+.config-dialog.config-api-key-dialog {
+  grid-template-rows: 40px 72px 72px 20px 40px;
+  height: 340px;
 }
 
 .config-dialog.config-dialog-sm {
@@ -2627,7 +2633,7 @@ textarea:focus-visible {
 .close-dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 110;
+  z-index: var(--z-confirm, 160);
   display: grid;
   place-items: center;
   padding: 24px;
@@ -3243,10 +3249,10 @@ textarea:focus-visible {
 
 .oauth-card {
   display: grid;
-  grid-template-rows: auto auto auto;
+  grid-template-rows: auto 1fr auto;
   gap: 12px;
   min-height: 0;
-  align-content: start;
+  align-content: stretch;
 }
 
 .provider-title-row {
@@ -3539,7 +3545,7 @@ textarea:focus-visible {
 .model-discovery-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-dialog-nested, 90);
   display: grid;
   place-items: center;
   padding: 24px;
@@ -5097,7 +5103,7 @@ textarea:focus-visible {
 
 .thinking-model-list {
   position: absolute;
-  z-index: 40;
+  z-index: var(--z-popover, 65);
   top: calc(100% + 6px);
   right: 0;
   left: 0;
@@ -5430,9 +5436,9 @@ textarea:focus-visible {
 
 .thinking-alias-route {
   display: grid;
-  grid-template-columns: minmax(80px, 1fr) 16px minmax(100px, 1fr);
+  grid-template-columns: minmax(140px, max-content) 20px minmax(120px, 1fr);
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -5708,13 +5714,18 @@ textarea:focus-visible {
   width: 8px;
   height: 8px;
   border-radius: var(--radius-full);
-  background: var(--color-surface-subtle);
+  background: var(--color-success);
 }
 
 .agent-config-panel {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
   container-type: inline-size;
   container-name: agent-panel;
 }
@@ -5776,9 +5787,10 @@ textarea:focus-visible {
 
 .agent-core-config {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   align-content: start;
-  gap: 14px;
+  gap: 12px;
 }
 
 .agent-sessions-page {
@@ -6550,43 +6562,98 @@ textarea:focus-visible {
 .agent-status-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  min-height: 76px;
+  gap: 0;
+  min-height: 0;
+  border: 1px solid var(--surface-section-border, var(--color-border-default));
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  overflow: hidden;
 }
 
-.agent-status-grid.dual-install-status-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
+.agent-status-grid.triple-status-grid,
+.agent-status-grid.dual-install-status-grid,
 .agent-status-grid.pi-status-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.agent-status-grid.quad-status-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .agent-status-grid > div {
   display: grid;
   min-width: 0;
-  gap: 5px;
-  padding: 12px;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  align-content: center;
+  gap: 4px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
+}
+
+.agent-status-grid > div + div {
+  border-left: 1px solid var(--surface-section-border, var(--color-border-default));
 }
 
 .agent-status-grid span {
   gap: 5px;
   color: var(--color-text-muted);
-  font-size: var(--font-size-meta);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.35;
+}
+
+.agent-status-grid .agent-status-install.is-detected .agent-status-icon {
+  color: var(--color-success);
+}
+
+.agent-status-grid .agent-status-install.is-missing .agent-status-icon {
+  color: var(--color-warning);
+}
+
+.agent-status-grid .agent-status-install.is-missing strong {
+  color: var(--color-warning-text);
+}
+
+.agent-status-grid .agent-status-connection.is-connected .agent-status-icon {
+  color: var(--color-success);
+}
+
+.agent-status-grid .agent-status-connection.is-connected strong {
+  color: var(--color-success-text);
+}
+
+.agent-status-grid .agent-status-connection.is-needs-repair .agent-status-icon {
+  color: var(--color-warning);
+}
+
+.agent-status-grid .agent-status-connection.is-needs-repair strong {
+  color: var(--color-warning-text);
+}
+
+.agent-status-grid .agent-status-connection.is-invalid .agent-status-icon {
+  color: var(--color-danger);
+}
+
+.agent-status-grid .agent-status-connection.is-invalid strong {
+  color: var(--color-danger-text);
+}
+
+.agent-status-grid .agent-status-connection.is-disconnected .agent-status-icon {
+  color: var(--color-indicator-neutral);
 }
 
 .agent-status-grid .agent-version-update-label {
   display: inline-flex;
   flex: none;
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-hover);
-  color: var(--color-text-secondary);
+  padding: 1px 7px;
+  border: 1px solid var(--color-info-border);
+  border-radius: var(--radius-full);
+  background: var(--color-info-subtle);
+  color: var(--color-info-text);
   font-size: var(--font-size-caption);
-  line-height: 1.4;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.35;
   white-space: nowrap;
 }
 
@@ -6596,8 +6663,15 @@ textarea:focus-visible {
   color: var(--color-text-primary);
   font-size: var(--font-size-body);
   font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.agent-status-grid strong.is-muted {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-medium);
 }
 
 .agent-core-setting-section {
@@ -6787,97 +6861,97 @@ textarea:focus-visible {
   overflow: auto;
 }
 
-.zcode-subagent-dialog {
-  display: flex !important;
-  flex-direction: column !important;
-  width: min(780px, calc(100vw - 32px)) !important;
-  height: fit-content !important;
-  max-height: min(780px, calc(100vh - 40px)) !important;
-  margin: auto !important;
-  padding: 22px 24px 18px !important;
-  overflow: hidden !important;
-  gap: 16px !important;
+.config-dialog.zcode-subagent-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(780px, calc(100vw - 32px));
+  height: fit-content;
+  max-height: min(780px, calc(100vh - 40px));
+  margin: auto;
+  padding: 22px 24px 18px;
+  overflow: hidden;
+  gap: 16px;
 }
 
 .zcode-subagent-dialog .config-dialog-heading {
-  display: flex !important;
-  align-items: flex-start !important;
-  justify-content: space-between !important;
-  gap: 16px !important;
-  flex-shrink: 0 !important;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
 }
 
 .zcode-subagent-dialog .config-dialog-heading > div {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 4px !important;
-  min-width: 0 !important;
-  flex: 1 !important;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
 }
 
 .zcode-subagent-dialog .config-dialog-heading h2 {
-  white-space: normal !important;
-  overflow: visible !important;
-  text-overflow: unset !important;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
 }
 
 .zcode-subagent-dialog .config-dialog-heading p {
-  white-space: normal !important;
-  margin: 0 !important;
-  color: var(--color-text-tertiary) !important;
-  font-size: var(--font-size-label) !important;
+  white-space: normal;
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-label);
 }
 
 .zcode-subagent-body {
-  flex: 1 !important;
-  overflow-y: auto !important;
-  min-height: 0 !important;
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 16px !important;
-  padding-right: 4px !important;
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-right: 4px;
 }
 
 .codex-catalog-models,
 .codex-catalog-editor,
 .zcode-subagent-body,
 .zcode-subagent-dialog {
-  scrollbar-width: thin !important;
-  scrollbar-color: var(--color-border-strong, #cbd5e1) transparent !important;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
 }
 
 .codex-catalog-models::-webkit-scrollbar,
 .codex-catalog-editor::-webkit-scrollbar,
 .zcode-subagent-body::-webkit-scrollbar,
 .zcode-subagent-dialog::-webkit-scrollbar {
-  width: 6px !important;
-  height: 6px !important;
+  width: 6px;
+  height: 6px;
 }
 
 .codex-catalog-models::-webkit-scrollbar-track,
 .codex-catalog-editor::-webkit-scrollbar-track,
 .zcode-subagent-body::-webkit-scrollbar-track,
 .zcode-subagent-dialog::-webkit-scrollbar-track {
-  background: transparent !important;
+  background: transparent;
 }
 
 .codex-catalog-models::-webkit-scrollbar-thumb,
 .codex-catalog-editor::-webkit-scrollbar-thumb,
 .zcode-subagent-body::-webkit-scrollbar-thumb,
 .zcode-subagent-dialog::-webkit-scrollbar-thumb {
-  background: var(--color-border-strong, #cbd5e1) !important;
-  border-radius: 4px !important;
+  background: var(--color-border-strong);
+  border-radius: var(--radius-sm);
 }
 
 .codex-catalog-models::-webkit-scrollbar-thumb:hover,
 .codex-catalog-editor::-webkit-scrollbar-thumb:hover,
 .zcode-subagent-body::-webkit-scrollbar-thumb:hover,
 .zcode-subagent-dialog::-webkit-scrollbar-thumb:hover {
-  background: var(--color-text-tertiary, #94a3b8) !important;
+  background: var(--color-text-tertiary);
 }
 
 .codex-catalog-models {
-  overflow-x: hidden !important;
+  overflow-x: hidden;
 }
 
 .codex-catalog-models > .codex-catalog-row {
@@ -6981,8 +7055,8 @@ textarea:focus-visible {
   min-width: 0;
 }
 
-.codex-subagent-toggle {
-  display: flex !important;
+.codex-subagent-fields .codex-subagent-toggle {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -7279,7 +7353,7 @@ textarea:focus-visible {
 
 .agent-model-dropdown {
   position: fixed;
-  z-index: 45;
+  z-index: var(--z-overlay-menu, 220);
   display: grid;
   grid-template-rows: 40px minmax(0, 1fr) 28px;
   gap: 7px;
@@ -7422,6 +7496,10 @@ textarea:focus-visible {
 }
 
 .agent-codex-catalog-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   width: 100%;
   min-height: 54px;
   height: auto;
@@ -7465,7 +7543,7 @@ textarea:focus-visible {
 }
 
 .codex-catalog-backdrop {
-  z-index: 90;
+  z-index: var(--z-dialog-nested, 90);
 }
 
 .codex-catalog-dialog {
@@ -8647,9 +8725,9 @@ textarea:focus-visible {
   min-height: 0;
   align-items: center;
   gap: clamp(10px, 3cqi, 22px);
-  padding: clamp(8px, 2cqb, 20px) 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
+  padding: clamp(4px, 1.5cqb, 12px) 4px;
+  border: 0;
+  border-radius: var(--radius-none);
 }
 
 .usage-token-donut {
@@ -8699,7 +8777,7 @@ textarea:focus-visible {
 
 .usage-token-donut-label span {
   color: var(--text-tertiary);
-  font-size: clamp(9px, 5cqi, 12px);
+  font-size: clamp(11.5px, 5.5cqi, 12.5px);
   line-height: 1.4;
 }
 
@@ -9859,9 +9937,14 @@ textarea:focus-visible {
   padding: 0 10px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background-color: var(--color-surface);
   color: var(--color-text-primary);
   font-size: var(--font-size-meta);
+}
+
+.usage-pricing-actions select {
+  min-width: 112px;
+  padding: 0 30px 0 10px;
 }
 
 .usage-pricing-actions button {
@@ -10070,7 +10153,7 @@ textarea:focus-visible {
 }
 
 .usage-pricing-set-price {
-  justify-self: start;
+  justify-self: end;
 }
 
 .usage-pricing-card-side {
@@ -10155,7 +10238,7 @@ textarea:focus-visible {
   padding: 0;
   border-width: 0 0 0 1px;
   border-color: var(--color-border-default);
-  border-radius: 0;
+  border-radius: var(--radius-none);
   background: var(--color-surface);
   color: var(--color-text-primary);
   box-shadow: var(--shadow-lg);
@@ -10868,7 +10951,7 @@ textarea:focus-visible {
 }
 
 .app-confirm-backdrop {
-  z-index: 160;
+  z-index: var(--z-confirm, 160);
   padding: 20px;
 }
 
@@ -11074,7 +11157,7 @@ textarea:focus-visible {
 .install-dialog-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-dialog, 70);
   display: grid;
   place-items: center;
   padding: 24px;
@@ -11318,31 +11401,6 @@ textarea:focus-visible {
   }
 }
 
-@container agent-panel (min-width: 900px) {
-  .agent-core-config {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 8px;
-    align-items: stretch;
-  }
-
-  .agent-status-grid,
-  .agent-status-messages,
-  .agent-config-footer {
-    grid-column: 1 / -1;
-  }
-
-  .agent-model-section {
-    grid-column: 1;
-    height: 100%;
-  }
-
-  .agent-modification-actions {
-    grid-column: 2;
-    height: 100%;
-  }
-
-}
-
 @container agent-panel (max-width: 760px) {
   .agent-claude-code-runtime-settings {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -11383,17 +11441,35 @@ textarea:focus-visible {
     grid-template-columns: 1fr;
   }
 
-  .agent-status-grid {
+  .agent-status-grid,
+  .agent-status-grid.triple-status-grid,
+  .agent-status-grid.dual-install-status-grid,
+  .agent-status-grid.pi-status-grid {
     grid-template-columns: 1fr;
     min-height: 0;
   }
 
-  .agent-status-grid.dual-install-status-grid {
-    grid-template-columns: 1fr;
+  .agent-status-grid > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
 
-  .agent-status-grid.pi-status-grid {
-    grid-template-columns: 1fr;
+  .agent-status-grid.quad-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-height: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div + div {
+    border-left: 1px solid var(--surface-section-border, var(--color-border-default));
+    border-top: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div:nth-child(n + 3) {
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
 
   .codex-session-metrics {
@@ -11531,6 +11607,12 @@ textarea:focus-visible {
 
   .content {
     padding: 18px;
+  }
+
+  @media (max-width: 480px) {
+    .content {
+      padding: 12px;
+    }
   }
 
   .status-strip {
@@ -11938,12 +12020,20 @@ textarea:focus-visible {
   }
 
   .agent-list-items,
-  .agent-status-grid {
+  .agent-status-grid,
+  .agent-status-grid.triple-status-grid,
+  .agent-status-grid.quad-status-grid {
     grid-template-columns: 1fr;
   }
 
   .agent-status-grid {
     height: auto;
+  }
+
+  .agent-status-grid > div + div,
+  .agent-status-grid.quad-status-grid > div + div {
+    border-left: 0;
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
 
   .agent-section-heading {

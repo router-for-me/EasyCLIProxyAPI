@@ -25,11 +25,26 @@ body,
 }
 
 :is(.workspace, .app-dialog) :is(
-  .agent-model-section, .agent-auth-segmented, .routing-segmented,
+  .agent-auth-segmented, .routing-segmented,
   .credential-quota
 ) {
   background: var(--color-surface);
   border: 1px solid var(--workspace-border);
+}
+
+.agent-config-panel {
+  --surface-section-border: var(--color-border-default);
+  --surface-frame-border: var(--color-border-default);
+}
+
+.api-provider-dialog {
+  --surface-section-border: var(--color-border-subtle);
+  --surface-frame-border: var(--color-border-subtle);
+}
+
+:is(.provider-advanced-settings, .provider-settings-group, .agent-core-setting-section) {
+  --surface-sunken-border: color-mix(in srgb, var(--color-border-subtle) 55%, transparent);
+  --surface-frame-border: color-mix(in srgb, var(--color-border-subtle) 65%, transparent);
 }
 
 :is(.workspace, .app-dialog) :is(

@@ -1,5 +1,6 @@
 import { Notice } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
+import { SearchInput } from '../components/SearchInput';
 import { Switch } from '../components/Switch';
 import { onConfigFilesChanged } from '../services/events';
 import { restartCoreProcess } from '../services/coreLifecycle';
@@ -10,8 +11,6 @@ import {
   getSoftwareSettings,
   saveCoreProxySettings,
   getCoreTlsSettings,
-  setCoreManagementSecretKey,
-  clearCoreManagementSecretKey,
   updateCoreApiKey,
   addCoreApiKey,
   saveCoreLoggingSettings as saveCoreLoggingSettingsCommand,
@@ -24,6 +23,7 @@ import {
   saveSessionRoutingSettings as saveSessionRoutingSettingsCommand,
   saveSoftwareSettings as saveSoftwareSettingsCommand,
 } from '../services/coreSettings';
+import { generateSecureApiKey } from './configManagement/apiKey';
 import { managementApi } from '../services/managementApi';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import type { CoreConfigSettings, CoreApiKey, SoftwareSettings, CloseBehavior, CoreTlsSettings } from '../services/coreSettings';
@@ -37,10 +37,12 @@ import {
 } from '../services/reverseProxy';
 import { CoolingToggle } from '../components/settings/CoolingToggle';
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { open } from '../services/platform';
+import { open, useRuntimeCapabilities, useWebAuthStatus } from '../services/platform';
+import { APP_NAVIGATION_REQUEST_EVENT, type AppNavigationRequest } from '../navigation';
 import {
   AlertCircle,
   ArrowRight,
+  Bell,
   Search,
   ChevronRight,
   Bug,
@@ -63,16 +65,25 @@ import {
   RefreshCw,
   Route,
   Settings2,
-  ShieldCheck,
   Power,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import { useCoreRuntime } from '../coreRuntime';
+import { useSignInNotificationsPreference } from '../components/useCredentialSignIn';
 import { useI18n } from '../i18n';
 import { MessageNotice, FloatingNotice, useAppNotice } from '../appNotice';
-import { webUiManagementUrl } from '../services/clientAccess';
+import {
+  formatListenAddress,
+  webUiManagementUrl,
+} from '../services/clientAccess';
+import {
+  hasWebServerNetworkSettings,
+  webAuth,
+  webServer,
+  type WebUiNetworkSettings,
+} from '../services/platform';
 import { ThinkingAliasesPage } from './ThinkingAliasesPage';
 import { SensitiveWordsPage, type SensitiveWordsPageHandle } from './SensitiveWordsPage';
 import { Tabs } from '../components/Tabs';
@@ -93,17 +104,49 @@ type ConfigAction =
   | 'add-key'
   | 'update-key'
   | 'delete-key'
-  | 'management-secret'
   | 'outbound-proxy'
   | 'logging'
   | 'open-logs'
   | 'routing'
   | 'network'
+  | 'webui-network'
+  | 'webui-password'
   | 'retry'
   | 'tls'
-  | 'software'
   | null;
 type ConfigSubpage = SettingsCategory;
+
+type SoftwarePreferenceValues = {
+  closeBehavior: CloseBehavior;
+  autostartEnabled: boolean;
+  startCoreOnLaunch: boolean;
+  silentStartEnabled: boolean;
+  defaultTerminal: string;
+};
+
+const DEFAULT_SOFTWARE_PREFERENCES: SoftwarePreferenceValues = {
+  closeBehavior: 'ask',
+  autostartEnabled: false,
+  startCoreOnLaunch: true,
+  silentStartEnabled: false,
+  defaultTerminal: 'auto',
+};
+
+const pickSoftwarePreferences = (source: SoftwareSettings): SoftwarePreferenceValues => ({
+  closeBehavior: source.closeBehavior,
+  autostartEnabled: source.autostartEnabled,
+  startCoreOnLaunch: source.startCoreOnLaunch,
+  silentStartEnabled: source.silentStartEnabled,
+  defaultTerminal: source.defaultTerminal,
+});
+
+const sameSoftwarePreferences = (a: SoftwarePreferenceValues, b: SoftwarePreferenceValues) => (
+  a.closeBehavior === b.closeBehavior
+  && a.autostartEnabled === b.autostartEnabled
+  && a.startCoreOnLaunch === b.startCoreOnLaunch
+  && a.silentStartEnabled === b.silentStartEnabled
+  && a.defaultTerminal === b.defaultTerminal
+);
 type SettingDestination = { category: ConfigSubpage; target: string; field?: string };
 type SettingSearchEntry = SettingDestination & { title: string; context: string; keywords: string };
 
@@ -164,12 +207,10 @@ export function ConfigPanelPage() {
   const [settings, setSettings] = useState<CoreConfigSettings | null>(null);
   const [softwareSettings, setSoftwareSettings] = useState<SoftwareSettings | null>(null);
   const [softwareSettingsLoading, setSoftwareSettingsLoading] = useState(true);
-  const [softwareCloseBehaviorDraft, setSoftwareCloseBehaviorDraft] = useState<CloseBehavior>('ask');
-  const [softwareAutostartDraft, setSoftwareAutostartDraft] = useState(false);
-  const [softwareStartCoreDraft, setSoftwareStartCoreDraft] = useState(true);
-  const [softwareSilentStartDraft, setSoftwareSilentStartDraft] = useState(false);
-  const [softwareDefaultTerminalDraft, setSoftwareDefaultTerminalDraft] = useState('auto');
+  const [softwareValues, setSoftwareValues] = useState<SoftwarePreferenceValues>(DEFAULT_SOFTWARE_PREFERENCES);
+  const [softwareSaving, setSoftwareSaving] = useState(false);
   const [softwareSavedStatusVisible, setSoftwareSavedStatusVisible] = useState(false);
+  const [signInNotifications, setSignInNotifications] = useSignInNotificationsPreference();
   const [tlsSettings, setTlsSettings] = useState<CoreTlsSettings | null>(null);
   const [tlsSettingsLoading, setTlsSettingsLoading] = useState(true);
   const [tlsEnabledDraft, setTlsEnabledDraft] = useState(false);
@@ -188,11 +229,7 @@ export function ConfigPanelPage() {
   const [newApiKeyRemark, setNewApiKeyRemark] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [formError, setFormError] = useState('');
-  const [managementSecretDraft, setManagementSecretDraft] = useState('');
-  const [managementSecretConfirm, setManagementSecretConfirm] = useState('');
-  const [showManagementSecret, setShowManagementSecret] = useState(false);
   const [revealedKeyMap, setRevealedKeyMap] = useState<Record<string, boolean>>({});
-  const [managementSecretError, setManagementSecretError] = useState('');
   const [outboundProxyDraft, setOutboundProxyDraft] = useState<Pick<CoreConfigSettings, 'proxyUrl' | 'proxyOverride'> | null>(null);
   const [outboundProxyError, setOutboundProxyError] = useState(false);
   const [debugDraft, setDebugDraft] = useState(false);
@@ -205,9 +242,10 @@ export function ConfigPanelPage() {
   const [loggingError, setLoggingError] = useState('');
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const keyFeedback = useAppNotice();
-  const managementFeedback = useAppNotice();
   const loggingFeedback = useAppNotice();
   const networkFeedback = useAppNotice();
+  const webUiNetworkFeedback = useAppNotice();
+  const webUiPasswordFeedback = useAppNotice();
   const outboundProxyFeedback = useAppNotice();
   const routingFeedback = useAppNotice();
   const retryFeedback = useAppNotice();
@@ -217,7 +255,18 @@ export function ConfigPanelPage() {
   const renderFeedback = (feedback: ReturnType<typeof useAppNotice>, visible = true) => (
     visible ? <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} /> : null
   );
-  const [activeSubpage, setActiveSubpage] = useState<ConfigSubpage>('general');
+  const [activeSubpage, setActiveSubpage] = useState<ConfigSubpage>(() => {
+    try {
+      const initial = window.sessionStorage.getItem('cpa-gui.config-initial-subpage');
+      if (initial) {
+        window.sessionStorage.removeItem('cpa-gui.config-initial-subpage');
+        if (settingsCategories.some((item) => item.id === initial)) return initial as ConfigSubpage;
+      }
+    } catch {
+      /* ignore storage failures */
+    }
+    return 'general';
+  });
   const [settingsSearch, setSettingsSearch] = useState('');
   const [dirtyTemplateGroups, setDirtyTemplateGroups] = useState<readonly string[]>([]);
   const [sensitiveWordsDirty, setSensitiveWordsDirty] = useState(false);
@@ -252,12 +301,10 @@ export function ConfigPanelPage() {
     const focusSearchFromKeyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const isSlash = event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey;
-      const isShortcutK = event.key.toLowerCase() === 'k' && (event.metaKey || event.ctrlKey) && !event.altKey;
-      if (!isSlash && !isShortcutK) return;
+      if (!isSlash) return;
       const target = event.target;
       const typingElsewhere = target instanceof HTMLElement
-        && target.closest('input, textarea, select, [contenteditable="true"]')
-        && !(isShortcutK && target === searchRef.current);
+        && target.closest('input, textarea, select, [contenteditable="true"]');
       if (typingElsewhere) return;
       event.preventDefault();
       searchRef.current?.focus();
@@ -300,8 +347,14 @@ export function ConfigPanelPage() {
   const [retryError, setRetryError] = useState('');
   const networkDraftDirtyRef = useRef<NetworkDraftDirty>(cleanNetworkDraft());
   const loggingDraftDirtyRef = useRef(false);
-  const otherDraftDirtyRef = useRef({ software: false, tls: false });
+  const otherDraftDirtyRef = useRef({ tls: false });
   const copyTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const softwarePersistedRef = useRef<SoftwareSettings | null>(null);
+  const softwareDesiredRef = useRef<SoftwarePreferenceValues | null>(null);
+  const softwareSaveInFlightRef = useRef(false);
+  const softwareMutationSeqRef = useRef(0);
+  const softwareSavedTimerRef = useRef<number | null>(null);
 
   const [proxyState, setProxyState] = useState<ReverseProxyState | null>(null);
   const [proxyInitialLoading, setProxyInitialLoading] = useState(true);
@@ -314,6 +367,85 @@ export function ConfigPanelPage() {
   const [listenPortInput, setListenPortInput] = useState(() => String(DEFAULT_REVERSE_PROXY_DRAFT.listenPort));
   const [targetPortInput, setTargetPortInput] = useState(() => String(DEFAULT_REVERSE_PROXY_DRAFT.targetPort));
   const [proxyLanIp, setProxyLanIp] = useState<string | null>(null);
+  const webAuthStatus = useWebAuthStatus();
+  const webUiNetworkSupported = hasWebServerNetworkSettings();
+  const [webUiNetwork, setWebUiNetwork] = useState<WebUiNetworkSettings | null>(null);
+  const [webUiNetworkLoading, setWebUiNetworkLoading] = useState(webUiNetworkSupported);
+  const [webUiHostDraft, setWebUiHostDraft] = useState('127.0.0.1');
+  const [webUiPortDraft, setWebUiPortDraft] = useState('9317');
+  const [webUiHostError, setWebUiHostError] = useState('');
+  const [webUiPortError, setWebUiPortError] = useState('');
+  const [webUiPasswordEditorOpen, setWebUiPasswordEditorOpen] = useState(false);
+  const [webUiCurrentPassword, setWebUiCurrentPassword] = useState('');
+  const [webUiNewPassword, setWebUiNewPassword] = useState('');
+  const [webUiConfirmPassword, setWebUiConfirmPassword] = useState('');
+  const [showWebUiPassword, setShowWebUiPassword] = useState(false);
+  const [webUiPasswordError, setWebUiPasswordError] = useState('');
+  const webUiPasswordSupported = webUiNetworkSupported && webAuthStatus.authRequired && !webUiNetwork?.noAuth;
+  const webUiIsManagementKeyMode = webAuthStatus.authMode === 'management-key';
+
+  const discardWebUiPasswordDraft = () => {
+    setWebUiCurrentPassword('');
+    setWebUiNewPassword('');
+    setWebUiConfirmPassword('');
+    setShowWebUiPassword(false);
+    setWebUiPasswordError('');
+    setWebUiPasswordEditorOpen(false);
+  };
+
+  const saveWebUiPassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busyAction !== null) return;
+    webUiPasswordFeedback.clearNotice();
+    setWebUiPasswordError('');
+    if (!webUiCurrentPassword.trim()) {
+      setWebUiPasswordError(t(webUiIsManagementKeyMode ? 'ui.webLogin.emptyManagementKey' : 'ui.webLogin.emptyPassword'));
+      return;
+    }
+    if (webUiNewPassword.trim().length < 8) {
+      setWebUiPasswordError(t('ui.webLogin.tooShort'));
+      return;
+    }
+    if (webUiNewPassword !== webUiConfirmPassword) {
+      setWebUiPasswordError(t('ui.webLogin.mismatch'));
+      return;
+    }
+    setBusyAction('webui-password');
+    try {
+      await webAuth.changePassword(webUiCurrentPassword, webUiNewPassword);
+      discardWebUiPasswordDraft();
+      webUiPasswordFeedback.showNotice(
+        t(webUiIsManagementKeyMode ? 'ui.webLogin.managementKeyUpdated' : 'ui.webLogin.updated'),
+        'success',
+      );
+    } catch (error) {
+      setWebUiPasswordError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const loadWebUiNetwork = async () => {
+    if (!webUiNetworkSupported) return;
+    setWebUiNetworkLoading(true);
+    try {
+      const loaded = await webServer.getNetworkSettings();
+      if (!mountedRef.current) return;
+      setWebUiNetwork(loaded);
+      setWebUiHostDraft(loaded.savedHost);
+      setWebUiPortDraft(String(loaded.savedPort));
+      setWebUiHostError('');
+      setWebUiPortError('');
+    } catch (error) {
+      if (mountedRef.current) {
+        webUiNetworkFeedback.showNotice(String(error), 'error');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setWebUiNetworkLoading(false);
+      }
+    }
+  };
 
   const normalizePortDigits = (raw: string): string =>
     raw
@@ -515,11 +647,13 @@ export function ConfigPanelPage() {
   }, [external, activeSubpage, proxyAction, proxyInitialLoading]);
 
   useEffect(() => {
+    mountedRef.current = true;
     let disposed = false;
     let stop: (() => void) | null = null;
     void loadSettings();
     void loadSoftwareSettings();
     void loadTlsSettings();
+    if (webUiNetworkSupported) void loadWebUiNetwork();
     if (!external) void loadReverseProxy();
     void onConfigFilesChanged(() => {
       if (!disposed) {
@@ -532,10 +666,15 @@ export function ConfigPanelPage() {
       else stop = unlisten;
     });
     return () => {
+      mountedRef.current = false;
       disposed = true;
       stop?.();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (softwareSavedTimerRef.current !== null) {
+        window.clearTimeout(softwareSavedTimerRef.current);
+        softwareSavedTimerRef.current = null;
       }
     };
   }, []);
@@ -620,24 +759,30 @@ export function ConfigPanelPage() {
   }
 
   async function loadSoftwareSettings(mode: DraftRefreshMode = 'replace') {
+    const seqAtStart = softwareMutationSeqRef.current;
     if (mode === 'replace') {
       setSoftwareSettingsLoading(true);
       setSoftwareSavedStatusVisible(false);
     }
     try {
       const result = await getSoftwareSettings();
-      if (mode === 'preserve' && otherDraftDirtyRef.current.software) return;
+      if (!mountedRef.current) return;
+      if (mode === 'preserve' && (softwareSaveInFlightRef.current || softwareMutationSeqRef.current !== seqAtStart)) return;
+      softwarePersistedRef.current = result;
+      const nextValues = pickSoftwarePreferences(result);
+      softwareDesiredRef.current = nextValues;
       setSoftwareSettings(result);
-      setSoftwareCloseBehaviorDraft(result.closeBehavior);
-      setSoftwareAutostartDraft(result.autostartEnabled);
-      setSoftwareStartCoreDraft(result.startCoreOnLaunch);
-      setSoftwareSilentStartDraft(result.silentStartEnabled);
-      setSoftwareDefaultTerminalDraft(result.defaultTerminal);
+      setSoftwareValues(nextValues);
     } catch (error) {
-      setSoftwareSettings(null);
+      if (!mountedRef.current) return;
+      if (mode === 'replace') {
+        softwarePersistedRef.current = null;
+        softwareDesiredRef.current = null;
+        setSoftwareSettings(null);
+      }
       softwareFeedback.showNotice({ key: 'config.error.saveFailed', variables: { error: String(error) } }, 'error');
     } finally {
-      setSoftwareSettingsLoading(false);
+      if (mountedRef.current) setSoftwareSettingsLoading(false);
     }
   }
 
@@ -666,9 +811,9 @@ export function ConfigPanelPage() {
   ) => {
     if (busyAction !== null) return false;
     setBusyAction(action);
-    const mutationFeedback = action === 'management-secret'
-      ? managementFeedback
-      : action === 'outbound-proxy' ? outboundProxyFeedback : action === 'routing' ? routingFeedback : keyFeedback;
+    const mutationFeedback = action === 'outbound-proxy'
+      ? outboundProxyFeedback
+      : action === 'routing' ? routingFeedback : keyFeedback;
     mutationFeedback.clearNotice();
     try {
       const result = await mutation();
@@ -754,72 +899,46 @@ export function ConfigPanelPage() {
     await performSaveOutboundProxy();
   };
 
-  const generateManagementSecret = () => {
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-    const secret = `webui-${value}`;
-    setManagementSecretDraft(secret);
-    setManagementSecretConfirm(secret);
-    setShowManagementSecret(true);
-    setManagementSecretError('');
+  const copyTextToClipboard = async (text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // Fall back to textarea copy on non-HTTPS LAN / restricted webview contexts
+      }
+    }
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    try {
+      const copied = document.execCommand('copy');
+      if (!copied) {
+        throw new Error('Copy command returned false');
+      }
+    } finally {
+      document.body.removeChild(textarea);
+    }
   };
 
-  const discardManagementSecretDraft = () => {
-    setManagementSecretDraft('');
-    setManagementSecretConfirm('');
-    setShowManagementSecret(false);
-    setManagementSecretError('');
-  };
-
-  const performSaveManagementSecret = async (): Promise<boolean> => {
-    const secretKey = managementSecretDraft.trim();
-    if (!secretKey) {
-      setManagementSecretError(t('config.webuiKey.error.empty'));
-      return false;
-    }
-    if (secretKey.length > 512) {
-      setManagementSecretError(t('config.webuiKey.error.tooLong'));
-      return false;
-    }
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(secretKey)) {
-      setManagementSecretError(t('config.webuiKey.error.invalid'));
-      return false;
-    }
-    if (secretKey !== managementSecretConfirm.trim()) {
-      setManagementSecretError(t('config.webuiKey.error.mismatch'));
-      return false;
-    }
-
-    const saved = await runMutation(
-      'management-secret',
-      () => setCoreManagementSecretKey({ secretKey }),
-      t('config.webuiKey.notice.updated'),
+  const regenerateLegacyApiKey = async (entry: CoreApiKey) => {
+    if (busyAction !== null) return;
+    const nextKey = generateSecureApiKey();
+    await runMutation(
+      'update-key',
+      () => updateCoreApiKey({
+        originalApiKey: entry.apiKey,
+        apiKey: nextKey,
+        remark: entry.remark,
+      }),
+      t('config.notice.keyUpdated'),
     );
-    if (saved) {
-      setManagementSecretDraft('');
-      setManagementSecretConfirm('');
-      setShowManagementSecret(false);
-      setManagementSecretError('');
-    }
-    return saved;
-  };
-
-  const saveManagementSecret = async (event: FormEvent) => {
-    event.preventDefault();
-    await performSaveManagementSecret();
-  };
-
-  const disableManagement = async () => {
-    const confirmed = await askConfirmation({
-      title: templateText(templateMessages.disableManagement, locale),
-      message: templateText(templateMessages.disableManagementMessage, locale),
-      confirmText: templateText(templateMessages.disableManagement, locale),
-      variant: 'danger',
-    });
-    if (!confirmed) return;
-    const saved = await runMutation('management-secret', () => clearCoreManagementSecretKey(), templateText(templateMessages.managementDisabled, locale));
-    if (saved) { setManagementSecretDraft(''); setManagementSecretConfirm(''); setShowManagementSecret(false); setManagementSecretError(''); }
   };
 
   const submitApiKey = async (event: FormEvent) => {
@@ -924,11 +1043,12 @@ export function ConfigPanelPage() {
     }
   };
 
+  const capabilities = useRuntimeCapabilities();
   const handleOpenCoreLogsDirectory = async () => {
     if (busyAction !== null) return;
     setBusyAction('open-logs');
     try {
-      if (external) {
+      if (external || !capabilities.canOpenFileManager) {
         const result = await managementApi.get<{ lines: string[] }>('/observability/logs', { limit: 200 });
         if (!Array.isArray(result?.lines) || !result.lines.every(line => typeof line === 'string')) throw new Error(t('remote.error.invalidResponse'));
         setServerLogs(result.lines);
@@ -957,7 +1077,7 @@ export function ConfigPanelPage() {
   const copyApiKey = async (apiKey: string, index: number) => {
     keyFeedback.clearNotice();
     try {
-      await navigator.clipboard.writeText(apiKey);
+      await copyTextToClipboard(apiKey);
       setCopiedIndex(index);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -988,7 +1108,7 @@ export function ConfigPanelPage() {
         url: webUiManagementUrl(latestSettings.port, latestTlsSettings.enabled, latestSettings.host),
       });
     } catch (error) {
-      managementFeedback.showNotice({ key: 'config.webuiKey.error.openFailed', variables: { error: String(error) } }, 'error');
+      networkFeedback.showNotice({ key: 'config.webuiKey.error.openFailed', variables: { error: String(error) } }, 'error');
     }
   };
 
@@ -1125,6 +1245,70 @@ export function ConfigPanelPage() {
     }
   };
 
+  const normalizedWebUiHostDraft = webUiHostDraft.trim().replace(/^\[|\]$/g, '');
+  const webUiAllowLanDraft = normalizedWebUiHostDraft === '0.0.0.0' || normalizedWebUiHostDraft === '::';
+  const webUiNetworkDirty = Boolean(
+    webUiNetwork
+    && (normalizedWebUiHostDraft !== webUiNetwork.savedHost
+      || webUiPortDraft.trim() !== String(webUiNetwork.savedPort)),
+  );
+  const webUiNetworkOverridden = Boolean(
+    webUiNetwork
+    && (webUiNetwork.hostSource === 'cli'
+      || webUiNetwork.hostSource === 'env'
+      || webUiNetwork.portSource === 'cli'
+      || webUiNetwork.portSource === 'env'),
+  );
+
+  const discardWebUiNetworkDraft = () => {
+    if (!webUiNetwork) return;
+    setWebUiHostDraft(webUiNetwork.savedHost);
+    setWebUiPortDraft(String(webUiNetwork.savedPort));
+    setWebUiHostError('');
+    setWebUiPortError('');
+    webUiNetworkFeedback.clearNotice();
+  };
+
+  const saveWebUiNetworkSettings = async (): Promise<boolean> => {
+    webUiNetworkFeedback.clearNotice();
+    if (!webUiNetwork || busyAction !== null) return false;
+    const host = normalizedWebUiHostDraft;
+    const port = Number(webUiPortDraft);
+    setWebUiHostError('');
+    setWebUiPortError('');
+    if (!host) {
+      setWebUiHostError(st('webUiNetworkHostInvalid'));
+      webUiNetworkFeedback.showNotice(st('webUiNetworkHostInvalid'), 'error');
+      return false;
+    }
+    if (!isValidPort(port)) {
+      setWebUiPortError(t('config.error.portRange'));
+      webUiNetworkFeedback.showNotice({ key: 'config.error.portRange' }, 'error');
+      return false;
+    }
+    setBusyAction('webui-network');
+    try {
+      const saved = await webServer.saveNetworkSettings(host, port);
+      if (!mountedRef.current) return true;
+      setWebUiNetwork(saved);
+      setWebUiHostDraft(saved.savedHost);
+      setWebUiPortDraft(String(saved.savedPort));
+      webUiNetworkFeedback.showNotice(
+        st(saved.restartRequired ? 'webUiNetworkSaved' : 'webUiNetworkSavedActive'),
+        'success',
+      );
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      webUiNetworkFeedback.showNotice(message, 'error');
+      return false;
+    } finally {
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
+    }
+  };
+
   const saveRetrySettings = async (): Promise<boolean> => {
     retryFeedback.clearNotice();
     if (!settings || busyAction !== null) return false;
@@ -1209,44 +1393,81 @@ export function ConfigPanelPage() {
     }
   };
 
-  const saveSoftwareSettings = async (): Promise<boolean> => {
-    softwareFeedback.clearNotice();
-    if (!softwareSettings || busyAction !== null) return false;
-    if (
-      softwareCloseBehaviorDraft === softwareSettings.closeBehavior
-      && softwareAutostartDraft === softwareSettings.autostartEnabled
-      && softwareStartCoreDraft === softwareSettings.startCoreOnLaunch
-      && softwareSilentStartDraft === softwareSettings.silentStartEnabled
-      && softwareDefaultTerminalDraft === softwareSettings.defaultTerminal
-    ) return true;
-
-    setBusyAction('software');
+  const flushSoftwarePreferences = async () => {
+    if (softwareSaveInFlightRef.current) return;
+    softwareSaveInFlightRef.current = true;
+    setSoftwareSaving(true);
+    let savedAny = false;
     try {
-      const result = await saveSoftwareSettingsCommand({
-        settings: {
-          closeBehavior: softwareCloseBehaviorDraft,
-          autostartEnabled: softwareAutostartDraft,
-          startCoreOnLaunch: softwareStartCoreDraft,
-          silentStartEnabled: softwareSilentStartDraft,
-          defaultTerminal: softwareDefaultTerminalDraft,
-        },
-      });
-      setSoftwareSettings(result);
-      setSoftwareCloseBehaviorDraft(result.closeBehavior);
-      setSoftwareAutostartDraft(result.autostartEnabled);
-      setSoftwareStartCoreDraft(result.startCoreOnLaunch);
-      setSoftwareSilentStartDraft(result.silentStartEnabled);
-      setSoftwareDefaultTerminalDraft(result.defaultTerminal);
+      while (softwareDesiredRef.current) {
+        const target = softwareDesiredRef.current;
+        const persisted = softwarePersistedRef.current;
+        if (persisted && sameSoftwarePreferences(target, pickSoftwarePreferences(persisted))) {
+          break;
+        }
+        const result = await saveSoftwareSettingsCommand({ settings: target });
+        softwarePersistedRef.current = result;
+        savedAny = true;
+        if (!mountedRef.current) return;
+        setSoftwareSettings(result);
+        if (softwareDesiredRef.current === target) {
+          const confirmed = pickSoftwarePreferences(result);
+          softwareDesiredRef.current = confirmed;
+          setSoftwareValues(confirmed);
+          break;
+        }
+      }
+      if (!mountedRef.current || !savedAny) return;
       setSoftwareSavedStatusVisible(true);
-      return true;
+      if (softwareSavedTimerRef.current !== null) {
+        window.clearTimeout(softwareSavedTimerRef.current);
+      }
+      softwareSavedTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setSoftwareSavedStatusVisible(false);
+        softwareSavedTimerRef.current = null;
+      }, 2400);
     } catch (error) {
+      if (!mountedRef.current) return;
       setSoftwareSavedStatusVisible(false);
+      const seqAtFailure = softwareMutationSeqRef.current;
+      if (softwarePersistedRef.current) {
+        const rollback = pickSoftwarePreferences(softwarePersistedRef.current);
+        softwareDesiredRef.current = rollback;
+        setSoftwareValues(rollback);
+      }
       softwareFeedback.showNotice({ key: 'config.error.saveFailed', variables: { error: String(error) } }, 'error');
-      void loadSoftwareSettings('preserve');
-      return false;
+      void getSoftwareSettings()
+        .then((latest) => {
+          if (!mountedRef.current || softwareSaveInFlightRef.current || softwareMutationSeqRef.current !== seqAtFailure) return;
+          softwarePersistedRef.current = latest;
+          const synced = pickSoftwarePreferences(latest);
+          softwareDesiredRef.current = synced;
+          setSoftwareSettings(latest);
+          setSoftwareValues(synced);
+        })
+        .catch(() => {});
     } finally {
-      setBusyAction(null);
+      softwareSaveInFlightRef.current = false;
+      if (mountedRef.current) setSoftwareSaving(false);
     }
+  };
+
+  const updateSoftwarePreference = (patch: Partial<SoftwarePreferenceValues>) => {
+    const persisted = softwarePersistedRef.current;
+    if (!persisted) return;
+    const base = softwareDesiredRef.current ?? pickSoftwarePreferences(persisted);
+    const next: SoftwarePreferenceValues = { ...base, ...patch };
+    if (sameSoftwarePreferences(base, next)) return;
+    softwareMutationSeqRef.current += 1;
+    softwareDesiredRef.current = next;
+    setSoftwareValues(next);
+    softwareFeedback.clearNotice();
+    if (softwareSavedTimerRef.current !== null) {
+      window.clearTimeout(softwareSavedTimerRef.current);
+      softwareSavedTimerRef.current = null;
+    }
+    setSoftwareSavedStatusVisible(false);
+    void flushSoftwarePreferences();
   };
 
   const discardNetworkEndpointDraft = () => {
@@ -1312,15 +1533,6 @@ export function ConfigPanelPage() {
     setLoggingError('');
   };
 
-  const discardSoftwareDraft = () => {
-    if (!softwareSettings) return;
-    setSoftwareCloseBehaviorDraft(softwareSettings.closeBehavior);
-    setSoftwareAutostartDraft(softwareSettings.autostartEnabled);
-    setSoftwareStartCoreDraft(softwareSettings.startCoreOnLaunch);
-    setSoftwareSilentStartDraft(softwareSettings.silentStartEnabled);
-    setSoftwareDefaultTerminalDraft(softwareSettings.defaultTerminal);
-  };
-
   const coreUnavailable = loading || settings === null;
   const nativeSectionsPending = loading || loadError !== '';
   const renderNativeSkeleton = () => (
@@ -1357,40 +1569,12 @@ export function ConfigPanelPage() {
     || usageStatisticsDraft !== settings?.usageStatisticsEnabled
     || redisUsageRetentionDraft !== String(settings?.redisUsageQueueRetentionSeconds)
   );
-  const softwareCloseBehaviorDirty = softwareSettings !== null
-    && softwareCloseBehaviorDraft !== softwareSettings.closeBehavior;
-  const softwareAutostartDirty = softwareSettings !== null
-    && softwareAutostartDraft !== softwareSettings.autostartEnabled;
-  const softwareSilentStartDirty = softwareSettings !== null
-    && softwareSilentStartDraft !== softwareSettings.silentStartEnabled;
-  const softwareStartCoreDirty = softwareSettings !== null
-    && softwareStartCoreDraft !== softwareSettings.startCoreOnLaunch;
-  const softwareDefaultTerminalDirty = softwareSettings !== null
-    && softwareDefaultTerminalDraft !== softwareSettings.defaultTerminal;
-  const softwareSettingsDirty = softwareCloseBehaviorDirty
-    || softwareAutostartDirty
-    || softwareStartCoreDirty
-    || softwareSilentStartDirty
-    || softwareDefaultTerminalDirty;
-  const softwareStatusLabel = softwareSettingsLoading
-    ? t('common.loading')
-    : softwareSettings === null
-      ? t('common.unavailable')
-      : softwareSettingsDirty
-        ? t('config.network.unsaved')
-        : softwareSavedStatusVisible
-          ? t('config.network.saved')
-          : '';
-  const softwareStatusIsSaved = !softwareSettingsLoading
-    && softwareSettings !== null
-    && !softwareSettingsDirty
-    && softwareSavedStatusVisible;
   const tlsSettingsDirty = tlsSettings !== null && (
     tlsEnabledDraft !== tlsSettings.enabled
     || tlsCertDraft.trim() !== tlsSettings.cert
     || tlsKeyDraft.trim() !== tlsSettings.key
   );
-  otherDraftDirtyRef.current = { software: softwareSettingsDirty, tls: tlsSettingsDirty };
+  otherDraftDirtyRef.current = { tls: tlsSettingsDirty };
   const tlsStatusLabel = tlsSettingsLoading
     ? t('common.loading')
     : tlsSettings === null
@@ -1408,16 +1592,14 @@ export function ConfigPanelPage() {
     deleteIndex === null ? '' : settings?.apiKeys[deleteIndex]?.apiKey || '';
   const deletingLastKey = deleteIndex !== null && settings?.apiKeys.length === 1;
   const keyMutationBusy = busyAction === 'add-key' || busyAction === 'update-key';
-  const managementSecretBusy = busyAction === 'management-secret';
   const loggingSettingsBusy = busyAction === 'logging';
   const keysDisabled = coreUnavailable || keyMutationBusy || busyAction === 'delete-key';
-  const managementControlsDisabled = coreUnavailable || managementSecretBusy;
   const networkControlsDisabled = coreUnavailable || busyAction === 'network';
   const routingControlsDisabled = coreUnavailable || busyAction === 'routing';
   const retryControlsDisabled = coreUnavailable || busyAction === 'retry';
   const diagnosticsControlsDisabled = coreUnavailable || busyAction === 'logging' || busyAction === 'open-logs';
   const tlsControlsDisabled = tlsSettingsLoading || tlsSettings === null || busyAction === 'tls';
-  const softwareControlsDisabled = softwareSettingsLoading || softwareSettings === null || busyAction === 'software';
+  const softwareControlsDisabled = softwareSettingsLoading || softwareSettings === null;
   const proxyControlsDisabled = backendNotReady || proxyInitialLoading || proxyAction !== null || proxyFileSelecting !== null;
   const activateConfigSubpage = (subpage: ConfigSubpage) => {
     setSettingsSearch('');
@@ -1434,30 +1616,38 @@ export function ConfigPanelPage() {
   useEffect(() => {
     const destination = takeRequestedSettingField();
     if (destination) navigateToSetting(destination);
+    const onSubpageRequest = (event: Event) => {
+      const requested = (event as CustomEvent<ConfigSubpage>).detail;
+      if (requested) activateConfigSubpage(requested);
+    };
+    window.addEventListener('cpa:config-subpage', onSubpageRequest);
+    return () => window.removeEventListener('cpa:config-subpage', onSubpageRequest);
   }, []);
   const normalizedNetworkHost = hostDraft.trim().replace(/^\[|\]$/g, '').toLowerCase();
   const allowLanDraft = normalizedNetworkHost === '0.0.0.0' || normalizedNetworkHost === '::';
-  const nativeDirty = {
-    keys: false, management: Boolean(managementSecretDraft || managementSecretConfirm),
-    network: networkSettingsDirty, tls: tlsSettingsDirty, routing: sessionRoutingDirty,
-    retry: retrySettingsDirty, logging: loggingSettingsDirty, software: softwareSettingsDirty,
-  };
   const nativeEntries: SettingSearchEntry[] = [
     { category: 'general', target: 'config-native-keys', title: t('config.keys.title'), context: '', keywords: 'API key token 鉴权密钥 api-keys access' },
-    { category: 'general', target: 'config-native-management', title: t('config.webuiKey.title'), context: '', keywords: 'WebUI secret-key 密钥 管理接口 面板 密码 management security' },
-    { category: 'general', target: 'config-native-network', title: st('nativeNetwork'), context: '', keywords: [t('config.network.port'), t('config.network.listenHost'), t('kernel.control.allowLan'), 'server host port LAN 8317 127.0.0.1 0.0.0.0 允许局域网 局域网 监听 地址'].join(' ') },
+    { category: 'general', target: 'config-native-network', title: st('nativeNetwork'), context: '', keywords: [t('config.network.port'), t('config.network.listenHost'), t('kernel.control.allowLan'), 'server host port LAN 8317 127.0.0.1 0.0.0.0 允许局域网 局域网 监听地址与端口 内核服务监听 监听 地址'].join(' ') },
+    ...(webUiNetworkSupported ? [{ category: 'general' as const, target: 'config-webui-network', title: st('webUiNetworkTitle'), context: 'config.toml [webui]', keywords: [t('config.network.port'), t('config.network.listenHost'), t('kernel.control.allowLan'), 'webui ecpa-web config.toml host port LAN 9317 127.0.0.1 0.0.0.0 允许局域网 监听 地址 端口'].join(' ') }] : []),
+    ...(webUiPasswordSupported ? [{
+      category: 'general' as const,
+      target: 'config-webui-password',
+      title: st(webUiIsManagementKeyMode ? 'webUiManagementKeyTitle' : 'webUiPasswordTitle'),
+      context: webUiIsManagementKeyMode ? 'config.toml management.secret-key' : 'config.toml [webui]',
+      keywords: 'webui ecpa-web password login management key secret 登录密码 登录密钥 管理密钥 访问密码 密码 密钥 config.toml',
+    }] : []),
     ...(!external ? [{ category: 'general' as const, target: 'config-system-proxy', title: st('outboundProxyTitle'), context: t('config.network.systemProxy'), keywords: 'IP proxy HTTP SOCKS 代理 URL 系统代理' }] : []),
     { category: 'general', target: 'config-native-tls', title: t('config.tls.enable'), context: '', keywords: [t('config.tls.cert'), t('config.tls.key'), 'TLS HTTPS cert key certificate 证书 私钥 加密'].join(' ') },
     { category: 'proxy', target: 'config-native-reverse-proxy', title: st('reverseProxyTitle'), context: '', keywords: [st('reverseProxyListenHost'), st('reverseProxyListenPort'), st('reverseProxyTargetPort'), st('reverseProxyCertPath'), st('reverseProxyKeyPath'), 'reverse proxy 反向代理 HTTPS 转发 监听 端口'].join(' ') },
     { category: 'routing', target: 'config-native-routing', title: st('nativeRouting'), context: '', keywords: [t('config.network.sessionAffinity'), t('config.network.sessionTtl'), t('config.routing.title'), 'session affinity ttl routing strategy round-robin 会话 粘性 加权 轮询'].join(' ') },
     { category: 'routing', target: 'config-native-retry', title: st('nativeRetry'), context: '', keywords: [t('config.network.enableCooling'), t('config.network.disableCooling'), t('config.network.requestRetry'), t('config.network.maxRetryCredentials'), t('config.network.maxRetryInterval'), t('config.network.streamingBootstrapRetries'), 'retry retries cooldown 重试 冷却 流式 失败 fallback'].join(' ') },
     { category: 'diagnostics', target: 'config-native-logging', title: t('config.diagnostics.title'), context: '', keywords: [t('config.diagnostics.debug.title'), t('config.diagnostics.commercial.title'), t('config.diagnostics.fileLogging.title'), t('config.diagnostics.usage.title'), t('config.diagnostics.maxSize.title'), t('config.diagnostics.errorFiles.title'), t('config.diagnostics.redisRetention.title'), 'debug commercial-mode logging logs usage statistics redis retention 日志 调试 商业模式 用量 统计 留存 文件 容量'].join(' ') },
-    { category: 'software', target: 'config-native-software', title: t('config.software.title'), context: '', keywords: [t('config.software.autostart'), t('config.software.startCoreOnLaunch'), t('config.software.silentStart'), t('config.software.closeBehavior'), t('config.software.defaultTerminal'), 'startup autostart silent tray close terminal 软件 自启动 启动 静默 托盘 关闭 终端'].join(' ') },
+    { category: 'software', target: 'config-native-software', title: t('config.software.title'), context: '', keywords: [t('config.software.autostart'), t('config.software.startCoreOnLaunch'), t('config.software.silentStart'), t('config.software.signInNotifications'), t('config.software.closeBehavior'), t('config.software.defaultTerminal'), 'startup autostart silent tray close terminal notification sign-in 软件 自启动 启动 静默 托盘 关闭 终端 通知 登录'].join(' ') },
     { category: 'aliases', target: 'config-native-aliases', title: t('app.nav.thinkingAliases'), context: '', keywords: 'thinking reasoning speed aliases effort 思考 推理 速度 别名 模型' },
     { category: 'sensitiveWords', target: 'config-native-sensitive-words', title: t('config.sensitiveWords.title'), context: t('config.sensitiveWords.replacements'), keywords: 'sensitive words replacements filters antigravity devin 敏感词 内容 过滤 替换' },
   ];
   const nativeCategoryDirty: Record<ConfigSubpage, boolean> = {
-    general: nativeDirty.management || networkSettingsDirty || tlsSettingsDirty || outboundProxyDirty,
+    general: networkSettingsDirty || webUiNetworkDirty || tlsSettingsDirty || outboundProxyDirty,
     proxy: proxyDirty,
     aliases: false,
     routing: sessionRoutingDirty || retrySettingsDirty,
@@ -1465,7 +1655,7 @@ export function ConfigPanelPage() {
     sensitiveWords: sensitiveWordsDirty,
     diagnostics: loggingSettingsDirty,
     oauth: false,
-    software: softwareSettingsDirty,
+    software: false,
   };
   const categoryDirty = (id: ConfigSubpage) => nativeCategoryDirty[id]
     || settingsTemplateGroups[id].some(group => dirtyTemplateGroups.includes(group.id));
@@ -1488,15 +1678,14 @@ export function ConfigPanelPage() {
 
   const softwareTabTitle = templateText(settingsCategories.find(item => item.id === 'software')!.title, locale);
   const dirtyDescriptors: Array<{ key: string; category: ConfigSubpage; target: string; label: string }> = [
-    ...(nativeDirty.management ? [{ key: 'management', category: 'general' as const, target: 'config-native-management', label: t('config.webuiKey.title') }] : []),
     ...(networkSettingsDirty ? [{ key: 'network', category: 'general' as const, target: 'config-native-network', label: st('nativeNetwork') }] : []),
+    ...(webUiNetworkDirty ? [{ key: 'webui-network', category: 'general' as const, target: 'config-webui-network', label: st('webUiNetworkTitle') }] : []),
     ...(!external && outboundProxyDirty ? [{ key: 'outbound-proxy', category: 'general' as const, target: 'config-system-proxy', label: st('outboundProxyTitle') }] : []),
     ...(tlsSettingsDirty ? [{ key: 'tls', category: 'general' as const, target: 'config-native-tls', label: t('config.tls.enable') }] : []),
     ...(proxyDirty ? [{ key: 'proxy', category: 'proxy' as const, target: 'config-native-reverse-proxy', label: st('reverseProxyTitle') }] : []),
     ...(sessionRoutingDirty ? [{ key: 'routing', category: 'routing' as const, target: 'config-native-routing', label: st('nativeRouting') }] : []),
     ...(retrySettingsDirty ? [{ key: 'retry', category: 'routing' as const, target: 'config-native-retry', label: st('nativeRetry') }] : []),
     ...(loggingSettingsDirty ? [{ key: 'logging', category: 'diagnostics' as const, target: 'config-native-logging', label: t('config.diagnostics.title') }] : []),
-    ...(softwareSettingsDirty ? [{ key: 'software', category: 'software' as const, target: 'config-native-software', label: softwareTabTitle }] : []),
     ...(sensitiveWordsDirty ? [{ key: 'sensitiveWords', category: 'sensitiveWords' as const, target: 'config-native-sensitive-words', label: t('config.sensitiveWords.title') }] : []),
     ...dirtyTemplateGroups.flatMap((groupId) => {
       const category = settingsCategories.find((item) => settingsTemplateGroups[item.id].some((group) => group.id === groupId));
@@ -1509,15 +1698,14 @@ export function ConfigPanelPage() {
 
   const discardAllDirty = () => {
     if (anySaveBusy) return;
-    if (nativeDirty.management) discardManagementSecretDraft();
     if (networkSettingsDirty) discardNetworkEndpointDraft();
+    if (webUiNetworkDirty) discardWebUiNetworkDraft();
     if (!external && outboundProxyDirty) updateOutboundProxy(null);
     if (tlsSettingsDirty) discardTlsDraft();
     if (proxyDirty) discardProxyDraft();
     if (sessionRoutingDirty) discardSessionRoutingDraft();
     if (retrySettingsDirty) discardRetryDraft();
     if (loggingSettingsDirty) discardLoggingDraft();
-    if (softwareSettingsDirty) discardSoftwareDraft();
     if (dirtyTemplateGroups.length > 0) templateSectionRef.current?.discardAllDirtyGroups();
     if (sensitiveWordsDirty) void sensitiveWordsRef.current?.discardImmediate();
   };
@@ -1527,15 +1715,14 @@ export function ConfigPanelPage() {
     setSavingAll(true);
     try {
       const steps: Array<{ category: ConfigSubpage; target: string; run: () => Promise<boolean> }> = [];
-      if (nativeDirty.management) steps.push({ category: 'general', target: 'config-native-management', run: performSaveManagementSecret });
       if (networkSettingsDirty) steps.push({ category: 'general', target: 'config-native-network', run: saveNetworkEndpointSettings });
+      if (webUiNetworkDirty) steps.push({ category: 'general', target: 'config-webui-network', run: saveWebUiNetworkSettings });
       if (!external && outboundProxyDirty) steps.push({ category: 'general', target: 'config-system-proxy', run: performSaveOutboundProxy });
       if (tlsSettingsDirty) steps.push({ category: 'general', target: 'config-native-tls', run: saveTlsSettings });
       if (proxyDirty) steps.push({ category: 'proxy', target: 'config-native-reverse-proxy', run: handleProxySave });
       if (sessionRoutingDirty) steps.push({ category: 'routing', target: 'config-native-routing', run: saveSessionRoutingSettings });
       if (retrySettingsDirty) steps.push({ category: 'routing', target: 'config-native-retry', run: saveRetrySettings });
       if (loggingSettingsDirty) steps.push({ category: 'diagnostics', target: 'config-native-logging', run: saveCoreLoggingSettings });
-      if (softwareSettingsDirty) steps.push({ category: 'software', target: 'config-native-software', run: saveSoftwareSettings });
       if (dirtyTemplateGroups.length > 0) {
         const firstGroupId = dirtyTemplateGroups[0];
         const firstCategory = settingsCategories.find((item) => settingsTemplateGroups[item.id].some((group) => group.id === firstGroupId))?.id ?? activeSubpage;
@@ -1564,6 +1751,8 @@ export function ConfigPanelPage() {
     }
   };
 
+  const discardAllRef = useRef(discardAllDirty);
+  discardAllRef.current = discardAllDirty;
   const saveAllRef = useRef(saveAllDirty);
   saveAllRef.current = saveAllDirty;
   const hasDirtyRef = useRef(false);
@@ -1576,9 +1765,36 @@ export function ConfigPanelPage() {
         void saveAllRef.current();
       }
     };
+    const onNavigateRequest = (event: Event) => {
+      if (!hasDirtyRef.current) return;
+      const navEvent = event as AppNavigationRequest;
+      navEvent.preventDefault();
+      void askConfirmation({
+        title: t('ui.ux.unsavedLeaveTitle'),
+        message: t('ui.ux.unsavedLeaveDesc'),
+        confirmText: t('ui.ux.discardAndLeave'),
+        cancelText: t('ui.ux.stayOnPage'),
+        variant: 'danger',
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        discardAllRef.current();
+        navEvent.detail();
+      });
+    };
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasDirtyRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    window.addEventListener(APP_NAVIGATION_REQUEST_EVENT, onNavigateRequest);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener(APP_NAVIGATION_REQUEST_EVENT, onNavigateRequest);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [askConfirmation, t]);
 
   return (
     <section className="page config-page" aria-label={st('title')}>
@@ -1593,7 +1809,16 @@ export function ConfigPanelPage() {
                 label: title,
               };
             })} />
-          <div className="config-settings-search search-control" data-size="default"><Search size={18} aria-hidden="true" /><input ref={searchRef} type="search" aria-label={st('search')} placeholder={st('searchHint')} value={settingsSearch} onChange={event => setSettingsSearch(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Escape') setSettingsSearch(''); }} />{searching ? <button type="button" className="icon-button quiet tiny-button" aria-label={st('clearSearch')} onClick={() => { setSettingsSearch(''); searchRef.current?.focus(); }}><X size={16} /></button> : <kbd className="config-settings-search-key" aria-hidden="true">/</kbd>}</div>
+          <SearchInput
+            ref={searchRef}
+            containerClassName="config-settings-search"
+            aria-label={st('search')}
+            placeholder={st('searchHint')}
+            clearLabel={st('clearSearch')}
+            value={settingsSearch}
+            onChange={setSettingsSearch}
+            trailing={!searching ? <kbd className="config-settings-search-key" aria-hidden="true">/</kbd> : null}
+          />
         </div>
         <div className="config-settings-content" id="config-subpage-panel" role="tabpanel" aria-labelledby={`config-subpage-tab-${activeSubpage}`}>
           {searching ? <section className="config-search-results" aria-label={st('results')}><div className="config-search-heading"><h2>{st('results')}</h2><span role="status">{searchResults.length}</span></div>{searchResults.length ? <div className="surface-card config-search-result-list">{searchResults.map(entry => <button type="button" key={`${entry.target}-${entry.field ?? ''}`} onClick={() => navigateToSetting(entry)}><span className="config-search-result-copy"><strong>{entry.title}</strong><small>{templateText(settingsCategories.find(item => item.id === entry.category)!.title, locale)}{entry.context ? ` / ${entry.context}` : ''}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState variant="box" className="config-search-empty">{st('noResults')}</EmptyState>}</section> : null}
@@ -1632,6 +1857,27 @@ export function ConfigPanelPage() {
           </div>
 
           <div className="config-key-list" aria-busy={nativeSectionsPending || undefined}>
+            {!nativeSectionsPending && settings?.apiKeys.some((entry) => entry.apiKey.trim() === '123456') ? (() => {
+              const legacyEntry = settings.apiKeys.find((entry) => entry.apiKey.trim() === '123456')!;
+              return (
+                <Notice
+                  tone="warn"
+                  className="config-security-notice"
+                  action={(
+                    <button
+                      type="button"
+                      className="secondary-button compact-button"
+                      disabled={keysDisabled}
+                      onClick={() => void regenerateLegacyApiKey(legacyEntry)}
+                    >
+                      {t('ui.config.security.regenerateNow')}
+                    </button>
+                  )}
+                >
+                  {t('ui.config.security.legacyApiKeyWarn')}
+                </Notice>
+              );
+            })() : null}
             {nativeSectionsPending ? (
               Array.from({ length: 5 }, (_, index) => (
                 <div className="config-key-row skeleton" key={index} aria-hidden="true">
@@ -1712,19 +1958,42 @@ export function ConfigPanelPage() {
                 );
               })
             ) : (
-              <EmptyState className="config-empty-list" icon={<KeyRound size={26} />} title={t('config.keys.empty')} />
+              <EmptyState
+                className="config-empty-list"
+                icon={<KeyRound size={26} />}
+                title={t('config.keys.empty')}
+                action={(
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    disabled={keysDisabled}
+                    onClick={openAddDialog}
+                  >
+                    <Plus size={15} aria-hidden="true" />
+                    <span>{t('config.keys.add')}</span>
+                  </button>
+                )}
+              />
             )}
           </div>
           {!addDialogOpen && deleteIndex === null ? renderFeedback(keyFeedback, !searching && activeSubpage === 'general') : null}
         </section>
-<section id="config-native-management" tabIndex={-1} hidden={searching || activeSubpage !== 'general'} className="panel surface-card config-management-panel">
+        <section
+          id="config-service-access"
+          tabIndex={-1}
+          hidden={searching || activeSubpage !== 'general'}
+          className="panel surface-card config-service-access-card"
+          aria-labelledby="config-service-access-title"
+        >
           <div className="config-panel-heading">
             <div className="config-heading-title">
-              <ShieldCheck size={18} aria-hidden="true" />
-              <h2>{t('config.webuiKey.title')}</h2><SettingsHelp label={t('config.webuiKey.title')}>{t('config.webuiKey.description')} {t('config.webuiKey.securityHint')}</SettingsHelp>
+              <Network size={16} aria-hidden="true" />
+              <h2 id="config-service-access-title">{st('serviceAccessTitle')}</h2>
             </div>
             <div className="config-heading-actions">
-              {managementSecretBusy ? <span className="state-pill">{t('common.saving')}</span> : null}
+              {busyAction === 'network' || busyAction === 'webui-network' || busyAction === 'webui-password' ? (
+                <span className="state-pill">{t('common.saving')}</span>
+              ) : null}
               <button
                 type="button"
                 className="secondary-button compact-button"
@@ -1737,232 +2006,424 @@ export function ConfigPanelPage() {
             </div>
           </div>
 
-          <div className="config-management-content">
-            {settings?.managementSecretConfigured === false ? <p role="status">{templateText(templateMessages.managementDisabled, locale)}</p> : null}
-
-            <form
-              className="config-management-form"
-              onSubmit={(event) => void saveManagementSecret(event)}
+          <div className="config-service-rows">
+            <div
+              id="config-native-network"
+              tabIndex={-1}
+              className="config-service-row-group"
+              aria-labelledby="config-network-section-title"
             >
-              <div className="config-management-field">
-                <label htmlFor="config-webui-new-key">{t('config.webuiKey.newKey')}</label>
-                <div className="config-secret-input">
-                  <input
-                    id="config-webui-new-key"
-                    type={showManagementSecret ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    maxLength={512}
-                    value={managementSecretDraft}
-                    disabled={managementControlsDisabled}
-                    aria-invalid={Boolean(managementSecretError)}
-                    placeholder={t('config.webuiKey.placeholder')}
-                    onChange={(event) => {
-                      setManagementSecretDraft(event.currentTarget.value);
-                      setManagementSecretError('');
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className={`icon-button quiet config-secret-toggle${showManagementSecret ? ' is-revealed' : ''}`}
-                    disabled={managementControlsDisabled}
-                    aria-pressed={showManagementSecret}
-                    onClick={() => setShowManagementSecret((value) => !value)}
-                    title={showManagementSecret ? t('config.keys.hide') : t('config.keys.show')}
-                    aria-label={showManagementSecret ? t('config.keys.hide') : t('config.keys.show')}
-                  >
-                    {showManagementSecret ? (
-                      <Eye size={16} strokeWidth={1.75} aria-hidden="true" />
-                    ) : (
-                      <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
-                    )}
-                  </button>
+              {nativeSectionsPending ? renderNativeSkeleton() : (
+                <div className="config-service-row">
+                  <div className="config-service-row-info">
+                    <div className="config-service-row-label">
+                      <span id="config-network-section-title">{st('nativeNetwork')}</span>
+                      <SettingsHelp label={st('nativeNetwork')}>
+                        {templateText(templateMessages.hostHint, locale)} {t('config.network.portHint')}
+                      </SettingsHelp>
+                    </div>
+                    <p className="config-service-row-desc">{st('nativeNetworkSubtitle')}</p>
+                  </div>
+                  <div className="config-service-row-controls">
+                    <label className="config-proxy-system-toggle" title={t('kernel.control.lanRestartHint')}>
+                      <span>{t('kernel.control.allowLan')}</span>
+                      <Switch
+                        aria-label={t('kernel.control.allowLanAria')}
+                        checked={allowLanDraft}
+                        disabled={networkControlsDisabled}
+                        onChange={(event) => {
+                          markDraftDirty('host');
+                          setHostDraft(event.currentTarget.checked ? '0.0.0.0' : '127.0.0.1');
+                          setHostError('');
+                        }}
+                      />
+                    </label>
+                    <div className={`config-service-endpoint${hostError || portError ? ' is-error' : ''}`}>
+                      <label className="sr-only" htmlFor="config-input-config-network-listenHost">{t('config.network.listenHost')}</label>
+                      <input
+                        id="config-input-config-network-listenHost"
+                        className="config-service-host-input"
+                        type="text"
+                        spellCheck={false}
+                        autoComplete="off"
+                        value={hostDraft}
+                        disabled={networkControlsDisabled}
+                        placeholder="127.0.0.1"
+                        aria-invalid={Boolean(hostError)}
+                        aria-describedby={hostError ? 'config-network-host-error' : undefined}
+                        title={hostError || templateText(templateMessages.hostHint, locale)}
+                        onChange={(event) => {
+                          markDraftDirty('host');
+                          setHostDraft(event.currentTarget.value);
+                          setHostError('');
+                        }}
+                      />
+                      <span className="config-service-colon" aria-hidden="true">:</span>
+                      <label className="sr-only" htmlFor="config-input-config-network-port">{t('config.network.port')}</label>
+                      <input
+                        id="config-input-config-network-port"
+                        className="config-service-port-input"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={5}
+                        value={portDraft}
+                        disabled={networkControlsDisabled}
+                        placeholder="8317"
+                        aria-invalid={Boolean(portError)}
+                        aria-describedby={portError ? 'config-network-port-error' : undefined}
+                        title={portError || t('config.network.portHint')}
+                        onChange={(event) => {
+                          markDraftDirty('port');
+                          setPortDraft(event.currentTarget.value.replace(/\D/g, '').slice(0, 5));
+                          setPortError('');
+                        }}
+                      />
+                    </div>
+                  </div>
                 </div>
-              </div>
-
-              <div className="config-management-field">
-                <label htmlFor="config-webui-confirm-key">{t('config.webuiKey.confirmKey')}</label>
-                <div className="config-secret-input">
-                  <input
-                    id="config-webui-confirm-key"
-                    className="config-dialog-text-input"
-                    type={showManagementSecret ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    maxLength={512}
-                    value={managementSecretConfirm}
-                    disabled={managementControlsDisabled}
-                    aria-invalid={Boolean(managementSecretError)}
-                    placeholder={t('config.webuiKey.confirmPlaceholder')}
-                    onChange={(event) => {
-                      setManagementSecretConfirm(event.currentTarget.value);
-                      setManagementSecretError('');
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className={`icon-button quiet config-secret-toggle${showManagementSecret ? ' is-revealed' : ''}`}
-                    disabled={managementControlsDisabled}
-                    aria-pressed={showManagementSecret}
-                    onClick={() => setShowManagementSecret((value) => !value)}
-                    title={showManagementSecret ? t('config.keys.hide') : t('config.keys.show')}
-                    aria-label={showManagementSecret ? t('config.keys.hide') : t('config.keys.show')}
-                  >
-                    {showManagementSecret ? (
-                      <Eye size={16} strokeWidth={1.75} aria-hidden="true" />
-                    ) : (
-                      <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
-                    )}
-                  </button>
+              )}
+              {hostError ? <span id="config-network-host-error" className="config-field-error" role="alert">{hostError}</span> : null}
+              {portError ? <span id="config-network-port-error" className="config-field-error" role="alert">{portError}</span> : null}
+              {renderFeedback(networkFeedback, !searching && activeSubpage === 'general')}
+              {networkSettingsDirty ? (
+                <div className="config-card-dirty-footer config-service-row-footer">
+                  <span className="config-card-dirty-hint">
+                    <AlertCircle size={14} aria-hidden="true" />
+                    <span>{st(external ? 'externalRestart' : 'restart')}</span>
+                  </span>
+                  <div className="config-inline-dirty-actions">
+                    <button
+                      type="button"
+                      className="secondary-button compact-button"
+                      disabled={networkControlsDisabled}
+                      onClick={discardNetworkEndpointDraft}
+                    >
+                      {t('agents.catalog.discard')}
+                    </button>
+                    <button
+                      type="button"
+                      className="primary-button compact-button"
+                      disabled={networkControlsDisabled}
+                      onClick={() => void saveNetworkEndpointSettings()}
+                    >
+                      <Check size={15} aria-hidden="true" />
+                      {busyAction === 'network' ? t('common.saving') : t('common.save')}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              ) : null}
+            </div>
 
-              <div className="config-management-form-footer">
-                <span
-                  className={`config-management-error ${managementSecretError ? 'visible' : ''}`}
-                  role="alert"
-                >
-                  {managementSecretError || ' '}
-                </span>
-                <div className="config-management-actions">
-                  <button type="button" className="secondary-button compact-button" disabled={managementControlsDisabled || settings?.managementSecretConfigured === false} onClick={() => void disableManagement()}>
-                    {templateText(templateMessages.disableManagement, locale)}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-button compact-button"
-                    disabled={managementControlsDisabled}
-                    onClick={generateManagementSecret}
-                  >
-                    {t('config.webuiKey.generate')}
-                  </button>
-                  {nativeDirty.management ? (
-                    <>
+            {webUiNetworkSupported ? (
+              <div
+                id="config-webui-network"
+                tabIndex={-1}
+                className="config-service-row-group"
+                aria-labelledby="config-webui-network-title"
+              >
+                {webUiNetworkLoading ? renderNativeSkeleton() : (
+                  <div className="config-service-row">
+                    <div className="config-service-row-info">
+                      <div className="config-service-row-label">
+                        <span id="config-webui-network-title">{st('webUiNetworkTitle')}</span>
+                        <SettingsHelp label={st('webUiNetworkTitle')}>
+                          {st('webUiNetworkHostHint')}
+                        </SettingsHelp>
+                      </div>
+                      <p className="config-service-row-desc">{st('webUiNetworkSubtitle')}</p>
+                    </div>
+                    <div className="config-service-row-controls">
+                      {webUiNetwork?.restartRequired ? (
+                        <span className="state-pill">
+                          {st('webUiNetworkActivePrefix')}: {formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)}
+                        </span>
+                      ) : null}
+                      <label
+                        className="config-proxy-system-toggle"
+                        title={webUiNetwork?.noAuth ? st('webUiNetworkNoAuthNotice') : st('webUiNetworkRestartHint')}
+                      >
+                        <span>{t('kernel.control.allowLan')}</span>
+                        <Switch
+                          aria-label={`${st('webUiNetworkTitle')} ${t('kernel.control.allowLanAria')}`}
+                          checked={webUiAllowLanDraft}
+                          disabled={webUiNetworkLoading || busyAction !== null || Boolean(webUiNetwork?.noAuth)}
+                          onChange={(event) => {
+                            setWebUiHostDraft(event.currentTarget.checked ? '0.0.0.0' : '127.0.0.1');
+                            setWebUiHostError('');
+                          }}
+                        />
+                      </label>
+                      <div className={`config-service-endpoint${webUiHostError || webUiPortError ? ' is-error' : ''}`}>
+                        <label className="sr-only" htmlFor="config-input-webui-listen-host">{t('config.network.listenHost')}</label>
+                        <input
+                          id="config-input-webui-listen-host"
+                          className="config-service-host-input"
+                          type="text"
+                          spellCheck={false}
+                          autoComplete="off"
+                          value={webUiHostDraft}
+                          disabled={busyAction !== null || !webUiNetwork}
+                          placeholder="127.0.0.1"
+                          aria-invalid={Boolean(webUiHostError)}
+                          aria-describedby={webUiHostError ? 'config-webui-host-error' : undefined}
+                          title={webUiHostError || st('webUiNetworkHostHint')}
+                          onChange={(event) => {
+                            setWebUiHostDraft(event.currentTarget.value);
+                            setWebUiHostError('');
+                          }}
+                        />
+                        <span className="config-service-colon" aria-hidden="true">:</span>
+                        <label className="sr-only" htmlFor="config-input-webui-listen-port">{t('config.network.port')}</label>
+                        <input
+                          id="config-input-webui-listen-port"
+                          className="config-service-port-input"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={5}
+                          value={webUiPortDraft}
+                          disabled={busyAction !== null || !webUiNetwork}
+                          placeholder="9317"
+                          aria-invalid={Boolean(webUiPortError)}
+                          aria-describedby={webUiPortError ? 'config-webui-port-error' : undefined}
+                          title={webUiPortError || st('webUiNetworkPortHint')}
+                          onChange={(event) => {
+                            setWebUiPortDraft(event.currentTarget.value.replace(/\D/g, '').slice(0, 5));
+                            setWebUiPortError('');
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {webUiHostError ? <span id="config-webui-host-error" className="config-field-error" role="alert">{webUiHostError}</span> : null}
+                {webUiPortError ? <span id="config-webui-port-error" className="config-field-error" role="alert">{webUiPortError}</span> : null}
+                {webUiNetwork?.noAuth ? (
+                  <Notice tone="info">{st('webUiNetworkNoAuthNotice')}</Notice>
+                ) : null}
+                {webUiNetworkOverridden ? (
+                  <Notice tone="warn">{st('webUiNetworkOverrideNotice')}</Notice>
+                ) : null}
+                {webUiNetwork?.restartRequired ? (
+                  <Notice tone="info">
+                    {st('webUiNetworkRestartPending')} ({st('webUiNetworkActivePrefix')}: {formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)} → {st('webUiNetworkSavedPrefix')}: {formatListenAddress(webUiNetwork.savedHost, webUiNetwork.savedPort)})
+                  </Notice>
+                ) : null}
+                {renderFeedback(webUiNetworkFeedback, !searching && activeSubpage === 'general')}
+                {webUiNetworkDirty ? (
+                  <div className="config-card-dirty-footer config-service-row-footer">
+                    <span className="config-card-dirty-hint">
+                      <AlertCircle size={14} aria-hidden="true" />
+                      <span>{st('webUiNetworkRestartHint')}</span>
+                    </span>
+                    <div className="config-inline-dirty-actions">
                       <button
                         type="button"
                         className="secondary-button compact-button"
-                        disabled={managementControlsDisabled}
-                        onClick={discardManagementSecretDraft}
+                        disabled={busyAction !== null}
+                        onClick={discardWebUiNetworkDraft}
                       >
                         {t('agents.catalog.discard')}
                       </button>
                       <button
-                        type="submit"
+                        type="button"
                         className="primary-button compact-button"
-                        disabled={managementControlsDisabled || !managementSecretDraft.trim()}
+                        disabled={busyAction !== null}
+                        onClick={() => void saveWebUiNetworkSettings()}
                       >
-                        <Check size={16} aria-hidden="true" />
-                        {managementSecretBusy ? t('common.saving') : t('config.webuiKey.save')}
+                        <Check size={15} aria-hidden="true" />
+                        {busyAction === 'webui-network' ? t('common.saving') : t('common.save')}
                       </button>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-            </form>
-            {renderFeedback(managementFeedback, !searching && activeSubpage === 'general')}
-          </div>
-        </section>
-<section id="config-native-network" tabIndex={-1} hidden={searching || activeSubpage !== 'general'}
-            className="surface-card config-network-section"
-            aria-labelledby="config-network-section-title"
-          >
-            <div className="config-network-section-heading config-section-heading-with-actions">
-              <div className="config-network-section-title">
-                <Network size={16} aria-hidden="true" />
-                <h3 id="config-network-section-title">{st('nativeNetwork')}</h3>
-              </div>
-              <div className="config-heading-actions">
-                {busyAction === 'network' ? (
-                  <span className="state-pill">{t('common.saving')}</span>
+                    </div>
+                  </div>
                 ) : null}
-                <label className="config-proxy-system-toggle" title={t('kernel.control.lanRestartHint')}>
-                  <span>{t('kernel.control.allowLan')}</span>
-                  <Switch
-                    aria-label={t('kernel.control.allowLanAria')}
-                    checked={allowLanDraft}
-                    disabled={networkControlsDisabled}
-                    onChange={(event) => {
-                      markDraftDirty('host');
-                      setHostDraft(event.currentTarget.checked ? '0.0.0.0' : '127.0.0.1');
-                      setHostError('');
-                    }}
-                  />
-                </label>
               </div>
-            </div>
-            {renderFeedback(networkFeedback, !searching && activeSubpage === 'general')}
-            {nativeSectionsPending ? renderNativeSkeleton() : (<>
-            <div className="config-network-grid">
-              <div className="config-network-field">
-                <span className="config-field-label"><label htmlFor="config-input-config-network-listenHost">{t('config.network.listenHost')}</label><SettingsHelp label={t('config.network.listenHost')}>{templateText(templateMessages.hostHint, locale)}</SettingsHelp></span>
-                <input
-                  id="config-input-config-network-listenHost"
-                  className={`config-network-input ${hostError ? 'error' : ''}`}
-                  type="text"
-                  value={hostDraft}
-                  disabled={networkControlsDisabled}
-                  placeholder="127.0.0.1"
-                  aria-invalid={Boolean(hostError)}
-                  aria-describedby={hostError ? 'config-network-host-error' : undefined}
-                  title={hostError || templateText(templateMessages.hostHint, locale)}
-                  onChange={(event) => {
-                    markDraftDirty('host');
-                    setHostDraft(event.currentTarget.value);
-                    setHostError('');
-                  }}
-                />
-                <span id="config-network-host-error" className="config-field-error" role="alert">{hostError}</span>
-              </div>
+            ) : null}
 
-              <div className="config-network-field config-network-port-field">
-                <span className="config-field-label"><label htmlFor="config-input-config-network-port">{t('config.network.port')}</label><SettingsHelp label={t('config.network.port')}>{t('config.network.portHint')}</SettingsHelp></span>
-                <input
-                  id="config-input-config-network-port"
-                  className={`config-network-input ${portError ? 'error' : ''}`}
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  maxLength={5}
-                  value={portDraft}
-                  disabled={networkControlsDisabled}
-                  aria-invalid={Boolean(portError)}
-                  aria-describedby={portError ? 'config-network-port-error' : undefined}
-                  title={portError || t('config.network.portHint')}
-                  onChange={(event) => {
-                    markDraftDirty('port');
-                    setPortDraft(event.currentTarget.value.replace(/\D/g, '').slice(0, 5));
-                    setPortError('');
-                  }}
-                />
-                <span id="config-network-port-error" className="config-field-error" role="alert">{portError}</span>
-              </div>
-            </div>
+            {webUiPasswordSupported ? (
+              <div id="config-webui-password" tabIndex={-1} className="config-service-row-group">
+                <div className="config-service-row">
+                  <div className="config-service-row-info">
+                    <div className="config-service-row-label">
+                      <span>{st(webUiIsManagementKeyMode ? 'webUiManagementKeyTitle' : 'webUiPasswordTitle')}</span>
+                      <SettingsHelp label={st(webUiIsManagementKeyMode ? 'webUiManagementKeyTitle' : 'webUiPasswordTitle')}>
+                        {st(webUiIsManagementKeyMode ? 'webUiManagementKeyHelp' : 'webUiPasswordHelp')}
+                      </SettingsHelp>
+                    </div>
+                    <p className="config-service-row-desc">
+                      {st(webUiIsManagementKeyMode ? 'webUiManagementKeySubtitle' : 'webUiPasswordSubtitle')}
+                    </p>
+                  </div>
+                  <div className="config-service-row-controls">
+                    <span className="config-service-key-status">
+                      <span className="config-service-key-dot" aria-hidden="true" />
+                      {st('coreManagementKeyConfigured')}
+                    </span>
+                    {!webUiPasswordEditorOpen ? (
+                      <button
+                        type="button"
+                        className="secondary-button compact-button"
+                        disabled={busyAction !== null}
+                        aria-expanded={false}
+                        onClick={() => {
+                          setWebUiPasswordError('');
+                          setWebUiPasswordEditorOpen(true);
+                        }}
+                      >
+                        {st(webUiIsManagementKeyMode ? 'coreManagementKeyChange' : 'webUiPasswordChange')}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
 
-          {networkSettingsDirty ? (
-            <div className="config-card-dirty-footer">
-              <span className="config-card-dirty-hint">
-                <AlertCircle size={14} aria-hidden="true" />
-                <span>{st(external ? 'externalRestart' : 'restart')}</span>
-              </span>
-              <div className="config-inline-dirty-actions">
-                <button
-                  type="button"
-                  className="secondary-button compact-button"
-                  disabled={networkControlsDisabled}
-                  onClick={discardNetworkEndpointDraft}
-                >
-                  {t('agents.catalog.discard')}
-                </button>
-                <button
-                  type="button"
-                  className="primary-button compact-button"
-                  disabled={networkControlsDisabled}
-                  onClick={() => void saveNetworkEndpointSettings()}
-                >
-                  <Check size={15} aria-hidden="true" />
-                  {busyAction === 'network' ? t('common.saving') : t('common.save')}
-                </button>
+                {webUiPasswordEditorOpen ? (
+                  <form
+                    className="surface-section config-service-key-drawer"
+                    onSubmit={(event) => void saveWebUiPassword(event)}
+                  >
+                    <div className="config-service-key-inputs config-service-key-inputs-3">
+                      <div className="config-service-key-field">
+                        <label className="config-field-label" htmlFor="config-webui-current-password">
+                          {t(webUiIsManagementKeyMode ? 'ui.webLogin.currentManagementKey' : 'ui.webLogin.currentPassword')}
+                        </label>
+                        <div className="config-secret-input">
+                          <input
+                            id="config-webui-current-password"
+                            type={showWebUiPassword ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            value={webUiCurrentPassword}
+                            disabled={busyAction !== null}
+                            aria-invalid={Boolean(webUiPasswordError)}
+                            placeholder={t(webUiIsManagementKeyMode ? 'ui.webLogin.managementKeyPlaceholder' : 'ui.webLogin.passwordPlaceholder')}
+                            onChange={(event) => {
+                              setWebUiCurrentPassword(event.currentTarget.value);
+                              setWebUiPasswordError('');
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className={`icon-button quiet config-secret-toggle${showWebUiPassword ? ' is-revealed' : ''}`}
+                            disabled={busyAction !== null}
+                            aria-pressed={showWebUiPassword}
+                            onClick={() => setShowWebUiPassword((value) => !value)}
+                            title={showWebUiPassword ? t('ui.webLogin.hidePassword') : t('ui.webLogin.showPassword')}
+                            aria-label={showWebUiPassword ? t('ui.webLogin.hidePassword') : t('ui.webLogin.showPassword')}
+                          >
+                            {showWebUiPassword ? (
+                              <Eye size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="config-service-key-field">
+                        <label className="config-field-label" htmlFor="config-webui-new-password">
+                          {t(webUiIsManagementKeyMode ? 'ui.webLogin.newManagementKey' : 'ui.webLogin.newPassword')}
+                        </label>
+                        <div className="config-secret-input">
+                          <input
+                            id="config-webui-new-password"
+                            type={showWebUiPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={webUiNewPassword}
+                            disabled={busyAction !== null}
+                            aria-invalid={Boolean(webUiPasswordError)}
+                            placeholder={t('ui.webLogin.setupPasswordPlaceholder')}
+                            onChange={(event) => {
+                              setWebUiNewPassword(event.currentTarget.value);
+                              setWebUiPasswordError('');
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className={`icon-button quiet config-secret-toggle${showWebUiPassword ? ' is-revealed' : ''}`}
+                            disabled={busyAction !== null}
+                            aria-pressed={showWebUiPassword}
+                            onClick={() => setShowWebUiPassword((value) => !value)}
+                            title={showWebUiPassword ? t('ui.webLogin.hidePassword') : t('ui.webLogin.showPassword')}
+                            aria-label={showWebUiPassword ? t('ui.webLogin.hidePassword') : t('ui.webLogin.showPassword')}
+                          >
+                            {showWebUiPassword ? (
+                              <Eye size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="config-service-key-field">
+                        <label className="config-field-label" htmlFor="config-webui-confirm-password">
+                          {t(webUiIsManagementKeyMode ? 'ui.webLogin.confirmManagementKey' : 'ui.webLogin.confirmPassword')}
+                        </label>
+                        <div className="config-secret-input">
+                          <input
+                            id="config-webui-confirm-password"
+                            type={showWebUiPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={webUiConfirmPassword}
+                            disabled={busyAction !== null}
+                            aria-invalid={Boolean(webUiPasswordError)}
+                            placeholder={t('ui.webLogin.setupConfirmPlaceholder')}
+                            onChange={(event) => {
+                              setWebUiConfirmPassword(event.currentTarget.value);
+                              setWebUiPasswordError('');
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className={`icon-button quiet config-secret-toggle${showWebUiPassword ? ' is-revealed' : ''}`}
+                            disabled={busyAction !== null}
+                            aria-pressed={showWebUiPassword}
+                            onClick={() => setShowWebUiPassword((value) => !value)}
+                            title={showWebUiPassword ? t('ui.webLogin.hidePassword') : t('ui.webLogin.showPassword')}
+                            aria-label={showWebUiPassword ? t('ui.webLogin.hidePassword') : t('ui.webLogin.showPassword')}
+                          >
+                            {showWebUiPassword ? (
+                              <Eye size={16} strokeWidth={1.75} aria-hidden="true" />
+                            ) : (
+                              <EyeOff size={16} strokeWidth={1.75} aria-hidden="true" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    {webUiPasswordError ? (
+                      <span className="config-field-error" role="alert">
+                        {webUiPasswordError}
+                      </span>
+                    ) : null}
+                    <div className="config-service-key-drawer-footer">
+                      <div className="config-inline-dirty-actions">
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          disabled={busyAction !== null}
+                          onClick={discardWebUiPasswordDraft}
+                        >
+                          {t('common.cancel')}
+                        </button>
+                        <button
+                          type="submit"
+                          className="primary-button compact-button"
+                          disabled={busyAction !== null || !webUiCurrentPassword.trim() || !webUiNewPassword}
+                        >
+                          <Check size={16} aria-hidden="true" />
+                          {t(
+                            busyAction === 'webui-password'
+                              ? 'ui.webLogin.saving'
+                              : (webUiIsManagementKeyMode ? 'ui.webLogin.saveKey' : 'ui.webLogin.save'),
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : null}
+                {renderFeedback(webUiPasswordFeedback, !searching && activeSubpage === 'general')}
               </div>
-            </div>
-          ) : null}</>)}
+            ) : null}
+          </div>
         </section>
         {!external && <section id="config-system-proxy" tabIndex={-1} hidden={searching || activeSubpage !== 'general'} className="panel surface-card config-outbound-proxy-section" aria-labelledby="config-outbound-proxy-title">
           <form className="config-outbound-proxy-form" onSubmit={saveOutboundProxy}>
@@ -2709,145 +3170,182 @@ export function ConfigPanelPage() {
               <h2>{t('config.diagnostics.title')}</h2>
             </div>
             <div className="config-heading-actions">
+              {loggingSettingsBusy ? (
+                <span className="state-pill">{t('common.saving')}</span>
+              ) : loggingSettingsDirty ? (
+                <span className="state-pill">{t('config.network.unsaved')}</span>
+              ) : null}
               <button
                 type="button"
                 className="secondary-button compact-button"
-                disabled={diagnosticsControlsDisabled || (external && !settings?.loggingToFile)}
-                title={external && !settings?.loggingToFile ? st('enableFileLogs') : undefined}
+                disabled={diagnosticsControlsDisabled || ((external || !capabilities.canOpenFileManager) && !settings?.loggingToFile)}
+                title={(external || !capabilities.canOpenFileManager) && !settings?.loggingToFile ? st('enableFileLogs') : undefined}
                 onClick={() => void handleOpenCoreLogsDirectory()}
               >
                 <FolderOpen size={15} aria-hidden="true" />
-                {external ? st('readLogs') : t('config.diagnostics.openLogs')}
+                {external || !capabilities.canOpenFileManager ? st('readLogs') : t('config.diagnostics.openLogs')}
               </button>
-              {loggingSettingsDirty ? (
-                <div className="config-inline-dirty-actions">
-                  <button
-                    type="button"
-                    className="secondary-button compact-button"
-                    disabled={diagnosticsControlsDisabled}
-                    onClick={discardLoggingDraft}
-                  >
-                    {t('agents.catalog.discard')}
-                  </button>
-                  <button
-                    type="button"
-                    className="primary-button compact-button"
-                    disabled={diagnosticsControlsDisabled}
-                    onClick={() => void saveCoreLoggingSettings()}
-                  >
-                    <Check size={15} aria-hidden="true" />
-                    {loggingSettingsBusy ? t('common.saving') : t('common.save')}
-                  </button>
-                </div>
-              ) : loggingSettingsBusy ? (
-                <span className="state-pill">{t('common.saving')}</span>
-              ) : null}
             </div>
           </div>
 
           {nativeSectionsPending ? renderNativeSkeleton() : (<>
-          <div className="config-diagnostics-toggle-grid">
-            <div className="config-diagnostics-setting">
-              <span className="config-diagnostics-setting-icon" aria-hidden="true"><Bug size={18} /></span>
-              <div className="config-diagnostics-setting-copy">
-                <span className="config-field-label"><strong>{t('config.diagnostics.debug.title')}</strong><SettingsHelp label={t('config.diagnostics.debug.title')}>{t('config.diagnostics.debug.description')}</SettingsHelp></span>
-
-              </div>
-              <Switch title={t('config.diagnostics.debug.title')} checked={debugDraft} aria-label={t('config.diagnostics.debug.title')} disabled={diagnosticsControlsDisabled} onChange={(event) => {
+          <div className="config-diagnostics-list">
+            <div className="config-diagnostics-toggle-grid">
+              <div className={`config-diagnostics-setting${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-diagnostics-debug">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><Bug size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.debug.title')}</strong>
+                    <small>{t('config.diagnostics.debug.description')}</small>
+                  </div>
+                </label>
+                <Switch
+                  id="config-diagnostics-debug"
+                  title={t('config.diagnostics.debug.title')}
+                  checked={debugDraft}
+                  aria-label={t('config.diagnostics.debug.title')}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
                     setDebugDraft(event.currentTarget.checked);
                     markLoggingDraftDirty();
-                  }} />
-            </div>
-
-            <div className="config-diagnostics-setting">
-              <span className="config-diagnostics-setting-icon" aria-hidden="true"><Gauge size={18} /></span>
-              <div className="config-diagnostics-setting-copy">
-                <span className="config-field-label"><strong>{t('config.diagnostics.commercial.title')}</strong><SettingsHelp label={t('config.diagnostics.commercial.title')}>{t('config.diagnostics.commercial.description')} {t('config.diagnostics.commercial.warning')}</SettingsHelp></span>
-
+                  }}
+                />
               </div>
-              <Switch title={t('config.diagnostics.commercial.title')} checked={commercialModeDraft} aria-label={t('config.diagnostics.commercial.title')} disabled={diagnosticsControlsDisabled} onChange={(event) => {
+
+              <div className={`config-diagnostics-setting${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-diagnostics-commercial">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><Gauge size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.commercial.title')}</strong>
+                    <small>{t('config.diagnostics.commercial.description')} {t('config.diagnostics.commercial.warning')}</small>
+                  </div>
+                </label>
+                <Switch
+                  id="config-diagnostics-commercial"
+                  title={t('config.diagnostics.commercial.title')}
+                  checked={commercialModeDraft}
+                  aria-label={t('config.diagnostics.commercial.title')}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
                     setCommercialModeDraft(event.currentTarget.checked);
                     markLoggingDraftDirty();
-                  }} />
-            </div>
-
-            <div className="config-diagnostics-setting">
-              <span className="config-diagnostics-setting-icon" aria-hidden="true"><HardDrive size={18} /></span>
-              <div className="config-diagnostics-setting-copy">
-                <span className="config-field-label"><strong>{t('config.diagnostics.fileLogging.title')}</strong><SettingsHelp label={t('config.diagnostics.fileLogging.title')}>{t('config.diagnostics.fileLogging.description')}</SettingsHelp></span>
-
+                  }}
+                />
               </div>
-              <Switch title={t('config.diagnostics.fileLogging.title')} checked={loggingToFileDraft} aria-label={t('config.diagnostics.fileLogging.title')} disabled={diagnosticsControlsDisabled} onChange={(event) => {
+
+              <div className={`config-diagnostics-setting${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-diagnostics-file-logging">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><HardDrive size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.fileLogging.title')}</strong>
+                    <small>{t('config.diagnostics.fileLogging.description')}</small>
+                  </div>
+                </label>
+                <Switch
+                  id="config-diagnostics-file-logging"
+                  title={t('config.diagnostics.fileLogging.title')}
+                  checked={loggingToFileDraft}
+                  aria-label={t('config.diagnostics.fileLogging.title')}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
                     setLoggingToFileDraft(event.currentTarget.checked);
                     markLoggingDraftDirty();
-                  }} />
-            </div>
-
-            <div className="config-diagnostics-setting">
-              <span className="config-diagnostics-setting-icon" aria-hidden="true"><Database size={18} /></span>
-              <div className="config-diagnostics-setting-copy">
-                <span className="config-field-label"><strong>{t('config.diagnostics.usage.title')}</strong><SettingsHelp label={t('config.diagnostics.usage.title')}>{t('config.diagnostics.usage.description')}</SettingsHelp></span>
-
+                  }}
+                />
               </div>
-              <Switch title={t('config.diagnostics.usage.title')} checked={usageStatisticsDraft} aria-label={t('config.diagnostics.usage.title')} disabled={diagnosticsControlsDisabled} onChange={(event) => {
+
+              <div className={`config-diagnostics-setting${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-diagnostics-usage">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><Database size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.usage.title')}</strong>
+                    <small>{t('config.diagnostics.usage.description')}</small>
+                  </div>
+                </label>
+                <Switch
+                  id="config-diagnostics-usage"
+                  title={t('config.diagnostics.usage.title')}
+                  checked={usageStatisticsDraft}
+                  aria-label={t('config.diagnostics.usage.title')}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
                     setUsageStatisticsDraft(event.currentTarget.checked);
                     markLoggingDraftDirty();
-                  }} />
+                  }}
+                />
+              </div>
             </div>
-          </div>
 
-          <div className="config-diagnostics-fields">
-            <div className="config-diagnostics-field">
-              <span className="config-field-label"><label htmlFor="config-input-config-diagnostics-maxSize-title">{t('config.diagnostics.maxSize.title')}</label><SettingsHelp label={t('config.diagnostics.maxSize.title')}>{t('config.diagnostics.maxSize.hint')}</SettingsHelp></span>
-              <input
-                id="config-input-config-diagnostics-maxSize-title"
-                className="config-network-input"
-                type="number"
-                min="0"
-                step="1"
-                value={logsMaxTotalSizeDraft}
-                disabled={diagnosticsControlsDisabled}
-                onChange={(event) => {
-                  setLogsMaxTotalSizeDraft(event.currentTarget.value);
-                  markLoggingDraftDirty();
-                }}
-              />
+            <div className="config-diagnostics-fields">
+              <div className={`config-diagnostics-field${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-input-config-diagnostics-maxSize-title">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><FileText size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.maxSize.title')}</strong>
+                    <small>{t('config.diagnostics.maxSize.hint')}</small>
+                  </div>
+                </label>
+                <input
+                  id="config-input-config-diagnostics-maxSize-title"
+                  className="config-network-input"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={logsMaxTotalSizeDraft}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
+                    setLogsMaxTotalSizeDraft(event.currentTarget.value);
+                    markLoggingDraftDirty();
+                  }}
+                />
+              </div>
 
-            </div>
-            <div className="config-diagnostics-field">
-              <span className="config-field-label"><label htmlFor="config-input-config-diagnostics-errorFiles-title">{t('config.diagnostics.errorFiles.title')}</label><SettingsHelp label={t('config.diagnostics.errorFiles.title')}>{t('config.diagnostics.errorFiles.hint')}</SettingsHelp></span>
-              <input
-                id="config-input-config-diagnostics-errorFiles-title"
-                className="config-network-input"
-                type="number"
-                min="0"
-                step="1"
-                value={errorLogsMaxFilesDraft}
-                disabled={diagnosticsControlsDisabled}
-                onChange={(event) => {
-                  setErrorLogsMaxFilesDraft(event.currentTarget.value);
-                  markLoggingDraftDirty();
-                }}
-              />
+              <div className={`config-diagnostics-field${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-input-config-diagnostics-errorFiles-title">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><AlertCircle size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.errorFiles.title')}</strong>
+                    <small>{t('config.diagnostics.errorFiles.hint')}</small>
+                  </div>
+                </label>
+                <input
+                  id="config-input-config-diagnostics-errorFiles-title"
+                  className="config-network-input"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={errorLogsMaxFilesDraft}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
+                    setErrorLogsMaxFilesDraft(event.currentTarget.value);
+                    markLoggingDraftDirty();
+                  }}
+                />
+              </div>
 
-            </div>
-            <div className="config-diagnostics-field">
-              <span className="config-field-label"><label htmlFor="config-input-config-diagnostics-redisRetention-title">{t('config.diagnostics.redisRetention.title')}</label><SettingsHelp label={t('config.diagnostics.redisRetention.title')}>{t('config.diagnostics.redisRetention.hint')}</SettingsHelp></span>
-              <input
-                id="config-input-config-diagnostics-redisRetention-title"
-                className="config-network-input"
-                type="number"
-                min="1"
-                max="3600"
-                step="1"
-                value={redisUsageRetentionDraft}
-                disabled={diagnosticsControlsDisabled}
-                onChange={(event) => {
-                  setRedisUsageRetentionDraft(event.currentTarget.value);
-                  markLoggingDraftDirty();
-                }}
-              />
-
+              <div className={`config-diagnostics-field${diagnosticsControlsDisabled ? ' is-disabled' : ''}`}>
+                <label className="config-diagnostics-setting-copy" htmlFor="config-input-config-diagnostics-redisRetention-title">
+                  <span className="config-diagnostics-setting-icon" aria-hidden="true"><Clock3 size={17} /></span>
+                  <div>
+                    <strong>{t('config.diagnostics.redisRetention.title')}</strong>
+                    <small>{t('config.diagnostics.redisRetention.hint')}</small>
+                  </div>
+                </label>
+                <input
+                  id="config-input-config-diagnostics-redisRetention-title"
+                  className="config-network-input"
+                  type="number"
+                  min="1"
+                  max="3600"
+                  step="1"
+                  value={redisUsageRetentionDraft}
+                  disabled={diagnosticsControlsDisabled}
+                  onChange={(event) => {
+                    setRedisUsageRetentionDraft(event.currentTarget.value);
+                    markLoggingDraftDirty();
+                  }}
+                />
+              </div>
             </div>
           </div>
 
@@ -2869,101 +3367,123 @@ export function ConfigPanelPage() {
                 <h2>{softwareTabTitle}</h2>
               </div>
               <div className="config-heading-actions">
-                {softwareSettingsDirty ? (
-                  <div className="config-inline-dirty-actions">
-                    <button
-                      type="button"
-                      className="secondary-button compact-button"
-                      disabled={softwareControlsDisabled}
-                      onClick={discardSoftwareDraft}
-                    >
-                      {t('agents.catalog.discard')}
-                    </button>
-                    <button
-                      type="button"
-                      className="primary-button compact-button"
-                      disabled={softwareControlsDisabled}
-                      onClick={() => void saveSoftwareSettings()}
-                    >
-                      <Check size={15} aria-hidden="true" />
-                      {busyAction === 'software' ? t('common.saving') : t('common.save')}
-                    </button>
-                  </div>
-                ) : busyAction === 'software' ? (
+                {softwareSettingsLoading && softwareSettings === null ? (
+                  <span className="config-inline-status">{t('common.loading')}</span>
+                ) : softwareSettings === null ? (
+                  <span className="state-pill">{t('common.unavailable')}</span>
+                ) : softwareSaving ? (
                   <span className="state-pill">{t('common.saving')}</span>
-                ) : softwareStatusLabel ? (
-                  <span className={`state-pill ${softwareStatusIsSaved ? 'success' : ''}`}>
-                    {softwareStatusLabel}
-                  </span>
-                ) : null}
+                ) : softwareSavedStatusVisible ? (
+                  <span className="state-pill success">{t('config.network.saved')}</span>
+                ) : (
+                  <span className="config-inline-status">{st('automatic')}</span>
+                )}
               </div>
             </div>
-            {nativeSectionsPending ? renderNativeSkeleton() : (<>
+            {softwareSettingsLoading && softwareSettings === null ? renderNativeSkeleton() : (<>
             <div className="config-software-content">
-              {renderFeedback(softwareFeedback)}
               <div className="config-software-settings-list">
-                <div className="config-software-setting-row">
-                  <div className="config-software-setting-copy">
+                {capabilities.supportsAutostart ? (
+                <div className={`config-software-setting-row${softwareControlsDisabled ? ' is-disabled' : ''}`}>
+                  <label className="config-software-setting-copy" htmlFor="config-software-autostart">
                     <span className="config-software-setting-icon" aria-hidden="true">
-                      <Clock3 size={18} />
+                      <Clock3 size={17} />
                     </span>
                     <div>
                       <strong>{t('config.software.autostart')}</strong>
+                      <small>{t('config.software.autostartDescription')}</small>
                     </div>
-                  </div>
-                  <Switch title={t('config.software.autostart')} aria-label={t('config.software.autostart')} checked={softwareAutostartDraft} disabled={softwareControlsDisabled} onChange={(event) => {
-                        setSoftwareSavedStatusVisible(false);
-                        setSoftwareAutostartDraft(event.currentTarget.checked);
-                      }} />
+                  </label>
+                  <Switch
+                    id="config-software-autostart"
+                    title={t('config.software.autostart')}
+                    aria-label={t('config.software.autostart')}
+                    checked={softwareValues.autostartEnabled}
+                    disabled={softwareControlsDisabled}
+                    onChange={(event) => updateSoftwarePreference({ autostartEnabled: event.currentTarget.checked })}
+                  />
                 </div>
-                <div className="config-software-setting-row">
-                  <div className="config-software-setting-copy">
+                ) : null}
+                <div className={`config-software-setting-row${external || softwareControlsDisabled ? ' is-disabled' : ''}`}>
+                  <label className="config-software-setting-copy" htmlFor="config-software-start-core">
                     <span className="config-software-setting-icon" aria-hidden="true">
-                      <Power size={18} />
+                      <Power size={17} />
                     </span>
                     <div>
-                      <strong>{t('config.software.startCoreOnLaunch')}</strong>{external && <small>{st('externalUnsupported')}</small>}
+                      <strong>{t('config.software.startCoreOnLaunch')}</strong>
+                      <small>{external ? st('externalUnsupported') : t('config.software.startCoreOnLaunchDescription')}</small>
                     </div>
-                  </div>
-                  <Switch title={t('config.software.startCoreOnLaunch')} aria-label={t('config.software.startCoreOnLaunch')} checked={softwareStartCoreDraft} disabled={external || softwareControlsDisabled} onChange={(event) => {
-                        setSoftwareSavedStatusVisible(false);
-                        setSoftwareStartCoreDraft(event.currentTarget.checked);
-                      }} />
+                  </label>
+                  <Switch
+                    id="config-software-start-core"
+                    title={t('config.software.startCoreOnLaunch')}
+                    aria-label={t('config.software.startCoreOnLaunch')}
+                    checked={softwareValues.startCoreOnLaunch}
+                    disabled={external || softwareControlsDisabled}
+                    onChange={(event) => updateSoftwarePreference({ startCoreOnLaunch: event.currentTarget.checked })}
+                  />
                 </div>
-                <div className="config-software-setting-row">
-                  <div className="config-software-setting-copy">
+                {capabilities.supportsTray ? (
+                <div className={`config-software-setting-row${softwareControlsDisabled ? ' is-disabled' : ''}`}>
+                  <label className="config-software-setting-copy" htmlFor="config-software-silent-start">
                     <span className="config-software-setting-icon" aria-hidden="true">
-                      <EyeOff size={18} />
+                      <EyeOff size={17} />
                     </span>
                     <div>
-                      <span className="config-field-label"><strong>{t('config.software.silentStart')}</strong><SettingsHelp label={t('config.software.silentStart')}>{t('config.software.silentStartDescription')}</SettingsHelp></span>
-
+                      <strong>{t('config.software.silentStart')}</strong>
+                      <small>{t('config.software.silentStartDescription')}</small>
                     </div>
-                  </div>
-                  <Switch title={t('config.software.silentStart')} aria-label={t('config.software.silentStart')} checked={softwareSilentStartDraft} disabled={softwareControlsDisabled} onChange={(event) => {
-                        setSoftwareSavedStatusVisible(false);
-                        setSoftwareSilentStartDraft(event.currentTarget.checked);
-                      }} />
+                  </label>
+                  <Switch
+                    id="config-software-silent-start"
+                    title={t('config.software.silentStart')}
+                    aria-label={t('config.software.silentStart')}
+                    checked={softwareValues.silentStartEnabled}
+                    disabled={softwareControlsDisabled}
+                    onChange={(event) => updateSoftwarePreference({ silentStartEnabled: event.currentTarget.checked })}
+                  />
                 </div>
-                <div className="config-software-setting-row config-software-close-row">
-                  <div className="config-software-setting-copy">
+                ) : null}
+                {capabilities.supportsTray ? (
+                <div className="config-software-setting-row">
+                  <label className="config-software-setting-copy" htmlFor="config-software-sign-in-notifications">
                     <span className="config-software-setting-icon" aria-hidden="true">
-                      <Terminal size={18} />
+                      <Bell size={17} />
+                    </span>
+                    <div>
+                      <strong>{t('config.software.signInNotifications')}</strong>
+                      <small>{t('config.software.signInNotificationsDescription')}</small>
+                    </div>
+                  </label>
+                  {/* Applies immediately: a local preference, not part of the saved software settings. */}
+                  <Switch
+                    id="config-software-sign-in-notifications"
+                    title={t('config.software.signInNotifications')}
+                    aria-label={t('config.software.signInNotifications')}
+                    checked={signInNotifications}
+                    onChange={(event) => setSignInNotifications(event.currentTarget.checked)}
+                  />
+                </div>
+                ) : null}
+                {capabilities.canLaunchDesktopApps ? (
+                <div className={`config-software-setting-row config-software-close-row${softwareControlsDisabled ? ' is-disabled' : ''}`}>
+                  <label className="config-software-setting-copy" htmlFor="config-software-default-terminal">
+                    <span className="config-software-setting-icon" aria-hidden="true">
+                      <Terminal size={17} />
                     </span>
                     <div>
                       <strong>{t('config.software.defaultTerminal')}</strong>
+                      <small>{t('config.software.defaultTerminalDescription')}</small>
                     </div>
-                  </div>
-                  <label className="config-software-select">
-                    <span className="sr-only">{t('config.software.defaultTerminal')}</span>
+                  </label>
+                  <div className="config-software-select">
                     <Select
+                      id="config-software-default-terminal"
+                      aria-label={t('config.software.defaultTerminal')}
                       className="config-network-input"
-                      value={softwareDefaultTerminalDraft}
+                      value={softwareValues.defaultTerminal}
                       disabled={softwareControlsDisabled}
-                      onChange={(event) => {
-                        setSoftwareSavedStatusVisible(false);
-                        setSoftwareDefaultTerminalDraft(event.currentTarget.value);
-                      }}
+                      onChange={(event) => updateSoftwarePreference({ defaultTerminal: event.currentTarget.value })}
                     >
                       {(softwareSettings?.availableTerminals ?? []).map((terminal) => (
                         <option value={terminal.id} key={terminal.id}>
@@ -2971,34 +3491,36 @@ export function ConfigPanelPage() {
                         </option>
                       ))}
                     </Select>
-                  </label>
+                  </div>
                 </div>
-                <div className="config-software-setting-row config-software-close-row">
-                  <div className="config-software-setting-copy">
+                ) : null}
+                {capabilities.supportsTray ? (
+                <div className={`config-software-setting-row config-software-close-row${softwareControlsDisabled ? ' is-disabled' : ''}`}>
+                  <label className="config-software-setting-copy" htmlFor="config-software-close-behavior">
                     <span className="config-software-setting-icon" aria-hidden="true">
-                      <X size={18} />
+                      <X size={17} />
                     </span>
                     <div>
                       <strong>{t('config.software.closeBehavior')}</strong>
+                      <small>{t('config.software.closeBehaviorDescription')}</small>
                     </div>
-                  </div>
-                  <label className="config-software-select">
-                    <span className="sr-only">{t('config.software.closeBehavior')}</span>
+                  </label>
+                  <div className="config-software-select">
                     <Select
+                      id="config-software-close-behavior"
+                      aria-label={t('config.software.closeBehavior')}
                       className="config-network-input"
-                      value={softwareCloseBehaviorDraft}
+                      value={softwareValues.closeBehavior}
                       disabled={softwareControlsDisabled}
-                      onChange={(event) => {
-                        setSoftwareSavedStatusVisible(false);
-                        setSoftwareCloseBehaviorDraft(event.currentTarget.value as CloseBehavior);
-                      }}
+                      onChange={(event) => updateSoftwarePreference({ closeBehavior: event.currentTarget.value as CloseBehavior })}
                     >
                       <option value="ask">{t('config.software.behavior.ask')}</option>
                       <option value="minimize-to-tray">{t('config.software.behavior.minimize')}</option>
                       <option value="exit">{t('config.software.behavior.exit')}</option>
                     </Select>
-                  </label>
+                  </div>
                 </div>
+                ) : null}
               </div>
             </div>
             {renderFeedback(softwareFeedback, !searching && activeSubpage === 'software')}</>)}
@@ -3015,6 +3537,8 @@ export function ConfigPanelPage() {
               <strong>
                 {locale === 'en'
                   ? `${dirtyDescriptors.length} unsaved ${dirtyDescriptors.length === 1 ? 'section' : 'sections'}`
+                  : locale === 'pt-BR'
+                    ? `${dirtyDescriptors.length} ${dirtyDescriptors.length === 1 ? 'seção não salva' : 'seções não salvas'}`
                   : locale === 'ja'
                     ? `${dirtyDescriptors.length} 件の未保存変更`
                     : `${dirtyDescriptors.length} 项分组有未保存修改`}
@@ -3040,7 +3564,7 @@ export function ConfigPanelPage() {
                 onClick={discardAllDirty}
               >
                 {dirtyDescriptors.length > 1
-                  ? (locale === 'en' ? 'Discard all' : locale === 'ja' ? 'すべて破棄' : '全部放弃')
+                  ? (locale === 'en' ? 'Discard all' : locale === 'pt-BR' ? 'Descartar tudo' : locale === 'ja' ? 'すべて破棄' : '全部放弃')
                   : t('agents.catalog.discard')}
               </button>
               <button
@@ -3054,7 +3578,7 @@ export function ConfigPanelPage() {
                   {anySaveBusy
                     ? t('common.saving')
                     : dirtyDescriptors.length > 1
-                      ? (locale === 'en' ? 'Save all changes' : locale === 'ja' ? 'すべて保存' : '一键全部保存')
+                      ? (locale === 'en' ? 'Save all changes' : locale === 'pt-BR' ? 'Salvar tudo' : locale === 'ja' ? 'すべて保存' : '一键全部保存')
                       : t('common.save')}
                 </span>
                 <kbd className="config-save-shortcut" aria-hidden="true">Ctrl+S</kbd>
@@ -3070,6 +3594,7 @@ export function ConfigPanelPage() {
       {addDialogOpen ? (
         <Dialog
           as="form"
+          className="config-dialog config-api-key-dialog"
           labelledBy="add-api-key-title"
           onSubmit={(event) => void submitApiKey(event)}
           onClose={closeAddDialog}

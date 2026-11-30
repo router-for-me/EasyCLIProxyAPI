@@ -13,16 +13,21 @@ import pi from '../assets/icons/pi-logo-on-light.svg';
 import vertex from '../assets/icons/vertex.svg';
 import devin from '../assets/icons/devin.svg';
 import meta from '../assets/icons/meta.svg';
+import workbuddy from '../assets/icons/workbuddy.png';
+import grok from '../assets/icons/grok.svg';
 
-const brands: [RegExp, string][] = [
-  [/codex|mcode/i, codex], [/claude|anthropic/i, claude], [/gemini/i, gemini],
-  [/deepseek/i, deepseek], [/kimi/i, kimi], [/antigravity/i, antigravity],
-  [/copilot/i, copilot], [/zcode/i, zcode], [/opencode/i, opencode],
-  [/\b(pi|omp)\b/i, pi], [/vertex/i, vertex], [/devin/i, devin],
-  [/meta|llama/i, meta], [/openai|gpt|\bo[134]\b/i, openai],
+const brands: [RegExp, string, boolean][] = [
+  [/codex|mcode/i, codex, false], [/claude|anthropic/i, claude, false], [/gemini/i, gemini, false],
+  [/deepseek|\bdsh\b/i, deepseek, false], [/kimi/i, kimi, true], [/antigravity/i, antigravity, false],
+  [/copilot/i, copilot, true], [/workbuddy|codebuddy/i, workbuddy, false], [/grok|xai/i, grok, true],
+  [/zcode/i, zcode, false], [/opencode/i, opencode, false],
+  [/\b(pi|omp)\b/i, pi, true], [/vertex/i, vertex, false], [/devin/i, devin, true],
+  [/meta|llama/i, meta, false], [/openai|gpt|\bo[134]\b/i, openai, true],
 ];
 
 export function BrandIcon({ name, size = 18 }: { name: string; size?: number }) {
-  const icon = brands.find(([pattern]) => pattern.test(name))?.[1];
-  return icon ? <img src={icon} width={size} height={size} alt="" aria-hidden="true" /> : <Boxes size={size} aria-hidden="true" />;
+  const match = brands.find(([pattern]) => pattern.test(name));
+  return match
+    ? <img src={match[1]} width={size} height={size} alt="" aria-hidden="true" data-monochrome={match[2] ? 'true' : undefined} />
+    : <Boxes size={size} aria-hidden="true" />;
 }

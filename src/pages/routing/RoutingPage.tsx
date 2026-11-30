@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Eye, EyeOff, GitBranch, RefreshCw, Save } from 'lucide-react';
+import { useConfirmation } from '../../components/ConfirmationDialog';
+import { Badge } from '../../components/Badge';
+import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
+import { PageHeader } from '../../components/PageHeader';
 import { useI18n } from '../../i18n';
 import { APP_NAVIGATION_REQUEST_EVENT, type AppNavigationRequest } from '../../navigation';
 import { applyRoutingPlan, readRoutingBoard, validateRoutingPlan, type RoutingBoard } from '../../services/routing';
@@ -20,6 +24,7 @@ export function RoutingPage() {
   const [saved, setSaved] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState(false);
+  const { askConfirmation, confirmationDialog } = useConfirmation();
   const [hideDisabled, setHideDisabled] = useState(() => {
     try {
       return typeof window !== "undefined" && window.localStorage.getItem(ROUTING_HIDE_DISABLED_KEY) === "true";
@@ -46,13 +51,19 @@ export function RoutingPage() {
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     const navigate = (event: Event) => {
-      if (busy || (dirty && !window.confirm(t('routing.leave')))) (event as AppNavigationRequest).preventDefault();
+      if (!busy && !dirty) return;
+      const navigation = event as AppNavigationRequest;
+      navigation.preventDefault();
+      if (busy) return;
+      void askConfirmation({ title: t('routing.title'), message: t('routing.leave') }).then((confirmed) => {
+        if (confirmed) navigation.detail();
+      });
     };
     const unload = (event: BeforeUnloadEvent) => { if (dirty || busy) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener(APP_NAVIGATION_REQUEST_EVENT, navigate);
     window.addEventListener('beforeunload', unload);
     return () => { window.removeEventListener(APP_NAVIGATION_REQUEST_EVENT, navigate); window.removeEventListener('beforeunload', unload); };
-  }, [busy, dirty, t]);
+  }, [askConfirmation, busy, dirty, t]);
   let invalidReason = '';
   if (board && diff) {
     try { validateRoutingPlan(board, diff.plan); }
@@ -74,17 +85,45 @@ export function RoutingPage() {
     return { name, field, detail: t('routing.changeDetail', { from: display(change.from), to: display(change.to) }) };
   };
   return <section className="page routing-page" aria-busy={busy}>
-    <header className="routing-heading"><div><h1><GitBranch size={24} />{t('routing.title')}</h1><p>{t('routing.description')}</p></div><div className="routing-actions">
-      {diff && dirty && <details className="routing-changes"><summary className="routing-summary-pill">{t('routing.changeCount', { count: diff.changes.length })}</summary><div className="routing-change-list routing-change-list--popover">{diff.changes.map((change, index) => { const described = describeChange(change); return <div key={index}><strong>{described.name || t('routing.title')}</strong><span>{described.field}</span><span>{described.detail}</span></div>; })}</div></details>}
-      <button type="button" className={`secondary-button${hideDisabled ? ' active' : ''}`} disabled={busy} onClick={toggleHideDisabled} title={t(hideDisabled ? 'routing.showDisabled' : 'routing.hideDisabled')}>{hideDisabled ? <Eye size={15} /> : <EyeOff size={15} />}<span>{t(hideDisabled ? 'routing.showDisabled' : 'routing.hideDisabled')}</span></button>
-      <button type="button" className="secondary-button" disabled={busy} onClick={() => { if (!dirty || window.confirm(t('routing.leave'))) void refresh(); }}><RefreshCw size={15} />{t('routing.refresh')}</button>
-      <button type="button" className="secondary-button" disabled={!dirty || busy} onClick={() => { if (board) { setPlan(draftFromBoard(board)); setSaved(false); } }}>{t('routing.reset')}</button>
-      <button type="button" className="primary-button" disabled={disabled || !dirty || !!invalidReason} onClick={() => setPendingConfirm(true)}><Save size={15} />{t(busy ? 'routing.saving' : 'routing.apply')}</button>
-      {dirty && invalidReason && <p className="routing-action-hint" role="status">{invalidReason}</p>}
-    </div></header>
+    <PageHeader
+      className="routing-heading"
+      actionsClassName="routing-actions"
+      icon={<GitBranch size={20} aria-hidden="true" />}
+      title={t('routing.title')}
+      subtitle={t('routing.description')}
+      actions={<>
+        {diff && dirty && <details className="routing-changes"><summary className="routing-summary-pill">{t('routing.changeCount', { count: diff.changes.length })}</summary><div className="routing-change-list routing-change-list--popover">{diff.changes.map((change, index) => { const described = describeChange(change); return <div key={index}><strong>{described.name || t('routing.title')}</strong><span>{described.field}</span><span>{described.detail}</span></div>; })}</div></details>}
+        <Button variant="secondary" className={hideDisabled ? 'active' : undefined} disabled={busy} onClick={toggleHideDisabled} title={t(hideDisabled ? 'routing.showDisabled' : 'routing.hideDisabled')} icon={hideDisabled ? <Eye size={15} /> : <EyeOff size={15} />}><span>{t(hideDisabled ? 'routing.showDisabled' : 'routing.hideDisabled')}</span></Button>
+        <Button variant="secondary" disabled={busy} icon={<RefreshCw size={15} />} onClick={() => {
+          if (!dirty) { void refresh(); return; }
+          void askConfirmation({ title: t('routing.title'), message: t('routing.leave') }).then((confirmed) => {
+            if (confirmed) void refresh();
+          });
+        }}>{t('routing.refresh')}</Button>
+        <Button variant="secondary" disabled={!dirty || busy} onClick={() => { if (board) { setPlan(draftFromBoard(board)); setSaved(false); } }}>{t('routing.reset')}</Button>
+        <Button variant="primary" disabled={disabled || !dirty || !!invalidReason} icon={<Save size={15} />} onClick={() => setPendingConfirm(true)}>{t(busy ? 'routing.saving' : 'routing.apply')}</Button>
+        {dirty && invalidReason && <p className="routing-action-hint" role="status">{invalidReason}</p>}
+      </>}
+    />
     {pendingConfirm && <Dialog alert className="close-dialog routing-confirm-dialog" backdropClassName="close-dialog-backdrop" tabIndex={-1} labelledBy="routing-confirm-title" describedBy="routing-confirm-description" onClose={() => setPendingConfirm(false)} closeDisabled={busy}>
       <div className="close-dialog-heading"><h2 id="routing-confirm-title">{t('routing.reviewTitle')}</h2></div>
       <p id="routing-confirm-description">{t('routing.reviewHint', { count: diff?.changes.length ?? 0 })}</p>
+      {diff && diff.changes.length > 0 ? (
+        <div className="routing-confirm-changes" role="list" aria-label={t('ui.phase3.routingChangesLabel')}>
+          {diff.changes.map((change, index) => {
+            const described = describeChange(change);
+            return (
+              <div className="routing-confirm-change-row" role="listitem" key={index}>
+                <div className="routing-confirm-change-target">
+                  <strong>{described.name || t('routing.title')}</strong>
+                  {described.field ? <Badge size="sm" className="routing-confirm-change-field">{described.field}</Badge> : null}
+                </div>
+                <code className="routing-confirm-change-diff">{described.detail}</code>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       <div className="close-dialog-actions">
         <button type="button" className="close-choice-button secondary-button" disabled={busy} onClick={() => setPendingConfirm(false)}><span>{t('common.cancel')}</span></button>
         <button type="button" className="close-choice-button primary-button" disabled={busy} onClick={() => { setPendingConfirm(false); void apply(); }}><span>{busy ? t('routing.saving') : t('routing.apply')}</span></button>
@@ -95,5 +134,6 @@ export function RoutingPage() {
     {board && plan && diff && <div className="routing-workspace"><div className="routing-board"><TierLadder board={board} draft={plan} tierPriorities={diff.tierPriorities} preview={resolveRoute(board, plan)} disabled={disabled} hideDisabled={hideDisabled} onChange={next => { if (diffPlan(board, next)) { setPlan(next); setSaved(false); setError(''); } else setError(t('routing.fixedConflict')); }} /></div>
       <aside className="routing-aside"><PolicyStrip settings={plan.settings} disabled={disabled} onChange={settings => { setPlan({ ...plan, settings }); setSaved(false); }} /></aside>
     </div>}
+    {confirmationDialog}
   </section>;
 }

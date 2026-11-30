@@ -94,6 +94,14 @@
   background: var(--bg-hover);
 }
 
+.usage-request-log .usage-events-table tbody tr.usage-event-row {
+  cursor: pointer;
+}
+
+.usage-request-log .usage-events-table tbody tr.usage-event-row.is-selected td {
+  background: var(--ui-accent-soft);
+}
+
 .usage-request-log .usage-th-total,
 .usage-request-log .usage-td-total {
   border-left: 1px solid var(--usage-log-line);
@@ -406,10 +414,18 @@
   background: var(--bg-card);
 }
 
-.usage-request-log .usage-table-top-scrollbar::-webkit-scrollbar { height: 12px; }
+.usage-request-log .usage-table-top-scrollbar::-webkit-scrollbar { height: 10px; }
+
+.usage-request-log .usage-table-top-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
 
 .usage-request-log .usage-table-top-scrollbar::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
+  border-radius: var(--radius-full);
+  background-clip: padding-box;
   background-color: var(--theme-scrollbar-thumb);
 }
 
@@ -439,10 +455,181 @@
   gap: 10px;
 }
 
+.usage-request-log .usage-events-search.search-control[data-size='compact'] {
+  flex: 0 1 260px;
+  min-width: 168px;
+}
+
+.usage-request-log .usage-events-search-empty {
+  border-top: 1px solid var(--usage-log-line);
+}
+
+.config-dialog-backdrop.usage-event-drawer-backdrop {
+  justify-content: flex-end;
+  align-items: stretch;
+  padding: 0;
+}
+
+.app-dialog.config-dialog.usage-event-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: min(500px, 100vw);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-none) var(--radius-none) var(--radius-lg);
+  overflow: hidden;
+}
+
+.usage-event-drawer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 14px;
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.usage-event-drawer-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.usage-event-drawer-heading-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usage-event-drawer-heading-row h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.usage-event-drawer-title-group > small {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.usage-event-drawer-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.usage-event-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+}
+
+.usage-event-drawer-error {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-md);
+  background: var(--color-danger-subtle);
+}
+
+.usage-event-drawer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.usage-event-drawer-section-head strong {
+  color: var(--color-danger-text);
+  font-size: 12.5px;
+}
+
+.usage-event-drawer-error pre {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.usage-event-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.usage-event-drawer-section h3 {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.usage-event-drawer-dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+}
+
+.usage-event-drawer-dl--grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.usage-event-drawer-dl > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.usage-event-drawer-dl dt {
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+}
+
+.usage-event-drawer-dl dd {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.usage-event-drawer-dl dd code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .usage-request-log .usage-pagination-summary,
 .usage-request-log .usage-pagination-info {
   color: var(--usage-log-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-request-log .usage-pagination-controls {
@@ -464,7 +651,7 @@
   border-radius: var(--radius-md);
   background: var(--bg-card);
   color: var(--usage-log-text);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .usage-request-log > .usage-empty {

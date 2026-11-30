@@ -45,6 +45,8 @@ export function useAppNotice(source?: MessageKey): UseAppNoticeReturn {
 
 export interface InlineNoticeProps {
   notice?: AppNotice | null;
+  revision?: number;
+  duration?: number;
   onDismiss?: () => void;
   className?: string;
 }
@@ -83,14 +85,15 @@ export function InlineNotice({
 
 export function FloatingNotice(props: InlineNoticeProps) {
   const { t } = useI18n();
-  const { notice } = props;
+  const { notice, revision } = props;
   if (!notice) return null;
   const message = typeof notice.message === 'string' ? notice.message : t(notice.message.key, notice.message.variables);
   if (!message.trim()) return null;
-  return <FloatingNoticeInstance key={notice.tone + ':' + message} {...props} notice={notice} />;
+  const instanceKey = revision !== undefined ? `${notice.tone}:${message}:${revision}` : `${notice.tone}:${message}`;
+  return <FloatingNoticeInstance key={instanceKey} {...props} notice={notice} />;
 }
 
-function FloatingNoticeInstance({ notice, onDismiss, className }: InlineNoticeProps & { notice: AppNotice }) {
+function FloatingNoticeInstance({ notice, duration, onDismiss, className }: InlineNoticeProps & { notice: AppNotice }) {
   const [dismissed, setDismissed] = useState(false);
   const [closing, setClosing] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -123,11 +126,12 @@ function FloatingNoticeInstance({ notice, onDismiss, className }: InlineNoticePr
     const timer = window.setTimeout(finishDismiss, 160);
     return () => window.clearTimeout(timer);
   }, [closing, finishDismiss]);
+  const autoDismissMs = duration ?? (notice.tone === 'success' ? 6_000 : notice.tone === 'info' ? 5_000 : 0);
   useEffect(() => {
-    if (dismissed || closing || hovered || focused || notice.tone !== 'success') return;
-    const timer = window.setTimeout(dismiss, 6_000);
+    if (dismissed || closing || hovered || focused || autoDismissMs <= 0) return;
+    const timer = window.setTimeout(dismiss, autoDismissMs);
     return () => window.clearTimeout(timer);
-  }, [dismissed, closing, hovered, focused, notice.tone, dismiss]);
+  }, [dismissed, closing, hovered, focused, autoDismissMs, notice, dismiss]);
   if (dismissed) return null;
   return <NoticePortal>
     <div ref={entryRef} className="app-notice-entry" data-closing={closing || undefined}
@@ -144,6 +148,75 @@ function FloatingNoticeInstance({ notice, onDismiss, className }: InlineNoticePr
       <InlineNotice notice={notice} onDismiss={dismiss} className={className} />
     </div>
   </NoticePortal>;
+}
+
+type GlobalNoticeItem = {
+  id: number;
+  notice: AppNotice;
+  duration?: number;
+};
+
+let nextGlobalNoticeId = 1;
+let globalNotices: GlobalNoticeItem[] = [];
+const globalNoticeListeners = new Set<() => void>();
+
+function notifyGlobalNoticeListeners() {
+  for (const listener of globalNoticeListeners) listener();
+}
+
+export function publishGlobalNotice(
+  message: NoticeMessage,
+  tone: NoticeTone = 'info',
+  options?: { source?: MessageKey; duration?: number },
+) {
+  if (typeof message === 'string' && !message.trim()) return;
+  const id = nextGlobalNoticeId++;
+  globalNotices = [
+    ...globalNotices.slice(-3),
+    {
+      id,
+      notice: {
+        owner: `global-${id}`,
+        source: options?.source,
+        message,
+        tone,
+      },
+      duration: options?.duration,
+    },
+  ];
+  notifyGlobalNoticeListeners();
+}
+
+export function dismissGlobalNotice(id: number) {
+  const next = globalNotices.filter((item) => item.id !== id);
+  if (next.length === globalNotices.length) return;
+  globalNotices = next;
+  notifyGlobalNoticeListeners();
+}
+
+export function GlobalNoticeViewport() {
+  const [, setVersion] = useState(0);
+  useEffect(() => {
+    const listener = () => setVersion((value) => value + 1);
+    globalNoticeListeners.add(listener);
+    return () => {
+      globalNoticeListeners.delete(listener);
+    };
+  }, []);
+  if (!globalNotices.length) return null;
+  return (
+    <>
+      {globalNotices.map((item) => (
+        <FloatingNotice
+          key={item.id}
+          revision={item.id}
+          notice={item.notice}
+          duration={item.duration}
+          onDismiss={() => dismissGlobalNotice(item.id)}
+        />
+      ))}
+    </>
+  );
 }
 
 export function MessageNotice({ message, tone = 'error', onDismiss, source }: {

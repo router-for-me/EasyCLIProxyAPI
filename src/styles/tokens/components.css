@@ -9,6 +9,9 @@
   --button-danger-hover-bg: #e11d48;
   --button-danger-hover-border: #e11d48;
   --button-danger-hover-text: #ffffff;
+  --window-close-hover-bg: #c42b1c;
+  --window-close-active-bg: #a82317;
+  --window-close-hover-text: #ffffff;
   --usage-request-color: var(--theme-text-primary, #1d1d1f);
   --usage-records-page-color: var(--theme-text-primary, #1d1d1f);
   --usage-model-bar-track-shadow: inset 0 0 0 1px var(--usage-subpage-border);
@@ -206,7 +209,10 @@
   --config-network-section-color: #dfdcd4;
   --config-count-bg: #10131a;
   --config-key-index-bg: #141720;
-  --switch-track-bg: #1c212c;
+  --switch-track-bg: #273041;
+  --state-pill-success-bg: var(--color-success-subtle);
+  --state-pill-success-text: var(--color-success-text);
+  --state-pill-success-border: var(--color-success-border);
   --usage-trend-grid-stroke: #1c212c;
   --codex-catalog-option-bg: #0f1218;
   --icon-button-primary-bg: #f8fafc;

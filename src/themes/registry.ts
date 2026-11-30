@@ -2,6 +2,8 @@ import { isThemeId, isThemeLabel, type SystemThemes, type ThemeAppearance, type 
 import { normalizeThemeTokens } from './tokenContract';
 import { isThemeAssetPath, isThemeImageDataUrl, normalizeThemeAssets } from './resources';
 import { warmSand } from './warmSand';
+import { cpaWarmPaper } from './cpaWarmPaper';
+import { cpaWarmDark } from './cpaWarmDark';
 import { graphite } from './graphite';
 import { midnight } from './midnight';
 import { light } from './light';
@@ -67,7 +69,7 @@ export function createThemeRegistry(definitions: readonly ThemeDefinition[]) {
   };
 }
 
-export const builtinThemes: readonly ThemeDefinition[] = [light, dark, warmSand, graphite, midnight, sakura, anime];
+export const builtinThemes: readonly ThemeDefinition[] = [light, dark, warmSand, cpaWarmPaper, cpaWarmDark, graphite, midnight, sakura, anime];
 export const themeRegistry = createThemeRegistry(builtinThemes);
 export type ThemeRegistry = ReturnType<typeof createThemeRegistry>;
 

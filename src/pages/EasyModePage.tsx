@@ -1,7 +1,11 @@
 import { Checkbox } from '../components/Checkbox';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { getOAuthStatus, startOAuthLogin, openOAuthUrl } from '../services/oauth';
+import { Notice } from '../components/Notice';
 import { ThemeSelector } from '../components/ThemeSelector';
+import { useCoreRuntime } from '../coreRuntime';
+import { startCoreProcess } from '../services/coreLifecycle';
+import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import {
   useCallback,
   useEffect,
@@ -16,9 +20,11 @@ import {
   Copy,
   Check,
   ChevronDown,
+  Download,
   ExternalLink,
   Languages,
   LoaderCircle,
+  Play,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -53,6 +59,7 @@ import antigravityIcon from "../assets/icons/antigravity.svg";
 import kimiIcon from "../assets/icons/kimi-light.svg";
 import grokIcon from "../assets/icons/grok.svg";
 import devinIcon from "../assets/icons/devin.svg";
+import copilotIcon from "../assets/icons/copilot.svg";
 import metaIcon from "../assets/icons/meta.svg";
 import openaiIcon from "../assets/icons/openai-light.svg";
 import deepseekIcon from "../assets/icons/deepseek.svg";
@@ -62,7 +69,7 @@ import vertexIcon from '../assets/icons/vertex.svg';
 type AuthMethod = "oauth" | "api";
 type SetupStep = 1 | 2;
 
-type OAuthProviderId = "codex" | "claude" | "antigravity" | "kimi" | "xai" | "devin" | "meta";
+type OAuthProviderId = "codex" | "claude" | "antigravity" | "kimi" | "xai" | "devin" | "copilot" | "meta";
 
 type OAuthProviderInfo = {
   id: OAuthProviderId;
@@ -78,6 +85,7 @@ const oauthProviders: OAuthProviderInfo[] = [
   { id: "kimi", name: "Kimi OAuth", icon: kimiIcon, descriptionKey: "easyMode.oauth.providerDesc.kimi" },
   { id: "xai", name: "xAI OAuth", icon: grokIcon, descriptionKey: "easyMode.oauth.providerDesc.xai" },
   { id: "devin", name: "Devin OAuth", icon: devinIcon, descriptionKey: "easyMode.oauth.providerDesc.devin" },
+  { id: "copilot", name: "GitHub Copilot OAuth", icon: copilotIcon, descriptionKey: "easyMode.oauth.providerDesc.copilot" },
   { id: "meta", name: "Muse (Meta) OAuth", icon: metaIcon, descriptionKey: "easyMode.oauth.providerDesc.meta" },
 ];
 
@@ -120,6 +128,12 @@ export function EasyModePage({
   setLocale?: (locale: AppLocale) => void;
 }) {
   const { t, locale: currentLocale, setLocale: setI18nLocale } = useI18n();
+  const { status: coreStatus, publishStatus, refreshStatus } = useCoreRuntime();
+  const [startingCore, setStartingCore] = useState(false);
+  const remoteActive = Boolean(selectedRemoteEndpoint());
+  const coreInstalled = remoteActive || Boolean(coreStatus?.installed);
+  const coreReady = remoteActive || Boolean(coreStatus?.ready);
+  const coreNotReady = !remoteActive && coreStatus !== null && !coreReady;
 
   const [activeStep, setActiveStep] = useState<SetupStep>(1);
   const [authMethod, setAuthMethod] = useState<AuthMethod>("oauth");
@@ -240,13 +254,41 @@ export function EasyModePage({
       ++oauthGeneration.current;
       if (oauthPollTimer.current !== null) window.clearTimeout(oauthPollTimer.current);
     };
-  }, [refreshSourceStatus]);
+  }, [refreshSourceStatus, coreReady]);
+
+  const handleEasyStartCore = async () => {
+    if (startingCore) return;
+    setStartingCore(true);
+    try {
+      const next = await startCoreProcess();
+      publishStatus(next);
+      await refreshSourceStatus();
+    } catch (error) {
+      await refreshStatus();
+      showOAuthNotice(
+        {
+          key: 'kernel.notice.actionFailed',
+          variables: { action: t('kernel.action.start'), error: String(error) },
+        },
+        'error',
+      );
+    } finally {
+      setStartingCore(false);
+    }
+  };
+
+  const handleEasyOpenInstall = () => {
+    onExit?.();
+    window.requestAnimationFrame(() => {
+      window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'versions' }));
+    });
+  };
 
   const isOAuthLoggedIn = (providerId: OAuthProviderId) => {
     const norm = providerId;
     return authFiles.some((f) => {
       const p = readString(f, "provider", "type").toLowerCase();
-      if (norm === "meta") return normalizeOAuthProvider(p) === "meta";
+      if (norm === "meta" || norm === "copilot") return normalizeOAuthProvider(p) === norm;
       return (norm === "devin" && p === "cognition") || p.includes(norm) || (norm === "codex" && p.includes("openai")) || (norm === "claude" && p.includes("anthropic"));
     });
   };
@@ -834,6 +876,42 @@ export function EasyModePage({
 
       {activeStep === 1 ? (
         <section className="panel simple-mode-task">
+          {coreNotReady ? (
+            <Notice
+              tone="warn"
+              variant="box"
+              className="simple-mode-core-banner"
+              title={t(coreInstalled ? "ui.ux.easyCoreStoppedTitle" : "ui.ux.easyCoreMissingTitle")}
+              action={
+                coreInstalled ? (
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    disabled={startingCore || Boolean(coreStatus?.starting)}
+                    onClick={() => void handleEasyStartCore()}
+                  >
+                    {startingCore || coreStatus?.starting ? (
+                      <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Play size={14} aria-hidden="true" />
+                    )}
+                    <span>{t(startingCore || coreStatus?.starting ? "common.processing" : "ui.ux.easyStartCoreAction")}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="primary-button compact-button"
+                    onClick={handleEasyOpenInstall}
+                  >
+                    <Download size={14} aria-hidden="true" />
+                    <span>{t("ui.ux.easyInstallCoreAction")}</span>
+                  </button>
+                )
+              }
+            >
+              <span>{t(coreInstalled ? "ui.ux.easyCoreStoppedDesc" : "ui.ux.easyCoreMissingDesc")}</span>
+            </Notice>
+          ) : null}
           <div className="simple-mode-task-heading">
             <div>
               <h2>{t("easyMode.overview.providerTitle")}</h2>
@@ -908,7 +986,12 @@ export function EasyModePage({
                     >
                       <div className="simple-mode-provider-card-head">
                         <div className="simple-mode-provider-logo">
-                          <img src={provider.icon} alt="" className={provider.id === "devin" ? "devin-logo" : undefined} />
+                          <img
+                            src={provider.icon}
+                            alt=""
+                            className={provider.id === "devin" ? "devin-logo" : undefined}
+                            data-monochrome={provider.id === "kimi" || provider.id === "xai" || provider.id === "copilot" ? "true" : undefined}
+                          />
                         </div>
                         <div className="simple-mode-provider-copy">
                           <strong>{provider.name}</strong>
@@ -918,7 +1001,9 @@ export function EasyModePage({
 
                       {oauthAuthorization?.provider === provider.id ? (
                         <div className="simple-mode-oauth-authorization">
-                          {provider.id === "meta" ? <p className="oauth-hint">{t("oauth.metaHint")}</p> : null}
+                          {provider.id === "meta" || provider.id === "copilot" ? (
+                            <p className="oauth-hint">{t(provider.id === "copilot" ? "oauth.copilotHint" : "oauth.metaHint")}</p>
+                          ) : null}
                           <div className="oauth-auth-url-box surface-sunken">
                             <div className="oauth-auth-url-label">{t("oauth.authorizationLink")}</div>
                             <div className="oauth-auth-url-value" title={oauthAuthorization.url}>{oauthAuthorization.url}</div>
@@ -961,7 +1046,7 @@ export function EasyModePage({
                         <button
                           type="button"
                           className={`${loggedIn ? "secondary-button" : "primary-button"} small-button`}
-                          disabled={isLogging}
+                          disabled={isLogging || coreNotReady}
                           onClick={() => void handleStartOAuth(provider.id)}
                         >
                           {isLogging ? (
@@ -1003,7 +1088,12 @@ export function EasyModePage({
                   items={apiSectionOptions.map((opt) => ({
                     value: opt.id,
                     label: <>
-                      <img className="simple-mode-api-platform-icon" src={opt.icon} alt="" />
+                      <img
+                        className="simple-mode-api-platform-icon"
+                        src={opt.icon}
+                        data-monochrome={opt.id === "openai-compatibility" || opt.id === "xai" ? "true" : undefined}
+                        alt=""
+                      />
                       {opt.name ?? t(opt.nameKey)}
                     </>,
                   }))}
@@ -1070,7 +1160,7 @@ export function EasyModePage({
                       <button
                         type="button"
                         className="secondary-button compact-button simple-mode-api-fetch-button"
-                        disabled={apiTesting || !apiBaseUrl.trim() || !apiKey.trim()}
+                        disabled={coreNotReady || apiTesting || !apiBaseUrl.trim() || !apiKey.trim()}
                         onClick={() => void handleTestApi()}
                       >
                         {apiTesting ? (
@@ -1130,7 +1220,8 @@ export function EasyModePage({
                           type="button"
                           className="primary-button"
                           disabled={
-                            apiSaving
+                            coreNotReady
+                            || apiSaving
                             || !apiBaseUrl.trim()
                             || !apiKey.trim()
                             || apiSelectedModels.length === 0
@@ -1200,6 +1291,13 @@ export function EasyModePage({
               {t("easyMode.navigation.back")}
             </button>
 
+            <button
+              type="button"
+              className="primary-button"
+              onClick={() => onExit?.()}
+            >
+              {t("ui.ux.easyFinishConsole")}
+            </button>
           </div>
         </section>
       ) : null}

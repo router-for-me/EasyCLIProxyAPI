@@ -1,7 +1,7 @@
 import { Notice } from '../components/Notice';
 import { getPluginSupport, pluginsApi, type PluginListEntry } from '../services/plugins';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, LogIn, RefreshCw, UserRound } from 'lucide-react';
+import { ChevronRight, LogIn, Plus, RefreshCw, UserRound } from 'lucide-react';
 import { PluginLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
@@ -112,34 +112,45 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
       const authorized = completed.has(provider);
       const providerAccounts = accounts?.get(normalizeOAuthProvider(provider)) ?? [];
       const hasAccounts = providerAccounts.length > 0;
-      return <section className="panel surface-panel oauth-card" key={provider}>
-        <div className="provider-title-row">
-          <PluginLogo src={plugin.logo || plugin.metadata?.logo} size={40} />
-          <div>
-            <h2>{pluginOAuthText('providerTitle', locale).replace('{name}', getPluginTitle(plugin))}</h2>
-            {accounts === null ? null : hasAccounts ? (
-              <button
-                type="button"
-                className="oauth-account-count has-accounts"
-                onClick={() => onOpenAuthFiles?.(providerAccounts[0]?.provider ?? provider)}
-                disabled={!onOpenAuthFiles}
-                title={t('oauth.accounts.view', { provider: getPluginTitle(plugin) })}
-              >
-                <UserRound size={13} aria-hidden="true" />
-                {providerAccounts.length === 1
-                  ? t('oauth.accounts.one')
-                  : t('oauth.accounts.count', { count: providerAccounts.length })}
-                {onOpenAuthFiles ? <ChevronRight size={13} aria-hidden="true" /> : null}
-              </button>
-            ) : authorized ? (
-              <span className="state-pill success">{t('oauth.status.completed')}</span>
-            ) : (
-              <span className="oauth-account-count">{t('oauth.accounts.none')}</span>
-            )}
+      const LoginIcon = hasAccounts || authorized ? Plus : LogIn;
+      const title = pluginOAuthText('providerTitle', locale).replace('{name}', getPluginTitle(plugin));
+      return <section className={`panel surface-panel oauth-card${hasAccounts ? ' has-body' : ''}`} key={provider}>
+        <div className="oauth-card-head">
+          <div className="provider-title-row">
+            <div className="oauth-provider-icon">
+              <PluginLogo src={plugin.logo || plugin.metadata?.logo} size={22} />
+            </div>
+            <div className="oauth-provider-meta">
+              <h2 title={title}>{title}</h2>
+              {accounts === null ? null : hasAccounts ? (
+                <button
+                  type="button"
+                  className="oauth-account-count has-accounts"
+                  onClick={() => onOpenAuthFiles?.(providerAccounts[0]?.provider ?? provider)}
+                  disabled={!onOpenAuthFiles}
+                  title={t('oauth.accounts.view', { provider: getPluginTitle(plugin) })}
+                >
+                  <UserRound size={12} aria-hidden="true" />
+                  {providerAccounts.length === 1
+                    ? t('oauth.accounts.one')
+                    : t('oauth.accounts.count', { count: providerAccounts.length })}
+                  {onOpenAuthFiles ? <ChevronRight size={12} aria-hidden="true" /> : null}
+                </button>
+              ) : authorized ? (
+                <span className="state-pill success">{t('oauth.status.completed')}</span>
+              ) : (
+                <span className="oauth-account-count">{t('oauth.accounts.none')}</span>
+              )}
+            </div>
+          </div>
+          <div className="button-row management-card-actions">
+            <button type="button" className="primary-button compact-button" onClick={() => setSelectedProvider(provider)}>
+              <LoginIcon size={15} aria-hidden="true" />{t(hasAccounts || authorized ? 'oauth.addAccount' : 'oauth.signIn')}
+            </button>
           </div>
         </div>
-        <div className="oauth-card-body">
-          {hasAccounts ? (
+        {hasAccounts ? (
+          <div className="oauth-card-body">
             <ul className="oauth-account-list" aria-label={t('oauth.accounts.listLabel', { provider: getPluginTitle(plugin) })}>
               {providerAccounts.slice(0, OAUTH_ACCOUNT_PREVIEW_LIMIT).map(account => {
                 const label = privacy.text(account.label, account.identities);
@@ -157,14 +168,8 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
                 <li className="more">{t('oauth.accounts.more', { count: providerAccounts.length - OAUTH_ACCOUNT_PREVIEW_LIMIT })}</li>
               ) : null}
             </ul>
-          ) : null}
-          <p className="oauth-hint">{pluginOAuthText('providerHint', locale)}</p>
-        </div>
-        <div className="button-row management-card-actions">
-          <button type="button" className="primary-button" onClick={() => setSelectedProvider(provider)}>
-            <LogIn size={16} aria-hidden="true" />{t(hasAccounts || authorized ? 'oauth.addAccount' : 'oauth.signIn')}
-          </button>
-        </div>
+          </div>
+        ) : null}
       </section>;
     })}
     {selectedPlugin && <PluginOAuthDialog

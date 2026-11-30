@@ -3,6 +3,7 @@ dist/
 src-tauri/gen/
 src-tauri/target
 bin-work/
+bin-web/
 cpa-core/
 /portable-app.json
 
@@ -10,6 +11,7 @@ AGENTS.md
 
 agent_docs/
 .codex/
+.agents/
 
 *.log
 *.tmp

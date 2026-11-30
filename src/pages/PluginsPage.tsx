@@ -1,8 +1,11 @@
 import { Notice } from "../components/Notice";
 import { EmptyState } from "../components/EmptyState";
+import { Button, IconButton } from "../components/Button";
+import { SearchInput } from "../components/SearchInput";
+import { ResourceSkeleton } from "../components/Skeleton";
 import { Tabs } from "../components/Tabs";
 import { Switch } from "../components/Switch";
-import { open } from "../services/platform";
+import { open, pickBrowserFile, uploadTempFile, useRuntimeCapabilities } from "../services/platform";
 import { restartCoreProcess } from "../services/coreLifecycle";
 import { openExternalUrl } from "../services/appSettings";
 import { openCoreLogsDirectory } from "../services/coreSettings";
@@ -18,7 +21,7 @@ import {
 } from "../services/plugins";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PluginLogo } from "../components/ProviderLogo";
-import { Check, Copy, Download, ExternalLink, Folder, LogIn, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Folder, LogIn, Puzzle, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { pluginText } from "../i18n/plugins";
 import { FloatingNotice, useAppNotice } from "../appNotice";
@@ -401,14 +404,27 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
       if (installed) onPluginUpdatesResolved?.([plugin.id]);
     }, pt(installed ? "removed" : "removedConfig"));
   };
+  const capabilities = useRuntimeCapabilities();
   const installLocal = async () => {
     if (pending.current) return;
     pending.current = true; setBusy(true);
     try {
-      const selected = await open({ directory: false, title: pt("localInstall"), filters: [{ name: pt("localBinary"), extensions: ["dll", "so", "dylib"] }] });
-      if (!selected || !mounted.current) return;
-      const filename = selected.split(/[\\/]/).pop() || selected;
-      if (!await askConfirmation({ title: pt("localInstall"), message: `${filename}\n\n${pt("localTrust")}`, confirmText: pt("install") }) || !mounted.current) return;
+      let selected: string | null = null;
+      let filename = "";
+      if (capabilities.supportsNativeDialog) {
+        selected = await open({ directory: false, title: pt("localInstall"), filters: [{ name: pt("localBinary"), extensions: ["dll", "so", "dylib"] }] });
+        if (!selected || !mounted.current) return;
+        filename = selected.split(/[\\/]/).pop() || selected;
+        if (!await askConfirmation({ title: pt("localInstall"), message: `${filename}\n\n${pt("localTrust")}`, confirmText: pt("install") }) || !mounted.current) return;
+      } else {
+        const file = await pickBrowserFile(".so,.dll,.dylib");
+        if (!file || !mounted.current) return;
+        filename = file.name;
+        if (!await askConfirmation({ title: pt("localInstall"), message: `${filename}\n\n${pt("localTrust")}`, confirmText: pt("install") }) || !mounted.current) return;
+        const uploaded = await uploadTempFile(file);
+        if (!mounted.current) return;
+        selected = uploaded.path;
+      }
       const path = await installLocalPlugin(selected);
       if (!mounted.current) return;
       setRestartRequired(true);
@@ -449,27 +465,31 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
 
   return <div className="plugins-page" role="region" aria-label={pt("title")}>
     <div className="plugin-navigation">
-      {supported !== null && <Tabs activation="manual" className="plugin-tabs secondary-page-tabs" aria-label={pt("title")} value={tab} disabled={busy}
+      {supported !== null && <Tabs className="plugin-tabs secondary-page-tabs" aria-label={pt("title")} value={tab} disabled={busy}
         onChange={value => { setTab(value); setSearch(""); setFilter("all"); setStoreTags([]); }}
         items={(["installed", "store", "ecpa", "settings"] as const).map(value => ({ value, id: `plugin-tab-${value}`, panelId: "plugin-tab-panel", label: pt(value === "installed" ? "local" : value === "ecpa" ? "featured" : value) }))} />}
       <div className="ecpa-plugins-controls plugin-toolbar">
         {supported === true && tab !== "settings" && tab !== "ecpa" && <>
-        <div className="plugin-search search-control ecpa-plugin-search" data-size="default">
-          <Search size={17} aria-hidden="true" />
-          <input ref={searchRef} type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={tab === "store" ? t("ecpaPlugins.search") : pt("search")} aria-label={pt("search")} />
-          <button type="button" className="icon-button quiet ghost tiny-button plugin-search-clear" disabled={!search} aria-label={t("common.clear")} title={t("common.clear")}
-            onClick={() => { setSearch(""); searchRef.current?.focus(); }}><X size={15} aria-hidden="true" /></button>
-        </div>
+        <SearchInput
+          ref={searchRef}
+          containerClassName="plugin-search ecpa-plugin-search"
+          clearButtonClassName="plugin-search-clear"
+          clearLabel={t("common.clear")}
+          value={search}
+          onChange={setSearch}
+          placeholder={tab === "store" ? t("ecpaPlugins.search") : pt("search")}
+          aria-label={pt("search")}
+        />
         </>}
         <div className="plugin-toolbar-actions">
         {supported === true && tab === "installed" && <div className="plugin-toolbar-group">
-          <button type="button" className="secondary-button plugin-check-updates" disabled={locked || !installedPlugins.length} onClick={() => void load("installed", true, true)}><RefreshCw size={16} aria-hidden="true" />{pt("checkUpdates")}</button>
-          <button type="button" className={`${updatablePlugins.length > 0 ? "primary-button" : "secondary-button"} plugin-update-all`} disabled={locked || !installedPlugins.length || (localUpdates !== null && updatablePlugins.length === 0)} onClick={() => void updateAll()}><Download size={16} aria-hidden="true" />{updatablePlugins.length > 0 ? `${pt("updateAll")} (${updatablePlugins.length})` : pt("updateAll")}</button>
+          <Button variant="secondary" className="plugin-check-updates" disabled={locked || !installedPlugins.length} icon={<RefreshCw size={16} aria-hidden="true" />} onClick={() => void load("installed", true, true)}>{pt("checkUpdates")}</Button>
+          <Button variant={updatablePlugins.length > 0 ? "primary" : "secondary"} className="plugin-update-all" disabled={locked || !installedPlugins.length || (localUpdates !== null && updatablePlugins.length === 0)} icon={<Download size={16} aria-hidden="true" />} onClick={() => void updateAll()}>{updatablePlugins.length > 0 ? `${pt("updateAll")} (${updatablePlugins.length})` : pt("updateAll")}</Button>
         </div>}
         {tab !== "ecpa" && <div className="plugin-toolbar-group">
-        <button type="button" className="secondary-button plugin-development-guide" onClick={() => void openExternalUrl({ url: "https://help.router-for.me/cn/plugin/development.html" }).catch(reason => { if (mounted.current) setError(message(reason)); })}><ExternalLink size={16} aria-hidden="true" />{pt("developmentGuide")}</button>
+        <Button variant="secondary" className="plugin-development-guide" icon={<ExternalLink size={16} aria-hidden="true" />} onClick={() => void openExternalUrl({ url: "https://help.router-for.me/cn/plugin/development.html" }).catch(reason => { if (mounted.current) setError(message(reason)); })}>{pt("developmentGuide")}</Button>
         {data && !data.pluginsEnabled ? <span className="plugin-disabled-hint" role="status" aria-label={pt("disabledHint")} title={pt("disabledHint")}>{pt("pluginsOff")}</span> : null}
-        <button className="secondary-button plugin-refresh" disabled={locked} onClick={() => void load(tabRef.current, tabRef.current === "installed")}><RefreshCw size={16} aria-hidden="true" />{t("common.refresh")}</button>
+        <Button variant="secondary" className="plugin-refresh" disabled={locked} icon={<RefreshCw size={16} aria-hidden="true" />} onClick={() => void load(tabRef.current, tabRef.current === "installed")}>{t("common.refresh")}</Button>
         </div>}
         </div>
       </div>
@@ -498,7 +518,9 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
         </div> : null}
         {tab === "settings" ? <PluginSettingsPanel onSaved={() => { notice.showNotice(pt("saved")); void load(); }} globalControl={<label className="plugin-global-toggle"><Switch checked={data?.pluginsEnabled ?? false} disabled={locked || !data} onChange={e => { const enabled = e.target.checked; void mutate(() => pluginsApi.updateSettings({ enabled }), pt("saved")); }} />{pt("global")}</label>} /> : <>
           {sourceErrors.length ? <details className="plugin-source-errors surface-frame"><summary>{pt("sourceErrors")}</summary>{sourceErrors.map((entry, index) => <p key={index}>{entry.sourceName || entry.sourceId || entry.sourceUrl}: {entry.message}</p>)}{sourceErrors.some(entry => isGitHubRateLimit(entry.message)) ? <GitHubTokenHint /> : null}</details> : null}
-          {loading && <p className="plugin-loading" role="status">{t("common.loading")}…</p>}
+          {loading && (tab === "installed" ? !plugins.length : !storePlugins.length)
+            ? <ResourceSkeleton variant="cards" rows={3} label={t("common.loading")} />
+            : loading && <p className="plugin-loading" role="status">{t("common.loading")}…</p>}
           {tab === "installed" ? <div className="plugin-grid">{plugins.map(plugin => {
             const status = getPluginStatus(plugin, data?.pluginsEnabled ?? false);
             const installed = isPluginInstalled(plugin);
@@ -524,8 +546,8 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
               {plugin.effectiveEnabled && plugin.supportsOAuth && plugin.oauthProvider && <button className="secondary-button compact-button" disabled={locked} onClick={() => setOAuthPlugin(plugin)}><LogIn size={15} />{pt("oauth")}</button>}
               {installed ? <button className="secondary-button compact-button" disabled={locked} onClick={() => void toggle(plugin)}>{pt(plugin.enabled ? "disabled" : "enabled")}</button> : <button className="secondary-button compact-button" disabled={locked} onClick={() => { setSearch(plugin.id); setFilter("all"); setTab("store"); }}><Download size={15} />{pt("findInStore")}</button>}
               <button className="secondary-button compact-button" disabled={locked} onClick={() => setConfigPlugin(plugin)}><Settings2 size={15} />{pt("configure")}</button>
-              {status === "notLoaded" && <button className="secondary-button compact-button" disabled={locked} onClick={() => void openCoreLogsDirectory().catch(reason => { if (mounted.current) setError(message(reason)); })}><Folder size={15} />{pt("openLogs")}</button>}
-              <button className="icon-button danger plugin-delete" disabled={locked} aria-label={removeLabel} title={removeLabel} onClick={() => void remove(plugin)}><Trash2 size={16} /></button>
+              {status === "notLoaded" && capabilities.canOpenFileManager && <button className="secondary-button compact-button" disabled={locked} onClick={() => void openCoreLogsDirectory().catch(reason => { if (mounted.current) setError(message(reason)); })}><Folder size={15} />{pt("openLogs")}</button>}
+              <IconButton variant="danger" quiet={false} className="plugin-delete" disabled={locked} aria-label={removeLabel} title={removeLabel} onClick={() => void remove(plugin)}><Trash2 size={16} /></IconButton>
             </div>
           </article>; })}</div> : <>
             <div className="plugin-grid">{storePlugins.map(entry => {
