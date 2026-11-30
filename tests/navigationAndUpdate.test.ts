@@ -1,10 +1,17 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { appUpdateIndicatorState } from '../src/appUpdateModel';
 import { canOpenAppPage, isAlwaysAvailablePage } from '../src/navigation';
 import { oauthSubpages } from '../src/oauthNavigation';
 import {
   ACCOUNT_SWITCHING_ENTRY_VISIBLE,
+  readSidebarExpandedHubs,
+  readSidebarPluginNavExpanded,
+  SIDEBAR_EXPANDED_HUBS_KEY,
   SIDEBAR_HUBS,
+  SIDEBAR_PLUGIN_EXPANDED_KEY,
+  writeSidebarExpandedHubs,
+  writeSidebarPluginNavExpanded,
+  type SidebarHubId,
 } from '../src/components/SidebarNavConfig';
 
 describe('简易模式、首页、配置与版本管理导航', () => {
@@ -67,5 +74,86 @@ describe('软件与内核更新导航提示点', () => {
 
   test('最新版或检查失败都不显示提示点', () => {
     expect(appUpdateIndicatorState(false, false, false)).toBeNull();
+  });
+});
+
+describe('侧边栏展开状态持久化', () => {
+  const store = new Map<string, string>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+
+  beforeEach(() => {
+    store.clear();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+      },
+    };
+  });
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  });
+
+  test('多分组展开状态可按规范顺序存取并支持清空', () => {
+    expect([...readSidebarExpandedHubs()]).toEqual([]);
+
+    writeSidebarExpandedHubs(['usage', 'access', 'agents', 'usage']);
+    expect(store.get(SIDEBAR_EXPANDED_HUBS_KEY)).toBe(JSON.stringify(['access', 'agents', 'usage']));
+    expect([...readSidebarExpandedHubs()]).toEqual(['access', 'agents', 'usage']);
+
+    writeSidebarExpandedHubs([]);
+    expect(store.get(SIDEBAR_EXPANDED_HUBS_KEY)).toBe('[]');
+    expect([...readSidebarExpandedHubs()]).toEqual([]);
+  });
+
+  test('过滤单页分组、非法项与损坏的 JSON', () => {
+    writeSidebarExpandedHubs(['home', 'config', 'plugins', 'credentials', 'versions'] as SidebarHubId[]);
+    expect([...readSidebarExpandedHubs()]).toEqual(['credentials']);
+
+    store.set(SIDEBAR_EXPANDED_HUBS_KEY, JSON.stringify(['usage', 'unknown', 'home', 123, null, 'access']));
+    expect([...readSidebarExpandedHubs()]).toEqual(['usage', 'access']);
+
+    store.set(SIDEBAR_EXPANDED_HUBS_KEY, '{bad-json');
+    expect([...readSidebarExpandedHubs()]).toEqual([]);
+
+    store.set(SIDEBAR_EXPANDED_HUBS_KEY, JSON.stringify({ access: true }));
+    expect([...readSidebarExpandedHubs()]).toEqual([]);
+  });
+
+  test('插件子导航展开状态可读写且默认折叠', () => {
+    expect(readSidebarPluginNavExpanded()).toBe(false);
+
+    writeSidebarPluginNavExpanded(true);
+    expect(store.get(SIDEBAR_PLUGIN_EXPANDED_KEY)).toBe('true');
+    expect(readSidebarPluginNavExpanded()).toBe(true);
+
+    writeSidebarPluginNavExpanded(false);
+    expect(store.get(SIDEBAR_PLUGIN_EXPANDED_KEY)).toBe('false');
+    expect(readSidebarPluginNavExpanded()).toBe(false);
+
+    store.set(SIDEBAR_PLUGIN_EXPANDED_KEY, 'unexpected');
+    expect(readSidebarPluginNavExpanded()).toBe(false);
+  });
+
+  test('localStorage 不可用时安全降级不抛错', () => {
+    (globalThis as { window?: unknown }).window = {
+      get localStorage(): never {
+        throw new Error('storage blocked');
+      },
+    };
+    expect([...readSidebarExpandedHubs()]).toEqual([]);
+    expect(readSidebarPluginNavExpanded()).toBe(false);
+    expect(() => writeSidebarExpandedHubs(['access', 'usage'])).not.toThrow();
+    expect(() => writeSidebarPluginNavExpanded(true)).not.toThrow();
   });
 });
