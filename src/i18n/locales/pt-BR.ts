@@ -1392,7 +1392,7 @@ export const ptBR: Record<MessageKey, string> = {
   'config.webuiKey.title': 'Chave de gerenciamento',
   'config.webuiKey.heading': 'Credencial de acesso ao gerenciamento',
   'config.webuiKey.description': 'Usada para acessar o console web de gerenciamento do CPA e chamar a API de gerenciamento. Ela é diferente das chaves de autenticação da API listadas acima.',
-  'config.webuiKey.securityHint': 'A chave atual não é exibida. Se esquecê-la, basta redefini-la.',
+  'config.webuiKey.securityHint': 'A chave atual fica oculta por padrão e pode ser revelada, copiada ou redefinida a qualquer momento.',
   'config.webuiKey.newKey': 'Nova chave de gerenciamento',
   'config.webuiKey.confirmKey': 'Confirme a nova chave',
   'config.webuiKey.placeholder': 'Informe uma nova chave em texto simples',

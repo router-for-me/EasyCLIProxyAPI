@@ -1356,7 +1356,7 @@ export const jaOverrides = {
   'config.webuiKey.title': '管理キー',
   'config.webuiKey.heading': '管理 API のアクセス認証情報',
   'config.webuiKey.description': 'CPA Web 管理画面へのログインと管理 API の呼び出しに使用します。上の API 認証キーとは用途が異なります。',
-  'config.webuiKey.securityHint': '既存のキーは表示されません。忘れた場合は、そのままキーを再設定してください。',
+  'config.webuiKey.securityHint': '現在のキーは既定でマスクされており、必要に応じて表示・コピーまたは再設定できます。',
   'config.webuiKey.newKey': '新しい管理キー',
   'config.webuiKey.confirmKey': '新しいキーを確認',
   'config.webuiKey.placeholder': '新しい平文キーを入力',

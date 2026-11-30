@@ -4,7 +4,7 @@ mod proxy;
 mod server;
 mod upload;
 
-use auth::AuthManager;
+use auth::{AuthManager, AuthMode};
 use config::{parse_cli_args, resolve_config, usage_text};
 use ecpa_core::{
     acquire_app_instance_guard, bootstrap_core_states, set_data_dir_override,
@@ -14,7 +14,10 @@ use ecpa_core::{
 use server::{build_router, serve, AppState, WebHostPlatform};
 use std::{
     env,
-    sync::{atomic::AtomicUsize, Arc},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
 };
 use tokio_util::sync::CancellationToken;
 
@@ -59,14 +62,6 @@ fn main() {
         }
     };
 
-    let auth_bootstrap = match AuthManager::initialize(&web_config) {
-        Ok(bootstrap) => bootstrap,
-        Err(error) => {
-            eprintln!("Failed to initialize WebUI authentication: {error}");
-            std::process::exit(1);
-        }
-    };
-
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -82,9 +77,12 @@ fn main() {
 
     let shutdown = CancellationToken::new();
     let active_sse_clients = Arc::new(AtomicUsize::new(0));
+    let uses_management_key = Arc::new(AtomicBool::new(false));
     let host = Arc::new(WebHostPlatform::new(
         web_config.data_dir.clone(),
         Arc::clone(&active_sse_clients),
+        Arc::clone(&uses_management_key),
+        config::is_loopback_host(&web_config.host),
         shutdown.clone(),
     ));
     let core_app = CoreAppHandle::new(host);
@@ -98,6 +96,21 @@ fn main() {
     };
 
     let remote_launch = bootstrap.remote_launch;
+    let auth_bootstrap = match AuthManager::initialize(
+        &web_config,
+        &core_app,
+        remote_launch,
+        bootstrap.generated_management_secret,
+    ) {
+        Ok(bootstrap) => bootstrap,
+        Err(error) => {
+            eprintln!("Failed to initialize WebUI authentication: {error}");
+            shutdown_core_services(&core_app, remote_launch);
+            std::process::exit(1);
+        }
+    };
+    uses_management_key.store(auth_bootstrap.auth.uses_management_key(), Ordering::Release);
+
     if remote_launch {
         ecpa_core::usage::start_usage_collector(core_app.clone());
     } else {
@@ -115,6 +128,7 @@ fn main() {
         static_dir: web_config.static_dir.clone(),
         active_sse_clients,
     };
+    let auth_mode = app_state.auth.mode();
     let router = build_router(app_state);
 
     println!("============================================================");
@@ -124,17 +138,37 @@ fn main() {
     );
     println!("  Listening : {}", web_config.display_url());
     println!("  Data dir  : {}", web_config.data_dir.display());
-    if web_config.no_auth {
-        println!("  Auth      : DISABLED (--no-auth, loopback only)");
-    } else if let Some(generated) = auth_bootstrap.generated_password.as_deref() {
-        println!("  Auth      : Password initialized (saved hashed to webui.toml)");
-        println!("  Password  : {generated}");
-        println!("  Note      : Save this password now; it will not be shown again.");
-    } else {
-        println!("  Auth      : Enabled (cookie session)");
+    match auth_mode {
+        AuthMode::None => {
+            println!("  Auth      : DISABLED (--no-auth, loopback only)");
+        }
+        AuthMode::ManagementKey => {
+            if let Some(generated) = auth_bootstrap.generated_secret.as_deref() {
+                println!("  Auth      : Unified CPA management key (generated & saved)");
+                println!("  Key       : {generated}");
+                println!("  Note      : Use this management key to sign in; you can also view or rotate it in Quick Configuration.");
+            } else {
+                println!("  Auth      : Unified CPA management key (cookie session)");
+            }
+            if auth_bootstrap.legacy_default_warning {
+                println!("  WARNING   : Legacy default key '123456' is still configured. Rotate it immediately in Quick Configuration or via --management-key.");
+            }
+        }
+        AuthMode::PasswordHash => {
+            if let Some(generated) = auth_bootstrap.generated_secret.as_deref() {
+                println!("  Auth      : Standalone password initialized (saved hashed to webui.toml)");
+                println!("  Password  : {generated}");
+                println!("  Note      : Save this password now; it will not be shown again.");
+            } else {
+                println!("  Auth      : Standalone password (webui.toml, cookie session)");
+            }
+        }
     }
     if web_config.trust_proxy {
-        println!("  Proxy     : Trusting X-Forwarded-Proto/Host/For");
+        println!(
+            "  Proxy     : Trusting forwarded headers from {} CIDR(s)",
+            web_config.trusted_proxy_cidrs.len()
+        );
     }
     println!("============================================================");
 

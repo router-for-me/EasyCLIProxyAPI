@@ -325,6 +325,17 @@ pub(crate) async fn save_cpa_config_document(
     } else {
         (false, None)
     };
+    if local && app.requires_management_secret_key() && key_override.as_deref() == Some("") {
+        return Err(DocumentError::Rejected);
+    }
+    if local
+        && app.rejects_legacy_default_management_secret_key()
+        && key_override
+            .as_deref()
+            .is_some_and(crate::is_legacy_default_secret)
+    {
+        return Err(DocumentError::Rejected);
+    }
     if let Some(key) = key_override.as_deref().filter(|key| !key.is_empty()) {
         crate::validate_strong_management_secret_key(key).map_err(|_| DocumentError::Rejected)?;
     }

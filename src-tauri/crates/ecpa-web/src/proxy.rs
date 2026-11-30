@@ -182,9 +182,67 @@ pub async fn proxy_to_local_core(
                 .into_response();
         }
     };
+    if !inject_plugin_html_bootstrap
+        && !upstream_headers.contains_key(reqwest::header::CACHE_CONTROL)
+    {
+        resp_builder = resp_builder.header(header::CACHE_CONTROL, "no-store");
+    }
     resp_builder
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hi = (bytes[index + 1] as char).to_digit(16);
+            let lo = (bytes[index + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                decoded.push(((hi << 4) | lo) as u8);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn normalize_management_proxy_path(path: &str) -> String {
+    let decoded = percent_decode_path(path).replace('\\', "/");
+    let mut segments: Vec<String> = Vec::new();
+    for segment in decoded.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            segments.pop();
+            continue;
+        }
+        segments.push(segment.to_ascii_lowercase());
+    }
+    format!("/{}", segments.join("/"))
+}
+
+/// Blocks generic upstream proxy endpoints (`/v0/management/api-call`,
+/// `/v8/management/requests/api-call`, and any subpaths) from browser traffic
+/// to prevent SSRF via the WebUI proxy.
+pub fn is_blocked_management_proxy_path(path: &str) -> bool {
+    let lower = normalize_management_proxy_path(path);
+    for blocked in [
+        "/v0/management/api-call",
+        "/v8/management/requests/api-call",
+        "/v8/management/api-call",
+    ] {
+        if lower == blocked || lower.starts_with(&format!("{blocked}/")) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn inject_bootstrap_into_html(html: &str) -> String {
@@ -213,5 +271,37 @@ mod tests {
         assert!(output.contains("<HEAD lang=\"en\"><script>"));
         assert!(output.contains("cli-proxy-auth"));
         assert!(!output.contains("Bearer"));
+    }
+
+    #[test]
+    fn blocks_api_call_proxy_paths_including_encoded_and_normalized_variants() {
+        for blocked in [
+            "/v0/management/api-call",
+            "/v0/management/api-call/",
+            "/v0/management//api-call",
+            "/v0/management/./api-call",
+            "/v0/management/foo/../api-call",
+            "/v0/management/api%2dcall",
+            "/v0/management/%61pi-call/extra",
+            "/v8/management/requests/API-CALL",
+            "/v8/management/requests/foo/%2e%2e/api-call",
+            "/v8/management/api-call/sub",
+        ] {
+            assert!(
+                is_blocked_management_proxy_path(blocked),
+                "expected blocked: {blocked}"
+            );
+        }
+        for allowed in [
+            "/v0/management/config",
+            "/v8/management/config",
+            "/v8/management/requests/api-call-stats",
+            "/v0/management/usage",
+        ] {
+            assert!(
+                !is_blocked_management_proxy_path(allowed),
+                "expected allowed: {allowed}"
+            );
+        }
     }
 }

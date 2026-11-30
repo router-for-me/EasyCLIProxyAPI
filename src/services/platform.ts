@@ -29,6 +29,7 @@ import {
   type ServerPathListing,
   type ServerPathPickerOptions,
   type StagedUploadResult,
+  type WebAuthMode,
   type WebAuthStatus,
 } from './rpc';
 
@@ -69,6 +70,7 @@ export type {
   ServerPathListing,
   ServerPathPickerOptions,
   StagedUploadResult,
+  WebAuthMode,
   WebAuthStatus,
 };
 
