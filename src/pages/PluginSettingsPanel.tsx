@@ -1,5 +1,5 @@
 import { Notice } from '../components/Notice';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
 import { pluginText } from '../i18n/plugins';
 import { isRecord } from '../services/managementApi';
@@ -10,6 +10,13 @@ import { ECPA_REGISTRY_URL } from '../services/ecpaPlugins';
 export function PluginSettingsPanel({ onSaved, globalControl }: { onSaved: () => void; globalControl: ReactNode }) {
   const { t, locale } = useI18n();
   const pt = (key: Parameters<typeof pluginText>[0]) => pluginText(key, locale);
+  const idPrefix = useId();
+  const storageTitleId = `${idPrefix}-storage-title`;
+  const registryTitleId = `${idPrefix}-registry-title`;
+  const directoryId = `${idPrefix}-directory`;
+  const sourcesId = `${idPrefix}-sources`;
+  const sourcesHintId = `${idPrefix}-sources-hint`;
+  const authId = `${idPrefix}-auth`;
   const [original, setOriginal] = useState<PluginSettings | null>(null);
   const [directory, setDirectory] = useState('');
   const [sources, setSources] = useState('');
@@ -51,18 +58,40 @@ export function PluginSettingsPanel({ onSaved, globalControl }: { onSaved: () =>
   return <form className="plugin-settings" onSubmit={e => { e.preventDefault(); void save(); }}>
     {error && <Notice tone="error" variant="text">{error}</Notice>}
     {!original ? (error ? <button className="secondary-button" type="button" onClick={() => setAttempt(n => n + 1)}>{pt('retry')}</button> : <p className="plugin-loading" role="status">{t('common.loading')}</p>) : <>
-      <fieldset className="surface-card plugin-settings-card" disabled={busy}>
-        <legend>{pt('storageSettings')}</legend>
-        <div className="plugin-settings-columns plugin-settings-basics">{globalControl}
-        <label className="plugin-field">{pt('directory')}<input value={directory} onChange={e => setDirectory(e.target.value)} /></label></div>
-      </fieldset>
-      <fieldset className="surface-card plugin-settings-card" disabled={busy}>
-        <legend>{pt('registrySettings')}</legend>
-        <div className="plugin-settings-columns">
-        <label className="plugin-field">{pt('sources')}<textarea rows={5} value={sources} onChange={e => setSources(e.target.value)} spellCheck={false} /><small>{t('ecpaPlugins.sourceAutoHint')} <code>{ECPA_REGISTRY_URL}</code></small></label>
-        <label className="plugin-field">{pt('auth')}<textarea rows={5} value={auth} onChange={e => setAuth(e.target.value)} spellCheck={false} /></label>
-        </div>
-      </fieldset>
+      <section className="surface-card plugin-settings-card" aria-labelledby={storageTitleId}>
+        <fieldset className="plugin-settings-fieldset" disabled={busy}>
+          <div className="plugin-settings-card-body">
+            <div className="plugin-settings-card-header">
+              <h2 id={storageTitleId} className="plugin-settings-card-title">{pt('storageSettings')}</h2>
+              {globalControl}
+            </div>
+            <div className="plugin-field">
+              <label className="plugin-field-label" htmlFor={directoryId}>{pt('directory')}</label>
+              <input id={directoryId} value={directory} onChange={e => setDirectory(e.target.value)} spellCheck={false} />
+            </div>
+          </div>
+        </fieldset>
+      </section>
+      <section className="surface-card plugin-settings-card" aria-labelledby={registryTitleId}>
+        <fieldset className="plugin-settings-fieldset" disabled={busy}>
+          <div className="plugin-settings-card-body">
+            <div className="plugin-settings-card-header">
+              <h2 id={registryTitleId} className="plugin-settings-card-title">{pt('registrySettings')}</h2>
+            </div>
+            <div className="plugin-settings-columns">
+              <div className="plugin-field">
+                <label className="plugin-field-label" htmlFor={sourcesId}>{pt('sources')}</label>
+                <textarea id={sourcesId} rows={5} value={sources} onChange={e => setSources(e.target.value)} spellCheck={false} aria-describedby={sourcesHintId} />
+                <small id={sourcesHintId}>{t('ecpaPlugins.sourceAutoHint')} <code>{ECPA_REGISTRY_URL}</code></small>
+              </div>
+              <div className="plugin-field">
+                <label className="plugin-field-label" htmlFor={authId}>{pt('auth')}</label>
+                <textarea id={authId} rows={5} value={auth} onChange={e => setAuth(e.target.value)} spellCheck={false} />
+              </div>
+            </div>
+          </div>
+        </fieldset>
+      </section>
       <div className="plugin-settings-actions"><button className="primary-button" type="submit" disabled={busy}>{busy ? t('common.loading') : t('common.save')}</button></div>
     </>}
   </form>;
