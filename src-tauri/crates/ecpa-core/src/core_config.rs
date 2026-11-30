@@ -15,6 +15,9 @@ pub(crate) use aliases::*;
 pub(crate) use commands::*;
 pub(crate) use extended::*;
 pub(crate) use provider_groups::*;
-pub use settings::{configured_window_size, normalized_saved_window_size};
+pub use settings::{
+    configured_window_size, generate_default_api_key, generate_management_secret_key,
+    is_legacy_default_secret, normalized_saved_window_size, validate_strong_management_secret_key,
+};
 pub(crate) use settings::*;
 pub(crate) use yaml::*;

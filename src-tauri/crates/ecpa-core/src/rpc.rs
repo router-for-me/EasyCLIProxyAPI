@@ -341,6 +341,7 @@ fn lookup_local(command: &str) -> Option<RpcHandler> {
         "add_core_api_key" => crate::core_config::commands::__ecpa_rpc_add_core_api_key,
         "update_core_api_key" => crate::core_config::commands::__ecpa_rpc_update_core_api_key,
         "delete_core_api_key" => crate::core_config::commands::__ecpa_rpc_delete_core_api_key,
+        "get_core_management_secret_key" => crate::core_config::commands::__ecpa_rpc_get_core_management_secret_key,
         "set_core_management_secret_key" => crate::core_config::commands::__ecpa_rpc_set_core_management_secret_key,
         "clear_core_management_secret_key" => crate::core_config::commands::__ecpa_rpc_clear_core_management_secret_key,
         "management_request" => crate::management_api::__ecpa_rpc_management_request,

@@ -1551,7 +1551,7 @@ export const ru: Record<MessageKey, string> = {
   'config.webuiKey.title': 'Ключ управления',
   'config.webuiKey.heading': 'Учетные данные для управления',
   'config.webuiKey.description': 'Используются для входа в веб-консоль управления CPA и вызова Management API. Отличаются от ключей аутентификации API выше.',
-  'config.webuiKey.securityHint': 'Текущий ключ не отображается. Если вы его забыли, просто сбросьте ключ.',
+  'config.webuiKey.securityHint': 'Текущий ключ скрыт по умолчанию; его можно показать, скопировать или сменить в любой момент.',
   'config.webuiKey.newKey': 'Новый ключ управления',
   'config.webuiKey.confirmKey': 'Подтвердить new key',
   'config.webuiKey.placeholder': 'Введите новый ключ в открытом виде',

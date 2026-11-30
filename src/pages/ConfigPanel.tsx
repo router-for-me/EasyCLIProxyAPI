@@ -8,6 +8,7 @@ import { openExternalUrl } from '../services/appSettings';
 import { pollWhileActive } from '../services/windowActivity';
 import {
   getCoreConfigSettings,
+  getCoreManagementSecretKey,
   getSoftwareSettings,
   saveCoreProxySettings,
   getCoreTlsSettings,
@@ -25,6 +26,7 @@ import {
   saveSessionRoutingSettings as saveSessionRoutingSettingsCommand,
   saveSoftwareSettings as saveSoftwareSettingsCommand,
 } from '../services/coreSettings';
+import { generateSecureApiKey } from './configManagement/apiKey';
 import { managementApi } from '../services/managementApi';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import type { CoreConfigSettings, CoreApiKey, SoftwareSettings, CloseBehavior, CoreTlsSettings } from '../services/coreSettings';
@@ -38,7 +40,7 @@ import {
 } from '../services/reverseProxy';
 import { CoolingToggle } from '../components/settings/CoolingToggle';
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { open, useRuntimeCapabilities } from '../services/platform';
+import { isWebUi, open, useRuntimeCapabilities, useWebAuthStatus } from '../services/platform';
 import { APP_NAVIGATION_REQUEST_EVENT, type AppNavigationRequest } from '../navigation';
 import {
   AlertCircle,
@@ -224,8 +226,12 @@ export function ConfigPanelPage() {
   const [managementSecretDraft, setManagementSecretDraft] = useState('');
   const [managementSecretConfirm, setManagementSecretConfirm] = useState('');
   const [showManagementSecret, setShowManagementSecret] = useState(false);
+  const [revealedManagementSecret, setRevealedManagementSecret] = useState<string | null>(null);
+  const [revealingManagementSecret, setRevealingManagementSecret] = useState(false);
+  const [copiedManagementSecret, setCopiedManagementSecret] = useState(false);
   const [revealedKeyMap, setRevealedKeyMap] = useState<Record<string, boolean>>({});
   const [managementSecretError, setManagementSecretError] = useState('');
+  const webAuthStatus = useWebAuthStatus();
   const [outboundProxyDraft, setOutboundProxyDraft] = useState<Pick<CoreConfigSettings, 'proxyUrl' | 'proxyOverride'> | null>(null);
   const [outboundProxyError, setOutboundProxyError] = useState(false);
   const [debugDraft, setDebugDraft] = useState(false);
@@ -344,6 +350,7 @@ export function ConfigPanelPage() {
   const loggingDraftDirtyRef = useRef(false);
   const otherDraftDirtyRef = useRef({ tls: false });
   const copyTimerRef = useRef<number | null>(null);
+  const managementCopyTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const softwarePersistedRef = useRef<SoftwareSettings | null>(null);
   const softwareDesiredRef = useRef<SoftwarePreferenceValues | null>(null);
@@ -572,6 +579,7 @@ export function ConfigPanelPage() {
     if (!external) void loadReverseProxy();
     void onConfigFilesChanged(() => {
       if (!disposed) {
+        setRevealedManagementSecret(null);
         void loadSettings('preserve');
         void loadSoftwareSettings('preserve');
         void loadTlsSettings('preserve');
@@ -587,6 +595,9 @@ export function ConfigPanelPage() {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (managementCopyTimerRef.current !== null) {
+        window.clearTimeout(managementCopyTimerRef.current);
+      }
       if (softwareSavedTimerRef.current !== null) {
         window.clearTimeout(softwareSavedTimerRef.current);
         softwareSavedTimerRef.current = null;
@@ -596,6 +607,9 @@ export function ConfigPanelPage() {
 
   const applySettings = (result: CoreConfigSettings, mode: DraftRefreshMode = 'replace') => {
     setSettings(result);
+    if (!result.managementSecretConfigured || !result.managementSecretReadable || mode === 'replace') {
+      setRevealedManagementSecret(null);
+    }
     if (mode === 'preserve') {
       const dirty = networkDraftDirtyRef.current;
       if (!dirty.port) setPortDraft(String(result.port));
@@ -814,15 +828,123 @@ export function ConfigPanelPage() {
     await performSaveOutboundProxy();
   };
 
-  const generateManagementSecret = () => {
+  const buildRandomManagementSecret = () => {
     const bytes = new Uint8Array(24);
     crypto.getRandomValues(bytes);
     const value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-    const secret = `webui-${value}`;
+    return `webui-${value}`;
+  };
+
+  const generateManagementSecret = () => {
+    const secret = buildRandomManagementSecret();
     setManagementSecretDraft(secret);
     setManagementSecretConfirm(secret);
     setShowManagementSecret(true);
     setManagementSecretError('');
+  };
+
+  const toggleRevealManagementSecret = async () => {
+    managementFeedback.clearNotice();
+    if (revealedManagementSecret !== null) {
+      setRevealedManagementSecret(null);
+      return;
+    }
+    if (revealingManagementSecret) return;
+    setRevealingManagementSecret(true);
+    try {
+      const secret = await getCoreManagementSecretKey();
+      if (secret) {
+        setRevealedManagementSecret(secret);
+      } else {
+        managementFeedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+      }
+    } catch {
+      managementFeedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+    } finally {
+      setRevealingManagementSecret(false);
+    }
+  };
+
+  const copyTextToClipboard = async (text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // Fall back to textarea copy on non-HTTPS LAN / restricted webview contexts
+      }
+    }
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    try {
+      const copied = document.execCommand('copy');
+      if (!copied) {
+        throw new Error('Copy command returned false');
+      }
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  };
+
+  const copyCurrentManagementSecret = async () => {
+    managementFeedback.clearNotice();
+    try {
+      const secret = revealedManagementSecret ?? await getCoreManagementSecretKey();
+      if (!secret) {
+        managementFeedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+        return;
+      }
+      await copyTextToClipboard(secret);
+      setCopiedManagementSecret(true);
+      if (managementCopyTimerRef.current !== null) {
+        window.clearTimeout(managementCopyTimerRef.current);
+      }
+      managementCopyTimerRef.current = window.setTimeout(() => {
+        setCopiedManagementSecret(false);
+        managementCopyTimerRef.current = null;
+      }, 1800);
+      managementFeedback.showNotice({ key: 'ui.config.webuiKey.copied' }, 'success');
+    } catch {
+      managementFeedback.showNotice({ key: 'config.notice.keyCopyFailed' }, 'error');
+    }
+  };
+
+  const regenerateLegacyApiKey = async (entry: CoreApiKey) => {
+    if (busyAction !== null) return;
+    const nextKey = generateSecureApiKey();
+    await runMutation(
+      'update-key',
+      () => updateCoreApiKey({
+        originalApiKey: entry.apiKey,
+        apiKey: nextKey,
+        remark: entry.remark,
+      }),
+      t('config.notice.keyUpdated'),
+    );
+  };
+
+  const regenerateLegacyManagementKey = async () => {
+    if (busyAction !== null) return;
+    const nextKey = buildRandomManagementSecret();
+    const saved = await runMutation(
+      'management-secret',
+      () => setCoreManagementSecretKey({ secretKey: nextKey }),
+      t('config.webuiKey.notice.updated'),
+    );
+    if (saved) {
+      setManagementSecretDraft('');
+      setManagementSecretConfirm('');
+      setShowManagementSecret(false);
+      setManagementSecretError('');
+      setRevealedManagementSecret(null);
+    }
   };
 
   const discardManagementSecretDraft = () => {
@@ -861,6 +983,7 @@ export function ConfigPanelPage() {
       setManagementSecretConfirm('');
       setShowManagementSecret(false);
       setManagementSecretError('');
+      setRevealedManagementSecret(null);
     }
     return saved;
   };
@@ -879,7 +1002,13 @@ export function ConfigPanelPage() {
     });
     if (!confirmed) return;
     const saved = await runMutation('management-secret', () => clearCoreManagementSecretKey(), templateText(templateMessages.managementDisabled, locale));
-    if (saved) { setManagementSecretDraft(''); setManagementSecretConfirm(''); setShowManagementSecret(false); setManagementSecretError(''); }
+    if (saved) {
+      setManagementSecretDraft('');
+      setManagementSecretConfirm('');
+      setShowManagementSecret(false);
+      setManagementSecretError('');
+      setRevealedManagementSecret(null);
+    }
   };
 
   const submitApiKey = async (event: FormEvent) => {
@@ -1018,7 +1147,7 @@ export function ConfigPanelPage() {
   const copyApiKey = async (apiKey: string, index: number) => {
     keyFeedback.clearNotice();
     try {
-      await navigator.clipboard.writeText(apiKey);
+      await copyTextToClipboard(apiKey);
       setCopiedIndex(index);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -1734,6 +1863,27 @@ export function ConfigPanelPage() {
           </div>
 
           <div className="config-key-list" aria-busy={nativeSectionsPending || undefined}>
+            {!nativeSectionsPending && settings?.apiKeys.some((entry) => entry.apiKey.trim() === '123456') ? (() => {
+              const legacyEntry = settings.apiKeys.find((entry) => entry.apiKey.trim() === '123456')!;
+              return (
+                <Notice
+                  tone="warn"
+                  className="config-security-notice"
+                  action={(
+                    <button
+                      type="button"
+                      className="secondary-button compact-button"
+                      disabled={keysDisabled}
+                      onClick={() => void regenerateLegacyApiKey(legacyEntry)}
+                    >
+                      {t('ui.config.security.regenerateNow')}
+                    </button>
+                  )}
+                >
+                  {t('ui.config.security.legacyApiKeyWarn')}
+                </Notice>
+              );
+            })() : null}
             {nativeSectionsPending ? (
               Array.from({ length: 5 }, (_, index) => (
                 <div className="config-key-row skeleton" key={index} aria-hidden="true">
@@ -1856,6 +2006,72 @@ export function ConfigPanelPage() {
 
           <div className="config-management-content">
             {settings?.managementSecretConfigured === false ? <p role="status">{templateText(templateMessages.managementDisabled, locale)}</p> : null}
+            {settings?.managementSecretIsLegacyDefault ? (
+              <Notice
+                tone="warn"
+                className="config-security-notice"
+                action={(
+                  <button
+                    type="button"
+                    className="secondary-button compact-button"
+                    disabled={managementControlsDisabled}
+                    onClick={() => void regenerateLegacyManagementKey()}
+                  >
+                    {t('ui.config.security.regenerateNow')}
+                  </button>
+                )}
+              >
+                {t('ui.config.security.legacyManagementKeyWarn')}
+              </Notice>
+            ) : null}
+            {settings?.managementSecretConfigured && settings?.managementSecretReadable ? (
+              <div className="config-key-row config-management-current-row">
+                <div className="config-key-identity">
+                  <div className="config-key-details">
+                    <div className="config-key-label-line">
+                      <strong>{t('ui.config.webuiKey.currentKey')}</strong>
+                    </div>
+                    <code
+                      className={revealedManagementSecret !== null ? 'is-revealed' : ''}
+                      title={revealedManagementSecret ?? settings.managementSecretMasked ?? '••••••••'}
+                    >
+                      {revealedManagementSecret ?? settings.managementSecretMasked ?? '••••••••'}
+                    </code>
+                  </div>
+                </div>
+                <div className="config-key-actions">
+                  <button
+                    type="button"
+                    className={`icon-button quiet small-button${revealedManagementSecret !== null ? ' is-revealed' : ''}`}
+                    onClick={() => void toggleRevealManagementSecret()}
+                    disabled={managementControlsDisabled || revealingManagementSecret}
+                    aria-pressed={revealedManagementSecret !== null}
+                    title={revealedManagementSecret !== null ? t('config.keys.hide') : t('config.keys.show')}
+                    aria-label={revealedManagementSecret !== null ? t('config.keys.hide') : t('config.keys.show')}
+                  >
+                    {revealedManagementSecret !== null ? (
+                      <Eye size={15} strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <EyeOff size={15} strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button quiet small-button"
+                    onClick={() => void copyCurrentManagementSecret()}
+                    disabled={managementControlsDisabled}
+                    title={copiedManagementSecret ? t('ui.config.webuiKey.copied') : t('ui.config.webuiKey.copy')}
+                    aria-label={copiedManagementSecret ? t('ui.config.webuiKey.copied') : t('ui.config.webuiKey.copy')}
+                  >
+                    {copiedManagementSecret ? (
+                      <Check size={15} aria-hidden="true" />
+                    ) : (
+                      <Copy size={15} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             <form
               className="config-management-form"
@@ -1940,7 +2156,21 @@ export function ConfigPanelPage() {
                   {managementSecretError || ' '}
                 </span>
                 <div className="config-management-actions">
-                  <button type="button" className="secondary-button compact-button" disabled={managementControlsDisabled || settings?.managementSecretConfigured === false} onClick={() => void disableManagement()}>
+                  <button
+                    type="button"
+                    className="secondary-button compact-button"
+                    disabled={
+                      managementControlsDisabled
+                      || settings?.managementSecretConfigured === false
+                      || (isWebUi() && webAuthStatus.authMode === 'management-key' && !external)
+                    }
+                    title={
+                      isWebUi() && webAuthStatus.authMode === 'management-key' && !external
+                        ? t('ui.config.webuiKey.disableBlockedWebui')
+                        : undefined
+                    }
+                    onClick={() => void disableManagement()}
+                  >
                     {templateText(templateMessages.disableManagement, locale)}
                   </button>
                   <button
