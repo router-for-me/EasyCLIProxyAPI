@@ -64,6 +64,35 @@ describe('shared choice controls', () => {
     expect(html).toContain('aria-selected="true"');
     expect(html).toContain('aria-labelledby="home-protocol-claude"');
     expect(html).toContain('tabindex="0"');
+    expect(html).not.toContain('home-endpoint-scope');
+  });
+  it('shows the LAN/local scope switcher and defaults to the LAN URL on wildcard listen hosts', () => {
+    const html = renderToStaticMarkup(<I18nProvider><HomeAccessPanel
+      profiles={[{
+        id: 'openai',
+        name: 'OpenAI',
+        description: '',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        lanBaseUrl: 'http://192.168.100.100:8317/v1',
+        wildcardListen: true,
+      }]}
+      apiKey={null} keyError={false} ready copiedField="" onCopy={async () => {}} /></I18nProvider>);
+    expect(html).toContain('home-endpoint-scope');
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toContain('http://192.168.100.100:8317/v1');
+    expect(html).not.toContain('http://127.0.0.1:8317/v1');
+
+    const fallbackHtml = renderToStaticMarkup(<I18nProvider><HomeAccessPanel
+      profiles={[{
+        id: 'openai',
+        name: 'OpenAI',
+        description: '',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        wildcardListen: true,
+      }]}
+      apiKey={null} keyError={false} ready lanDetecting={false} copiedField="" onCopy={async () => {}} /></I18nProvider>);
+    expect(fallbackHtml).toContain('home-endpoint-scope');
+    expect(fallbackHtml).toContain('http://127.0.0.1:8317/v1');
   });
   it('keeps exactly one available tab stop for missing or disabled values', () => {
     for (const Component of [Tabs, SegmentedControl]) for (const value of ['missing', 'one']) {

@@ -481,8 +481,6 @@ input::-ms-clear {
   /* Default every card to full width (using internal multi-column grids), then pair exact 2-card native peers. */
   .config-page .config-settings-content :is(.config-settings-cards > section, .template-config-card, #config-native-aliases, #config-native-sensitive-words) { grid-column: 1 / -1; }
   .config-page .config-settings-content :is(
-    #config-native-network:has(+ #config-system-proxy),
-    #config-system-proxy,
     #config-native-routing,
     #config-native-retry
   ) {
@@ -597,10 +595,10 @@ input::-ms-clear {
 }
 @container settings-card (min-width: 360px) {
   .config-page .config-settings-content #config-native-management .config-management-field {
-    grid-template-columns: 82px minmax(0, 1fr);
-    align-items: center;
-    gap: 6px 12px;
-    min-height: 36px;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    gap: 5px;
+    min-height: 0;
   }
   .config-page .config-settings-content #config-native-management .config-management-field > :is(input, .config-secret-input) {
     max-width: none;
@@ -1028,14 +1026,212 @@ input::-ms-clear {
 
 .config-page .config-settings-content .config-proxy-heading { max-width: none; }
 
-@container settings-card (min-width: 260px) {
-  .config-page #config-native-network .config-network-grid {
-    grid-template-columns: minmax(0, 1.65fr) minmax(96px, 0.85fr);
-    gap: 8px 14px;
+/* Merged Service & Access card: left title + subtitle, right-aligned compact controls */
+.config-page .config-service-access-card {
+  gap: 0;
+}
+.config-page .config-service-access-card > .config-panel-heading {
+  margin-bottom: 0;
+}
+.config-page .config-service-rows {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.config-page .config-service-row-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0;
+  min-width: 0;
+}
+.config-page .config-service-row-group:last-child {
+  padding-bottom: 0;
+}
+.config-page .config-service-row-group + .config-service-row-group {
+  border-top: 1px solid var(--border-color);
+}
+.config-page .config-service-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  min-width: 0;
+}
+.config-page .config-service-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.config-page .config-service-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.config-page .config-service-row-desc {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.config-page .config-service-row-controls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 10px 16px;
+  margin-left: auto;
+  max-width: 100%;
+}
+.config-page .config-service-row-controls .config-proxy-system-toggle {
+  margin: 0;
+}
+.config-page .config-service-endpoint {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.config-page .config-service-endpoint:hover:not(:focus-within):not(:has(> input:disabled)) {
+  border-color: var(--border-hover);
+}
+.config-page .config-service-endpoint:focus-within {
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px var(--ui-focus-ring);
+}
+.config-page .config-service-endpoint.is-error {
+  border-color: var(--color-danger-border);
+  box-shadow: var(--config-network-error-ring);
+}
+.config-page .config-service-endpoint:has(> input:disabled) {
+  background: var(--color-surface-hover);
+}
+.config-page .config-service-endpoint > input {
+  height: 100%;
+  border: 0;
+  border-radius: var(--radius-none);
+  background: transparent;
+  box-shadow: none;
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  outline: none;
+}
+.config-page .config-service-endpoint > input:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+.config-page .config-service-host-input {
+  width: 152px;
+  padding: 0 8px 0 11px;
+}
+.config-page .config-service-port-input {
+  width: 68px;
+  padding: 0 11px 0 8px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.config-page .config-service-colon {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.config-page .config-service-key-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.config-page .config-service-key-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--success-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color) 18%, transparent);
+  flex: none;
+}
+.config-page .config-service-key-status.is-unset .config-service-key-dot {
+  background: var(--text-tertiary);
+  box-shadow: none;
+  opacity: 0.6;
+}
+.config-page .config-service-key-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.config-page .config-service-key-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+.config-page .config-service-key-inputs-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.config-page .config-service-key-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.config-page .config-service-key-field .config-secret-input {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+.config-page .config-service-key-drawer .config-secret-input input {
+  height: 36px;
+}
+.config-page .config-service-key-drawer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.config-page .config-service-key-drawer-footer > .config-inline-dirty-actions {
+  margin-left: auto;
+}
+.config-page .config-service-row-footer {
+  padding-top: 2px;
+}
+@container settings-card (max-width: 680px) {
+  .config-page .config-service-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
   }
-  .config-page #config-native-network .config-network-field > input {
+  .config-page .config-service-row-info {
+    flex: none;
+  }
+  .config-page .config-service-row-controls {
+    justify-content: space-between;
+    margin-left: 0;
     width: 100%;
-    max-width: none;
+  }
+  .config-page .config-service-key-inputs {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

@@ -231,17 +231,38 @@ pub(crate) fn lock_core_config_file() -> Result<std::sync::MutexGuard<'static, (
 }
 
 pub(crate) fn read_installed_core_config_settings() -> Result<CoreConfigSettings, String> {
+    let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
+    read_core_config_settings_at(&config_path)
+}
+
+pub(crate) fn read_core_config_settings_at(
+    config_path: &Path,
+) -> Result<CoreConfigSettings, String> {
     let _config_guard = lock_core_config_file()?;
-    let (_, document) = read_core_config_document()?;
+    let (_, document) = read_core_config_document_at(config_path)?;
     core_config_settings_from_value(&document)
 }
 
 pub(crate) fn current_core_config_settings(
     gui_config_state: &GuiConfigState,
 ) -> Result<CoreConfigSettings, String> {
+    let base_dir = core_base_dir()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
+    current_core_config_settings_at(&base_dir, &config_path, gui_config_state)
+}
+
+pub(crate) fn current_core_config_settings_at(
+    base_dir: &Path,
+    config_path: &Path,
+    gui_config_state: &GuiConfigState,
+) -> Result<CoreConfigSettings, String> {
     if config_path.is_file() {
-        read_installed_core_config_settings()
+        if let Err(error) =
+            sync_newer_gui_config_to_core_at(base_dir, config_path, gui_config_state)
+        {
+            eprintln!("Failed to sync newer GUI configuration before reading kernel settings: {error}");
+        }
+        read_core_config_settings_at(config_path)
     } else {
         let config = gui_config_state.snapshot()?;
         Ok(CoreConfigSettings::from(&config))
@@ -573,8 +594,16 @@ pub(crate) fn patch_core_api_keys(api_keys: &[String]) -> Result<(), String> {
 }
 
 pub(crate) fn patch_core_management_secret_key(secret_key: &str) -> Result<(), String> {
+    let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
+    patch_core_management_secret_key_at(&config_path, secret_key)
+}
+
+pub(crate) fn patch_core_management_secret_key_at(
+    config_path: &Path,
+    secret_key: &str,
+) -> Result<(), String> {
     let secret_key = secret_key.to_string();
-    patch_existing_core_config(move |document| {
+    patch_existing_core_config_at(config_path, move |document| {
         let v8 = core_config_uses_v8(document);
         set_core_yaml_path_value(
             document,
@@ -1845,15 +1874,21 @@ pub(crate) fn set_yaml_edit_nested_value(
 
 pub(crate) fn read_core_config_document() -> Result<(PathBuf, serde_norway::Value), String> {
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
+    read_core_config_document_at(&config_path)
+}
+
+pub(crate) fn read_core_config_document_at(
+    config_path: &Path,
+) -> Result<(PathBuf, serde_norway::Value), String> {
     if !config_path.is_file() {
         return Err("Kernel configuration has not been generated. Start the CPA kernel first".to_string());
     }
 
-    let content = fs::read_to_string(&config_path)
-        .map_err(|err| format!("Failed to read kernel configuration {}: {err}", path_to_string(&config_path)))?;
+    let content = fs::read_to_string(config_path)
+        .map_err(|err| format!("Failed to read kernel configuration {}: {err}", path_to_string(config_path)))?;
     let document = serde_norway::from_str(&content)
         .map_err(|err| format!("Failed to parse kernel configuration: {err}"))?;
-    Ok((config_path, document))
+    Ok((config_path.to_path_buf(), document))
 }
 
 pub(crate) fn core_config_settings_from_value(

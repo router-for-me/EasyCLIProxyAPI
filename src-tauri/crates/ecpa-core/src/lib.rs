@@ -126,7 +126,7 @@ const CORE_CONFIG_FILE: &str = "config.yaml";
 const CORE_EXAMPLE_CONFIG_FILE: &str = "config.example.yaml";
 const CORE_VERSION_FILE: &str = "core-version.txt";
 const CORE_CHECKSUMS_FILE: &str = "checksums.txt";
-const GUI_CONFIG_FILE: &str = "config.toml";
+pub const GUI_CONFIG_FILE: &str = "config.toml";
 const LEGACY_GUI_CONFIG_FILE: &str = "cpa-gui.yaml";
 pub const MIN_MAIN_WINDOW_WIDTH: u32 = 640;
 pub const MIN_MAIN_WINDOW_HEIGHT: u32 = 600;
@@ -292,6 +292,7 @@ pub struct CoreProcessState {
     pub recovery: core_recovery::CoreRecovery,
     child: Mutex<Option<CoreChild>>,
     adopted_processes: Mutex<Vec<AdoptedCoreProcess>>,
+    active_endpoint: Mutex<Option<(String, u16)>>,
     starting: AtomicBool,
     pub shutting_down: AtomicBool,
     pub shutdown_complete: AtomicBool,
@@ -2010,10 +2011,30 @@ impl CoreProcessState {
             recovery: core_recovery::CoreRecovery::default(),
             child: Mutex::new(None),
             adopted_processes: Mutex::new(Vec::new()),
+            active_endpoint: Mutex::new(None),
             starting: AtomicBool::new(starting),
             shutting_down: AtomicBool::new(false),
             shutdown_complete: AtomicBool::new(false),
             preserve_on_exit: AtomicBool::new(false),
+        }
+    }
+
+    fn set_active_endpoint(&self, host: String, port: u16) {
+        if let Ok(mut endpoint) = self.active_endpoint.lock() {
+            *endpoint = Some((host, port));
+        }
+    }
+
+    fn active_endpoint(&self) -> Option<(String, u16)> {
+        self.active_endpoint
+            .lock()
+            .ok()
+            .and_then(|endpoint| endpoint.clone())
+    }
+
+    fn clear_active_endpoint(&self) {
+        if let Ok(mut endpoint) = self.active_endpoint.lock() {
+            *endpoint = None;
         }
     }
 
@@ -2046,6 +2067,7 @@ impl CoreProcessState {
                     Ok(Some(exit)) => {
                         self.recovery.exited(format!("PID {}: {exit}", process.id()));
                         *child = None;
+                        self.clear_active_endpoint();
                     }
                     // A status-check error is not proof of exit. Dropping a live
                     // CoreChild would terminate its Windows job and create an outage.
@@ -2066,6 +2088,7 @@ impl CoreProcessState {
                 });
                 if had_processes && processes.is_empty() {
                     self.recovery.exited("Adopted kernel process exited".into());
+                    self.clear_active_endpoint();
                 }
                 processes.first().map(|process| process.process_id)
             })
@@ -2224,10 +2247,25 @@ impl GuiConfigState {
     }
 
     fn set_run_on_startup(&self, run_on_startup: bool) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.run_on_startup = run_on_startup;
-            Ok(())
-        })
+        let mut current = self
+            .inner
+            .lock()
+            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
+        if current.run_on_startup == run_on_startup {
+            return Ok(current.clone());
+        }
+        let mut config = current.clone();
+        config.run_on_startup = run_on_startup;
+        sanitize_gui_config(&mut config)?;
+        patch_gui_config_fields_on_disk(&config, |root| {
+            set_codex_table_item(
+                root,
+                "run-on-startup",
+                toml_edit::value(config.run_on_startup),
+            );
+        })?;
+        *current = config.clone();
+        Ok(config)
     }
 
     pub fn set_close_behavior(
@@ -2299,13 +2337,49 @@ impl GuiConfigState {
         size: SavedWindowSize,
         position: Option<(i32, i32)>,
     ) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.window_width = Some(size.width);
-            config.window_height = Some(size.height);
-            config.window_x = position.map(|(x, _)| x);
-            config.window_y = position.map(|(_, y)| y);
-            Ok(())
-        })
+        let mut current = self
+            .inner
+            .lock()
+            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
+        let next_width = Some(size.width);
+        let next_height = Some(size.height);
+        let next_x = position.map(|(x, _)| x);
+        let next_y = position.map(|(_, y)| y);
+        if current.window_width == next_width
+            && current.window_height == next_height
+            && current.window_x == next_x
+            && current.window_y == next_y
+        {
+            return Ok(current.clone());
+        }
+        let mut config = current.clone();
+        config.window_width = next_width;
+        config.window_height = next_height;
+        config.window_x = next_x;
+        config.window_y = next_y;
+        sanitize_gui_config(&mut config)?;
+        patch_gui_config_fields_on_disk(&config, |root| {
+            for (key, dimension) in [
+                ("window-width", config.window_width),
+                ("window-height", config.window_height),
+            ] {
+                if let Some(dimension) = dimension {
+                    set_codex_table_item(root, key, toml_edit::value(i64::from(dimension)));
+                } else {
+                    root.remove(key);
+                }
+            }
+            for (key, coordinate) in [("window-x", config.window_x), ("window-y", config.window_y)]
+            {
+                if let Some(coordinate) = coordinate {
+                    set_codex_table_item(root, key, toml_edit::value(i64::from(coordinate)));
+                } else {
+                    root.remove(key);
+                }
+            }
+        })?;
+        *current = config.clone();
+        Ok(config)
     }
 
     fn set_management_secret_key(&self, secret_key: String) -> Result<GuiConfigFile, String> {
