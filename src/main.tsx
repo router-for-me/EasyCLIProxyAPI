@@ -2,6 +2,7 @@ import './styles/layers.css';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
+  getWebAuthSnapshot,
   hasBackend,
   initializeRuntimeTransport,
   isWebUi,
@@ -46,7 +47,7 @@ function WebAuthGate({
   const [ready, setReady] = useState<ReadyPayload | null>(initialReady);
   const [loading, setLoading] = useState(false);
 
-  const needsWebLogin = isWebUi() && !auth.authenticated;
+  const needsWebLogin = (isWebUi() || auth.mode === 'webui') && !auth.authenticated;
 
   useEffect(() => {
     if (needsWebLogin) {
@@ -92,15 +93,16 @@ function WebAuthGate({
 }
 
 async function bootstrap() {
-  const auth = await initializeRuntimeTransport();
+  let auth = await initializeRuntimeTransport();
   let browserMockEnabled = false;
   if (import.meta.env.DEV && !hasBackend()) {
     const { installBrowserMock } = await import('./mocks/browserMock');
     browserMockEnabled = installBrowserMock() !== null;
+    auth = getWebAuthSnapshot();
     void reloadCustomThemes();
   }
 
-  const initialReady = isWebUi() && !auth.authenticated
+  const initialReady = (isWebUi() || auth.mode === 'webui') && !auth.authenticated
     ? null
     : await loadAuthenticatedAppState(browserMockEnabled);
 

@@ -99,7 +99,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
     }
     assert.equal(await page.getByLabel('搜索设置', { exact: true }).count(), 1);
     assert.equal(await page.locator('.config-settings-views').count(), 0);
-    const fieldHelp = page.locator('#config-native-management .settings-help-trigger').first();
+    const fieldHelp = page.locator('#config-native-network .settings-help-trigger').first();
     assert.equal(await fieldHelp.getAttribute('aria-expanded'), 'false');
     assert.ok(await fieldHelp.getAttribute('aria-controls'));
     assert.ok(await fieldHelp.getAttribute('aria-label'), 'Help icons need a meaningful accessible name');

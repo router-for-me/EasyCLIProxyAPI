@@ -27,6 +27,13 @@
   transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
+:where(.segmented-control.compact) > button {
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: var(--font-size-caption);
+  line-height: 1.3;
+}
+
 :where(.segmented-control) > button:hover:not(:disabled, .active) {
   background: color-mix(in srgb, var(--bg-card) 55%, transparent);
   color: var(--text-primary);

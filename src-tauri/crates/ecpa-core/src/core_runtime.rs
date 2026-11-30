@@ -1661,9 +1661,12 @@ pub(crate) fn is_management_port_open(port: u16) -> bool {
 
 fn core_management_address(listen_host: &str, port: u16) -> Result<SocketAddr, String> {
     let host = core_connect_host(listen_host);
-    let ip = host
-        .parse::<IpAddr>()
-        .map_err(|_| format!("Invalid core listen IP: {listen_host}"))?;
+    let ip = if host.eq_ignore_ascii_case("localhost") {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        host.parse::<IpAddr>()
+            .map_err(|_| format!("Invalid core listen IP: {listen_host}"))?
+    };
     Ok(SocketAddr::new(ip, port))
 }
 
@@ -1888,6 +1891,7 @@ pub(crate) fn start_core_process_inner(
     let child = start_once().map_err(|failure| failure.message(&log_path))?;
 
     process_state.store_child(child)?;
+    process_state.set_active_endpoint(effective_config.host, effective_config.port);
     Ok(())
 }
 
@@ -2112,6 +2116,7 @@ pub(crate) fn stop_core_process_inner(process_state: &CoreProcessState) -> Resul
 
 pub(crate) fn stop_core_processes(process_state: &CoreProcessState, include_untracked: bool) -> Result<(), String> {
     process_state.recovery.cancel();
+    process_state.clear_active_endpoint();
     let mut stopped_any = false;
     let mut errors = Vec::new();
 
@@ -2776,10 +2781,19 @@ pub(crate) fn adopt_existing_core_processes(
         }
     }
     process_state.adopt_process_ids(&binary_path, process_ids.clone())?;
-    Ok(process_ids
+    let alive = process_ids
         .into_iter()
         .filter(|process_id| is_process_alive(*process_id))
-        .collect())
+        .collect::<Vec<_>>();
+    if alive.is_empty() {
+        process_state.clear_active_endpoint();
+    } else {
+        let (host, port) = read_installed_core_config_settings()
+            .map(|settings| (settings.host, settings.port))
+            .unwrap_or_else(|_| (config.host.clone(), config.port));
+        process_state.set_active_endpoint(host, port);
+    }
+    Ok(alive)
 }
 
 pub(crate) fn prepare_core_for_app_update(process_state: &CoreProcessState) -> Result<(), String> {

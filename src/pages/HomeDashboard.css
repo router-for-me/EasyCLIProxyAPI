@@ -58,7 +58,8 @@
 :root[data-theme='dark'] #home-protocol-openai img { filter: invert(1); }
 .home-dashboard .home-access-panel .home-connection-details { display: block; flex: none; height: auto; min-height: 0; margin: 0; padding: 0; transform: none; }
 .home-field-label { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
-.home-field-label > span + span { color: var(--text-tertiary); font-size: 12px; }
+.home-field-label > :is(span, .home-field-label-main) + span { color: var(--text-tertiary); font-size: 12px; }
+.home-field-label-main { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .home-copy-field { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 44px; padding: 5px 6px 5px 12px; border: 1px solid var(--home-line); border-radius: var(--radius-md); background: var(--bg-secondary); }
 .home-copy-field code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; }
 .home-dashboard .home-copy-field > button { flex: none; }
