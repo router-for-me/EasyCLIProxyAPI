@@ -103,14 +103,33 @@
     border-top: 0;
   }
 
+  .agent-status-grid.triple-status-grid,
   .agent-status-grid.dual-install-status-grid,
   .agent-status-grid.pi-status-grid {
     grid-template-columns: 1fr;
   }
 
+  .agent-status-grid.triple-status-grid > div + div,
   .agent-status-grid.dual-install-status-grid > div + div,
   .agent-status-grid.pi-status-grid > div + div {
     border-left: 0;
+    border-top: 1px solid var(--surface-section-border, var(--color-border-default));
+  }
+
+  .agent-status-grid.quad-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .agent-status-grid.quad-status-grid > div + div {
+    border-left: 1px solid var(--surface-section-border, var(--color-border-default));
+    border-top: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .agent-status-grid.quad-status-grid > div:nth-child(n + 3) {
     border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
 
@@ -130,11 +149,14 @@
 }
 
 @container agent-panel (max-width: 420px) {
-  .agent-status-grid {
+  .agent-status-grid,
+  .agent-status-grid.triple-status-grid,
+  .agent-status-grid.quad-status-grid {
     grid-template-columns: 1fr;
   }
 
-  .agent-status-grid > div + div {
+  .agent-status-grid > div + div,
+  .agent-status-grid.quad-status-grid > div + div {
     border-left: 0;
     border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }

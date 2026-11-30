@@ -903,3 +903,54 @@ fn remote_compaction_rejects_unmanaged_invalid_and_profile_configs_without_writi
         assert_eq!(home.read("config.toml"), config);
     }
 }
+
+#[test]
+fn codex_close_cleans_needs_update_remnants_and_native_oauth_state() {
+    // 1. Only model_catalog_json and cpa-gui/ model left on a non-CPA provider.
+    let home = TestHome::new();
+    home.write(
+        "config.toml",
+        &format!(
+            "model_provider = \"other\"\nmodel = \"cpa-gui/gpt-5\"\nmodel_catalog_json = \"{CODEX_MODEL_CATALOG_FILE}\"\napproval_policy = \"never\"\n"
+        ),
+    );
+    home.write("auth.json", OAUTH);
+    let paths = agent_config_paths(AgentClient::Codex, &home.0);
+    assert_eq!(agent_has_connection_evidence(AgentClient::Codex, &paths).unwrap(), true);
+    let result = close_codex_configuration(&home.0).unwrap();
+    assert_eq!(result.outcome, "updated");
+    assert_eq!(result.enabled, false);
+    assert_eq!(home.config()["model_provider"].as_str(), Some("other"));
+    assert_eq!(home.config()["approval_policy"].as_str(), Some("never"));
+    assert!(home.config().get("model_catalog_json").is_none());
+    assert!(home.config().get("model").is_none());
+    assert_eq!(home.read("auth.json"), OAUTH);
+    assert_eq!(agent_has_connection_evidence(AgentClient::Codex, &paths).unwrap(), false);
+    assert_eq!(close_codex_configuration(&home.0).unwrap().outcome, "unchanged");
+
+    // 2. Drifted openai proxy URL pointing to loopback CPA without matching provider table.
+    let drifted = TestHome::new();
+    drifted.write(
+        "config.toml",
+        "model_provider = \"openai\"\nopenai_base_url = \"http://127.0.0.1:9999/v1\"\napproval_policy = \"on-request\"\n",
+    );
+    drifted.write("auth.json", &build_codex_api_auth("stale-key").unwrap());
+    let result = close_codex_configuration(&drifted.0).unwrap();
+    assert_eq!(result.outcome, "updated");
+    assert!(drifted.config().get("openai_base_url").is_none());
+    assert!(drifted.config().get("model_provider").is_none());
+    assert_eq!(drifted.config()["approval_policy"].as_str(), Some("on-request"));
+
+    // 3. Active native OAuth state can also be cleanly closed without breaking official sign-in.
+    let native = TestHome::new();
+    native.write("config.toml", CPA_CONFIG);
+    native.write("auth.json", OAUTH);
+    switch_codex_native_oauth(&native.0, true).unwrap();
+    assert!(codex_native_oauth_enabled(&native.0).unwrap());
+    let result = close_codex_configuration(&native.0).unwrap();
+    assert_eq!(result.outcome, "updated");
+    assert!(!codex_native_oauth_enabled(&native.0).unwrap());
+    assert_eq!(native.config()["model_provider"].as_str(), Some("openai"));
+    assert_eq!(native.config()["forced_login_method"].as_str(), Some("chatgpt"));
+    assert_eq!(native.read("auth.json"), OAUTH);
+}
