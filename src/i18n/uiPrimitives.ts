@@ -567,14 +567,6 @@ const messages = {
     '繼續編輯',
     'Continuar editando',
   ],
-  'ux.openFullConfigPanel': [
-    '完整配置与 YAML',
-    'Full Config & YAML',
-    '詳細設定と YAML',
-    'Полная конфигурация и YAML',
-    '完整設定與 YAML',
-    'Configuração completa e YAML',
-  ],
   'ux.openQuickConfig': [
     '快捷配置与模型别名',
     'Quick Config & Aliases',

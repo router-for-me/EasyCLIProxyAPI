@@ -1,6 +1,5 @@
 import { Notice } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
-import { Button } from '../components/Button';
 import { SearchInput } from '../components/SearchInput';
 import { Switch } from '../components/Switch';
 import { onConfigFilesChanged } from '../services/events';
@@ -39,8 +38,8 @@ import {
 } from '../services/reverseProxy';
 import { CoolingToggle } from '../components/settings/CoolingToggle';
 import { FormEvent, useEffect, useRef, useState } from 'react';
-import { hasBackend, open, useRuntimeCapabilities } from '../services/platform';
-import { APP_NAVIGATION_REQUEST_EVENT, requestAppNavigation, type AppNavigationRequest } from '../navigation';
+import { open, useRuntimeCapabilities } from '../services/platform';
+import { APP_NAVIGATION_REQUEST_EVENT, type AppNavigationRequest } from '../navigation';
 import {
   AlertCircle,
   ArrowRight,
@@ -1697,16 +1696,6 @@ export function ConfigPanelPage() {
             onChange={setSettingsSearch}
             trailing={!searching ? <kbd className="config-settings-search-key" aria-hidden="true">/</kbd> : null}
           />
-          {hasBackend() ? (
-            <Button
-              variant="secondary"
-              size="compact"
-              onClick={() => requestAppNavigation(() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config-management' })))}
-            >
-              <span>{t('ui.ux.openFullConfigPanel')}</span>
-              <ArrowRight size={14} aria-hidden="true" />
-            </Button>
-          ) : null}
         </div>
         <div className="config-settings-content" id="config-subpage-panel" role="tabpanel" aria-labelledby={`config-subpage-tab-${activeSubpage}`}>
           {searching ? <section className="config-search-results" aria-label={st('results')}><div className="config-search-heading"><h2>{st('results')}</h2><span role="status">{searchResults.length}</span></div>{searchResults.length ? <div className="surface-card config-search-result-list">{searchResults.map(entry => <button type="button" key={`${entry.target}-${entry.field ?? ''}`} onClick={() => navigateToSetting(entry)}><span className="config-search-result-copy"><strong>{entry.title}</strong><small>{templateText(settingsCategories.find(item => item.id === entry.category)!.title, locale)}{entry.context ? ` / ${entry.context}` : ''}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState variant="box" className="config-search-empty">{st('noResults')}</EmptyState>}</section> : null}
