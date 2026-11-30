@@ -14,8 +14,8 @@ export type SidebarHubId =
 
 /**
  * A sidebar entry. Single-page hubs render as a plain row; multi-page hubs
- * render as one row that opens its first available page and reveals its
- * pages inline while one of them is active.
+ * render as an expandable group whose pages can be revealed inline alongside
+ * other expanded hubs.
  */
 export type SidebarHubDefinition = {
   id: SidebarHubId;
@@ -46,7 +46,17 @@ export function findHubForPage(pageId: string): SidebarHubDefinition | undefined
   return SIDEBAR_HUBS.find((hub) => hub.pageIds.includes(pageId));
 }
 
-const SIDEBAR_RAIL_KEY = 'cpa-gui.sidebar-rail.v1';
+export const SIDEBAR_RAIL_KEY = 'cpa-gui.sidebar-rail.v1';
+export const SIDEBAR_EXPANDED_HUBS_KEY = 'cpa-gui.sidebar-expanded-hubs.v1';
+export const SIDEBAR_PLUGIN_EXPANDED_KEY = 'cpa-gui.sidebar-plugin-expanded.v1';
+
+const EXPANDABLE_HUB_IDS = new Set<SidebarHubId>(
+  SIDEBAR_HUBS.filter((hub) => hub.pageIds.length > 1).map((hub) => hub.id),
+);
+
+function isExpandableHubId(value: unknown): value is SidebarHubId {
+  return typeof value === 'string' && EXPANDABLE_HUB_IDS.has(value as SidebarHubId);
+}
 
 export function readSidebarRailCollapsed(): boolean {
   try {
@@ -59,6 +69,49 @@ export function readSidebarRailCollapsed(): boolean {
 export function writeSidebarRailCollapsed(collapsed: boolean): void {
   try {
     window.localStorage.setItem(SIDEBAR_RAIL_KEY, String(collapsed));
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+export function readSidebarExpandedHubs(): Set<SidebarHubId> {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_EXPANDED_HUBS_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter(isExpandableHubId));
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeSidebarExpandedHubs(expanded: Iterable<SidebarHubId>): void {
+  try {
+    const valid = new Set<SidebarHubId>();
+    for (const id of expanded) {
+      if (isExpandableHubId(id)) valid.add(id);
+    }
+    const ordered = SIDEBAR_HUBS
+      .filter((hub) => valid.has(hub.id))
+      .map((hub) => hub.id);
+    window.localStorage.setItem(SIDEBAR_EXPANDED_HUBS_KEY, JSON.stringify(ordered));
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+export function readSidebarPluginNavExpanded(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_PLUGIN_EXPANDED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeSidebarPluginNavExpanded(expanded: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_PLUGIN_EXPANDED_KEY, String(expanded));
   } catch {
     /* ignore storage failures */
   }

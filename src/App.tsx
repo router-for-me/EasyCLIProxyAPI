@@ -58,8 +58,12 @@ import { PluginNavChildren, PluginNavToggle } from './components/SidebarPluginNa
 import {
   ACCOUNT_SWITCHING_ENTRY_VISIBLE,
   findHubForPage,
+  readSidebarExpandedHubs,
+  readSidebarPluginNavExpanded,
   readSidebarRailCollapsed,
   SIDEBAR_HUBS,
+  writeSidebarExpandedHubs,
+  writeSidebarPluginNavExpanded,
   writeSidebarRailCollapsed,
   type SidebarHubId,
 } from './components/SidebarNavConfig';
@@ -448,7 +452,9 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       .filter((page): page is NavPage => Boolean(page)),
   })).filter((entry) => entry.pages.length > 0);
   const activeHubId = findHubForPage(active)?.id;
-  const [expandedHubIds, setExpandedHubIds] = useState<Set<SidebarHubId>>(() => new Set());
+  const [expandedHubIds, setExpandedHubIds] = useState<Set<SidebarHubId>>(
+    readSidebarExpandedHubs,
+  );
   useEffect(() => {
     if (!activeHubId) return;
     const hub = SIDEBAR_HUBS.find((item) => item.id === activeHubId);
@@ -457,19 +463,32 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       if (current.has(activeHubId)) return current;
       const next = new Set(current);
       next.add(activeHubId);
+      writeSidebarExpandedHubs(next);
       return next;
     });
   }, [activeHubId]);
   const [pluginReload, setPluginReload] = useState(0);
   const pluginChildActive = pluginEntries.some((entry) => entry.route === active);
-  const [pluginNavExpanded, setPluginNavExpanded] = useState(false);
+  const [pluginNavExpanded, setPluginNavExpanded] = useState<boolean>(
+    readSidebarPluginNavExpanded,
+  );
+  const togglePluginNavExpanded = useCallback(() => {
+    setPluginNavExpanded((current) => {
+      const next = !current;
+      writeSidebarPluginNavExpanded(next);
+      return next;
+    });
+  }, []);
   useEffect(() => {
-    if (pluginEntries.length === 0) setPluginNavExpanded(false);
-  }, [pluginEntries.length]);
-  useEffect(() => {
-    if (pluginChildActive) setPluginNavExpanded(true);
+    if (!pluginChildActive) return;
+    setPluginNavExpanded((current) => {
+      if (current) return current;
+      writeSidebarPluginNavExpanded(true);
+      return true;
+    });
   }, [pluginChildActive]);
-  const pluginNavLayout: PluginNavLayout = pluginNavExpanded ? 'expanded' : 'collapsed';
+  const pluginNavOpen = pluginEntries.length > 0 && pluginNavExpanded;
+  const pluginNavLayout: PluginNavLayout = pluginNavOpen ? 'expanded' : 'collapsed';
   // The top bar's nav row scrolls sideways on phones: keep the active item inside it.
   useLayoutEffect(() => {
     const row = navElement?.querySelector<HTMLElement>('button.active');
@@ -480,7 +499,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     if (rect.left < box.left || rect.right > box.right) navElement.scrollLeft += rect.left - box.left;
     if (rect.top < box.top) navElement.scrollTop += rect.top - box.top;
     else if (rect.bottom > box.bottom) navElement.scrollTop += rect.bottom - box.bottom;
-  }, [navElement, active, pluginEntries.length, pluginNavExpanded]);
+  }, [navElement, active, pluginEntries.length, pluginNavOpen]);
   const activePage = pages.find((page) => page.id === active);
   const ActivePage = activePage?.component;
   const selectedLanguage = languageOptions.find((option) => option.value === locale)
@@ -710,7 +729,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     const Icon = page.icon;
     const hasPluginChildren = page.id === 'plugins' && pluginEntries.length > 0;
     const isActive =
-      page.id === active || (hasPluginChildren && !pluginNavExpanded && pluginChildActive);
+      page.id === active || (hasPluginChildren && !pluginNavOpen && pluginChildActive);
     const locked = !canOpenAppPage(page.id, coreReady);
     const labelText = t(page.labelKey);
     const lockedHint = locked ? t('app.nav.lockedHint') : undefined;
@@ -741,7 +760,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             }));
           }
           if (hasPluginChildren && page.id === active) {
-            setPluginNavExpanded((current) => !current);
+            togglePluginNavExpanded();
             return;
           }
           select(page.id);
@@ -763,11 +782,11 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         <div className="nav-plugin-parent">
           {row}
           <PluginNavToggle
-            expanded={pluginNavExpanded}
-            onToggle={() => setPluginNavExpanded((current) => !current)}
+            expanded={pluginNavOpen}
+            onToggle={togglePluginNavExpanded}
           />
         </div>
-        {pluginNavExpanded ? (
+        {pluginNavOpen ? (
           <PluginNavChildren
             entries={pluginEntries}
             active={active}
@@ -789,8 +808,8 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     const HubIcon = HUB_ICONS[hub.id] ?? hubPages[0].icon;
     const label = t(hub.labelKey);
     const hasActiveChild = hub.id === activeHubId;
-    const expanded = expandedHubIds.has(hub.id);
     const locked = hubPages.every((page) => !canOpenAppPage(page.id, coreReady));
+    const expanded = !locked && expandedHubIds.has(hub.id);
     const lockedHint = locked ? t('app.nav.lockedHint') : undefined;
     const indicator = expanded
       ? undefined
@@ -821,6 +840,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                 if (!current.has(hub.id)) return current;
                 const next = new Set(current);
                 next.delete(hub.id);
+                writeSidebarExpandedHubs(next);
                 return next;
               });
               return;
@@ -829,6 +849,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
               if (current.has(hub.id)) return current;
               const next = new Set(current);
               next.add(hub.id);
+              writeSidebarExpandedHubs(next);
               return next;
             });
             if (isRailMode && !hasActiveChild) {
