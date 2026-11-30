@@ -6,6 +6,11 @@ import {
   type BrowserMockScenario,
 } from './browserMockRuntime';
 import { clampPluginPages, type PluginWebviewMockState } from './pluginMock';
+import {
+  registerMockWebAuth,
+  registerMockWebServerNetwork,
+  type WebUiNetworkSettings,
+} from '../services/platform';
 import './browserMock.css';
 
 const STORAGE_KEY = 'easy-cli-proxy-api.browser-mock-scenario';
@@ -31,7 +36,11 @@ function storeScenario(scenario: BrowserMockScenario) {
   }
 }
 
-function installToolbar(scenario: BrowserMockScenario, delayMs: number) {
+function installToolbar(
+  scenario: BrowserMockScenario,
+  delayMs: number,
+  initialHost: string,
+) {
   document.getElementById('browser-mock-toolbar')?.remove();
 
   const toolbar = document.createElement('aside');
@@ -88,10 +97,35 @@ function installToolbar(scenario: BrowserMockScenario, delayMs: number) {
     window.location.assign(url);
   });
 
+  const hostSelect = document.createElement('select');
+  hostSelect.setAttribute('aria-label', 'Browser Mock listen host');
+  const hosts: Array<[string, string]> = [
+    ['127.0.0.1', 'Host 127.0.0.1'],
+    ['0.0.0.0', 'Host 0.0.0.0'],
+    ['::', 'Host ::'],
+    ['192.168.100.100', 'Host 192.168.100.100'],
+  ];
+  const matchedHost = hosts.some(([value]) => value === initialHost);
+  if (!matchedHost) {
+    hosts.push([initialHost, `Host ${initialHost || '(empty)'}`]);
+  }
+  hosts.forEach(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    option.selected = value === initialHost;
+    hostSelect.append(option);
+  });
+  hostSelect.addEventListener('change', () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('mockHost', hostSelect.value);
+    window.location.assign(url);
+  });
+
   const hint = document.createElement('span');
   hint.textContent = delayMs > 0 ? `${delayMs} ms` : 'Browser debugging';
 
-  toolbar.append(badge, select, hint);
+  toolbar.append(badge, select, hostSelect, hint);
   document.body.append(toolbar);
   document.body.dataset.browserMock = scenario;
 }
@@ -136,6 +170,89 @@ export function installBrowserMock(): InstalledBrowserMock | null {
   mockWindows('main');
   mockConvertFileSrc('windows');
 
+  const searchParams = new URLSearchParams(window.location.search);
+  const mockHostParam = searchParams.get('mockHost');
+  const mockLanIpParam = searchParams.get('mockLanIp');
+  const mockWebUiParam = searchParams.get('mockWebUi');
+  const mockWebUiSetup = mockWebUiParam === 'setup';
+  const mockWebUiEnabled = mockWebUiParam === '1' || mockWebUiParam === 'true' || mockWebUiSetup;
+  const initialHost = mockHostParam !== null ? mockHostParam.trim() : '127.0.0.1';
+  const networkOptions = {
+    ...(mockHostParam !== null ? { host: initialHost } : {}),
+    ...(mockLanIpParam !== null
+      ? { lanIp: mockLanIpParam === 'none' || mockLanIpParam.trim() === '' ? null : mockLanIpParam.trim() }
+      : {}),
+  };
+
+  if (mockWebUiEnabled) {
+    let mockWebPassword = mockWebUiSetup ? '' : 'demo1234';
+    registerMockWebAuth({
+      initialStatus: {
+        mode: 'webui',
+        authRequired: true,
+        authenticated: !mockWebUiSetup,
+        authMode: mockWebUiSetup ? 'password' : 'management-key',
+        needsSetup: mockWebUiSetup,
+        version: '0.3.122',
+      },
+      setupPassword: async (password) => {
+        if (password.length < 8) {
+          throw new Error('Password must be at least 8 characters long');
+        }
+        mockWebPassword = password;
+      },
+      login: async (password) => {
+        if (!mockWebPassword || password !== mockWebPassword) {
+          throw new Error('Invalid password');
+        }
+      },
+      logout: async () => undefined,
+      changePassword: async (currentPassword, newPassword) => {
+        if (!currentPassword.trim()) {
+          throw new Error('Current password is incorrect');
+        }
+        if (newPassword.length < 8) {
+          throw new Error('New password must be at least 8 characters long');
+        }
+        mockWebPassword = newPassword;
+      },
+    });
+    let webUiState: WebUiNetworkSettings = {
+      activeHost: '127.0.0.1',
+      activePort: 9317,
+      savedHost: '127.0.0.1',
+      savedPort: 9317,
+      hostSource: 'file',
+      portSource: 'file',
+      allowLan: false,
+      noAuth: false,
+      tlsEnabled: false,
+      restartRequired: false,
+      configPath: 'C:\\EasyCLIProxyAPI\\config.toml',
+    };
+    registerMockWebServerNetwork({
+      get: async () => ({ ...webUiState }),
+      save: async (host, port) => {
+        const normalized = host.trim().replace(/^\[|\]$/g, '');
+        if (!normalized) throw new Error('Invalid listen host');
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error('Listen port must be between 1 and 65535');
+        }
+        webUiState = {
+          ...webUiState,
+          savedHost: normalized,
+          savedPort: port,
+          allowLan: !['127.0.0.1', 'localhost', '::1'].includes(normalized.toLowerCase()),
+          restartRequired: normalized !== webUiState.activeHost || port !== webUiState.activePort,
+        };
+        return { ...webUiState };
+      },
+    });
+  } else {
+    registerMockWebAuth(null);
+    registerMockWebServerNetwork(null);
+  }
+
   const runtime = createBrowserMockRuntime(
     options.mode,
     (event, payload) => {
@@ -144,14 +261,15 @@ export function installBrowserMock(): InstalledBrowserMock | null {
       });
     },
     options.delayMs,
-    clampPluginPages(new URLSearchParams(window.location.search).get('mockPluginPages')),
+    clampPluginPages(searchParams.get('mockPluginPages')),
     installPluginWebviewPlaceholder(),
+    networkOptions,
   );
 
   mockIPC((command, payload) => runtime.invoke(command, payload), {
     shouldMockEvents: true,
   });
-  installToolbar(options.mode, options.delayMs);
+  installToolbar(options.mode, options.delayMs, initialHost);
 
   console.info(
     `[Browser Mock] Enabled scenario “${options.mode}”${options.delayMs ? ` with a ${options.delayMs} ms delay` : ''}.`,

@@ -49,7 +49,57 @@ export const settingsMessages = {
   restart: text('保存后重启内核', 'Core restarts after saving', '保存後にコアを再起動', "O núcleo reinicia após salvar"),
   automatic: text('自动保存', 'Auto-save', '自動保存', "Salvamento automático"),
   dirty: text('有未保存修改', 'Unsaved changes', '未保存の変更', "Alterações não salvas"),
-  nativeNetwork: text('监听地址与端口', 'Listen Address and Port', '待ち受けアドレスとポート', "Endereço e porta de escuta"),
+  nativeNetwork: text('CPA 内核', 'CPA Core', 'CPA コア', "Núcleo CPA"),
+  nativeNetworkSubtitle: text(
+    'CPA 内核监听地址与端口，保存后自动重启内核',
+    'CPA core listen address and port; restarts the core after saving',
+    'CPA コアの待受アドレスとポート。保存後にコアを再起動します',
+    "Endereço e porta de escuta do núcleo CPA; reinicia o núcleo ao salvar"
+  ),
+  serviceAccessTitle: text('服务与连接', 'Service & Access', 'サービスと接続', "Serviço e conexão"),
+  webUiNetworkTitle: text('ECPA WebUI', 'ECPA WebUI', 'ECPA WebUI', "ECPA WebUI"),
+  webUiNetworkSubtitle: text(
+    '本网页控制面板监听地址，保存至 config.toml 的 [webui] 段，重启生效',
+    'This web panel listen address; saved under [webui] in config.toml and applied on restart',
+    '本 Web コントロールパネルの待受アドレス。config.toml の [webui] に保存され再起動後に反映されます',
+    "Endereço de escuta deste painel web; salvo em [webui] no config.toml e aplicado ao reiniciar"
+  ),
+  webUiPasswordTitle: text('ECPA WebUI 登录密码', 'ECPA WebUI Login Password', 'ECPA WebUI ログインパスワード', "Senha de login do ECPA WebUI"),
+  webUiPasswordSubtitle: text(
+    '打开本网页控制面板的登录密码，哈希保存至 config.toml 的 [webui] 段',
+    'Login password for this web panel; stored hashed under [webui] in config.toml',
+    '本 Web コントロールパネルのログインパスワード。config.toml の [webui] にハッシュ保存されます',
+    "Senha de login deste painel web; salva com hash em [webui] no config.toml"
+  ),
+  webUiPasswordHelp: text(
+    '用于保护 ECPA WebUI（ecpa-web）本身的访问权限，与 CPA 内核管理密钥及 API 鉴权密钥相互独立。修改后其他旧登录会话将自动失效。',
+    'Protects access to ECPA WebUI (ecpa-web) itself, separate from the CPA core management key and API keys. Changing it invalidates other existing browser sessions.',
+    'ECPA WebUI（ecpa-web）自体へのアクセスを保護します。CPA コア管理キーや API 認証キーとは独立しており、変更すると既存の他セッションは無効になります。',
+    "Protege o acesso ao próprio ECPA WebUI (ecpa-web), separado da chave de gerenciamento do núcleo CPA e das chaves de API. Alterá-la invalida outras sessões ativas."
+  ),
+  webUiManagementKeyTitle: text('ECPA WebUI 登录密钥', 'ECPA WebUI Login Key', 'ECPA WebUI ログインキー', "Chave de login do ECPA WebUI"),
+  webUiManagementKeySubtitle: text(
+    '与 CPA 内核管理密钥共用，保存至 config.toml 并同步至内核 config.yaml',
+    'Shared with the CPA core management key; saved in config.toml and synced to config.yaml',
+    'CPA コア管理キーと共用され、config.toml に保存されて config.yaml と同期されます',
+    "Compartilhada com a chave de gerenciamento do núcleo CPA; salva no config.toml e sincronizada com config.yaml"
+  ),
+  webUiManagementKeyHelp: text(
+    '当前 ECPA WebUI 与 CPA 内核管理密钥（management.secret-key）统一。修改后会同时更新 WebUI 登录凭据与内核管理密钥，并使其他旧登录会话失效。',
+    'ECPA WebUI currently shares the CPA core management key (management.secret-key). Updating it rotates both the WebUI login credential and the core management key, invalidating other existing sessions.',
+    '現在の ECPA WebUI は CPA コア管理キー（management.secret-key）と統一されています。変更すると WebUI ログイン資格情報とコア管理キーの両方が更新され、既存の他セッションは無効になります。',
+    "O ECPA WebUI compartilha a chave de gerenciamento do núcleo CPA (management.secret-key). Alterá-la atualiza tanto o login do WebUI quanto a chave do núcleo e invalida outras sessões ativas."
+  ),
+  webUiPasswordChange: text('修改密码', 'Change password', 'パスワードを変更', "Alterar senha"),
+  coreManagementKeySubtitle: text(
+    '用于登录 CPA 内置后台与调用管理接口，独立于 API 鉴权密钥',
+    'Used for the CPA built-in console and kernel Management API, separate from API keys',
+    'CPA 内蔵管理画面とコア管理 API 用。API 認証キーとは別用途です',
+    "Usada no console interno do CPA e na API de gerenciamento, separada das chaves de API"
+  ),
+  coreManagementKeyConfigured: text('已配置', 'Configured', '設定済み', "Configurada"),
+  coreManagementKeyUnset: text('未配置', 'Not set', '未設定', "Não definida"),
+  coreManagementKeyChange: text('修改密钥', 'Change key', 'キーを変更', "Alterar chave"),
   nativeRouting: text('凭据选择与会话', 'Credential selection & sessions', '認証情報の選択とセッション', "Seleção de credenciais e sessões"),
   nativeRetry: text('重试与冷却', 'Retries & cooldowns', '再試行とクールダウン', "Novas tentativas e períodos de espera"),
   reverseProxyTitle: text('对外访问', 'External access', '外部アクセス', "Acesso externo"),
@@ -130,6 +180,62 @@ export const settingsMessages = {
   ),
   reverseProxyRouteHostPlaceholder: text('本机IP或域名', 'server-ip-or-domain', 'サーバーIPまたはドメイン', "ip-ou-dominio-do-servidor"),
   reverseProxySaveApplyHint: text('切换开关后需点击保存才会生效。', 'Switch changes take effect only after saving.', '切り替えは保存後にのみ有効になります。', "As alterações do controle só entram em vigor após salvar."),
+  webUiNetworkHostHint: text(
+    '设置 ECPA WebUI（ecpa-web，本网页控制面板）的监听 IP（如 127.0.0.1、0.0.0.0 或局域网 IP），与 CPA 内核（8317）及 CPA 内置管理后台相互独立。保存到 config.toml 的 [webui] 段，重启 ecpa-web 后生效。',
+    'Set the listen IP for ECPA WebUI (ecpa-web, this web control panel), separate from the CPA core (8317) and CPA built-in management console. Saved under [webui] in config.toml and applied after restarting ecpa-web.',
+    'ECPA WebUI（ecpa-web、本コントロールパネル）の待受 IP を設定します。CPA コア（8317）および CPA 内蔵管理画面とは独立しています。config.toml の [webui] に保存され、ecpa-web の再起動後に反映されます。',
+    "Define o IP de escuta do ECPA WebUI (ecpa-web, este painel web), separado do núcleo CPA (8317) e do console interno do CPA. Salvo em [webui] no config.toml e aplicado após reiniciar o ecpa-web."
+  ),
+  webUiNetworkPortHint: text(
+    '设置 ECPA WebUI（ecpa-web）自身的监听端口（默认 9317，范围 1–65535），保存到 config.toml 的 [webui] 段，重启 ecpa-web 后生效。',
+    'Set the listen port for ECPA WebUI (ecpa-web, default 9317, range 1–65535). Saved under [webui] in config.toml and applied after restarting ecpa-web.',
+    'ECPA WebUI（ecpa-web）の待受ポート（既定 9317、1–65535）を設定します。config.toml の [webui] に保存され、ecpa-web の再起動後に反映されます。',
+    "Define a porta de escuta do ECPA WebUI (ecpa-web, padrão 9317, intervalo 1–65535). Salvo em [webui] no config.toml e aplicado após reiniciar o ecpa-web."
+  ),
+  webUiNetworkRestartHint: text(
+    '写入 config.toml [webui]，重启 ecpa-web 后生效',
+    'Saved to config.toml [webui]; restart ecpa-web to apply',
+    'config.toml [webui] に保存、ecpa-web 再起動後に反映',
+    "Salvo em config.toml [webui]; reinicie o ecpa-web para aplicar"
+  ),
+  webUiNetworkSaved: text(
+    'ECPA WebUI 监听配置已写入 config.toml 的 [webui] 段，请重启 ecpa-web 使新地址生效。',
+    'ECPA WebUI listen settings saved under [webui] in config.toml. Restart ecpa-web to apply the new address.',
+    'ECPA WebUI の待受設定を config.toml の [webui] に保存しました。新しいアドレスを反映するには ecpa-web を再起動してください。',
+    "Configurações de escuta do ECPA WebUI salvas em [webui] no config.toml. Reinicie o ecpa-web para aplicar o novo endereço."
+  ),
+  webUiNetworkSavedActive: text(
+    'ECPA WebUI 监听配置已保存。',
+    'ECPA WebUI listen settings saved.',
+    'ECPA WebUI の待受設定を保存しました。',
+    "Configurações de escuta do ECPA WebUI salvas."
+  ),
+  webUiNetworkRestartPending: text(
+    '已保存的 ECPA WebUI 监听地址与当前运行地址不一致，重启 ecpa-web 后生效。',
+    'Saved ECPA WebUI listen address differs from the active server binding; restart ecpa-web to apply.',
+    '保存済みの ECPA WebUI 待受アドレスが現在の稼働アドレスと異なります。ecpa-web を再起動すると反映されます。',
+    "O endereço salvo do ECPA WebUI difere do endereço ativo atual; reinicie o ecpa-web para aplicar."
+  ),
+  webUiNetworkOverrideNotice: text(
+    '当前监听地址或端口由命令行参数（--host / --port）或环境变量（ECPA_WEB_HOST / ECPA_WEB_PORT）覆盖，重启时这些参数仍优先于 config.toml 的 [webui] 配置。',
+    'Current host or port is overridden by CLI flags (--host / --port) or environment variables (ECPA_WEB_HOST / ECPA_WEB_PORT), which take precedence over config.toml [webui] on restart.',
+    '現在のアドレスまたはポートは CLI 引数（--host / --port）または環境変数（ECPA_WEB_HOST / ECPA_WEB_PORT）で上書きされており、再起動時も config.toml の [webui] より優先されます。',
+    "O endereço ou porta atual está sobrescrito por argumentos de linha de comando (--host / --port) ou variáveis de ambiente (ECPA_WEB_HOST / ECPA_WEB_PORT), que têm prioridade sobre [webui] no config.toml ao reiniciar."
+  ),
+  webUiNetworkNoAuthNotice: text(
+    '当前启用了 --no-auth，出于安全限制 WebUI 仅允许绑定回环地址（127.0.0.1 / ::1）。',
+    'Because --no-auth is enabled, WebUI can only bind to loopback addresses (127.0.0.1 / ::1).',
+    '--no-auth が有効なため、セキュリティ上 WebUI はループバックアドレス（127.0.0.1 / ::1）にのみバインドできます。',
+    "Com --no-auth ativado, o WebUI só pode escutar em endereços de loopback (127.0.0.1 / ::1)."
+  ),
+  webUiNetworkActivePrefix: text('当前运行', 'Active', '稼働中', "Ativo"),
+  webUiNetworkSavedPrefix: text('已保存', 'Saved', '保存済み', "Salvo"),
+  webUiNetworkHostInvalid: text(
+    '请输入合法的监听 IP（如 127.0.0.1、0.0.0.0、::1）或 localhost',
+    'Enter a valid listen IP (such as 127.0.0.1, 0.0.0.0, ::1) or localhost',
+    '有効な待受 IP（127.0.0.1、0.0.0.0、::1 など）または localhost を入力してください',
+    "Informe um IP de escuta válido (como 127.0.0.1, 0.0.0.0, ::1) ou localhost"
+  ),
 } satisfies Record<string, TemplateText>;
 
 export const getLanIpv4 = async (): Promise<string | null> => {

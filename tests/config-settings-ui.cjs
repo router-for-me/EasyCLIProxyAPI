@@ -32,9 +32,10 @@ const { openNav } = require('./support/sidebarNav.cjs');
       const group = id => panel.locator(`#config-group-${id}`);
 
       // 1. General: native quick cards present, low-level server/management template bloat absent
-      for (const id of ['keys', 'management', 'network', 'system-proxy', 'tls']) {
-        await panel.locator(`#config-native-${id === 'system-proxy' ? 'management' : id}`).waitFor();
-        assert.equal(await panel.locator(`#${id === 'system-proxy' ? 'config-system-proxy' : `config-native-${id}`}`).count(), 1);
+      for (const id of ['keys', 'network', 'system-proxy', 'tls']) {
+        const selector = id === 'system-proxy' ? '#config-system-proxy' : `#config-native-${id}`;
+        await panel.locator(selector).waitFor();
+        assert.equal(await panel.locator(selector).count(), 1);
       }
       assert.equal(await group('server').count(), 0);
       assert.equal(await group('management').count(), 0);

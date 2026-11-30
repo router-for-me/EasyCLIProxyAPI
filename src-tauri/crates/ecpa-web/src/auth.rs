@@ -1,5 +1,6 @@
 use crate::config::{
-    is_loopback_host, normalize_ip, save_file_config, IpCidr, WebServerConfig, WebUiFileConfig,
+    is_loopback_host, normalize_ip, normalize_listen_host, save_file_config, IpCidr, SettingSource,
+    WebServerConfig, WebUiFileConfig, DEFAULT_WEB_HOST, DEFAULT_WEB_PORT,
     REMEMBERED_SESSION_TTL_HOURS,
 };
 use axum::http::{header, HeaderMap};
@@ -54,6 +55,53 @@ pub struct AuthBootstrap {
     pub auth: AuthManager,
     pub generated_secret: Option<String>,
     pub legacy_default_warning: bool,
+    pub needs_setup: bool,
+}
+
+#[derive(Debug)]
+pub enum SetupPasswordError {
+    AlreadyConfigured,
+    Invalid(String),
+    Internal(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct WebServerRuntimeInfo {
+    pub active_host: String,
+    pub active_port: u16,
+    pub host_source: SettingSource,
+    pub port_source: SettingSource,
+    pub no_auth: bool,
+    pub tls_enabled: bool,
+}
+
+impl From<&WebServerConfig> for WebServerRuntimeInfo {
+    fn from(config: &WebServerConfig) -> Self {
+        Self {
+            active_host: config.host.clone(),
+            active_port: config.port,
+            host_source: config.host_source,
+            port_source: config.port_source,
+            no_auth: config.no_auth,
+            tls_enabled: config.tls_enabled(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebUiNetworkSettings {
+    pub active_host: String,
+    pub active_port: u16,
+    pub saved_host: String,
+    pub saved_port: u16,
+    pub host_source: SettingSource,
+    pub port_source: SettingSource,
+    pub allow_lan: bool,
+    pub no_auth: bool,
+    pub tls_enabled: bool,
+    pub restart_required: bool,
+    pub config_path: String,
 }
 
 struct AuthInner {
@@ -113,6 +161,23 @@ impl AuthManager {
         let mut dirty = false;
         let mut generated_secret = None;
         let mut legacy_default_warning = false;
+
+        if file_config.host.is_none() {
+            file_config.host = Some(DEFAULT_WEB_HOST.to_string());
+            dirty = true;
+        }
+        if file_config.port.is_none() {
+            file_config.port = Some(DEFAULT_WEB_PORT);
+            dirty = true;
+        }
+        if file_config
+            .password_hash
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            file_config.password_hash = None;
+            dirty = true;
+        }
 
         let session_ttl_secs = config.session_ttl_hours.saturating_mul(3600);
         let remembered_session_ttl_secs = config
@@ -196,16 +261,6 @@ impl AuthManager {
                     file_config.session_version = Some(session_version);
                     dirty = true;
                 }
-            } else if file_config
-                .password_hash
-                .as_deref()
-                .is_none_or(|s| s.trim().is_empty())
-            {
-                let generated = generate_random_password(24)?;
-                file_config.password_hash = Some(hash_password(&generated)?);
-                file_config.session_version = Some(session_version);
-                generated_secret = Some(generated);
-                dirty = true;
             }
 
             (AuthMode::PasswordHash, session_secret, session_version)
@@ -216,6 +271,8 @@ impl AuthManager {
         }
 
         let password_hash = file_config.password_hash.clone();
+        let needs_setup = mode == AuthMode::PasswordHash
+            && password_hash.as_deref().is_none_or(|s| s.trim().is_empty());
         let auth = Self {
             mode,
             core_app: core_app.clone(),
@@ -237,6 +294,7 @@ impl AuthManager {
             auth,
             generated_secret,
             legacy_default_warning,
+            needs_setup,
         })
     }
 
@@ -250,6 +308,20 @@ impl AuthManager {
 
     pub fn auth_required(&self) -> bool {
         self.mode != AuthMode::None
+    }
+
+    pub fn needs_setup(&self) -> bool {
+        if self.mode != AuthMode::PasswordHash {
+            return false;
+        }
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        inner
+            .password_hash
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
     }
 
     pub fn uses_management_key(&self) -> bool {
@@ -601,6 +673,127 @@ impl AuthManager {
         }
     }
 
+    pub fn setup_initial_password(
+        &self,
+        new_password: &str,
+        remember: bool,
+    ) -> Result<(String, u64), SetupPasswordError> {
+        if self.mode != AuthMode::PasswordHash {
+            return Err(SetupPasswordError::AlreadyConfigured);
+        }
+        if new_password.chars().count() < MIN_PASSWORD_LEN {
+            return Err(SetupPasswordError::Invalid(format!(
+                "Password must be at least {MIN_PASSWORD_LEN} characters long"
+            )));
+        }
+        let ttl_secs = self.ttl_for(remember);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if inner
+            .password_hash
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(SetupPasswordError::AlreadyConfigured);
+        }
+        let new_hash = hash_password(new_password).map_err(SetupPasswordError::Internal)?;
+        let next_version = inner.session_version.max(1);
+        let mut next_file_config = inner.file_config.clone();
+        next_file_config.password_hash = Some(new_hash.clone());
+        next_file_config.session_version = Some(next_version);
+        save_file_config(&self.config_path, &next_file_config)
+            .map_err(SetupPasswordError::Internal)?;
+
+        inner.password_hash = Some(new_hash);
+        inner.session_version = next_version;
+        inner.file_config = next_file_config;
+
+        let token = sign_session_token(
+            &inner.session_secret,
+            inner.session_version,
+            ttl_secs,
+            remember,
+        )
+        .map_err(SetupPasswordError::Internal)?;
+        Ok((token, ttl_secs))
+    }
+
+    pub fn network_settings(&self, runtime: &WebServerRuntimeInfo) -> WebUiNetworkSettings {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.build_network_settings(runtime, &inner.file_config)
+    }
+
+    pub fn update_network_settings(
+        &self,
+        runtime: &WebServerRuntimeInfo,
+        host: &str,
+        port: u16,
+    ) -> Result<WebUiNetworkSettings, String> {
+        let normalized_host = normalize_listen_host(host)?;
+        if port == 0 {
+            return Err("Listen port must be between 1 and 65535".to_string());
+        }
+        if self.mode == AuthMode::None && !is_loopback_host(&normalized_host) {
+            return Err(format!(
+                "Refusing to bind outside 127.0.0.1 / ::1 while --no-auth is enabled (requested '{normalized_host}')."
+            ));
+        }
+        if self.mode == AuthMode::ManagementKey
+            && !is_loopback_host(&normalized_host)
+            && ecpa_core::is_legacy_default_secret(&self.active_management_key())
+        {
+            return Err(format!(
+                "Refusing to bind outside 127.0.0.1 / ::1 while using the legacy default management key '123456' (requested '{normalized_host}'). Rotate the management key first."
+            ));
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut next_file_config = inner.file_config.clone();
+        next_file_config.host = Some(normalized_host);
+        next_file_config.port = Some(port);
+        save_file_config(&self.config_path, &next_file_config)?;
+        inner.file_config = next_file_config;
+        Ok(self.build_network_settings(runtime, &inner.file_config))
+    }
+
+    fn build_network_settings(
+        &self,
+        runtime: &WebServerRuntimeInfo,
+        file_config: &WebUiFileConfig,
+    ) -> WebUiNetworkSettings {
+        let saved_host = file_config
+            .host
+            .as_deref()
+            .and_then(|value| normalize_listen_host(value).ok())
+            .unwrap_or_else(|| DEFAULT_WEB_HOST.to_string());
+        let saved_port = file_config
+            .port
+            .filter(|port| *port != 0)
+            .unwrap_or(DEFAULT_WEB_PORT);
+        let restart_required =
+            saved_host != runtime.active_host || saved_port != runtime.active_port;
+        WebUiNetworkSettings {
+            active_host: runtime.active_host.clone(),
+            active_port: runtime.active_port,
+            allow_lan: !is_loopback_host(&saved_host),
+            saved_host,
+            saved_port,
+            host_source: runtime.host_source,
+            port_source: runtime.port_source,
+            no_auth: runtime.no_auth,
+            tls_enabled: runtime.tls_enabled,
+            restart_required,
+            config_path: ecpa_core::path_to_string(&self.config_path),
+        }
+    }
+
     pub fn issue_management_session_cookie(
         &self,
         remember: bool,
@@ -798,24 +991,6 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     ct_eq(&derived, &expected)
 }
 
-fn generate_random_password(len: usize) -> Result<String, String> {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-    let mut out = String::with_capacity(len);
-    while out.len() < len {
-        let bytes = random_bytes(32)?;
-        for byte in bytes {
-            let limit = 256 - (256 % ALPHABET.len());
-            if usize::from(byte) < limit {
-                out.push(ALPHABET[usize::from(byte) % ALPHABET.len()] as char);
-                if out.len() == len {
-                    break;
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
 fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     getrandom::fill(&mut buf).map_err(|error| format!("CSPRNG failed: {error}"))?;
@@ -947,6 +1122,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
             data_dir: tmp.clone(),
             password_override: Some("strong-management-key-123".to_string()),
             no_auth: false,
@@ -998,6 +1175,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
             data_dir: tmp.clone(),
             password_override: Some("strong-management-key-123".to_string()),
             no_auth: false,
@@ -1035,6 +1214,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
             data_dir: tmp.clone(),
             password_override: Some("initial-strong-key-1234".to_string()),
             no_auth: false,
@@ -1092,6 +1273,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: "0.0.0.0".to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
             data_dir: tmp.clone(),
             password_override: None,
             no_auth: false,
@@ -1126,6 +1309,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: "0.0.0.0".to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
             data_dir: tmp.clone(),
             password_override: Some("123456".to_string()),
             no_auth: false,
@@ -1159,6 +1344,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
             data_dir: tmp.clone(),
             password_override: Some("correct-horse-battery".to_string()),
             no_auth: false,

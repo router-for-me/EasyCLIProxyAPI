@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'bun:test';
 import { localCpaConnection, useConnectionTarget } from '../src/services/remoteCpa';
-import { clientApiProfiles, webUiManagementUrl } from '../src/services/clientAccess';
+import {
+  clientApiProfiles,
+  formatListenAddress,
+  isWildcardListenHost,
+  webUiManagementUrl,
+} from '../src/services/clientAccess';
 
 describe('客户端 API 接入信息', () => {
   it('生成 OpenAI、Claude 和 Gemini 三种正确格式', () => {
@@ -63,5 +68,28 @@ describe('客户端 API 接入信息', () => {
     expect(clientApiProfiles(8317, false, '2001:db8::1')[0].baseUrl).toBe(
       'http://[2001:db8::1]:8317/v1',
     );
+  });
+
+  it('exposes LAN endpoints and formatted listen address for wildcard hosts', () => {
+    expect(isWildcardListenHost('0.0.0.0')).toBe(true);
+    expect(isWildcardListenHost('::')).toBe(true);
+    expect(isWildcardListenHost('')).toBe(true);
+    expect(isWildcardListenHost('127.0.0.1')).toBe(false);
+    expect(isWildcardListenHost('192.168.1.20')).toBe(false);
+
+    expect(formatListenAddress('0.0.0.0', 8317)).toBe('0.0.0.0:8317');
+    expect(formatListenAddress('', 8317)).toBe('0.0.0.0:8317');
+    expect(formatListenAddress('::', 8317)).toBe('[::]:8317');
+    expect(formatListenAddress('127.0.0.1', 8317)).toBe('127.0.0.1:8317');
+
+    const [openai, claude] = clientApiProfiles(8317, false, '0.0.0.0', '192.168.100.100');
+    expect(openai.wildcardListen).toBe(true);
+    expect(openai.baseUrl).toBe('http://127.0.0.1:8317/v1');
+    expect(openai.lanBaseUrl).toBe('http://192.168.100.100:8317/v1');
+    expect(claude.lanBaseUrl).toBe('http://192.168.100.100:8317');
+
+    const [loopback] = clientApiProfiles(8317, false, '127.0.0.1', '192.168.100.100');
+    expect(loopback.wildcardListen).toBe(false);
+    expect(loopback.lanBaseUrl).toBeUndefined();
   });
 });

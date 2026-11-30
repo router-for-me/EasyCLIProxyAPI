@@ -4,7 +4,7 @@ mod proxy;
 mod server;
 mod upload;
 
-use auth::{AuthManager, AuthMode};
+use auth::{AuthManager, AuthMode, WebServerRuntimeInfo};
 use config::{parse_cli_args, resolve_config, usage_text};
 use ecpa_core::{
     acquire_app_instance_guard, bootstrap_core_states, set_data_dir_override,
@@ -124,6 +124,7 @@ fn main() {
     let app_state = AppState {
         core_app: core_app.clone(),
         auth: Arc::new(auth_bootstrap.auth),
+        runtime: WebServerRuntimeInfo::from(&web_config),
         data_dir: web_config.data_dir.clone(),
         static_dir: web_config.static_dir.clone(),
         active_sse_clients,
@@ -155,12 +156,10 @@ fn main() {
             }
         }
         AuthMode::PasswordHash => {
-            if let Some(generated) = auth_bootstrap.generated_secret.as_deref() {
-                println!("  Auth      : Standalone password initialized (saved hashed to webui.toml)");
-                println!("  Password  : {generated}");
-                println!("  Note      : Save this password now; it will not be shown again.");
+            if auth_bootstrap.needs_setup {
+                println!("  Auth      : Initial setup required (open WebUI in browser to set a password)");
             } else {
-                println!("  Auth      : Standalone password (webui.toml, cookie session)");
+                println!("  Auth      : Standalone password (config.toml [webui], cookie session)");
             }
         }
     }

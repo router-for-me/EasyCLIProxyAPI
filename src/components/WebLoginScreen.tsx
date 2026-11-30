@@ -11,7 +11,9 @@ export function WebLoginScreen({ version }: { version?: string }) {
   const { t } = useI18n();
   const auth = useWebAuthStatus();
   const isManagementKeyMode = auth.authMode === 'management-key';
+  const isSetup = auth.needsSetup;
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -19,6 +21,29 @@ export function WebLoginScreen({ version }: { version?: string }) {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (isSetup) {
+      if (password.length < 8) {
+        setError(t('ui.webLogin.tooShort'));
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError(t('ui.webLogin.mismatch'));
+        return;
+      }
+      setSubmitting(true);
+      setError('');
+      try {
+        await webAuth.setupPassword(password, remember);
+        setPassword('');
+        setConfirmPassword('');
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!password.trim()) {
       setError(t(isManagementKeyMode ? 'ui.webLogin.emptyManagementKey' : 'ui.webLogin.emptyPassword'));
       return;
@@ -43,33 +68,43 @@ export function WebLoginScreen({ version }: { version?: string }) {
           <div>
             <h1 className="web-login-title">EasyCLIProxyAPI</h1>
             <p className="web-login-subtitle">
-              {t('ui.webLogin.subtitle')}
+              {t(isSetup ? 'ui.webLogin.setupSubtitle' : 'ui.webLogin.subtitle')}
               {version ? ` · v${version}` : ''}
             </p>
           </div>
         </div>
 
+        {isSetup ? <Notice tone="info">{t('ui.webLogin.setupIntro')}</Notice> : null}
         {error ? <Notice tone="error">{error}</Notice> : null}
 
         <form className="web-login-form" onSubmit={(e) => void handleSubmit(e)}>
           <label className="web-login-field">
             <span className="web-login-label">
-              {t(isManagementKeyMode ? 'ui.webLogin.managementKeyLabel' : 'ui.webLogin.passwordLabel')}
+              {t(
+                isSetup
+                  ? 'ui.webLogin.newPassword'
+                  : (isManagementKeyMode ? 'ui.webLogin.managementKeyLabel' : 'ui.webLogin.passwordLabel'),
+              )}
             </span>
             <span className="web-login-input-wrap">
               <input
                 type={visible ? 'text' : 'password'}
                 className="web-login-input"
-                autoComplete="current-password"
+                autoComplete={isSetup ? 'new-password' : 'current-password'}
                 autoFocus
                 disabled={submitting}
                 placeholder={t(
-                  isManagementKeyMode
-                    ? 'ui.webLogin.managementKeyPlaceholder'
-                    : 'ui.webLogin.passwordPlaceholder',
+                  isSetup
+                    ? 'ui.webLogin.setupPasswordPlaceholder'
+                    : (isManagementKeyMode
+                      ? 'ui.webLogin.managementKeyPlaceholder'
+                      : 'ui.webLogin.passwordPlaceholder'),
                 )}
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  setError('');
+                }}
               />
               <button
                 type="button"
@@ -81,6 +116,34 @@ export function WebLoginScreen({ version }: { version?: string }) {
               </button>
             </span>
           </label>
+
+          {isSetup ? (
+            <label className="web-login-field">
+              <span className="web-login-label">{t('ui.webLogin.confirmPassword')}</span>
+              <span className="web-login-input-wrap">
+                <input
+                  type={visible ? 'text' : 'password'}
+                  className="web-login-input"
+                  autoComplete="new-password"
+                  disabled={submitting}
+                  placeholder={t('ui.webLogin.setupConfirmPlaceholder')}
+                  value={confirmPassword}
+                  onChange={(event) => {
+                    setConfirmPassword(event.target.value);
+                    setError('');
+                  }}
+                />
+                <button
+                  type="button"
+                  className="icon-button quiet ghost tiny-button web-login-toggle-visibility"
+                  aria-label={t(visible ? 'ui.webLogin.hidePassword' : 'ui.webLogin.showPassword')}
+                  onClick={() => setVisible((v) => !v)}
+                >
+                  {visible ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                </button>
+              </span>
+            </label>
+          ) : null}
 
           <label className="web-login-remember">
             <input
@@ -98,12 +161,22 @@ export function WebLoginScreen({ version }: { version?: string }) {
             disabled={submitting}
           >
             <Lock size={15} aria-hidden="true" />
-            <span>{t(submitting ? 'ui.webLogin.signingIn' : 'ui.webLogin.signIn')}</span>
+            <span>
+              {t(
+                isSetup
+                  ? (submitting ? 'ui.webLogin.setupSubmitting' : 'ui.webLogin.setupSubmit')
+                  : (submitting ? 'ui.webLogin.signingIn' : 'ui.webLogin.signIn'),
+              )}
+            </span>
           </button>
         </form>
 
         <p className="web-login-hint">
-          {t(isManagementKeyMode ? 'ui.webLogin.managementKeyFirstRunHint' : 'ui.webLogin.firstRunHint')}
+          {t(
+            isSetup
+              ? 'ui.webLogin.setupHint'
+              : (isManagementKeyMode ? 'ui.webLogin.managementKeyFirstRunHint' : 'ui.webLogin.firstRunHint'),
+          )}
         </p>
       </div>
     </div>

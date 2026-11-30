@@ -33,6 +33,11 @@ export type BrowserMockRuntime = {
   invoke: (command: string, payload?: unknown) => Promise<unknown>;
 };
 
+export type BrowserMockNetworkOptions = {
+  host?: string;
+  lanIp?: string | null;
+};
+
 const SCENARIOS = new Set<BrowserMockScenario>(['running', 'stopped', 'empty', 'error']);
 const BUNDLED_CORE = { version: '7.3.15', assetName: 'CLIProxyAPI_7.3.15_windows_amd64.zip' };
 const MOCK_CUSTOM_THEME = {
@@ -1418,9 +1423,16 @@ export function createBrowserMockRuntime(
   delayMs = 0,
   pluginPages = 0,
   onPluginWebview?: (state: PluginWebviewMockState) => void,
+  networkOptions?: BrowserMockNetworkOptions,
 ): BrowserMockRuntime {
   const claudePromptEditors = new Map<string, { overridesEnabled?: boolean | null }>();
   const state = createState(scenario);
+  if (networkOptions?.host !== undefined) {
+    updateCoreConfig(state, { settings: { host: networkOptions.host } });
+  }
+  const mockLanIpv4 = networkOptions && 'lanIp' in networkOptions
+    ? networkOptions.lanIp
+    : '192.168.100.100';
   const acp: AcpStatus = {
     executable: 'C:/Users/demo/AppData/Local/agy/bin/agy.exe', profile: 'C:/ECPA/acp/antigravity',
     authenticated: false, busy: false, operation: '', models: [], selectedModel: '', error: null, latestProbe: null, upstreamEnabled: false, upstreamUrl: null,
@@ -2653,7 +2665,7 @@ export function createBrowserMockRuntime(
       case 'apply_codex_session_index_cleanup': return { prunedEntries: asArray(asObject(payload.request).threadIds).length, backupPath: 'C:\\Users\\Mock\\.codex\\backups\\index.json' };
 
       case 'get_codex_cli_daemon_running': return true;
-      case 'get_lan_ipv4': return ['192.168.100.100'];
+      case 'get_lan_ipv4': return mockLanIpv4 ? [mockLanIpv4] : [];
       case 'reverse_proxy_get_state': return reverseProxyState();
       case 'reverse_proxy_apply':
       case 'reverse_proxy_start': {

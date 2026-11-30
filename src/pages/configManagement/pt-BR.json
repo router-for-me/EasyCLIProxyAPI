@@ -253,8 +253,8 @@
           "disable_panel": "Desativar painel de controle",
           "disable_auto_update_panel": "Desativar atualização automática do painel",
           "disable_auto_update_panel_desc": "Baixa o painel quando ele ainda não existir, mas nunca o atualiza automaticamente pelo GitHub",
-          "secret_key": "Chave de gerenciamento",
-          "secret_key_placeholder": "Defina a chave de gerenciamento",
+          "secret_key": "Chave de gerenciamento do núcleo",
+          "secret_key_placeholder": "Defina a chave de gerenciamento do núcleo",
           "panel_repo": "Repositório do painel"
         },
         "auth": {

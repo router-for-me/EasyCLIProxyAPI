@@ -6,13 +6,30 @@ export type ClientApiProfile = {
   name: string;
   description: string;
   baseUrl: string;
+  lanBaseUrl?: string;
+  wildcardListen?: boolean;
 };
 
 const safeLocalPort = (port: number) =>
   Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8317;
 
+const unwrapHost = (listenHost: string) =>
+  listenHost.trim().replace(/^\[|\]$/g, '');
+
+export function isWildcardListenHost(listenHost: string): boolean {
+  const host = unwrapHost(listenHost);
+  return !host || host === '0.0.0.0' || host === '::';
+}
+
+export function formatListenAddress(listenHost: string, port: number): string {
+  const safePort = safeLocalPort(port);
+  const host = unwrapHost(listenHost);
+  const displayHost = host || '0.0.0.0';
+  return `${urlHost(displayHost)}:${safePort}`;
+}
+
 const normalizedConnectHost = (listenHost: string) => {
-  const host = listenHost.trim().replace(/^\[|\]$/g, '');
+  const host = unwrapHost(listenHost);
   if (!host || host === '0.0.0.0') return '127.0.0.1';
   if (host === '::') return '::1';
   return host;
@@ -36,11 +53,16 @@ export function clientApiProfiles(
   port: number,
   tlsEnabled = false,
   listenHost = '127.0.0.1',
+  lanHost: string | null = null,
 ): ClientApiProfile[] {
   const safePort = safeLocalPort(port);
   const scheme = tlsEnabled ? 'https' : 'http';
+  const external = selectedRemoteEndpoint()?.replace(/\/$/, '');
+  const wildcardListen = !external && isWildcardListenHost(listenHost);
   const connectHost = normalizedConnectHost(listenHost);
-  const origin = selectedRemoteEndpoint()?.replace(/\/$/, '') ?? `${scheme}://${urlHost(connectHost)}:${safePort}`;
+  const origin = external ?? `${scheme}://${urlHost(connectHost)}:${safePort}`;
+  const cleanLanHost = wildcardListen ? unwrapHost(lanHost ?? '') : '';
+  const lanOrigin = cleanLanHost ? `${scheme}://${urlHost(cleanLanHost)}:${safePort}` : undefined;
 
   return [
     {
@@ -48,18 +70,24 @@ export function clientApiProfiles(
       name: 'OpenAI',
       description: translate(getCurrentLocale(), 'kernel.access.openaiDescription'),
       baseUrl: `${origin}/v1`,
+      lanBaseUrl: lanOrigin ? `${lanOrigin}/v1` : undefined,
+      wildcardListen,
     },
     {
       id: 'claude',
       name: 'Claude',
       description: translate(getCurrentLocale(), 'kernel.access.claudeDescription'),
       baseUrl: origin,
+      lanBaseUrl: lanOrigin,
+      wildcardListen,
     },
     {
       id: 'gemini',
       name: 'Gemini',
       description: translate(getCurrentLocale(), 'kernel.access.geminiDescription'),
       baseUrl: origin,
+      lanBaseUrl: lanOrigin,
+      wildcardListen,
     },
   ];
 }

@@ -1,11 +1,10 @@
 use super::{
-    agent_managed_paths, apply_gui_managed_settings, consume_software_write,
-    core_config_settings_from_value, core_install_dir, gui_config_path, is_loopback_host,
-    lock_core_config_file, normalized_config_path, path_to_string,
-    refresh_agent_config_status_cache, validate_gui_config,
-    write_core_config_if_changed, AgentClient, AgentConfigStatusCache, ConfigFilesChangedPayload,
-    CoreConfigSettings, GuiConfigFile, GuiConfigState, CONFIG_FILES_CHANGED_EVENT,
-    CORE_CONFIG_FILE,
+    agent_managed_paths, consume_software_write, core_config_settings_from_value, core_install_dir,
+    gui_config_path, normalized_config_path, path_to_string, reconcile_gui_host_and_allow_lan,
+    refresh_agent_config_status_cache, strip_utf8_bom, sync_gui_config_to_core_config_at,
+    validate_gui_config, write_gui_config_to_path, AgentClient, AgentConfigStatusCache,
+    ConfigFilesChangedPayload, CoreConfigSettings, CoreProcessState, GuiConfigFile,
+    GuiConfigPresence, GuiConfigState, CONFIG_FILES_CHANGED_EVENT, CORE_CONFIG_FILE,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -43,16 +42,46 @@ fn wait_for_config_file_stability(path: &Path) {
     }
 }
 
-fn patch_core_from_gui_config_if_valid(config: &GuiConfigFile) -> Result<(), String> {
-    let _guard = lock_core_config_file()?;
+fn patch_core_from_gui_config_if_valid(
+    config: &GuiConfigFile,
+) -> Result<Option<((String, u16), (String, u16))>, String> {
     let path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    if !path.is_file() {
-        return Ok(());
+    sync_gui_config_to_core_config_at(&path, config)
+}
+
+fn should_restart_core_for_endpoint_change(
+    running_endpoint: Option<&(String, u16)>,
+    before_endpoint: &(String, u16),
+    after_endpoint: &(String, u16),
+) -> bool {
+    let effective_before = running_endpoint.unwrap_or(before_endpoint);
+    effective_before.0.trim() != after_endpoint.0.trim()
+        || effective_before.1 != after_endpoint.1
+}
+
+fn restart_running_core_after_endpoint_change(app: &crate::runtime::AppHandle) {
+    let Some(process_state) = app.try_state::<CoreProcessState>() else {
+        return;
+    };
+    if process_state.ensure_active().is_err() || process_state.managed_pid().is_none() {
+        return;
     }
-    let content = fs::read_to_string(&path)
-        .map_err(|error| format!("Failed to read kernel configuration {}: {error}", path_to_string(&path)))?;
-    let updated = apply_gui_managed_settings(&content, config)?;
-    write_core_config_if_changed(&path, &updated).map(|_| ())
+    let restart_app = app.clone();
+    crate::runtime::async_runtime::spawn(async move {
+        match crate::core_runtime::run_core_command(
+            restart_app.clone(),
+            crate::core_runtime::restart_core_process_with_state,
+        )
+        .await
+        {
+            Ok(status) => crate::emit_core_status(&restart_app, &status),
+            Err(error) => {
+                eprintln!(
+                    "Failed to automatically restart CPA kernel after GUI configuration bind address change: {error}"
+                );
+            }
+        }
+    });
 }
 
 fn tracked_configuration_paths(app: &crate::runtime::AppHandle) -> Result<Vec<PathBuf>, String> {
@@ -139,38 +168,65 @@ fn handle_configuration_file_changes(
         let mut preserve_invalid_core_file = false;
         for tracked_path in tracked_changes.iter().rev() {
             if is_gui_path(tracked_path) {
-                let parsed = (|| -> Result<GuiConfigFile, String> {
-                    let content = fs::read_to_string(tracked_path).map_err(|error| {
+                let previous = gui_state.snapshot().ok();
+                let parsed = (|| -> Result<(GuiConfigFile, bool), String> {
+                    let raw_content = fs::read_to_string(tracked_path).map_err(|error| {
                         format!(
                             "Failed to read GUI configuration {}: {error}",
                             path_to_string(tracked_path)
                         )
                     })?;
-                    let mut config = toml::from_str::<GuiConfigFile>(&content)
+                    let content = strip_utf8_bom(&raw_content);
+                    let mut config = toml::from_str::<GuiConfigFile>(content)
                         .map_err(|error| format!("Failed to parse GUI configuration: {error}"))?;
-                    config.allow_lan = !is_loopback_host(&config.host);
+                    let presence = toml::from_str::<GuiConfigPresence>(content).map_err(|error| {
+                        format!("Failed to parse GUI configuration field: {error}")
+                    })?;
+                    let reconciled = reconcile_gui_host_and_allow_lan(
+                        &mut config,
+                        presence.host.is_some(),
+                        presence.allow_lan.is_some(),
+                        previous.as_ref().map(|item| item.host.as_str()),
+                    );
                     config.proxy_url = super::network_proxy::resolve(&config);
                     validate_gui_config(&config)?;
-                    Ok(config)
+                    Ok((config, reconciled))
                 })();
-                let config = match parsed {
-                    Ok(config) => config,
+                let (config, reconciled) = match parsed {
+                    Ok(parsed) => parsed,
                     Err(error) => {
                         errors.push(error);
                         preserve_invalid_gui_file = true;
                         continue;
                     }
                 };
+                let mut restart_for_endpoint_change = false;
                 let result = (|| -> Result<(), String> {
                     gui_state.replace_external(config.clone())?;
+                    if reconciled {
+                        write_gui_config_to_path(&config, tracked_path)?;
+                    }
                     if !preserve_invalid_core_file {
-                        patch_core_from_gui_config_if_valid(&config)?;
+                        if let Some((before_endpoint, after_endpoint)) =
+                            patch_core_from_gui_config_if_valid(&config)?
+                        {
+                            let running_endpoint = app
+                                .try_state::<CoreProcessState>()
+                                .and_then(|state| state.active_endpoint());
+                            restart_for_endpoint_change = should_restart_core_for_endpoint_change(
+                                running_endpoint.as_ref(),
+                                &before_endpoint,
+                                &after_endpoint,
+                            );
+                        }
                     }
                     cache.clear()?;
                     Ok(())
                 })();
                 if let Err(error) = result {
                     errors.push(error);
+                } else if restart_for_endpoint_change {
+                    restart_running_core_after_endpoint_change(app);
                 }
                 break;
             }
@@ -650,5 +706,33 @@ mod tests {
                 .add_path(directory);
         assert!(pending.record(event, &[(path.clone(), path.clone())]));
         assert_eq!(pending.paths, vec![path]);
+    }
+
+    #[test]
+    fn endpoint_change_restart_uses_running_endpoint_even_when_yaml_was_presynced() {
+        let loopback = ("127.0.0.1".to_string(), 8317);
+        let any_addr = ("0.0.0.0".to_string(), 8317);
+        let other_port = ("0.0.0.0".to_string(), 8318);
+
+        assert!(should_restart_core_for_endpoint_change(
+            Some(&loopback),
+            &any_addr,
+            &any_addr
+        ));
+        assert!(should_restart_core_for_endpoint_change(
+            None,
+            &loopback,
+            &any_addr
+        ));
+        assert!(should_restart_core_for_endpoint_change(
+            Some(&any_addr),
+            &any_addr,
+            &other_port
+        ));
+        assert!(!should_restart_core_for_endpoint_change(
+            Some(&loopback),
+            &loopback,
+            &loopback
+        ));
     }
 }

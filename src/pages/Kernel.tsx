@@ -8,7 +8,12 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { getVersion } from '../services/platform';
 import { Download, LoaderCircle, Play, RefreshCw, RotateCw, Square } from 'lucide-react';
 import { useCoreRuntime } from '../coreRuntime';
-import { clientApiProfiles } from '../services/clientAccess';
+import {
+  clientApiProfiles,
+  formatListenAddress,
+  isWildcardListenHost,
+} from '../services/clientAccess';
+import { getLanIpv4 } from '../services/settingsNavigation';
 import { useI18n } from '../i18n';
 import { useAppUpdate } from '../appUpdate';
 import { FloatingNotice, useAppNotice } from '../appNotice';
@@ -68,6 +73,7 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   const [homeApiKeyError, setHomeApiKeyError] = useState(false);
   const [configRevision, setConfigRevision] = useState(0);
   const [tlsEnabled, setTlsEnabled] = useState(false);
+  const [lanIpv4, setLanIpv4] = useState<string | null | undefined>(undefined);
   const [quickStartDismissed, setQuickStartDismissed] = useState(false);
 
   const savedPortRef = useRef(8317);
@@ -189,6 +195,26 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
 
   const currentVersion = coreStatus?.currentVersion ?? '';
   const externalEndpoint = selectedRemoteEndpoint();
+  const wildcardListen = !externalEndpoint && isWildcardListenHost(listenHost);
+
+  useEffect(() => {
+    if (!wildcardListen) {
+      setLanIpv4(null);
+      return;
+    }
+    let disposed = false;
+    setLanIpv4(undefined);
+    void getLanIpv4()
+      .then((detected) => {
+        if (!disposed) setLanIpv4(detected);
+      })
+      .catch(() => {
+        if (!disposed) setLanIpv4(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [wildcardListen, configRevision]);
   const coreInstalled = Boolean(coreStatus?.installed);
   const coreRunning = Boolean(coreStatus?.running);
   const coreReady = Boolean(coreStatus?.ready);
@@ -218,12 +244,14 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
     : t('common.detecting');
 
   const apiPort = Number(customPort);
+  const effectivePort = Number.isInteger(apiPort) && apiPort >= 1 && apiPort <= 65535
+    ? apiPort
+    : savedPortRef.current;
   const apiProfiles = clientApiProfiles(
-    Number.isInteger(apiPort) && apiPort >= 1 && apiPort <= 65535
-      ? apiPort
-      : savedPortRef.current,
+    effectivePort,
     tlsEnabled,
     listenHost,
+    lanIpv4 ?? null,
   );
   const healthContext = [listenHost, customPort, tlsEnabled, coreStatus?.processId, configRevision].join(':');
   const overview = useHomeOverview(coreReady, healthContext);
@@ -303,8 +331,8 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
             <dd><span className="mono-tag">{coreStatus?.processId || (coreStatus ? t('kernel.control.noPid') : '—')}</span></dd>
           </div>
           <div className="panel-detail-row">
-            <dt>{t('home.runtime.port')}</dt>
-            <dd><span className="mono-tag">{customPort}</span></dd>
+            <dt>{t('home.runtime.listenAddress')}</dt>
+            <dd><span className="mono-tag">{formatListenAddress(listenHost, effectivePort)}</span></dd>
           </div>
         </dl>
         {statusError && <Notice tone="error" variant="text" className="home-runtime-message"
@@ -356,7 +384,8 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
       </div>}
       <HomeAccessPanel
         profiles={apiProfiles} apiKey={homeApiKey} keyError={homeApiKeyError}
-        ready={coreReady} copiedField={copiedApiField} onCopy={copyApiValue}
+        ready={coreReady} lanDetecting={wildcardListen && lanIpv4 === undefined}
+        copiedField={copiedApiField} onCopy={copyApiValue}
       />
     </div>
   );

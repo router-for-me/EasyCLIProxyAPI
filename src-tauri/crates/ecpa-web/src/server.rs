@@ -1,5 +1,5 @@
 use crate::{
-    auth::AuthManager,
+    auth::{AuthManager, SetupPasswordError, WebServerRuntimeInfo},
     config::WebServerConfig,
     proxy::{is_blocked_management_proxy_path, proxy_to_local_core},
     upload::stage_multipart_upload,
@@ -120,6 +120,7 @@ impl HostPlatform for WebHostPlatform {
 pub struct AppState {
     pub core_app: CoreAppHandle,
     pub auth: Arc<AuthManager>,
+    pub runtime: WebServerRuntimeInfo,
     pub data_dir: PathBuf,
     pub static_dir: Option<PathBuf>,
     pub active_sse_clients: Arc<AtomicUsize>,
@@ -129,6 +130,10 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/auth/status", get(handle_auth_status))
         .route(
+            "/api/auth/setup",
+            post(handle_auth_setup).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)),
+        )
+        .route(
             "/api/auth/login",
             post(handle_auth_login).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)),
         )
@@ -136,6 +141,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/auth/password",
             post(handle_auth_password).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)),
+        )
+        .route(
+            "/api/webui/network",
+            get(handle_get_webui_network).post(handle_save_webui_network),
         )
         .route("/api/rpc/{command}", post(handle_rpc))
         .route("/api/events", get(handle_events))
@@ -178,6 +187,7 @@ fn with_api_headers(mut resp: Response) -> Response {
 struct AuthStatusResponse {
     auth_required: bool,
     authenticated: bool,
+    needs_setup: bool,
     auth_mode: &'static str,
     mode: &'static str,
     version: &'static str,
@@ -191,12 +201,77 @@ async fn handle_auth_status(
         Json(AuthStatusResponse {
             auth_required: state.auth.auth_required(),
             authenticated: state.auth.is_authenticated(&headers),
+            needs_setup: state.auth.needs_setup(),
             auth_mode: state.auth.auth_mode_str(),
             mode: "webui",
             version: env!("CARGO_PKG_VERSION"),
         })
         .into_response(),
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupPasswordRequest {
+    password: String,
+    #[serde(default)]
+    remember: bool,
+}
+
+async fn handle_auth_setup(
+    State(state): State<AppState>,
+    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    Json(body): Json<SetupPasswordRequest>,
+) -> Response {
+    let peer_ip = extract_peer_ip(&extensions);
+    if let Err(reason) = state.auth.check_csrf(peer_ip, &headers) {
+        return with_api_headers(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": reason })),
+            )
+                .into_response(),
+        );
+    }
+
+    match state
+        .auth
+        .setup_initial_password(&body.password, body.remember)
+    {
+        Ok((token, ttl_secs)) => {
+            let cookie =
+                state
+                    .auth
+                    .build_session_cookie(&token, ttl_secs, peer_ip, &headers);
+            let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+            if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, cookie_val);
+            }
+            with_api_headers(resp)
+        }
+        Err(SetupPasswordError::AlreadyConfigured) => with_api_headers(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "WebUI password is already configured" })),
+            )
+                .into_response(),
+        ),
+        Err(SetupPasswordError::Invalid(error)) => with_api_headers(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": error })),
+            )
+                .into_response(),
+        ),
+        Err(SetupPasswordError::Internal(error)) => with_api_headers(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": error })),
+            )
+                .into_response(),
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -219,6 +294,15 @@ async fn handle_auth_login(
             (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "ok": false, "error": reason })),
+            )
+                .into_response(),
+        );
+    }
+    if state.auth.needs_setup() {
+        return with_api_headers(
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "Initial WebUI password has not been set yet" })),
             )
                 .into_response(),
         );
@@ -334,6 +418,60 @@ async fn handle_auth_password(
             }
             with_api_headers(resp)
         }
+        Err(error) => with_api_headers(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": error })),
+            )
+                .into_response(),
+        ),
+    }
+}
+
+async fn handle_get_webui_network(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.auth.is_authenticated(&headers) {
+        return unauthorized_response();
+    }
+    let settings = state.auth.network_settings(&state.runtime);
+    with_api_headers((StatusCode::OK, Json(json!({ "ok": true, "data": settings }))).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveWebUiNetworkRequest {
+    host: String,
+    port: u16,
+}
+
+async fn handle_save_webui_network(
+    State(state): State<AppState>,
+    extensions: axum::http::Extensions,
+    headers: HeaderMap,
+    Json(body): Json<SaveWebUiNetworkRequest>,
+) -> Response {
+    let peer_ip = extract_peer_ip(&extensions);
+    if !state.auth.is_authenticated(&headers) {
+        return unauthorized_response();
+    }
+    if let Err(reason) = state.auth.check_csrf(peer_ip, &headers) {
+        return with_api_headers(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": reason })),
+            )
+                .into_response(),
+        );
+    }
+    match state
+        .auth
+        .update_network_settings(&state.runtime, &body.host, body.port)
+    {
+        Ok(settings) => with_api_headers(
+            (StatusCode::OK, Json(json!({ "ok": true, "data": settings }))).into_response(),
+        ),
         Err(error) => with_api_headers(
             (
                 StatusCode::BAD_REQUEST,
@@ -857,6 +995,8 @@ mod tests {
         let cfg = WebServerConfig {
             host: host_addr.to_string(),
             port: DEFAULT_WEB_PORT,
+            host_source: crate::config::SettingSource::Default,
+            port_source: crate::config::SettingSource::Default,
             data_dir: dir.clone(),
             password_override: if file_config.password_hash.is_some() {
                 None
@@ -887,9 +1027,11 @@ mod tests {
         ));
         let bootstrap = AuthManager::initialize(&cfg, &core_app, false, None).unwrap();
         uses_management_key.store(bootstrap.auth.uses_management_key(), Ordering::Release);
+        let runtime = WebServerRuntimeInfo::from(&cfg);
         let state = AppState {
             core_app,
             auth: Arc::new(bootstrap.auth),
+            runtime,
             data_dir: dir.clone(),
             static_dir: None,
             active_sse_clients: sse_counter,
@@ -1216,6 +1358,220 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(downgrade.status(), StatusCode::BAD_REQUEST);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn webui_network_endpoints_persist_to_config_toml_webui_section() {
+        let (state, dir) = test_state(false);
+        let router = build_router(state);
+
+        let login = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/login")
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"password":"test-pass-1234"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let cookie_pair = login
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let net_get = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/webui/network")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(net_get.status(), StatusCode::OK);
+        let net_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(net_get.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(net_json["data"]["activeHost"], "127.0.0.1");
+        assert_eq!(net_json["data"]["activePort"], 9317);
+        assert_eq!(net_json["data"]["restartRequired"], false);
+
+        let net_save = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/webui/network")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"host":"0.0.0.0","port":9320}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(net_save.status(), StatusCode::OK);
+        let saved_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(net_save.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved_json["data"]["savedHost"], "0.0.0.0");
+        assert_eq!(saved_json["data"]["savedPort"], 9320);
+        assert_eq!(saved_json["data"]["allowLan"], true);
+        assert_eq!(saved_json["data"]["restartRequired"], true);
+        let persisted =
+            crate::config::load_file_config(&dir.join(ecpa_core::GUI_CONFIG_FILE)).unwrap();
+        assert_eq!(persisted.host.as_deref(), Some("0.0.0.0"));
+        assert_eq!(persisted.port, Some(9320));
+        assert!(!dir.join("webui.toml").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn webui_network_rejects_non_loopback_when_no_auth_enabled() {
+        let (state, dir) = test_state(true);
+        let router = build_router(state);
+
+        let resp = router
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/webui/network")
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"host":"0.0.0.0","port":9317}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn first_run_remote_setup_creates_password_and_locks_setup_endpoint() {
+        let dir = std::env::temp_dir().join(format!(
+            "ecpa-web-setup-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let _ = shared_test_core_dir();
+        let cfg = WebServerConfig {
+            host: DEFAULT_WEB_HOST.to_string(),
+            port: DEFAULT_WEB_PORT,
+            host_source: crate::config::SettingSource::Default,
+            port_source: crate::config::SettingSource::Default,
+            data_dir: dir.clone(),
+            password_override: None,
+            no_auth: false,
+            trust_proxy: false,
+            trusted_proxy_cidrs: Vec::new(),
+            tls_cert: None,
+            tls_key: None,
+            static_dir: None,
+            session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
+            file_config: WebUiFileConfig::default(),
+        };
+        let sse_counter = Arc::new(AtomicUsize::new(0));
+        let uses_management_key = Arc::new(AtomicBool::new(false));
+        let host = Arc::new(WebHostPlatform::new(
+            dir.clone(),
+            Arc::clone(&sse_counter),
+            Arc::clone(&uses_management_key),
+            true,
+            CancellationToken::new(),
+        ));
+        let core_app = CoreAppHandle::new(host);
+        core_app.manage(ecpa_core::GuiConfigState::new(
+            ecpa_core::GuiConfigFile::default(),
+        ));
+        // remote_launch = true without existing password -> PasswordHash mode requiring initial setup
+        let bootstrap = AuthManager::initialize(&cfg, &core_app, true, None).unwrap();
+        assert!(bootstrap.needs_setup);
+        let runtime = WebServerRuntimeInfo::from(&cfg);
+        let router = build_router(AppState {
+            core_app,
+            auth: Arc::new(bootstrap.auth),
+            runtime,
+            data_dir: dir.clone(),
+            static_dir: None,
+            active_sse_clients: sse_counter,
+        });
+
+        let status_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(status_resp.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status_json["needsSetup"], true);
+        assert_eq!(status_json["authenticated"], false);
+
+        let setup_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/setup")
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"password":"my-initial-pass-2026"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(setup_resp.status(), StatusCode::OK);
+
+        let second_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/setup")
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"password":"attacker-override-pass"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second_resp.status(), StatusCode::FORBIDDEN);
 
         let _ = fs::remove_dir_all(&dir);
     }

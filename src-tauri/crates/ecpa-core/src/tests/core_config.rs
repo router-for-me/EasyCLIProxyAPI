@@ -2646,3 +2646,294 @@ fn render_updated_core_yaml_does_not_swallow_stray_content_for_the_wrong_documen
     let updated = serde_norway::from_str::<serde_norway::Value>("port: 8317\n").unwrap();
     assert!(render_updated_core_yaml(content, updated).is_err());
 }
+
+fn set_file_mtime(path: &Path, modified: SystemTime) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
+fn manual_toml_host_edit_syncs_into_core_config_on_startup_and_survives_core_read() {
+    let root = agent_test_home("manual-toml-host-startup");
+    let install_dir = root.join("cpa-core");
+    let core_config_path = install_dir.join(CORE_CONFIG_FILE);
+    let gui_config_path = root.join(GUI_CONFIG_FILE);
+    fs::create_dir_all(&install_dir).unwrap();
+
+    let hash = "$2a$10$abcdefghijklmnopqrstuuuuuuuuuuuuuuuuuuuuuuuuuuuuu";
+    fs::write(
+        &core_config_path,
+        format!(
+            "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\nmanagement:\n  secret-key: {hash}\naccess:\n  api-keys:\n    - '123456'\noauth:\n  auth-dir: ../oauth\n"
+        ),
+    )
+    .unwrap();
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(60));
+
+    let mut edited = GuiConfigFile::default();
+    edited.allow_lan = true;
+    edited.host = "0.0.0.0".to_string();
+    edited.run_on_startup = true;
+    write_gui_config_to_path(&edited, &gui_config_path).unwrap();
+
+    let loaded = load_or_create_gui_config_at(&root, &install_dir).unwrap();
+    assert_eq!(loaded.host, "0.0.0.0");
+    assert!(loaded.allow_lan);
+
+    let core_doc: serde_norway::Value =
+        serde_norway::from_str(&fs::read_to_string(&core_config_path).unwrap()).unwrap();
+    assert_eq!(core_doc["server"]["host"], "0.0.0.0");
+    assert_eq!(core_doc["management"]["secret-key"], hash);
+
+    // Simulates the home page calling get_core_config_settings before the kernel starts.
+    let state = GuiConfigState::new(loaded);
+    let settings = current_core_config_settings_at(&root, &core_config_path, &state).unwrap();
+    assert_eq!(settings.host, "0.0.0.0");
+    let persisted: GuiConfigFile =
+        toml::from_str(&fs::read_to_string(&gui_config_path).unwrap()).unwrap();
+    assert_eq!(persisted.host, "0.0.0.0");
+    assert!(persisted.allow_lan);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manual_toml_edit_with_utf8_bom_and_single_field_allow_lan_edits_are_preserved() {
+    let root = agent_test_home("manual-toml-bom-and-allow-lan");
+    let install_dir = root.join("cpa-core");
+    let core_config_path = install_dir.join(CORE_CONFIG_FILE);
+    let gui_config_path = root.join(GUI_CONFIG_FILE);
+    fs::create_dir_all(&install_dir).unwrap();
+
+    // 1. UTF-8 BOM from Windows Notepad with allow-lan = true and host = "0.0.0.0".
+    fs::write(
+        &core_config_path,
+        "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\n",
+    )
+    .unwrap();
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(60));
+    fs::write(
+        &gui_config_path,
+        "\u{feff}locale = \"en\"\nport = 8317\nallow-lan = true\nhost = \"0.0.0.0\"\nauth-dir = \"../oauth\"\nmanagement-secret-key = \"123456\"\n",
+    )
+    .unwrap();
+    let loaded = load_or_create_gui_config_at(&root, &install_dir).unwrap();
+    assert_eq!(loaded.host, "0.0.0.0");
+    assert!(loaded.allow_lan);
+    assert_eq!(read_core_config_settings_at(&core_config_path).unwrap().host, "0.0.0.0");
+
+    // 2. Flipping only allow-lan = false while host stayed 0.0.0.0 resets host to 127.0.0.1.
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(30));
+    let mut only_allow_lan_off = loaded.clone();
+    only_allow_lan_off.allow_lan = false;
+    only_allow_lan_off.host = "0.0.0.0".to_string();
+    write_gui_config_to_path(&only_allow_lan_off, &gui_config_path).unwrap();
+    let loaded = load_or_create_gui_config_at(&root, &install_dir).unwrap();
+    assert_eq!(loaded.host, "127.0.0.1");
+    assert!(!loaded.allow_lan);
+    assert_eq!(read_core_config_settings_at(&core_config_path).unwrap().host, "127.0.0.1");
+
+    // 3. Flipping only allow-lan = true while host stayed 127.0.0.1 promotes host to 0.0.0.0.
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(30));
+    let mut only_allow_lan_on = loaded.clone();
+    only_allow_lan_on.allow_lan = true;
+    only_allow_lan_on.host = "127.0.0.1".to_string();
+    write_gui_config_to_path(&only_allow_lan_on, &gui_config_path).unwrap();
+    let loaded = load_or_create_gui_config_at(&root, &install_dir).unwrap();
+    assert_eq!(loaded.host, "0.0.0.0");
+    assert!(loaded.allow_lan);
+    assert_eq!(read_core_config_settings_at(&core_config_path).unwrap().host, "0.0.0.0");
+
+    // 4. Editing only host to a specific LAN IP updates allow-lan = true.
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(30));
+    let mut custom_host = loaded.clone();
+    custom_host.allow_lan = false;
+    custom_host.host = "192.168.1.20".to_string();
+    write_gui_config_to_path(&custom_host, &gui_config_path).unwrap();
+    let loaded = load_or_create_gui_config_at(&root, &install_dir).unwrap();
+    assert_eq!(loaded.host, "192.168.1.20");
+    assert!(loaded.allow_lan);
+    assert_eq!(
+        read_core_config_settings_at(&core_config_path).unwrap().host,
+        "192.168.1.20"
+    );
+
+    // 5. Omitting host while explicitly setting allow-lan = false restores 127.0.0.1.
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(30));
+    fs::write(
+        &gui_config_path,
+        "port = 8317\nallow-lan = false\nauth-dir = \"../oauth\"\nmanagement-secret-key = \"123456\"\n",
+    )
+    .unwrap();
+    let loaded = load_or_create_gui_config_at(&root, &install_dir).unwrap();
+    assert_eq!(loaded.host, "127.0.0.1");
+    assert!(!loaded.allow_lan);
+    assert_eq!(read_core_config_settings_at(&core_config_path).unwrap().host, "127.0.0.1");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn core_settings_read_respects_whichever_config_file_is_newer() {
+    let root = agent_test_home("core-read-respects-newer-config");
+    let install_dir = root.join("cpa-core");
+    let core_config_path = install_dir.join(CORE_CONFIG_FILE);
+    let gui_config_path = root.join(GUI_CONFIG_FILE);
+    fs::create_dir_all(&install_dir).unwrap();
+
+    fs::write(
+        &core_config_path,
+        "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\n",
+    )
+    .unwrap();
+    set_file_mtime(&core_config_path, SystemTime::now() - Duration::from_secs(60));
+
+    let state = GuiConfigState::new(GuiConfigFile::default());
+    let mut edited = GuiConfigFile::default();
+    edited.host = "0.0.0.0".to_string();
+    edited.allow_lan = true;
+    write_gui_config_to_path(&edited, &gui_config_path).unwrap();
+
+    // User edited config.toml while running and opened Settings before watcher fired.
+    let settings = current_core_config_settings_at(&root, &core_config_path, &state).unwrap();
+    assert_eq!(settings.host, "0.0.0.0");
+    assert_eq!(state.snapshot().unwrap().host, "0.0.0.0");
+    assert_eq!(read_core_config_settings_at(&core_config_path).unwrap().host, "0.0.0.0");
+
+    // Conversely, if the user edits cpa-core/config.yaml directly (making it newer),
+    // reading core settings honors config.yaml instead of overwriting it from config.toml.
+    set_file_mtime(&gui_config_path, SystemTime::now() - Duration::from_secs(60));
+    fs::write(
+        &core_config_path,
+        "config-version: 8\nserver:\n  host: 192.168.1.50\n  port: 8317\n",
+    )
+    .unwrap();
+    let settings = current_core_config_settings_at(&root, &core_config_path, &state).unwrap();
+    assert_eq!(settings.host, "192.168.1.50");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn partial_gui_field_patch_preserves_concurrent_manual_toml_host_edit() {
+    let root = agent_test_home("partial-gui-patch-preserves-host");
+    let gui_config_path = root.join(GUI_CONFIG_FILE);
+
+    let mut disk = GuiConfigFile::default();
+    disk.host = "0.0.0.0".to_string();
+    disk.allow_lan = true;
+    disk.run_on_startup = false;
+    write_gui_config_to_path(&disk, &gui_config_path).unwrap();
+    assert!(consume_software_write(&gui_config_path));
+
+    // In-memory state is still stale (127.0.0.1) when shutdown updates run-on-startup / window geometry.
+    let stale_memory = GuiConfigFile {
+        host: "127.0.0.1".to_string(),
+        allow_lan: false,
+        run_on_startup: true,
+        ..GuiConfigFile::default()
+    };
+    patch_gui_config_fields_at(&stale_memory, &gui_config_path, |table| {
+        set_codex_table_item(table, "run-on-startup", toml_edit::value(true));
+    })
+    .unwrap();
+
+    // Must preserve external host/allow-lan edit AND not suppress the watcher.
+    assert!(!consume_software_write(&gui_config_path));
+    let restored: GuiConfigFile =
+        toml::from_str(&fs::read_to_string(&gui_config_path).unwrap()).unwrap();
+    assert_eq!(restored.host, "0.0.0.0");
+    assert!(restored.allow_lan);
+    assert!(restored.run_on_startup);
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reverse_proxy_hardening_still_wins_when_syncing_gui_config_to_core() {
+    let root = agent_test_home("reverse-proxy-sync-hardening");
+    let core_config_path = root.join(CORE_CONFIG_FILE);
+    fs::write(
+        &core_config_path,
+        "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\n",
+    )
+    .unwrap();
+
+    let mut config = GuiConfigFile::default();
+    config.host = "0.0.0.0".to_string();
+    config.allow_lan = true;
+    config.reverse_proxy = Some(crate::reverse_proxy::ReverseProxyConfig {
+        enabled: true,
+        listen_host: "0.0.0.0".to_string(),
+        listen_port: 8443,
+        target_port: 0,
+        cert_path: "cert.pem".to_string(),
+        key_path: "key.pem".to_string(),
+    });
+
+    let ((before_host, _), (after_host, _)) =
+        sync_gui_config_to_core_config_at(&core_config_path, &config)
+            .unwrap()
+            .unwrap();
+    assert_eq!(before_host, "127.0.0.1");
+    assert_eq!(after_host, "127.0.0.1");
+    let doc: serde_norway::Value =
+        serde_norway::from_str(&fs::read_to_string(&core_config_path).unwrap()).unwrap();
+    assert_eq!(doc["server"]["host"], "127.0.0.1");
+    assert_eq!(doc["server"]["trusted-proxies"][0], "127.0.0.1");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn webui_section_in_config_toml_roundtrips_and_coexists_with_gui_saves() {
+    let root = agent_test_home("webui-section-coexists");
+    let config_path = root.join(GUI_CONFIG_FILE);
+
+    let mut gui = GuiConfigFile::default();
+    gui.host = "0.0.0.0".to_string();
+    gui.allow_lan = true;
+    gui.port = 8317;
+    write_gui_config_to_path(&gui, &config_path).unwrap();
+
+    let webui = WebUiFileConfig {
+        host: Some("0.0.0.0".to_string()),
+        port: Some(9417),
+        trust_proxy: Some(true),
+        password_hash: Some("pbkdf2-sha256$120000$aa$bb".to_string()),
+        session_secret: Some("secret-token".to_string()),
+        session_version: Some(2),
+        session_ttl_hours: Some(72),
+        ..WebUiFileConfig::default()
+    };
+    write_webui_config_to_path(&config_path, &webui).unwrap();
+    assert!(consume_software_write(&config_path));
+
+    // Verify top-level GUI fields and [webui] section both persisted cleanly.
+    let raw = fs::read_to_string(&config_path).unwrap();
+    assert!(raw.contains("[webui]"));
+    assert!(raw.contains("trust-proxy = true"));
+    assert_eq!(read_webui_config_from_path(&config_path).unwrap(), webui);
+    let parsed_gui: GuiConfigFile = toml::from_str(&raw).unwrap();
+    assert_eq!(parsed_gui.host, "0.0.0.0");
+    assert_eq!(parsed_gui.port, 8317);
+
+    // Subsequent GUI config saves must preserve [webui] untouched.
+    gui.port = 8320;
+    write_gui_config_to_path(&gui, &config_path).unwrap();
+    assert_eq!(read_webui_config_from_path(&config_path).unwrap(), webui);
+
+    // Hand-written snake_case aliases + UTF-8 BOM under [webui] also parse cleanly.
+    fs::write(
+        &config_path,
+        "\u{feff}host = \"127.0.0.1\"\nport = 8317\n\n[webui]\nhost = \"127.0.0.1\"\nport = 9517\ntrust_proxy = true\nsession_version = 5\n",
+    )
+    .unwrap();
+    let loaded = read_webui_config_from_path(&config_path).unwrap();
+    assert_eq!(loaded.host.as_deref(), Some("127.0.0.1"));
+    assert_eq!(loaded.port, Some(9517));
+    assert_eq!(loaded.trust_proxy, Some(true));
+    assert_eq!(loaded.session_version, Some(5));
+
+    fs::remove_dir_all(root).unwrap();
+}

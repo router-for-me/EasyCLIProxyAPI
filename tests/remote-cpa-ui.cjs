@@ -110,7 +110,7 @@ async function assertMenuBounds(page, menu) {
     await openConnect();
     const dialog = page.getByRole('dialog', { name: 'Add external CPA' });
     const endpoint = dialog.getByLabel('CPA server URL');
-    const key = dialog.getByLabel('Management key', { exact: true });
+    const key = dialog.getByLabel('Core management key', { exact: true });
     const verify = dialog.getByRole('button', { name: 'Verify and connect' });
     const focused = locator => locator.evaluate(el => document.activeElement === el);
     assert.equal(await key.getAttribute('type'), 'password');
@@ -224,7 +224,7 @@ async function assertMenuBounds(page, menu) {
     await activeExternal.click();
     await menu.getByRole('menuitemradio', {name:savedA, exact:true}).click();
     const switchDialog = page.getByRole('dialog', {name:'Switch CPA instance'});
-    assert.equal(await switchDialog.getByLabel('Management key', {exact:true}).inputValue(), '');
+    assert.equal(await switchDialog.getByLabel('Core management key', {exact:true}).inputValue(), '');
     await switchDialog.getByRole('button', {name:'Verify and switch'}).click();
     await page.getByRole('button', {name:'External CPA: 127.0.0.1:8888'}).waitFor();
     await page.evaluate(() => { window.remoteTestCalls.length = 0; });
@@ -251,11 +251,11 @@ async function assertMenuBounds(page, menu) {
     await cnMenu.getByRole('menuitem', { name: '添加外部 CPA' }).click();
     const cnDialog = chinese.getByRole('dialog', { name: '添加外部 CPA' });
     await cnDialog.getByLabel('CPA 服务地址').fill('http://127.0.0.1:8888/');
-    await cnDialog.getByLabel('管理密钥', { exact: true }).fill('wrong-management');
+    await cnDialog.getByLabel('内核管理密钥', { exact: true }).fill('wrong-management');
     await cnDialog.getByRole('button', { name: '验证并连接' }).click();
     await cnDialog.getByRole('alert').waitFor();
     geometries.push(await assertConnectionBounds(chinese, cnDialog, { width: 375, height: 500 }, false));
-    await cnDialog.getByLabel('管理密钥', { exact: true }).fill('first-management');
+    await cnDialog.getByLabel('内核管理密钥', { exact: true }).fill('first-management');
     await cnDialog.getByRole('button', { name: '验证并连接' }).click();
     await chinese.locator('#home-cpa-runtime').waitFor();
     await chinese.getByRole('button', { name: '外部 CPA: 127.0.0.1:8888' }).click();

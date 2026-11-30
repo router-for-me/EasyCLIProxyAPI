@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+pub use ecpa_core::WebUiFileConfig;
+use serde::Serialize;
 use std::{
     env, fs,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -9,7 +10,7 @@ pub const DEFAULT_WEB_HOST: &str = "127.0.0.1";
 pub const DEFAULT_WEB_PORT: u16 = 9317;
 pub const DEFAULT_SESSION_TTL_HOURS: u64 = 12;
 pub const REMEMBERED_SESSION_TTL_HOURS: u64 = 24 * 30;
-pub const WEBUI_CONFIG_FILE: &str = "webui.toml";
+pub const WEBUI_CONFIG_FILE: &str = ecpa_core::GUI_CONFIG_FILE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IpCidr {
@@ -151,30 +152,14 @@ pub fn default_private_proxy_cidrs() -> Vec<IpCidr> {
     .to_vec()
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct WebUiFileConfig {
-    #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub port: Option<u16>,
-    #[serde(default)]
-    pub trust_proxy: Option<bool>,
-    #[serde(default)]
-    pub trusted_proxy_cidrs: Option<String>,
-    #[serde(default)]
-    pub tls_cert: Option<String>,
-    #[serde(default)]
-    pub tls_key: Option<String>,
-    #[serde(default)]
-    pub static_dir: Option<String>,
-    #[serde(default)]
-    pub password_hash: Option<String>,
-    #[serde(default)]
-    pub session_secret: Option<String>,
-    #[serde(default)]
-    pub session_version: Option<u64>,
-    #[serde(default)]
-    pub session_ttl_hours: Option<u64>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingSource {
+    Cli,
+    Env,
+    File,
+    #[default]
+    Default,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -197,6 +182,8 @@ pub struct CliArgs {
 pub struct WebServerConfig {
     pub host: String,
     pub port: u16,
+    pub host_source: SettingSource,
+    pub port_source: SettingSource,
     pub data_dir: PathBuf,
     pub password_override: Option<String>,
     pub no_auth: bool,
@@ -209,12 +196,36 @@ pub struct WebServerConfig {
     pub file_config: WebUiFileConfig,
 }
 
+pub fn normalize_listen_host(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let unwrapped = trimmed
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if unwrapped.is_empty() {
+        return Err(
+            "Listen host cannot be empty. Expected an IP address such as 127.0.0.1, ::1, or 0.0.0.0"
+                .to_string(),
+        );
+    }
+    if unwrapped.eq_ignore_ascii_case("localhost") {
+        return Ok("localhost".to_string());
+    }
+    unwrapped.parse::<IpAddr>().map_err(|error| {
+        format!(
+            "Invalid listen host '{trimmed}': {error}. Expected an IP address such as 127.0.0.1, ::1, or 0.0.0.0"
+        )
+    })?;
+    Ok(unwrapped.to_string())
+}
+
 impl WebServerConfig {
     pub fn socket_addr(&self) -> Result<SocketAddr, String> {
-        let ip: IpAddr = if self.host.eq_ignore_ascii_case("localhost") {
+        let normalized = normalize_listen_host(&self.host)?;
+        let ip: IpAddr = if normalized.eq_ignore_ascii_case("localhost") {
             IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
         } else {
-            self.host.parse::<IpAddr>().map_err(|error| {
+            normalized.parse::<IpAddr>().map_err(|error| {
                 format!(
                     "Invalid listen host '{}': {error}. Expected an IP address such as 127.0.0.1, ::1, or 0.0.0.0",
                     self.host
@@ -355,41 +366,11 @@ fn non_empty_env(key: &str) -> Option<String> {
 }
 
 pub fn load_file_config(path: &Path) -> Result<WebUiFileConfig, String> {
-    match fs::read_to_string(path) {
-        Ok(content) => toml::from_str::<WebUiFileConfig>(&content)
-            .map_err(|error| format!("Failed to parse {}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(WebUiFileConfig::default()),
-        Err(error) => Err(format!("Failed to read {}: {error}", path.display())),
-    }
+    ecpa_core::read_webui_config_from_path(path)
 }
 
 pub fn save_file_config(path: &Path, config: &WebUiFileConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "Failed to create WebUI config directory {}: {error}",
-                parent.display()
-            )
-        })?;
-    }
-    let serialized = toml::to_string_pretty(config)
-        .map_err(|error| format!("Failed to serialize WebUI config: {error}"))?;
-    let tmp_path = path.with_extension("toml.tmp");
-    fs::write(&tmp_path, serialized.as_bytes())
-        .map_err(|error| format!("Failed to write {}: {error}", tmp_path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp_path, path)
-        .map_err(|error| format!("Failed to save {}: {error}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    ecpa_core::write_webui_config_to_path(path, config)
 }
 
 pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
@@ -439,17 +420,28 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
     let env_tls_key = non_empty_env("ECPA_WEB_TLS_KEY").map(PathBuf::from);
     let env_static_dir = non_empty_env("ECPA_WEB_STATIC_DIR").map(PathBuf::from);
 
-    let host = cli
-        .host
-        .clone()
-        .or(env_host)
-        .or_else(|| file_config.host.clone())
-        .unwrap_or_else(|| DEFAULT_WEB_HOST.to_string());
-    let port = cli
-        .port
-        .or(env_port)
-        .or(file_config.port)
-        .unwrap_or(DEFAULT_WEB_PORT);
+    let (raw_host, host_source) = if let Some(host) = cli.host.clone() {
+        (host, SettingSource::Cli)
+    } else if let Some(host) = env_host {
+        (host, SettingSource::Env)
+    } else if let Some(host) = file_config.host.clone() {
+        (host, SettingSource::File)
+    } else {
+        (DEFAULT_WEB_HOST.to_string(), SettingSource::Default)
+    };
+    let host = normalize_listen_host(&raw_host)?;
+    let (port, port_source) = if let Some(port) = cli.port {
+        (port, SettingSource::Cli)
+    } else if let Some(port) = env_port {
+        (port, SettingSource::Env)
+    } else if let Some(port) = file_config.port {
+        if port == 0 {
+            return Err("config.toml [webui].port must be between 1 and 65535".to_string());
+        }
+        (port, SettingSource::File)
+    } else {
+        (DEFAULT_WEB_PORT, SettingSource::Default)
+    };
     let no_auth = cli.no_auth || env_no_auth;
     let raw_trusted_cidrs = cli
         .trusted_proxy_cidrs
@@ -493,6 +485,8 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
     let resolved = WebServerConfig {
         host,
         port,
+        host_source,
+        port_source,
         data_dir,
         password_override,
         no_auth,
@@ -585,5 +579,31 @@ mod tests {
         assert!(cidrs.iter().any(|c| c.contains("2001:db8::1".parse().unwrap())));
         assert!(parse_cidr_list("127.0.0.1/33").is_err());
         assert!(parse_cidr_list("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn normalizes_listen_host_and_loads_utf8_bom_config_toml_webui_section() {
+        assert_eq!(normalize_listen_host(" 0.0.0.0 ").unwrap(), "0.0.0.0");
+        assert_eq!(normalize_listen_host("[::]").unwrap(), "::");
+        assert_eq!(normalize_listen_host("LocalHost").unwrap(), "localhost");
+        assert!(normalize_listen_host("").is_err());
+        assert!(normalize_listen_host("not-an-ip").is_err());
+
+        let path = std::env::temp_dir().join(format!(
+            "ecpa-web-bom-test-{}.toml",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::write(
+            &path,
+            "\u{feff}host = \"127.0.0.1\"\nport = 8317\n\n[webui]\nhost = \"0.0.0.0\"\nport = 9321\n",
+        )
+        .unwrap();
+        let parsed = load_file_config(&path).unwrap();
+        assert_eq!(parsed.host.as_deref(), Some("0.0.0.0"));
+        assert_eq!(parsed.port, Some(9321));
+        let _ = fs::remove_file(&path);
     }
 }

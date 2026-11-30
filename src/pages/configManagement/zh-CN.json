@@ -253,8 +253,8 @@
           "disable_panel": "禁用控制面板",
           "disable_auto_update_panel": "禁用面板自动更新",
           "disable_auto_update_panel_desc": "首次缺失时仍可下载，但不再从 GitHub 后台自动更新",
-          "secret_key": "管理密钥",
-          "secret_key_placeholder": "设置管理密钥",
+          "secret_key": "内核管理密钥",
+          "secret_key_placeholder": "设置内核管理密钥",
           "panel_repo": "面板仓库"
         },
         "auth": {
