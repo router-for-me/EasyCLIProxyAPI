@@ -143,6 +143,19 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await previewPanel.getByRole('switch').waitFor();
     await previewPanel.getByRole('switch').check();
     await previewPanel.getByRole('button', { name: '保存', exact: true }).waitFor();
+    const targetGeometry = await previewPanel.locator('.auto-update-targets .binary-control-label').evaluateAll(labels => labels.map(label => {
+      const box = label.getBoundingClientRect();
+      const input = label.querySelector('input.auto-update-checkbox')?.getBoundingClientRect();
+      const text = label.querySelector('span')?.getBoundingClientRect();
+      return { width: box.width, height: box.height, left: box.left, right: box.right, inputWidth: input?.width ?? 0, textWidth: text?.width ?? 0, textHeight: text?.height ?? 0 };
+    }));
+    assert.equal(targetGeometry.length, 2, 'zh-CN target checkboxes render');
+    for (const item of targetGeometry) {
+      assert(item.inputWidth >= 13 && item.inputWidth <= 16, `checkbox input keeps 14px box: ${JSON.stringify(item)}`);
+      assert(item.width >= item.inputWidth + item.textWidth, `checkbox label wraps its input and text without collapsing: ${JSON.stringify(item)}`);
+      assert(item.textHeight <= 24, `checkbox text stays on a single line: ${JSON.stringify(item)}`);
+    }
+    assert(targetGeometry[1].left >= targetGeometry[0].right + 8, `adjacent checkbox labels do not overlap: ${JSON.stringify(targetGeometry)}`);
     await previewPanel.screenshot({ path: path.join(output, 'dense-panel-zh.png') });
     await preview.screenshot({ path: path.join(output, 'dense-version-page-zh.png') });
     layoutMeasurements.push({ width: 1920, locale: 'zh-CN', panelHeight: (await previewPanel.boundingBox()).height });

@@ -83,8 +83,8 @@ export function AutoUpdatePanel({ embedded = false, hostOnly = false, appUnavail
       {draft?.enabled ? <fieldset disabled={Boolean(disabled)} className="auto-update-fields">
         <legend className="sr-only">{t('autoUpdate.settings')}</legend>
         <div className="auto-update-targets">
-          <Checkbox className="auto-update-checkbox" checked={draft.updateApp} onChange={event => change({ updateApp: event.target.checked })} label={t('autoUpdate.app')} />
-          <Checkbox className="auto-update-checkbox" checked={draft.updateCore} onChange={event => change({ updateCore: event.target.checked })} label={t('autoUpdate.core')} />
+          <Checkbox inputClassName="auto-update-checkbox" checked={draft.updateApp} onChange={event => change({ updateApp: event.target.checked })} label={t('autoUpdate.app')} />
+          <Checkbox inputClassName="auto-update-checkbox" checked={draft.updateCore} onChange={event => change({ updateCore: event.target.checked })} label={t('autoUpdate.core')} />
         </div>
       </fieldset> : null}
       {status?.phase === 'failed' && draft?.enabled ? <button type="button" className="link-button" disabled={Boolean(disabled)}
