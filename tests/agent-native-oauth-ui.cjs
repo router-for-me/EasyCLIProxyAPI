@@ -39,17 +39,15 @@ const base = 'http://127.0.0.1:1421';
         return button && (status?.textContent === '未接入 CPA') === value;
       }, enabled);
     };
-    const assertButtonOrder = async (applied = true) => {
+    const assertButtonOrder = async () => {
       const positions = await page.locator('.agent-save-actions button').evaluateAll(nodes => nodes.map(node => {
         const rect = node.getBoundingClientRect();
         return { x: rect.x, y: rect.y, width: rect.width };
       }));
-      assert.equal(positions.length, applied ? 2 : 1);
-      if (applied) {
-        const [closePosition, updatePosition] = positions;
-        assert.ok(closePosition.x + closePosition.width <= updatePosition.x + 1, 'Close is left of Update');
-        assert.ok(Math.abs(closePosition.y - updatePosition.y) < 1, 'Close and Update share a row');
-      }
+      assert.equal(positions.length, 2);
+      const [closePosition, updatePosition] = positions;
+      assert.ok(closePosition.x + closePosition.width <= updatePosition.x + 1, 'Disconnect is left of Update');
+      assert.ok(Math.abs(closePosition.y - updatePosition.y) < 1, 'Disconnect and Update share a row');
       assert.equal(await restore().count(), 0, 'Official sign-in is only available in configuration management');
       assert.equal(await page.locator('.agent-native-oauth, [role="switch"]').count(), 0, 'The old mode switch is gone');
     };
@@ -60,9 +58,10 @@ const base = 'http://127.0.0.1:1421';
       await assertButtonOrder();
       await restoreOfficial();
       await waitMode(true);
-      assert.equal(await page.locator('.agent-close-configuration').count(), 0);
+      assert.equal(await page.locator('.agent-close-configuration').count(), 1);
+      assert.equal(await page.locator('.agent-close-configuration').isEnabled(), true);
       assert.equal(await page.locator('.agent-model-trigger').count(), 1, 'CPA models remain selectable for reconnect');
-      await assertButtonOrder(false);
+      await assertButtonOrder();
       assert.match(await page.locator('.agent-save-feedback').innerText(), /更新配置将重新接入 CPA/);
       const calls = await page.evaluate(() => window.fixtureCalls);
       assert.equal(calls.filter(call => ['check_codex_oauth_login', 'update_agent_config'].includes(call.cmd)).length, 0);
@@ -95,7 +94,8 @@ const base = 'http://127.0.0.1:1421';
     }
     await open('fresh');
     assert.equal(await update().innerText(), '应用配置修改');
-    assert.equal(await page.locator('.agent-close-configuration').count(), 0);
+    assert.equal(await page.locator('.agent-close-configuration').count(), 1);
+    assert.equal(await page.locator('.agent-close-configuration').isEnabled(), true);
     await restoreOfficial();
     await waitMode(true);
     await update().click();
@@ -119,7 +119,7 @@ const base = 'http://127.0.0.1:1421';
     await update().click();
     await waitMode(false);
 
-    const close = () => page.getByRole('button', { name: '关闭配置修改', exact: true });
+    const close = () => page.getByRole('button', { name: '取消接入', exact: true });
     const apply = () => page.getByRole('button', { name: '应用配置修改', exact: true });
     for (const embedded of [false, true]) {
       await open(embedded ? 'embedded' : '');
@@ -130,10 +130,10 @@ const base = 'http://127.0.0.1:1421';
       assert.equal((await page.evaluate(() => window.fixtureCalls)).filter(call => call.cmd === 'close_codex_config_modification').length, 0, 'Update never closes an unchanged configuration');
       await page.locator('.agent-model-trigger').click();
       await page.getByRole('option', { name: 'gpt-two' }).click();
-      assert.equal(await close().isEnabled(), true, 'A model draft does not hide or disable Close');
+      assert.equal(await close().isEnabled(), true, 'A model draft does not hide or disable Disconnect');
       await close().click();
       await apply().waitFor();
-      assert.equal(await close().count(), 0, 'Close is hidden after disconnect');
+      assert.equal(await close().isEnabled(), true, 'Disconnect remains available at all times');
       assert.equal((await page.evaluate(() => window.fixtureCalls)).filter(call => call.cmd === 'close_codex_config_modification').length, 1);
       await page.evaluate(() => window.fixtureRemount());
       await apply().waitFor();
@@ -145,7 +145,7 @@ const base = 'http://127.0.0.1:1421';
         await page.waitForFunction(() => !document.querySelector('.agent-close-configuration').disabled);
         assert.equal((await page.evaluate(() => window.fixtureCalls)).findLast(call => call.cmd === 'update_agent_config').args.oauthConfiguration, true);
         await page.getByRole('radio', { name: 'API 密钥', exact: true }).click();
-        assert.equal(await close().isEnabled(), true, 'An authentication draft keeps Close available');
+        assert.equal(await close().isEnabled(), true, 'An authentication draft keeps Disconnect available');
         await page.getByRole('button', { name: '更新配置', exact: true }).click();
         await page.waitForFunction(() => !document.querySelector('.agent-close-configuration').disabled);
         assert.equal((await page.evaluate(() => window.fixtureCalls)).findLast(call => call.cmd === 'update_agent_config').args.oauthConfiguration, false);
@@ -154,11 +154,11 @@ const base = 'http://127.0.0.1:1421';
     for (const width of [1280, 360]) for (const embedded of [false, true]) {
       await page.setViewportSize({ width, height: 900 });
       await open(`fresh&fail-apply${embedded ? '&embedded' : ''}`);
-      assert.equal(await close().count(), 0, 'An unapplied configuration has no Close button');
-      await assertButtonOrder(false);
+      assert.equal(await close().isEnabled(), true, 'Disconnect is available even before applying');
+      await assertButtonOrder();
       await apply().click();
       await page.getByRole('alert').filter({ hasText: /模拟配置写入失败/ }).waitFor();
-      assert.equal(await close().count(), 0, 'A failed application does not reveal Close');
+      assert.equal(await close().isEnabled(), true);
       await apply().click();
       await close().waitFor();
       await assertButtonOrder();
@@ -166,12 +166,17 @@ const base = 'http://127.0.0.1:1421';
       await close().waitFor();
       await close().click();
       await apply().waitFor();
-      assert.equal(await close().count(), 0, 'Closing hides the action again');
+      assert.equal(await close().isEnabled(), true, 'Disconnect remains accessible after disconnecting');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     }
+    await open('state=needs-update&no-models');
+    assert.equal(await page.getByRole('button', { name: '修复接入', exact: true }).isDisabled(), true);
+    assert.equal(await close().isEnabled(), true, 'Disconnect works in needs-update state even when model list is empty');
+    await close().click();
+    await apply().waitFor();
     await open('no-core');
     await close().waitFor();
-    assert.equal(await close().isDisabled(), false, 'Closing is available while CPA is offline');
+    assert.equal(await close().isDisabled(), false, 'Disconnecting is available while CPA is offline');
     await close().click();
     await apply().waitFor();
     await open('fail-close');
@@ -215,10 +220,10 @@ const base = 'http://127.0.0.1:1421';
     for (const client of ['opencode', 'zcode']) {
       await page.goto(`${base}/tests/fixtures/agent-backups.html?reset-selections&client=${client}`, { waitUntil: 'domcontentloaded' });
       await page.getByRole('button', { name: '更新配置', exact: true }).waitFor();
-      assert.equal(await close().count(), 1, 'Other managed clients can also close configuration');
+      assert.equal(await close().count(), 1, 'Other managed clients can also disconnect');
       assert.equal(await restore().count(), 0);
       await manage();
-      assert.equal(await page.getByRole('button', { name: '清除接入', exact: true }).count(), 1, 'Other clients can clear CPA integration in management');
+      assert.equal(await page.getByRole('button', { name: '取消接入', exact: true }).count(), 1, 'Other clients can disconnect CPA integration in management');
       assert.equal(await page.locator('#agent-clear-integration').count(), 0, 'The official Codex login action remains Codex-only');
     }
 

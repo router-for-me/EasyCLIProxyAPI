@@ -116,7 +116,7 @@ const path = require('node:path');
       assert.equal(await page.locator('.agent-launch-actions').count(), 0);
       assert.equal(await button('更新配置').count(), 0);
       assert.equal(await button('模型列表设置').count(), 0);
-      for (const name of ['手动备份', '恢复备份', '应用 ezcpa 模板', '清空配置']) {
+      for (const name of ['手动备份', '恢复备份', '应用 ezcpa 模板', '取消接入', '重置登录', '清空配置']) {
         assert.ok(await button(name).isVisible());
       }
       await tab('配置管理').press('ArrowLeft');
@@ -155,16 +155,16 @@ const path = require('node:path');
 
       for (const client of ['claude-code', 'claude-desktop', 'opencode', 'openclaw', 'hermes', 'deepseek-harness', 'zcode', 'workbuddy', 'antigravity-cli', 'kimi-code', 'grok-build', 'omp']) {
         await open(mode + 'client=' + client);
-        assert.ok(await button('关闭配置修改').isEnabled());
+        assert.ok(await button('取消接入').isEnabled());
         await tab('配置管理').click();
-        assert.ok(await button('清除接入').isEnabled());
-        await button('清除接入').click();
+        assert.ok(await button('取消接入').isEnabled());
+        await button('取消接入').click();
         const dialog = page.getByRole('alertdialog');
         assert.match(await dialog.innerText(), /保留其他设置/);
         await button('取消').click();
         assert.equal((await calls('set_agent_config_enabled')).length, 0);
-        await button('清除接入').click();
-        await button('确认清除接入').click();
+        await button('取消接入').click();
+        await button('确认取消接入').click();
         await dialog.waitFor({ state: 'detached' });
         assert.deepEqual((await calls('set_agent_config_enabled')).map(call => call.args), [{
           client, model: '', enabled: false, forceRestore: false,
@@ -173,22 +173,29 @@ const path = require('node:path');
         }]);
         assert.equal((await calls('clear_codex_config')).length, 0);
         await tab('基础配置').click();
-        assert.equal(await button('关闭配置修改').count(), 0);
+        assert.ok(await button('取消接入').isEnabled());
         assert.ok(await button('一键接入').isVisible());
       }
+      await open(mode + 'client=codex&state=needs-update&no-models');
+      assert.ok(await button('修复接入').isDisabled());
+      assert.ok(await button('取消接入').isEnabled());
+      await button('取消接入').click();
+      await button('应用配置修改').waitFor();
+      assert.equal((await calls('close_codex_config_modification')).length, 1);
       await open(mode + 'client=claude-code&state=needs-update');
-      assert.ok(await button('关闭配置修改').isEnabled());
+      assert.ok(await button('取消接入').isEnabled());
       await open(mode + 'client=claude-code&no-core&defer-clear');
-      await button('关闭配置修改').click();
+      await button('取消接入').click();
       await page.waitForFunction(() => !!window.fixtureFinishClear);
       assert.ok(await tab('配置管理').isDisabled());
       await page.evaluate(() => window.fixtureFinishClear());
-      await button('关闭配置修改').waitFor({ state: 'detached' });
-      await page.getByText('已清除 CPA 接入，请重启 Claude Code。', { exact: true }).waitFor();
+      await button('一键接入').waitFor();
+      assert.ok(await button('取消接入').isEnabled());
+      await page.getByText('已取消 CPA 接入，请重启 Claude Code。', { exact: true }).waitFor();
       await open(mode + 'client=claude-code&fail-clear');
       await tab('配置管理').click();
-      await button('清除接入').click();
-      await button('确认清除接入').click();
+      await button('取消接入').click();
+      await button('确认取消接入').click();
       await page.getByText(/模拟清除失败/).waitFor();
       assert.ok(await page.getByRole('alertdialog').isVisible());
       await button('取消').click();
