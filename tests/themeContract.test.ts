@@ -107,4 +107,17 @@ describe('theme token contract', () => {
     expect(schema.properties.tokens.additionalProperties).toBe(false);
     expect(Object.keys(schema.properties.tokens.properties).sort()).toEqual([...tokenKeys].sort());
   });
+
+  test('sticky bars and table headers over scrolling content use opaque theme surfaces', async () => {
+    const configSettingsCss = await readFile(`${root}src/styles/config-settings.css`, 'utf8');
+    const mockConfigCss = await readFile(`${root}src/pages/configManagement/configManagement.css`, 'utf8');
+    const agentUsageCss = await readFile(`${root}src/pages/AgentUsageView.css`, 'utf8');
+    const configPanelTsx = await readFile(`${root}src/pages/ConfigPanel.tsx`, 'utf8');
+
+    expect(configSettingsCss).toMatch(/\.config-settings-topnav\s*\{[^}]*background:\s*var\(--theme-sticky-background,\s*var\(--bg-secondary\)\)/);
+    expect(configSettingsCss).toMatch(/\.config-sticky-save-bar\s*\{[^}]*background:\s*var\(--theme-overlay-surface,\s*var\(--bg-card\)\)/);
+    expect(configPanelTsx).toContain('className="surface-card config-sticky-save-bar" role="region" aria-label={st(\'dirty\')} data-theme-surface="overlay"');
+    expect(mockConfigCss).toMatch(/\.mock-config-footer\s*\{[^}]*background:\s*var\(--theme-sticky-background,\s*var\(--bg-primary\)\)/);
+    expect(agentUsageCss).toMatch(/\.agent-usage-table th\s*\{[^}]*background:\s*var\(--theme-sticky-background,\s*var\(--bg-card\)\)/);
+  });
 });

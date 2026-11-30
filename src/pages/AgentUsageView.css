@@ -359,8 +359,9 @@
 .agent-usage-table th {
   position: sticky;
   top: 0;
+  z-index: 1;
   border-bottom: 1px solid var(--border-color);
-  background: var(--bg-card);
+  background: var(--theme-sticky-background, var(--bg-card));
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;

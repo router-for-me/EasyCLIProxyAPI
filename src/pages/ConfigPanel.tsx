@@ -3531,7 +3531,7 @@ export function ConfigPanelPage() {
           <div className="surface-card" id="config-native-sensitive-words" tabIndex={-1} role="region" aria-label={t('config.sensitiveWords.title')} hidden={searching || activeSubpage !== 'sensitiveWords'}>{sensitiveWordsVisited ? <SensitiveWordsPage ref={sensitiveWordsRef} active={!searching && activeSubpage === 'sensitiveWords'} onDirtyChange={setSensitiveWordsDirty} /> : null}</div>
         </div>
         {dirtyDescriptors.length > 0 ? (
-          <div className="surface-card config-sticky-save-bar" role="region" aria-label={st('dirty')}>
+          <div className="surface-card config-sticky-save-bar" role="region" aria-label={st('dirty')} data-theme-surface="overlay">
             <div className="config-sticky-save-summary">
               <span className="config-nav-dirty" aria-hidden="true" />
               <strong>
