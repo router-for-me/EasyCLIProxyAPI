@@ -9,10 +9,12 @@ import { useTranslation } from '../translation';
 const extensions = [yaml(), EditorView.contentAttributes.of({ 'aria-label': 'YAML', spellcheck: 'false' })];
 const basicSetup = { autocompletion: false, completionKeymap: false };
 
-export function ConfigSourceEditor({ value, onChange, modeSwitch, validationNotice, readOnly }: {
+export function ConfigSourceEditor({ value, onChange, title, modeSwitch, reloadAction, validationNotice, readOnly }: {
   value: string;
   onChange: (value: string) => void;
+  title?: string;
   modeSwitch: ReactNode;
+  reloadAction?: ReactNode;
   validationNotice: ReactNode;
   readOnly: boolean;
 }) {
@@ -44,7 +46,8 @@ export function ConfigSourceEditor({ value, onChange, modeSwitch, validationNoti
   const searchLabel = t('config_management.search_placeholder');
   const searchCount = matches.length ? `${activeMatch < 0 ? matches.length : `${activeMatch + 1} / ${matches.length}`}` : t('config_management.search_no_results');
   return <>
-    <div className="mock-config-toolbar">
+    <header className="ui-page-header mock-config-navrow mock-config-source-bar">
+      {title ? <h1 className="sr-only">{title}</h1> : null}
       <div className="mock-config-source-search">
         <div className="mock-config-source-query">
           <input className="input" type="search" value={query} aria-label={searchLabel} placeholder={searchLabel}
@@ -59,8 +62,11 @@ export function ConfigSourceEditor({ value, onChange, modeSwitch, validationNoti
         <button type="button" className="secondary-button" disabled={!matches.length} onClick={() => find(-1)} aria-label={t('config_management.search_prev')} title={t('config_management.search_prev')}><ChevronUp size={16} aria-hidden="true" /></button>
         <button type="button" className="secondary-button" disabled={!matches.length} onClick={() => find(1)} aria-label={t('config_management.search_next')} title={t('config_management.search_next')}><ChevronDown size={16} aria-hidden="true" /></button>
       </div>
-      {modeSwitch}
-    </div>
+      <div className="ui-page-header-actions mock-config-toolbar">
+        {modeSwitch}
+        {reloadAction}
+      </div>
+    </header>
     {validationNotice}
     <div className="mock-config-code">
       <CodeMirror ref={editor} value={value} height="100%" style={{ height: '100%' }} theme={theme}

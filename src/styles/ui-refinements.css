@@ -167,50 +167,23 @@ body, html, #root {
   display: none;
 }
 
-.oauth-management-page .management-header {
-  min-height: 36px;
-  justify-content: flex-end;
-  margin-bottom: 4px;
-}
-
-.oauth-management-page:has(.oauth-login-page) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 16px;
-}
-
-.oauth-management-page:has(.oauth-login-page) > .oauth-subpage-tabs {
-  align-self: center;
-}
-
-.oauth-subpage-panel:has(.oauth-login-page),
-.oauth-login-page {
-  display: contents;
-}
-
-.oauth-login-page > .management-header {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: center;
-  min-height: 0;
-  margin: 0;
+.oauth-management-page .oauth-topbar-actions {
   gap: 8px;
-  justify-self: end;
 }
 
-.oauth-login-page > .management-header .oauth-browser-picker {
+.oauth-management-page .oauth-topbar-actions .oauth-browser-picker {
   gap: 8px;
   font-size: var(--font-size-meta);
   font-weight: var(--font-weight-medium);
 }
 
-.oauth-login-page > .management-header .oauth-browser-picker select {
+.oauth-management-page .oauth-topbar-actions .oauth-browser-picker select {
   width: 210px;
   height: 34px;
   font-size: var(--font-size-meta);
 }
 
-.oauth-login-page > .management-header > button {
+.oauth-management-page .oauth-topbar-actions > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -219,16 +192,6 @@ body, html, #root {
 
 :root[data-theme='dark'] img[data-monochrome='true'] {
   filter: invert(1);
-}
-
-.oauth-login-page > .oauth-intro {
-  grid-column: 1 / -1;
-  grid-row: 2;
-}
-
-.oauth-login-page > .oauth-grid {
-  grid-column: 1 / -1;
-  grid-row: 3;
 }
 
 .oauth-intro {
@@ -271,20 +234,6 @@ body, html, #root {
 }
 
 @container workspace (max-width: 760px) {
-  .oauth-management-page:has(.oauth-login-page) {
-    grid-template-columns: 1fr;
-  }
-
-  .oauth-login-page > .management-header {
-    grid-column: 1;
-    grid-row: 2;
-    justify-self: stretch;
-  }
-
-  .oauth-login-page > .oauth-intro {
-    grid-row: 3;
-  }
-
   .oauth-intro.notice {
     flex-wrap: wrap;
     align-items: flex-start;
@@ -299,10 +248,6 @@ body, html, #root {
   .oauth-intro .oauth-intro-action {
     margin-left: 0;
     margin-top: 0;
-  }
-
-  .oauth-login-page > .oauth-grid {
-    grid-row: 4;
   }
 }
 
@@ -599,10 +544,6 @@ button.oauth-account-count:focus-visible {
 .usage-records-page {
   gap: clamp(8px, 1.5vh, 16px);
   color: var(--usage-records-page-color);
-}
-
-.usage-records-page .usage-topbar {
-  align-items: center;
 }
 
 .usage-records-page .usage-collector-state {

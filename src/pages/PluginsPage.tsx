@@ -3,6 +3,7 @@ import { EmptyState } from "../components/EmptyState";
 import { Button, IconButton } from "../components/Button";
 import { SearchInput } from "../components/SearchInput";
 import { ResourceSkeleton } from "../components/Skeleton";
+import { PageHeader } from "../components/PageHeader";
 import { Tabs } from "../components/Tabs";
 import { Switch } from "../components/Switch";
 import { open, pickBrowserFile, uploadTempFile, useRuntimeCapabilities } from "../services/platform";
@@ -465,9 +466,17 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
 
   return <div className="plugins-page" role="region" aria-label={pt("title")}>
     <div className="plugin-navigation">
-      {supported !== null && <Tabs className="plugin-tabs secondary-page-tabs" aria-label={pt("title")} value={tab} disabled={busy}
-        onChange={value => { setTab(value); setSearch(""); setFilter("all"); setStoreTags([]); }}
-        items={(["installed", "store", "ecpa", "settings"] as const).map(value => ({ value, id: `plugin-tab-${value}`, panelId: "plugin-tab-panel", label: pt(value === "installed" ? "local" : value === "ecpa" ? "featured" : value) }))} />}
+      {supported !== null && (
+        <PageHeader
+          className="plugin-topbar"
+          title={pt("title")}
+          tabs={
+            <Tabs className="plugin-tabs secondary-page-tabs" aria-label={pt("title")} value={tab} disabled={busy}
+              onChange={value => { setTab(value); setSearch(""); setFilter("all"); setStoreTags([]); }}
+              items={(["installed", "store", "ecpa", "settings"] as const).map(value => ({ value, id: `plugin-tab-${value}`, panelId: "plugin-tab-panel", label: pt(value === "installed" ? "local" : value === "ecpa" ? "featured" : value) }))} />
+          }
+        />
+      )}
       <div className="ecpa-plugins-controls plugin-toolbar">
         {supported === true && tab !== "settings" && tab !== "ecpa" && <>
         <SearchInput
