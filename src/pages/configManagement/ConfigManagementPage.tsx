@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { diffLines } from 'diff';
 import { isMap, parseDocument } from 'yaml';
+import { IconButton } from '../../components/Button';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { Dialog } from '../../components/Dialog';
 import { PageHeader } from '../../components/PageHeader';
@@ -378,28 +379,51 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     <button type="button" aria-pressed={mode === 'visual'} disabled={busy || Boolean(visualParseError)} onClick={() => changeMode('visual')}>{t('config_management.mode.visual')}</button>
     <button type="button" aria-pressed={mode === 'source'} disabled={busy} onClick={() => changeMode('source')}>{t('config_management.mode.source')}</button>
   </div>;
+  const reloadButton = (
+    <IconButton
+      size="compact"
+      quiet={false}
+      className="mock-config-reload"
+      disabled={busy}
+      onClick={() => void reset(true)}
+      title={t('config_management.reload')}
+      aria-label={t('config_management.reload')}
+    >
+      <RefreshCw size={15} aria-hidden="true" />
+    </IconButton>
+  );
   const validationNotice = (visualParseError || error) ? <p className="mock-config-error" role="alert">{visualParseError ? t('config_management.visual_mode_unavailable_detail', { message: visualParseError }) : error}</p> : null;
 
   const notes = new Map(document?.remarks.map(({ key, remark }) => [key, remark]));
   return <section className="mock-config-page" data-config-management data-mock-config-management={preview ? '' : undefined} aria-label={title} aria-busy={busy}>
-    <PageHeader
-      className="mock-config-header"
-      title={title}
-      subtitle={preview ? copy.hint : undefined}
-      actions={<>
-        {!preview ? (
-          <button
-            type="button"
-            className="secondary-button compact-button"
-            disabled={busy}
-            onClick={() => requestAppNavigation(() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config' })))}
-          >
-            {appText('ui.ux.openQuickConfig')}
-          </button>
-        ) : null}
-        <button type="button" className="secondary-button compact-button" disabled={busy} onClick={() => void reset(true)}><RefreshCw size={15} aria-hidden="true" />{t('config_management.reload')}</button>
-      </>}
-    />
+    {!document && (
+      <PageHeader
+        className="mock-config-navrow mock-config-source-bar"
+        title={title}
+        hideTitleVisually
+        actions={reloadButton}
+      />
+    )}
+    {document && mode === 'visual' && (
+      <PageHeader
+        className="mock-config-navrow"
+        title={title}
+        actionsClassName="mock-config-toolbar"
+        tabs={
+          <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
+            items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
+              {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
+                : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
+            </> }))} />
+        }
+        actions={<>
+          <ConfigSearch onJump={jumpToField} />
+          {modeSwitch}
+          {reloadButton}
+        </>}
+      />
+    )}
+    {preview && <p className="mock-config-preview-hint">{copy.hint}</p>}
     {busy && !document && <p role="status">{appText('common.loading')}</p>}
     {requestError && <p role="alert" className="mock-config-error">{messages[requestError]}</p>}
     {requestError === 'startCore' && !remote && <div><button type="button" className="secondary-button" disabled={busy} onClick={() => void changeCore(false)}>{messages.start}</button></div>}
@@ -409,15 +433,7 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     {document && !document.etag && <p role="status">{messages.readOnly}</p>}
     {document?.remarksUnavailable && <p role="status">{messages.remarksUnavailable}</p>}
     {!document && validationNotice}
-    {document && (mode === 'source' ? <ConfigSourceEditor value={source} onChange={setSourceDraft} modeSwitch={modeSwitch} validationNotice={validationNotice} readOnly={readOnly} /> : <>
-      <div className="mock-config-navrow">
-        <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
-          items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
-            {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
-              : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
-          </> }))} />
-        <div className="mock-config-toolbar"><ConfigSearch onJump={jumpToField} />{modeSwitch}</div>
-      </div>
+    {document && (mode === 'source' ? <ConfigSourceEditor value={source} onChange={setSourceDraft} title={title} modeSwitch={modeSwitch} reloadAction={reloadButton} validationNotice={validationNotice} readOnly={readOnly} /> : <>
       {validationNotice}
       <div id={panelId} role="tabpanel" aria-labelledby={tabId(section)}>
         <KeyRemarksContext.Provider value={{

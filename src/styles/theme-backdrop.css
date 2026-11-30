@@ -25,3 +25,18 @@
 :root[data-theme-backdrop] .immersive-window .window-titlebar {
   background: var(--theme-backdrop-panel);
 }
+
+:root[data-theme-backdrop] :is(.ui-page-header--tabs, .mock-config-source-bar) {
+  background: color-mix(in srgb, var(--theme-backdrop-panel) 82%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  backdrop-filter: blur(12px) saturate(1.15);
+}
+
+:root[data-theme-backdrop] :is(.config-settings-topnav, .mock-config-navrow, .mock-config-footer:has(.mock-config-actions)) {
+  background:
+    linear-gradient(
+      color-mix(in srgb, var(--theme-backdrop-panel) 82%, transparent),
+      color-mix(in srgb, var(--theme-backdrop-panel) 82%, transparent)
+    ),
+    var(--theme-sticky-background);
+}

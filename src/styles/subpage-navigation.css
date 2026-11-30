@@ -77,12 +77,6 @@
   align-content: start;
 }
 
-.oauth-management-page:has(.oauth-login-page),
-.usage-records-page .usage-topbar,
-.config-page .config-settings-topnav {
-  align-items: start;
-}
-
 .tabs-control.secondary-page-tabs {
   display: inline-flex;
   align-items: stretch;

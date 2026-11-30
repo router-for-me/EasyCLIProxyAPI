@@ -86,6 +86,7 @@ import {
 } from '../services/platform';
 import { ThinkingAliasesPage } from './ThinkingAliasesPage';
 import { SensitiveWordsPage, type SensitiveWordsPageHandle } from './SensitiveWordsPage';
+import { PageHeader } from '../components/PageHeader';
 import { Tabs } from '../components/Tabs';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { Dialog } from '../components/Dialog';
@@ -1800,26 +1801,32 @@ export function ConfigPanelPage() {
     <section className="page config-page" aria-label={st('title')}>
       {confirmationDialog}
       <div className="config-settings-layout">
-        <div className="config-settings-topnav">
-          <Tabs ref={categoryNavigationRef} className="config-subpage-tabs secondary-page-tabs" aria-label={t('config.tabs.label')} value={activeSubpage} onChange={activateConfigSubpage}
-            items={settingsCategories.map(item => {
-              const title = templateText(item.title, locale);
-              return {
-                value: item.id, id: `config-subpage-tab-${item.id}`, panelId: 'config-subpage-panel',
-                label: title,
-              };
-            })} />
-          <SearchInput
-            ref={searchRef}
-            containerClassName="config-settings-search"
-            aria-label={st('search')}
-            placeholder={st('searchHint')}
-            clearLabel={st('clearSearch')}
-            value={settingsSearch}
-            onChange={setSettingsSearch}
-            trailing={!searching ? <kbd className="config-settings-search-key" aria-hidden="true">/</kbd> : null}
-          />
-        </div>
+        <PageHeader
+          className="config-settings-topnav"
+          title={st('title')}
+          tabs={
+            <Tabs ref={categoryNavigationRef} className="config-subpage-tabs secondary-page-tabs" aria-label={t('config.tabs.label')} value={activeSubpage} onChange={activateConfigSubpage}
+              items={settingsCategories.map(item => {
+                const title = templateText(item.title, locale);
+                return {
+                  value: item.id, id: `config-subpage-tab-${item.id}`, panelId: 'config-subpage-panel',
+                  label: title,
+                };
+              })} />
+          }
+          actions={
+            <SearchInput
+              ref={searchRef}
+              containerClassName="config-settings-search"
+              aria-label={st('search')}
+              placeholder={st('searchHint')}
+              clearLabel={st('clearSearch')}
+              value={settingsSearch}
+              onChange={setSettingsSearch}
+              trailing={!searching ? <kbd className="config-settings-search-key" aria-hidden="true">/</kbd> : null}
+            />
+          }
+        />
         <div className="config-settings-content" id="config-subpage-panel" role="tabpanel" aria-labelledby={`config-subpage-tab-${activeSubpage}`}>
           {searching ? <section className="config-search-results" aria-label={st('results')}><div className="config-search-heading"><h2>{st('results')}</h2><span role="status">{searchResults.length}</span></div>{searchResults.length ? <div className="surface-card config-search-result-list">{searchResults.map(entry => <button type="button" key={`${entry.target}-${entry.field ?? ''}`} onClick={() => navigateToSetting(entry)}><span className="config-search-result-copy"><strong>{entry.title}</strong><small>{templateText(settingsCategories.find(item => item.id === entry.category)!.title, locale)}{entry.context ? ` / ${entry.context}` : ''}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}</div> : <EmptyState variant="box" className="config-search-empty">{st('noResults')}</EmptyState>}</section> : null}
           {loadError ? (

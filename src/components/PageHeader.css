@@ -10,13 +10,33 @@
 }
 
 .ui-page-header--tabs {
-  align-items: flex-end;
-  border-bottom: 1px solid var(--border-color);
-  padding-bottom: 0;
+  position: relative;
+  z-index: 6;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 8px 14px;
+  min-height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.ui-page-header--tabs > .ui-page-header-nav {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .ui-page-header--tabs .tabs-control.secondary-page-tabs {
+  align-self: stretch;
   border-bottom: 0;
+}
+
+.ui-page-header--tabs .tabs-control.secondary-page-tabs > button {
+  height: auto;
+  min-height: 44px;
 }
 
 .ui-page-header-copy,
@@ -62,6 +82,27 @@
 
 .ui-page-header--tabs > .ui-page-header-actions {
   align-self: center;
-  padding-bottom: 4px;
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  padding-block: 5px;
+}
+
+@media (max-width: 860px) {
+  .ui-page-header--tabs {
+    flex-wrap: wrap;
+    padding-bottom: 6px;
+  }
+
+  .ui-page-header--tabs > .ui-page-header-nav {
+    flex: 1 1 100%;
+    border-bottom: 1px solid var(--border-secondary);
+  }
+
+  .ui-page-header--tabs > .ui-page-header-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding-block: 2px 0;
+  }
 }
 }
