@@ -184,29 +184,32 @@ function InteractiveFixture() {
                 </div>
               </Popover>
 
-              <button
-                ref={menuTriggerRef}
-                type="button"
-                data-testid="inner-menu-trigger"
-                className="secondary-button"
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                onClick={() => setMenuOpen((v) => !v)}
-              >
-                Toggle Menu
-              </button>
+              <div style={{ position: 'relative', alignSelf: 'flex-start' }}>
+                <button
+                  ref={menuTriggerRef}
+                  type="button"
+                  data-testid="inner-menu-trigger"
+                  className="secondary-button"
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => setMenuOpen((v) => !v)}
+                >
+                  Toggle Menu
+                </button>
 
-              <DropdownMenu
-                open={menuOpen}
-                onClose={() => setMenuOpen(false)}
-                triggerRef={menuTriggerRef}
-                ariaLabel="Inner actions"
-                items={[
-                  { key: 'first', label: 'First Action', onSelect: () => setMenuAction('first') },
-                  { key: 'disabled', label: 'Disabled Action', disabled: true, onSelect: () => setMenuAction('disabled') },
-                  { key: 'third', label: 'Third Action', onSelect: () => setMenuAction('third') },
-                ]}
-              />
+                <DropdownMenu
+                  open={menuOpen}
+                  onClose={() => setMenuOpen(false)}
+                  triggerRef={menuTriggerRef}
+                  ariaLabel="Inner actions"
+                  align="start"
+                  items={[
+                    { key: 'first', label: 'First Action', onSelect: () => setMenuAction('first') },
+                    { key: 'disabled', label: 'Disabled Action', disabled: true, onSelect: () => setMenuAction('disabled') },
+                    { key: 'third', label: 'Third Action', onSelect: () => setMenuAction('third') },
+                  ]}
+                />
+              </div>
             </div>
           </Dialog>
         ) : null}
