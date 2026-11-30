@@ -927,36 +927,14 @@ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 name = "cpa-gui"
 version = "0.3.122"
 dependencies = [
- "base64 0.22.1",
- "chrono",
  "dbus",
+ "ecpa-app",
  "ecpa-core",
- "flate2",
- "futures-util",
- "getrandom 0.3.4",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
- "json5",
- "libc",
- "notify",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "regex",
- "reqwest 0.12.28",
- "rusqlite",
- "rustls",
- "rustls-pemfile",
- "semver",
  "serde",
  "serde_json",
- "serde_norway",
- "serde_yaml",
- "sha2 0.10.9",
- "shlex",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -964,17 +942,10 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tokio",
- "tokio-rustls",
- "tokio-util",
- "toml 0.8.2",
- "toml_edit 0.20.2",
  "webview2-com",
  "window-vibrancy",
  "windows 0.62.2",
  "windows-sys 0.59.0",
- "yaml-edit",
- "zip",
- "zstd",
 ]
 
 [[package]]
@@ -1398,7 +1369,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "ecpa-core"
+name = "ecpa-account-switch"
 version = "0.3.122"
 dependencies = [
  "aes",
@@ -1407,7 +1378,126 @@ dependencies = [
  "base64 0.22.1",
  "cbc",
  "chrono",
+ "ecpa-core",
+ "ecpa-macros",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "keyring",
+ "pbkdf2",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha1",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.2",
+ "toml_edit 0.20.2",
+ "url",
+ "uuid",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "ecpa-acp"
+version = "0.3.122"
+dependencies = [
+ "base64 0.22.1",
+ "ecpa-core",
+ "ecpa-macros",
+ "futures-util",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "ecpa-agent-usage"
+version = "0.3.122"
+dependencies = [
+ "chrono",
+ "ecpa-core",
+ "ecpa-macros",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "zstd",
+]
+
+[[package]]
+name = "ecpa-antigravity"
+version = "0.3.122"
+dependencies = [
+ "chrono",
  "dirs 5.0.1",
+ "ecpa-core",
+ "ecpa-macros",
+ "flate2",
+ "futures-util",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysinfo",
+ "tokio",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "ecpa-app"
+version = "0.3.122"
+dependencies = [
+ "ecpa-account-switch",
+ "ecpa-acp",
+ "ecpa-agent-usage",
+ "ecpa-antigravity",
+ "ecpa-codex-sessions",
+ "ecpa-core",
+ "ecpa-tools",
+ "serde_json",
+]
+
+[[package]]
+name = "ecpa-codex-sessions"
+version = "0.3.122"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "ecpa-core",
+ "ecpa-macros",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml 0.8.2",
+]
+
+[[package]]
+name = "ecpa-core"
+version = "0.3.122"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
  "ecpa-macros",
  "flate2",
  "futures-util",
@@ -1417,10 +1507,9 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "json5",
- "keyring",
  "libc",
+ "mime_guess",
  "notify",
- "pbkdf2",
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
@@ -1428,25 +1517,23 @@ dependencies = [
  "rustls-pemfile",
  "semver",
  "serde",
+ "serde_core",
  "serde_json",
  "serde_norway",
  "serde_yaml",
- "sha1",
  "sha2 0.10.9",
  "shlex",
- "sysinfo",
  "tar",
  "tokio",
  "tokio-rustls",
  "tokio-util",
  "toml 0.8.2",
  "toml_edit 0.20.2",
- "url",
- "uuid",
+ "tower",
+ "tracing",
  "windows-sys 0.59.0",
  "yaml-edit",
  "zip",
- "zstd",
 ]
 
 [[package]]
@@ -1459,18 +1546,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecpa-tools"
+version = "0.3.122"
+dependencies = [
+ "base64 0.22.1",
+ "ecpa-core",
+ "ecpa-macros",
+ "json5",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "ecpa-web"
 version = "0.3.122"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "chrono",
+ "ecpa-app",
  "ecpa-core",
  "futures-util",
  "getrandom 0.3.4",
- "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "libc",
  "mime_guess",

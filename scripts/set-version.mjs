@@ -56,7 +56,18 @@ export async function applyAppVersion(requestedVersion, {
     version,
     lockfile,
   );
-  for (const member of ['ecpa-core', 'ecpa-web', 'ecpa-macros']) {
+  for (const member of [
+    'ecpa-core',
+    'ecpa-acp',
+    'ecpa-agent-usage',
+    'ecpa-account-switch',
+    'ecpa-codex-sessions',
+    'ecpa-antigravity',
+    'ecpa-tools',
+    'ecpa-app',
+    'ecpa-web',
+    'ecpa-macros',
+  ]) {
     nextLockContents = setCargoLockPackageVersion(
       nextLockContents,
       member,

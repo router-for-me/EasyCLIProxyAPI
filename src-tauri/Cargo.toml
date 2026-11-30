@@ -3,6 +3,13 @@ resolver = "2"
 members = [
     "crates/ecpa-macros",
     "crates/ecpa-core",
+    "crates/ecpa-acp",
+    "crates/ecpa-agent-usage",
+    "crates/ecpa-account-switch",
+    "crates/ecpa-codex-sessions",
+    "crates/ecpa-antigravity",
+    "crates/ecpa-tools",
+    "crates/ecpa-app",
     "crates/ecpa-web",
 ]
 default-members = ["."]
@@ -26,9 +33,12 @@ getrandom = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring"] }
-hyper-util = { version = "0.1", features = ["tokio", "server"] }
+# Include `service` (needed by axum/ecpa-web) so feature unification stays identical across workspace builds.
+hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
 json5 = "0.4"
 libc = "0.2"
+# Align mime_guess default features with ecpa-web so reqwest/ecpa-core share one build hash across cpa-gui and --workspace.
+mime_guess = "2"
 notify = "7"
 pbkdf2 = "0.12"
 regex = "1"
@@ -37,8 +47,10 @@ rusqlite = { version = "0.32.1", features = ["bundled"] }
 rustls = "0.23"
 rustls-pemfile = "2"
 semver = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Include `alloc`/`rc` (tauri), `raw_value` (tauri/axum), and `serde_core` defaults (axum) so shared crates compile once across cpa-gui, ecpa-web, and --workspace.
+serde = { version = "1", features = ["alloc", "derive", "rc"] }
+serde_core = "1"
+serde_json = { version = "1", features = ["alloc", "raw_value"] }
 serde_norway = "0.9"
 serde_yaml = "0.9"
 sha1 = "0.10"
@@ -46,11 +58,15 @@ sha2 = "0.10"
 shlex = "2"
 sysinfo = "0.33"
 tar = "0.4"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+# Include `fs` (enabled by tauri/reqwest) and `signal` (enabled by ecpa-web) so ecpa-core is not recompiled per consumer.
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = "0.26"
 tokio-util = "0.7"
 toml = "0.8"
 toml_edit = "0.20"
+# Align tower/tracing features with axum (ecpa-web) so reqwest & ecpa-core never recompile between cpa-gui and --workspace.
+tower = { version = "0.5", features = ["log", "make", "tracing", "util"] }
+tracing = { version = "0.1", features = ["log"] }
 url = "2.5"
 uuid = { version = "1.10", features = ["v4", "serde"] }
 windows-sys = { version = "0.59", features = [
@@ -75,6 +91,23 @@ yaml-edit = "0.3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 zstd = "0.13"
 
+[profile.dev]
+# Line tables keep full file/line backtraces while cutting PDB and incremental cache size dramatically.
+debug = "line-tables-only"
+
+[profile.dev.package.brotli]
+opt-level = 3
+
+[profile.release.package.brotli]
+# Optimize brotli used inside tauri::generate_context!() proc-macro so dist/ asset compression is fast on every cpa-gui rebuild.
+opt-level = 3
+
+[profile.fast-release]
+inherits = "release"
+opt-level = 1
+incremental = true
+codegen-units = 256
+
 [package]
 name = "cpa-gui"
 version.workspace = true
@@ -86,50 +119,19 @@ edition.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-base64.workspace = true
-chrono.workspace = true
+ecpa-app = { path = "crates/ecpa-app" }
 ecpa-core = { path = "crates/ecpa-core" }
-flate2.workspace = true
-futures-util.workspace = true
-getrandom.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-rustls.workspace = true
-hyper-util.workspace = true
-json5.workspace = true
-notify.workspace = true
-regex.workspace = true
-reqwest.workspace = true
-rusqlite.workspace = true
-rustls.workspace = true
-rustls-pemfile.workspace = true
-semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_norway.workspace = true
-serde_yaml.workspace = true
-sha2.workspace = true
-shlex.workspace = true
-tar.workspace = true
 tauri = { version = "~2.12.4", features = ["macos-private-api", "tray-icon", "unstable"] }
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-dialog = "2.8.3"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.2"
 tokio.workspace = true
-tokio-rustls.workspace = true
-tokio-util.workspace = true
-toml.workspace = true
-toml_edit.workspace = true
-yaml-edit.workspace = true
-zip.workspace = true
-zstd.workspace = true
 
 [dev-dependencies]
 tauri = { version = "~2.12.4", features = ["test"] }
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"

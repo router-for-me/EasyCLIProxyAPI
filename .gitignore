@@ -4,6 +4,8 @@ src-tauri/gen/
 src-tauri/target
 bin-work/
 bin-web/
+/copy.sh
+/run-web.sh
 cpa-core/
 /portable-app.json
 

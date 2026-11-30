@@ -1,6 +1,7 @@
 import { onAppUpdateProgress } from './services/events';
 import { checkAppUpdate, getAppUpdateTask, startAppUpdate, cancelAppUpdate } from './services/appUpdates';
 import type { AppUpdateInfo, AppUpdateTask } from './services/appUpdates';
+import { isWebUi } from './services/platform';
 import { MessageNotice } from './appNotice';
 import {
   createContext,
@@ -123,6 +124,48 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
       stopListening?.();
     };
   }, [enabled]);
+
+  useEffect(() => {
+    if (!isWebUi() || task.phase !== 'restarting') return;
+    let disposed = false;
+    let sawDisconnect = false;
+    const expectedVersion = task.targetVersion?.replace(/^v/i, '') || '';
+    const startedAt = Date.now();
+    let timerId: number | null = null;
+
+    const probe = async () => {
+      if (disposed) return;
+      try {
+        const response = await fetch('/api/auth/status', {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (response.ok) {
+          const payload = (await response.json().catch(() => null)) as { version?: string } | null;
+          const liveVersion = typeof payload?.version === 'string' ? payload.version.replace(/^v/i, '') : '';
+          const versionMatched = Boolean(expectedVersion && liveVersion && liveVersion === expectedVersion);
+          if (versionMatched || sawDisconnect || Date.now() - startedAt > 5000) {
+            window.location.reload();
+            return;
+          }
+        } else {
+          sawDisconnect = true;
+        }
+      } catch {
+        sawDisconnect = true;
+      }
+      if (!disposed) {
+        timerId = window.setTimeout(() => { void probe(); }, 1200);
+      }
+    };
+
+    timerId = window.setTimeout(() => { void probe(); }, 1500);
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [task.phase, task.targetVersion]);
 
   const install = useCallback(async (preserveCore = false) => {
     setInstallOffer(null);

@@ -15,7 +15,7 @@ pub(crate) fn agent_configuration_environment(_: &str) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn agent_config_paths(client: AgentClient, home: &Path) -> Vec<PathBuf> {
+pub fn agent_config_paths(client: AgentClient, home: &Path) -> Vec<PathBuf> {
     match client {
         AgentClient::ClaudeCode => {
             let directory =
@@ -109,7 +109,7 @@ fn select_opencode_config(config_directory: &Path) -> PathBuf {
         .unwrap_or(json)
 }
 
-pub(crate) fn openclaw_agent_config_path(home: &Path) -> PathBuf {
+pub fn openclaw_agent_config_path(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("openclaw") {
         return directory.join("openclaw.json");
     }
@@ -925,7 +925,7 @@ pub(crate) fn remove_pi_package(executable: &Path, home: &Path) -> Result<(), St
     ))
 }
 
-pub(crate) fn codex_configuration_directory(home: &Path) -> PathBuf {
+pub fn codex_configuration_directory(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("codex") {
         return directory;
     }
@@ -1582,7 +1582,7 @@ pub(crate) fn inspect_agent_application(
     }
 }
 
-pub(crate) fn inspect_agent_managed_config(
+pub fn inspect_agent_managed_config(
     client: AgentClient,
     paths: &[PathBuf],
     port: u16,
@@ -2487,7 +2487,7 @@ pub(crate) fn read_zcode_app_version(executable: &Path) -> Option<String> {
     }
 }
 
-pub(crate) fn find_zcode_desktop_executable(home: &Path) -> Option<PathBuf> {
+pub fn find_zcode_desktop_executable(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let local = env::var_os("LOCALAPPDATA")
@@ -2729,7 +2729,7 @@ pub(crate) fn find_windows_codex_app_executable(home: &Path) -> Option<PathBuf> 
     candidates.into_iter().find(|path| path.is_file())
 }
 
-pub(crate) fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf> {
+pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf> {
     if client == AgentClient::CopilotCli { return detect_copilot_cli(home, None).map(|(path, _)| path); }
     if client == AgentClient::AntigravityCli { return find_antigravity_cli(home); }
     if client == AgentClient::ClaudeDesktop {

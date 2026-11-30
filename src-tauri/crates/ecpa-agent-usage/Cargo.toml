@@ -1,0 +1,16 @@
+[package]
+name = "ecpa-agent-usage"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Standalone agent usage collectors and SQLite store for EasyCLIProxyAPI"
+
+[dependencies]
+chrono.workspace = true
+ecpa-core = { path = "../ecpa-core" }
+ecpa-macros = { path = "../ecpa-macros" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zstd.workspace = true

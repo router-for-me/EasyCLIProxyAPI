@@ -1,0 +1,16 @@
+[package]
+name = "ecpa-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Unified RPC dispatcher and lifecycle coordinator for EasyCLIProxyAPI shells"
+
+[dependencies]
+ecpa-account-switch = { path = "../ecpa-account-switch" }
+ecpa-acp = { path = "../ecpa-acp" }
+ecpa-agent-usage = { path = "../ecpa-agent-usage" }
+ecpa-antigravity = { path = "../ecpa-antigravity" }
+ecpa-codex-sessions = { path = "../ecpa-codex-sessions" }
+ecpa-core = { path = "../ecpa-core" }
+ecpa-tools = { path = "../ecpa-tools" }
+serde_json.workspace = true

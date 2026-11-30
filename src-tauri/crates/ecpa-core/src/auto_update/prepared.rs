@@ -146,7 +146,7 @@ impl PreparedUpdate {
                 }
             }
             Payload::App { descriptor, files } => {
-                if normalize_version(&descriptor.target_version) != normalize_version(&self.version)
+                if normalize_version(descriptor.target_version()) != normalize_version(&self.version)
                 {
                     return Err("Prepared application version mismatch".into());
                 }
@@ -195,7 +195,7 @@ impl PreparedUpdate {
                     && env::current_exe()
                         .is_ok_and(|executable| descriptor.validate_cached(&executable).is_ok())
                 {
-                    let _ = fs::remove_dir_all(&descriptor.work_dir);
+                    let _ = fs::remove_dir_all(descriptor.work_dir());
                 }
             }
         }
@@ -229,7 +229,7 @@ pub(super) fn capture_app(
         .map(|path| sha256_file(&path).map(|sha256| CheckedFile { path, sha256 }))
         .collect::<Result<_, _>>()?;
     Ok(PreparedUpdate {
-        version: descriptor.target_version.clone(),
+        version: descriptor.target_version().to_string(),
         origin: origin(config, "app"),
         executable,
         payload: Payload::App {
@@ -320,6 +320,8 @@ mod tests {
             work_dir: work.clone(),
             target_version: "0.3.112".into(),
             preserve_core: true,
+            application: None,
+            relaunch_args: Vec::new(),
         };
         let mut refreshed = descriptor.clone();
         refreshed.refresh();

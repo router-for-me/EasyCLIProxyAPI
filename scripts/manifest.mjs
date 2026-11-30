@@ -39,9 +39,9 @@ export async function generatePortableUpdateManifest({
 }) {
   const resolvedDirectory = resolve(directory ?? 'artifacts');
   const platformSpecs = {
-    windows: { display: 'Windows', suffix: 'zip' },
-    linux: { display: 'Linux', suffix: 'tar.gz' },
-    darwin: { display: 'Darwin', suffix: 'dmg' },
+    windows: { display: 'Windows', suffix: 'zip', webSuffix: 'zip' },
+    linux: { display: 'Linux', suffix: 'tar.gz', webSuffix: 'tar.gz' },
+    darwin: { display: 'Darwin', suffix: 'dmg', webSuffix: 'tar.gz' },
   };
   const normalizedPlatform = String(platform).trim().toLowerCase();
   const platformSpec = platformSpecs[normalizedPlatform];
@@ -86,9 +86,7 @@ export async function generatePortableUpdateManifest({
   if (isPreview && normalizedPlatform !== 'windows') {
     throw new Error('Preview update manifests support Windows x64 only');
   }
-  const assets = {};
-  for (const arch of (isPreview ? ['amd64'] : ['amd64', 'aarch64'])) {
-    const filename = `EasyCLIProxyAPI-${packageTag}-${platformSpec.display}-${arch}.${platformSpec.suffix}`;
+  const buildAssetEntry = async (filename) => {
     const path = join(resolvedDirectory, filename);
     const [contents, metadata] = await Promise.all([readFile(path), stat(path)]);
     if (!metadata.isFile() || metadata.size === 0) {
@@ -106,7 +104,44 @@ export async function generatePortableUpdateManifest({
         filename,
       )];
     }
-    assets[`${normalizedPlatform}-${arch}`] = asset;
+    return asset;
+  };
+
+  const assets = {};
+  for (const arch of (isPreview ? ['amd64'] : ['amd64', 'aarch64'])) {
+    const filename = `EasyCLIProxyAPI-${packageTag}-${platformSpec.display}-${arch}.${platformSpec.suffix}`;
+    assets[`${normalizedPlatform}-${arch}`] = await buildAssetEntry(filename);
+  }
+
+  let webAssets;
+  if (!isPreview) {
+    const webArchs = ['amd64', 'aarch64'];
+    const presentWebFiles = [];
+    const missingWebFiles = [];
+    for (const arch of webArchs) {
+      const filename = `EasyCLIProxyAPI-web-${packageTag}-${platformSpec.display}-${arch}.${platformSpec.webSuffix}`;
+      try {
+        const metadata = await stat(join(resolvedDirectory, filename));
+        if (metadata.isFile()) {
+          presentWebFiles.push({ arch, filename });
+        } else {
+          missingWebFiles.push(filename);
+        }
+      } catch {
+        missingWebFiles.push(filename);
+      }
+    }
+    if (presentWebFiles.length > 0 && missingWebFiles.length > 0) {
+      throw new Error(
+        `Incomplete headless WebUI release assets for ${normalizedPlatform}: missing ${missingWebFiles.join(', ')}`,
+      );
+    }
+    if (presentWebFiles.length === webArchs.length) {
+      webAssets = {};
+      for (const { arch, filename } of presentWebFiles) {
+        webAssets[`${normalizedPlatform}-${arch}`] = await buildAssetEntry(filename);
+      }
+    }
   }
 
   const manifest = {
@@ -117,6 +152,7 @@ export async function generatePortableUpdateManifest({
     ...(releaseNotes === undefined ? {} : { releaseNotes }),
     ...(releaseNotesHistory && Object.keys(releaseNotesHistory).length ? { releaseNotesHistory } : {}),
     assets,
+    ...(webAssets ? { webAssets } : {}),
   };
 
   await writeFile(resolvedOutput, `${JSON.stringify(manifest, null, 2)}\n`);

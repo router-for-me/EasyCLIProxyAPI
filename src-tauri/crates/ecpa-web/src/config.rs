@@ -340,6 +340,9 @@ where
                 args.static_dir =
                     Some(PathBuf::from(next_val("--static-dir", inline_value, &mut it)?));
             }
+            "--portable-update-ack" => {
+                let _ = next_val("--portable-update-ack", inline_value, &mut it)?;
+            }
             "--preserve-core" | "--autostart" => {}
             other => {
                 return Err(format!("Unknown argument: {other}\n\n{}", usage_text()));
@@ -605,5 +608,27 @@ mod tests {
         assert_eq!(parsed.host.as_deref(), Some("0.0.0.0"));
         assert_eq!(parsed.port, Some(9321));
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parse_cli_args_ignores_portable_update_ack_flag() {
+        let parsed = parse_cli_args([
+            "--host",
+            "192.168.100.184",
+            "--portable-update-ack",
+            "/tmp/update-started.ack",
+            "--port",
+            "9317",
+        ])
+        .unwrap();
+        assert_eq!(parsed.host.as_deref(), Some("192.168.100.184"));
+        assert_eq!(parsed.port, Some(9317));
+
+        let inline = parse_cli_args([
+            "--portable-update-ack=/tmp/update-started.ack",
+            "--preserve-core",
+        ])
+        .unwrap();
+        assert!(inline.host.is_none());
     }
 }

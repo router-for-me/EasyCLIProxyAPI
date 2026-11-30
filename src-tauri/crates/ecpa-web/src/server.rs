@@ -82,11 +82,15 @@ impl HostPlatform for WebHostPlatform {
     }
 
     fn exit(&self, _code: i32) {
-        self.shutdown.cancel();
+        let shutdown = self.shutdown.clone();
+        ecpa_core::runtime::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            shutdown.cancel();
+        });
     }
 
     fn request_restart(&self) {
-        self.shutdown.cancel();
+        self.exit(0);
     }
 
     fn app_data_dir(&self) -> Result<PathBuf, String> {
@@ -124,6 +128,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub static_dir: Option<PathBuf>,
     pub active_sse_clients: Arc<AtomicUsize>,
+    pub shutdown: CancellationToken,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -521,7 +526,7 @@ async fn handle_rpc(
     };
 
     let before_key = state.auth.active_management_key();
-    match ecpa_core::rpc::dispatch(state.core_app.clone(), &command, payload).await {
+    match ecpa_app::rpc::dispatch(state.core_app.clone(), &command, payload).await {
         Ok(data) => {
             let mut resp =
                 (StatusCode::OK, Json(json!({ "ok": true, "data": data }))).into_response();
@@ -575,7 +580,7 @@ async fn handle_events(State(state): State<AppState>, headers: HeaderMap) -> Res
 
     let rx = state.core_app.subscribe_events();
     let guard = SseClientGuard::new(Arc::clone(&state.active_sse_clients));
-    let stream = async_stream_events(rx_to_stream(rx), guard);
+    let stream = async_stream_events(rx_to_stream(rx, state.shutdown.clone()), guard);
 
     let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()
@@ -597,17 +602,22 @@ async fn handle_events(State(state): State<AppState>, headers: HeaderMap) -> Res
 
 fn rx_to_stream(
     rx: tokio::sync::broadcast::Receiver<ecpa_core::AppEvent>,
+    shutdown: CancellationToken,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
-    futures_util::stream::unfold(rx, |mut rx| async move {
+    futures_util::stream::unfold((rx, shutdown), |(mut rx, shutdown)| async move {
         loop {
-            match rx.recv().await {
-                Ok(app_event) => {
-                    let payload = serde_json::to_string(&app_event).unwrap_or_default();
-                    let event = Event::default().event("ecpa").data(payload);
-                    return Some((Ok(event), rx));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            tokio::select! {
+                biased;
+                received = rx.recv() => match received {
+                    Ok(app_event) => {
+                        let payload = serde_json::to_string(&app_event).unwrap_or_default();
+                        let event = Event::default().event("ecpa").data(payload);
+                        return Some((Ok(event), (rx, shutdown)));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                },
+                _ = shutdown.cancelled() => return None,
             }
         }
     })
@@ -1035,6 +1045,7 @@ mod tests {
             data_dir: dir.clone(),
             static_dir: None,
             active_sse_clients: sse_counter,
+            shutdown: CancellationToken::new(),
         };
         (state, dir)
     }
@@ -1521,6 +1532,7 @@ mod tests {
             data_dir: dir.clone(),
             static_dir: None,
             active_sse_clients: sse_counter,
+            shutdown: CancellationToken::new(),
         });
 
         let status_resp = router
