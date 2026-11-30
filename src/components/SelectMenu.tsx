@@ -104,6 +104,7 @@ export function SelectMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+  const previousMenu = useRef<{ options: readonly SelectMenuOption[]; value: string } | null>(null);
   const [layout, setLayout] = useState<MenuLayout | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -233,9 +234,17 @@ export function SelectMenu({
   }, []);
 
   useEffect(() => {
+    const previous = previousMenu.current;
+    previousMenu.current = open ? { options, value } : null;
     if (!open) return;
-    const selectedIndex = options.findIndex((option) => option.value === value && !option.disabled);
-    setActiveIndex(selectedIndex >= 0 ? selectedIndex : findFirstEnabledIndex(options));
+    setActiveIndex((current) => {
+      // Keep the option being browsed across live updates, including insertions and reordering.
+      const target = previous?.value === value ? previous.options[current]?.value ?? value : value;
+      const option = options[current];
+      if (option && option.value === target && !option.disabled) return current;
+      const index = options.findIndex((candidate) => candidate.value === target && !candidate.disabled);
+      return index >= 0 ? index : findFirstEnabledIndex(options);
+    });
   }, [open, options, value]);
 
   useEffect(() => {
