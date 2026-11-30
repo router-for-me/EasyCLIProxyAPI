@@ -940,6 +940,15 @@ where
         .collect())
 }
 
+impl GuiConfigFile {
+    pub(crate) fn fresh_with_random_secrets() -> Result<Self, String> {
+        let mut config = Self::default();
+        config.api_keys = vec![random_default_api_key_entry()?];
+        config.management_secret_key = generate_management_secret_key()?;
+        Ok(config)
+    }
+}
+
 impl Default for GuiConfigFile {
     fn default() -> Self {
         Self {
@@ -1726,6 +1735,9 @@ struct CoreConfigView {
     host: String,
     api_keys: Vec<CoreApiKeyView>,
     management_secret_configured: bool,
+    management_secret_is_legacy_default: bool,
+    management_secret_readable: bool,
+    management_secret_masked: Option<String>,
     port: u16,
     allow_lan: bool,
     debug: bool,
@@ -2457,6 +2469,12 @@ impl From<&GuiConfigFile> for CoreConfigView {
                 })
                 .collect(),
             management_secret_configured: !config.management_secret_key.is_empty(),
+            management_secret_is_legacy_default: is_legacy_default_secret(
+                &config.management_secret_key,
+            ),
+            management_secret_readable: !config.management_secret_key.trim().is_empty()
+                && !is_hashed_management_secret_key(&config.management_secret_key),
+            management_secret_masked: mask_management_secret_key(&config.management_secret_key),
             port: config.port,
             allow_lan: config.allow_lan,
             debug: config.debug,
@@ -2547,6 +2565,7 @@ pub struct CoreBootstrap {
     pub switch_start: bool,
     pub portable_update_ack: Option<PathBuf>,
     pub gui_config: GuiConfigFile,
+    pub generated_management_secret: Option<String>,
 }
 
 /// Loads `RemoteCpaState` + `GuiConfigFile`, registers all core states into `app`,
@@ -2562,22 +2581,30 @@ pub fn bootstrap_core_states(
         true
     });
     let remote_launch = remote_cpa.remote_launch;
-    let gui_config = if remote_launch {
-        app_settings::desktop_preferences_only().unwrap_or_default()
+    let (gui_config, generated_management_secret) = if remote_launch {
+        (
+            app_settings::desktop_preferences_only().unwrap_or_default(),
+            None,
+        )
     } else {
-        match load_or_create_gui_config() {
-            Ok(config) => config,
+        match load_or_create_gui_config_with_bootstrap() {
+            Ok((config, generated)) => (config, generated),
             Err(error) => {
                 eprintln!("{error}");
                 if portable_update_ack.is_some() {
                     return Err(error);
                 }
-                let mut config = GuiConfigFile::default();
-                config.management_secret_key = LEGACY_DEFAULT_MANAGEMENT_SECRET_KEY.to_string();
+                let (mut config, generated) = match GuiConfigFile::fresh_with_random_secrets() {
+                    Ok(fresh) => {
+                        let secret = fresh.management_secret_key.clone();
+                        (fresh, Some(secret))
+                    }
+                    Err(_) => (GuiConfigFile::default(), None),
+                };
                 if let Err(sanitize_error) = sanitize_gui_config(&mut config) {
                     eprintln!("Failed to initialize fixed credentials directory: {sanitize_error}");
                 }
-                config
+                (config, generated)
             }
         }
     };
@@ -2603,6 +2630,7 @@ pub fn bootstrap_core_states(
         switch_start,
         portable_update_ack,
         gui_config,
+        generated_management_secret,
     })
 }
 
@@ -2826,6 +2854,53 @@ pub fn local_core_proxy_target(app: &AppHandle) -> Result<(String, Option<String
     let origin = core_origin(&config.host, config.port, tls_enabled);
     let auth = management_authorization(&config).ok();
     Ok((origin, auth, tls_enabled))
+}
+
+/// Returns the current local plaintext CPA management secret key (or empty string
+/// if disabled / hashed).
+pub fn current_local_management_secret_key(app: &AppHandle) -> Result<String, String> {
+    let config = app.state::<GuiConfigState>().snapshot()?;
+    let key = config.management_secret_key.trim();
+    if key.is_empty() || is_hashed_management_secret_key(key) {
+        return Ok(String::new());
+    }
+    Ok(key.to_string())
+}
+
+/// Validates and updates the local CPA management secret key across both the
+/// kernel `config.yaml` (if installed) and `config.toml`.
+pub fn update_local_management_secret_key(
+    app: &AppHandle,
+    secret_key: String,
+) -> Result<String, String> {
+    let secret_key = normalize_management_secret_key(secret_key)?;
+    let gui_config_state = app.state::<GuiConfigState>();
+    let previous = gui_config_state.snapshot()?;
+    patch_core_management_secret_key(&secret_key)?;
+    match gui_config_state.set_management_secret_key(secret_key.clone()) {
+        Ok(_) => {
+            let _ = app.emit(CONFIG_FILES_CHANGED_EVENT, ());
+            Ok(secret_key)
+        }
+        Err(error) => {
+            let rollback_error =
+                patch_core_management_secret_key(&previous.management_secret_key).err();
+            Err(config_update_error_with_rollback(error, rollback_error))
+        }
+    }
+}
+
+/// Ensures a usable plaintext local CPA management secret key exists. If the
+/// current key is empty or hashed, generates a fresh strong random key, persists
+/// it to both kernel and GUI config, and returns `(key, true)`.
+pub fn ensure_local_management_secret_key(app: &AppHandle) -> Result<(String, bool), String> {
+    let existing = current_local_management_secret_key(app)?;
+    if !existing.is_empty() {
+        return Ok((existing, false));
+    }
+    let generated = generate_management_secret_key()?;
+    let saved = update_local_management_secret_key(app, generated)?;
+    Ok((saved, true))
 }
 
 /// Returns a path under the system temporary directory that is unique for the

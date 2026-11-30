@@ -100,6 +100,9 @@ fn core_config_view_exposes_api_key_metadata_for_the_webview() {
     assert_eq!(view["apiKeys"][0]["remark"], DEFAULT_API_KEY_INITIAL_REMARK);
     assert!(view["apiKeys"][0].get("builtIn").is_none());
     assert_eq!(view["managementSecretConfigured"], true);
+    assert_eq!(view["managementSecretIsLegacyDefault"], true);
+    assert_eq!(view["managementSecretReadable"], true);
+    assert_eq!(view["managementSecretMasked"], "12••••••56");
     assert_eq!(view["debug"], false);
     assert_eq!(view["commercialMode"], false);
     assert_eq!(view["loggingToFile"], false);
@@ -108,6 +111,35 @@ fn core_config_view_exposes_api_key_metadata_for_the_webview() {
     assert_eq!(view["usageStatisticsEnabled"], true);
     assert_eq!(view["redisUsageQueueRetentionSeconds"], 60);
     assert_eq!(view["requestLog"], false);
+    assert!(view.get("managementSecretKey").is_none());
+}
+
+#[test]
+fn fresh_config_generates_strong_unique_random_api_and_management_keys() {
+    let first = GuiConfigFile::fresh_with_random_secrets().unwrap();
+    let second = GuiConfigFile::fresh_with_random_secrets().unwrap();
+
+    assert_eq!(first.api_keys.len(), 1);
+    assert!(first.api_keys[0].key.starts_with("sk-"));
+    assert_eq!(first.api_keys[0].key.len(), 51);
+    assert_ne!(first.api_keys[0].key, DEFAULT_API_KEY);
+    assert_ne!(first.api_keys[0].key, second.api_keys[0].key);
+    assert_eq!(first.api_keys[0].remark, DEFAULT_API_KEY_INITIAL_REMARK);
+
+    assert!(first.management_secret_key.starts_with("webui-"));
+    assert_eq!(first.management_secret_key.len(), 54);
+    assert_ne!(
+        first.management_secret_key,
+        LEGACY_DEFAULT_MANAGEMENT_SECRET_KEY
+    );
+    assert_ne!(first.management_secret_key, second.management_secret_key);
+    assert_ne!(first.management_secret_key, first.api_keys[0].key);
+
+    let view = serde_json::to_value(CoreConfigView::from(&first)).unwrap();
+    assert_eq!(view["managementSecretConfigured"], true);
+    assert_eq!(view["managementSecretIsLegacyDefault"], false);
+    assert_eq!(view["managementSecretReadable"], true);
+    assert!(view["managementSecretMasked"].as_str().unwrap().contains("••••••"));
     assert!(view.get("managementSecretKey").is_none());
 }
 
@@ -132,24 +164,24 @@ fn webui_management_secret_requires_a_non_empty_plaintext_value() {
 #[test]
 fn management_secret_recovery_synchronizes_kernel_and_request_credentials() {
     let hash = "$2a$10$abcdefghijklmnopqrstuuuuuuuuuuuuuuuuuuuuuuuuuuuuu";
+    // Cases where an existing plaintext key or explicit disabled state is preserved verbatim:
     for (imported, saved, kernel_key, expected) in [
-        ("", None, None, "123456"),
-        (hash, None, None, "123456"),
-        (hash, Some(hash), None, "123456"),
-        ("bad\nkey", None, None, "123456"),
         (hash, Some("known-secret"), None, "known-secret"),
         ("", Some("known-secret"), None, "known-secret"),
         ("", Some(""), None, ""),
         ("", Some(""), Some(""), ""),
-        ("", Some(""), Some(hash), "123456"),
         ("", Some(""), Some("kernel-secret"), "kernel-secret"),
         ("new-secret", Some("old-secret"), Some(hash), "new-secret"),
+        ("123456", Some("123456"), None, "123456"),
     ] {
+        let (recovered, generated) =
+            recover_management_secret(imported, saved, kernel_key).unwrap();
+        assert!(!generated);
+        assert_eq!(recovered, expected);
         let config = GuiConfigFile {
-            management_secret_key: recover_management_secret(imported, saved, kernel_key),
+            management_secret_key: recovered,
             ..GuiConfigFile::default()
         };
-        assert_eq!(config.management_secret_key, expected);
         for (template, section) in [
             ("remote-management: {secret-key: stale}\n", "remote-management"),
             ("config-version: 8\nmanagement: {secret-key: stale}\n", "management"),
@@ -159,8 +191,44 @@ fn management_secret_recovery_synchronizes_kernel_and_request_credentials() {
             assert_eq!(document[section]["secret-key"], expected);
         }
         if !expected.is_empty() {
-            assert_eq!(management_api::management_authorization(&config).unwrap(), format!("Bearer {expected}"));
+            assert_eq!(
+                management_api::management_authorization(&config).unwrap(),
+                format!("Bearer {expected}")
+            );
         }
+    }
+
+    // Cases where no usable plaintext key exists: generate a fresh strong random secret
+    // instead of falling back to the legacy `123456` literal.
+    for (imported, saved, kernel_key) in [
+        ("", None, None),
+        (hash, None, None),
+        (hash, Some(hash), None),
+        ("bad\nkey", None, None),
+        ("", Some(""), Some(hash)),
+    ] {
+        let (recovered, generated) =
+            recover_management_secret(imported, saved, kernel_key).unwrap();
+        assert!(generated);
+        assert!(recovered.starts_with("webui-"));
+        assert_eq!(recovered.len(), 54);
+        assert_ne!(recovered, LEGACY_DEFAULT_MANAGEMENT_SECRET_KEY);
+        let config = GuiConfigFile {
+            management_secret_key: recovered.clone(),
+            ..GuiConfigFile::default()
+        };
+        for (template, section) in [
+            ("remote-management: {secret-key: stale}\n", "remote-management"),
+            ("config-version: 8\nmanagement: {secret-key: stale}\n", "management"),
+        ] {
+            let updated = apply_gui_managed_settings(template, &config).unwrap();
+            let document: serde_norway::Value = serde_norway::from_str(&updated).unwrap();
+            assert_eq!(document[section]["secret-key"], recovered);
+        }
+        assert_eq!(
+            management_api::management_authorization(&config).unwrap(),
+            format!("Bearer {recovered}")
+        );
     }
 }
 

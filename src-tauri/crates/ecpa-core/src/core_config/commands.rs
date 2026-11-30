@@ -400,11 +400,30 @@ pub(crate) fn delete_core_api_key(
 }
 
 #[ecpa_macros::ecpa_command]
+pub(crate) fn get_core_management_secret_key(
+    gui_config_state: crate::runtime::State<'_, GuiConfigState>,
+) -> Result<Option<String>, String> {
+    let config = gui_config_state.snapshot()?;
+    let key = config.management_secret_key.trim();
+    if key.is_empty() || is_hashed_management_secret_key(key) {
+        return Ok(None);
+    }
+    Ok(Some(key.to_string()))
+}
+
+#[ecpa_macros::ecpa_command]
 pub(crate) fn set_core_management_secret_key(
+    app: crate::runtime::AppHandle,
     gui_config_state: crate::runtime::State<'_, GuiConfigState>,
     secret_key: String,
 ) -> Result<CoreConfigView, String> {
     let secret_key = normalize_management_secret_key(secret_key)?;
+    if app.rejects_legacy_default_management_secret_key() && is_legacy_default_secret(&secret_key) {
+        return Err(
+            "Cannot set the management key to the legacy default '123456' while headless WebUI is exposed on a non-loopback address"
+                .to_string(),
+        );
+    }
     let previous = gui_config_state.snapshot()?;
     patch_core_management_secret_key(&secret_key)?;
     let config = match gui_config_state.set_management_secret_key(secret_key) {
@@ -420,8 +439,15 @@ pub(crate) fn set_core_management_secret_key(
 
 #[ecpa_macros::ecpa_command]
 pub(crate) fn clear_core_management_secret_key(
+    app: crate::runtime::AppHandle,
     gui_config_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<CoreConfigView, String> {
+    if app.requires_management_secret_key() {
+        return Err(
+            "Cannot disable the management key while headless WebUI uses it for authentication"
+                .to_string(),
+        );
+    }
     let previous = gui_config_state.snapshot()?;
     patch_core_management_secret_key("")?;
     let config = match gui_config_state.set_management_secret_key(String::new()) {

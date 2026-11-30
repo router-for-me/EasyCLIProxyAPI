@@ -16,6 +16,9 @@ export type SensitiveWordsSettings = {
 
 export type CoreConfigSettings = {
   managementSecretConfigured: boolean;
+  managementSecretIsLegacyDefault?: boolean;
+  managementSecretReadable?: boolean;
+  managementSecretMasked?: string | null;
   apiKeys: CoreApiKey[];
   debug: boolean;
   commercialMode: boolean;
@@ -86,6 +89,9 @@ export const followSystemCoreProxy = (): Promise<CoreConfigSettings> =>
 
 export const saveCoreProxySettings = (proxyUrl: string, proxyOverride: boolean): Promise<CoreConfigSettings> =>
   invokeCoreSetting<CoreConfigSettings>('set_core_proxy_url', { proxyUrl, proxyOverride });
+
+export const getCoreManagementSecretKey = (): Promise<string | null> =>
+  invokeCoreSetting<string | null>('get_core_management_secret_key');
 
 export const setCoreManagementSecretKey = (args: { secretKey: string; }): Promise<CoreConfigSettings> =>
   invokeCoreSetting<CoreConfigSettings>('set_core_management_secret_key', args);

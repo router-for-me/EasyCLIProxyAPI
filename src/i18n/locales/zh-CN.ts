@@ -1377,7 +1377,7 @@ export const zhCN: Record<string, string> = {
   'config.webuiKey.title': '管理密钥',
   'config.webuiKey.heading': '管理接口访问凭据',
   'config.webuiKey.description': '用于登录 CPA 网页管理后台和调用管理接口，与上方 API 鉴权密钥用途不同。',
-  'config.webuiKey.securityHint': '现有密钥不会显示；如果忘记请直接重新设置密钥',
+  'config.webuiKey.securityHint': '当前管理密钥默认脱敏隐藏，可按需点击查看或复制，也可随时重设。',
   'config.webuiKey.newKey': '新管理密钥',
   'config.webuiKey.confirmKey': '确认新密钥',
   'config.webuiKey.placeholder': '输入新的明文密钥',

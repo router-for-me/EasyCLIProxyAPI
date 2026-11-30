@@ -423,7 +423,10 @@ impl TargetRemarks {
     }
 }
 
-fn remote_settings_view(document: &serde_norway::Value) -> Result<crate::CoreConfigView, String> {
+fn remote_settings_view(
+    document: &serde_norway::Value,
+    active_key: Option<&str>,
+) -> Result<crate::CoreConfigView, String> {
     let settings = crate::core_config_settings_from_value(document)?;
     let mut gui = crate::GuiConfigFile::default();
     crate::apply_core_settings_to_gui_config(&mut gui, &settings);
@@ -432,6 +435,22 @@ fn remote_settings_view(document: &serde_norway::Value) -> Result<crate::CoreCon
     gui.api_keys = settings.api_keys.iter().map(|key| crate::GuiApiKeyEntry { key: key.clone(), remark: String::new() }).collect();
     let mut view = crate::CoreConfigView::from(&gui);
     view.management_secret_configured = settings.management_secret_configured;
+    let effective_key = active_key.map(str::trim).filter(|k| !k.is_empty());
+    if settings.management_secret_configured {
+        if let Some(key) = effective_key {
+            view.management_secret_is_legacy_default = crate::is_legacy_default_secret(key);
+            view.management_secret_readable = !crate::is_hashed_management_secret_key(key);
+            view.management_secret_masked = crate::mask_management_secret_key(key);
+        } else {
+            view.management_secret_is_legacy_default = false;
+            view.management_secret_readable = false;
+            view.management_secret_masked = None;
+        }
+    } else {
+        view.management_secret_is_legacy_default = false;
+        view.management_secret_readable = false;
+        view.management_secret_masked = None;
+    }
     Ok(view)
 }
 
@@ -548,6 +567,17 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
     use crate::*;
     let mut selection = state.selection.lock().await;
     let target = current_target(true, &selection, revision).map_err(|_| "CPA target changed")?;
+    let active_remote_key = match &selection.profile {
+        Ok(Profile::Remote { key, .. }) => Some(key.clone()),
+        _ => None,
+    };
+    if operation == "get_core_management_secret_key" {
+        let secret = active_remote_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && !is_hashed_management_secret_key(key));
+        return Ok(serde_json::json!(secret));
+    }
     let remarks_path = state.path.as_ref().ok_or("Missing target profile path")?.with_file_name(format!("remote-remarks-{}.json", sha256_bytes(target.endpoint.as_str().as_bytes())));
     let mut remarks = TargetRemarks::load(&remarks_path)?;
     if operation == "resolve_api_access_remarks" || operation == "save_api_access_remark" {
@@ -570,8 +600,11 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
         let cleared_view = if clear {
             let (content, version) = settings_snapshot(&target).await?;
             if version != etag { return Err("Configuration changed; refresh before disabling management".into()); }
-            let mut view = remote_settings_view(&serde_norway::from_str(&content).map_err(|_| "Invalid CPA settings")?)?;
+            let mut view = remote_settings_view(&serde_norway::from_str(&content).map_err(|_| "Invalid CPA settings")?, None)?;
             view.management_secret_configured = false;
+            view.management_secret_is_legacy_default = false;
+            view.management_secret_readable = false;
+            view.management_secret_masked = None;
             Some(serde_json::to_value(view).map_err(|e| e.to_string())?)
         } else { None };
         let replacement = if clear { None } else { Some(Target::new(target.endpoint.as_str(), key).map_err(|_| "Invalid new management key")?) };
@@ -588,7 +621,7 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
         drop(selection);
         let (content, _) = settings_snapshot(&replacement).await.map_err(|_| "New key verified and saved; refresh settings")?;
         let doc = serde_norway::from_str(&content).map_err(|_| "Invalid CPA settings")?;
-        let mut view = remote_settings_view(&doc)?;
+        let mut view = remote_settings_view(&doc, Some(key))?;
         for entry in &mut view.api_keys { entry.remark = remarks.client_keys.get(&sha256_bytes(entry.api_key.as_bytes())).cloned().unwrap_or_default(); }
         return serde_json::to_value(view).map_err(|e| e.to_string());
     }
@@ -628,7 +661,7 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
     let live = match operation {
         "save_core_tls_settings" => serde_json::to_value(core_tls_settings_from_value(&document)?),
         "save_core_sensitive_words_settings" => serde_json::to_value(core_sensitive_words_settings_from_value(&document)?),
-        _ => serde_json::to_value(remote_settings_view(&document)?),
+        _ => serde_json::to_value(remote_settings_view(&document, active_remote_key.as_deref())?),
     }.map_err(|e| e.to_string())?;
     let mut input = args["settings"].clone();
     if let Some(values) = input.as_object_mut() { for (key, value) in values {
@@ -726,7 +759,7 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
         "get_core_tls_settings" | "save_core_tls_settings" => serde_json::to_value(core_tls_settings_from_value(&document)?),
         "get_core_sensitive_words_settings" | "save_core_sensitive_words_settings" => serde_json::to_value(core_sensitive_words_settings_from_value(&document)?),
         _ => {
-            let mut view = remote_settings_view(&document)?;
+            let mut view = remote_settings_view(&document, active_remote_key.as_deref())?;
             for entry in &mut view.api_keys { entry.remark = remarks.client_keys.get(&sha256_bytes(entry.api_key.as_bytes())).cloned().unwrap_or_default(); }
             serde_json::to_value(view)
         }

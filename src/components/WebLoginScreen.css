@@ -113,6 +113,24 @@
   line-height: 1.5;
 }
 
+.web-login-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-meta);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.web-login-remember input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+
 .web-login-submit {
   width: 100%;
   justify-content: center;

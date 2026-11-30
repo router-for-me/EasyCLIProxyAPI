@@ -550,6 +550,7 @@ function createState(scenario: BrowserMockScenario) {
   };
   return {
     scenario,
+    managementSecretKey: 'webui-mock-preview-0123456789abcdef0123456789abcdef',
     coreStatus: createCoreStatus(scenario),
     guiSettings: {
       host: '127.0.0.1',
@@ -572,6 +573,9 @@ function createState(scenario: BrowserMockScenario) {
       requestLog: false,
       pluginsEnabled: false,
       managementSecretConfigured: true,
+      managementSecretIsLegacyDefault: false,
+      managementSecretReadable: true,
+      managementSecretMasked: 'we••••••ef' as string | null,
       host: '127.0.0.1',
       port: 8317,
       allowLan: false,
@@ -1883,12 +1887,26 @@ export function createBrowserMockRuntime(
         state.coreConfig.apiKeys = state.coreConfig.apiKeys.filter((item) => item.apiKey !== payload.apiKey);
         return clone(state.coreConfig);
       }
+      case 'get_core_management_secret_key': {
+        return state.coreConfig.managementSecretConfigured ? state.managementSecretKey : null;
+      }
       case 'set_core_management_secret_key': {
-        state.coreConfig.managementSecretConfigured = true;
+        const nextSecret = readString(payload.secretKey).trim();
+        state.managementSecretKey = nextSecret;
+        state.coreConfig.managementSecretConfigured = Boolean(nextSecret);
+        state.coreConfig.managementSecretIsLegacyDefault = nextSecret === '123456';
+        state.coreConfig.managementSecretReadable = Boolean(nextSecret);
+        state.coreConfig.managementSecretMasked = nextSecret
+          ? (nextSecret.length < 4 ? '••••••••' : `${nextSecret.slice(0, 2)}••••••${nextSecret.slice(-2)}`)
+          : null;
         return clone(state.coreConfig);
       }
       case 'clear_core_management_secret_key': {
+        state.managementSecretKey = '';
         state.coreConfig.managementSecretConfigured = false;
+        state.coreConfig.managementSecretIsLegacyDefault = false;
+        state.coreConfig.managementSecretReadable = false;
+        state.coreConfig.managementSecretMasked = null;
         return clone(state.coreConfig);
       }
 

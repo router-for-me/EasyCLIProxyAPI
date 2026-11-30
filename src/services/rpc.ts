@@ -19,10 +19,13 @@ export type RuntimeCapabilities = {
   dataDir: string;
 };
 
+export type WebAuthMode = 'management-key' | 'password' | 'none';
+
 export type WebAuthStatus = {
   mode: 'desktop' | 'webui' | 'browser';
   authRequired: boolean;
   authenticated: boolean;
+  authMode: WebAuthMode;
   version: string;
 };
 
@@ -88,6 +91,7 @@ let authSnapshot: WebAuthStatus = {
   mode: nativeIsTauri() ? 'desktop' : 'browser',
   authRequired: false,
   authenticated: nativeIsTauri(),
+  authMode: 'none',
   version: '',
 };
 let capabilitiesSnapshot: RuntimeCapabilities = DEFAULT_DESKTOP_CAPABILITIES;
@@ -108,6 +112,7 @@ function setAuthSnapshot(next: WebAuthStatus) {
     authSnapshot.mode === next.mode
     && authSnapshot.authRequired === next.authRequired
     && authSnapshot.authenticated === next.authenticated
+    && authSnapshot.authMode === next.authMode
     && authSnapshot.version === next.version
   ) {
     return;
@@ -185,6 +190,7 @@ export async function initializeRuntimeTransport(): Promise<WebAuthStatus> {
       mode: 'desktop',
       authRequired: false,
       authenticated: true,
+      authMode: 'none',
       version: '',
     });
     void loadRuntimeCapabilities();
@@ -207,10 +213,19 @@ export async function initializeRuntimeTransport(): Promise<WebAuthStatus> {
         const data = (await response.json()) as Partial<WebAuthStatus>;
         if (data && data.mode === 'webui') {
           webUiDetected = true;
+          const authRequired = Boolean(data.authRequired);
+          const rawAuthMode = data.authMode;
+          const authMode: WebAuthMode =
+            rawAuthMode === 'management-key' || rawAuthMode === 'password' || rawAuthMode === 'none'
+              ? rawAuthMode
+              : authRequired
+                ? 'password'
+                : 'none';
           const next: WebAuthStatus = {
             mode: 'webui',
-            authRequired: Boolean(data.authRequired),
+            authRequired,
             authenticated: Boolean(data.authenticated),
+            authMode,
             version: typeof data.version === 'string' ? data.version : '',
           };
           setAuthSnapshot(next);
@@ -358,7 +373,7 @@ export async function listen<T>(
 }
 
 export const webAuth = {
-  async login(password: string): Promise<void> {
+  async login(password: string, remember = false): Promise<void> {
     const response = await fetch('/api/auth/login', {
       method: 'POST',
       credentials: 'same-origin',
@@ -366,7 +381,7 @@ export const webAuth = {
         'Content-Type': 'application/json',
         'X-ECPA-Client': 'webui',
       },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, remember }),
     });
     const body = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
     if (!response.ok || !body?.ok) {

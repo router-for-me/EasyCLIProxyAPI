@@ -1,14 +1,155 @@
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
 };
 
 pub const DEFAULT_WEB_HOST: &str = "127.0.0.1";
 pub const DEFAULT_WEB_PORT: u16 = 9317;
-pub const DEFAULT_SESSION_TTL_HOURS: u64 = 168;
+pub const DEFAULT_SESSION_TTL_HOURS: u64 = 12;
+pub const REMEMBERED_SESSION_TTL_HOURS: u64 = 24 * 30;
 pub const WEBUI_CONFIG_FILE: &str = "webui.toml";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpCidr {
+    V4 { network: u32, prefix: u8 },
+    V6 { network: u128, prefix: u8 },
+}
+
+impl IpCidr {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("Empty CIDR entry".to_string());
+        }
+        let (addr_str, prefix_opt) = match trimmed.split_once('/') {
+            Some((addr, prefix)) => (addr.trim(), Some(prefix.trim())),
+            None => (trimmed, None),
+        };
+        let ip: IpAddr = addr_str
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse()
+            .map_err(|error| format!("Invalid IP address '{addr_str}' in CIDR '{trimmed}': {error}"))?;
+        match ip {
+            IpAddr::V4(v4) => {
+                let prefix = match prefix_opt {
+                    Some(p) => p
+                        .parse::<u8>()
+                        .map_err(|_| format!("Invalid IPv4 prefix length '{p}' in '{trimmed}'"))?,
+                    None => 32,
+                };
+                if prefix > 32 {
+                    return Err(format!("IPv4 prefix length {prefix} out of range in '{trimmed}'"));
+                }
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0)
+                };
+                Ok(Self::V4 {
+                    network: u32::from(v4) & mask,
+                    prefix,
+                })
+            }
+            IpAddr::V6(v6) => {
+                let prefix = match prefix_opt {
+                    Some(p) => p
+                        .parse::<u8>()
+                        .map_err(|_| format!("Invalid IPv6 prefix length '{p}' in '{trimmed}'"))?,
+                    None => 128,
+                };
+                if prefix > 128 {
+                    return Err(format!("IPv6 prefix length {prefix} out of range in '{trimmed}'"));
+                }
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u128::MAX.checked_shl(u32::from(128 - prefix)).unwrap_or(0)
+                };
+                Ok(Self::V6 {
+                    network: u128::from(v6) & mask,
+                    prefix,
+                })
+            }
+        }
+    }
+
+    pub fn contains(self, ip: IpAddr) -> bool {
+        let ip = normalize_ip(ip);
+        match (self, ip) {
+            (Self::V4 { network, prefix }, IpAddr::V4(v4)) => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u32::MAX.checked_shl(u32::from(32 - prefix)).unwrap_or(0)
+                };
+                (u32::from(v4) & mask) == network
+            }
+            (Self::V6 { network, prefix }, IpAddr::V6(v6)) => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    u128::MAX.checked_shl(u32::from(128 - prefix)).unwrap_or(0)
+                };
+                (u128::from(v6) & mask) == network
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+pub fn parse_cidr_list(raw: &str) -> Result<Vec<IpCidr>, String> {
+    let mut cidrs = Vec::new();
+    for entry in raw.split(',') {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        cidrs.push(IpCidr::parse(trimmed)?);
+    }
+    Ok(cidrs)
+}
+
+pub fn default_private_proxy_cidrs() -> Vec<IpCidr> {
+    [
+        IpCidr::V4 {
+            network: u32::from(Ipv4Addr::new(127, 0, 0, 0)),
+            prefix: 8,
+        },
+        IpCidr::V4 {
+            network: u32::from(Ipv4Addr::new(10, 0, 0, 0)),
+            prefix: 8,
+        },
+        IpCidr::V4 {
+            network: u32::from(Ipv4Addr::new(172, 16, 0, 0)),
+            prefix: 12,
+        },
+        IpCidr::V4 {
+            network: u32::from(Ipv4Addr::new(192, 168, 0, 0)),
+            prefix: 16,
+        },
+        IpCidr::V6 {
+            network: u128::from(Ipv6Addr::LOCALHOST),
+            prefix: 128,
+        },
+        IpCidr::V6 {
+            network: u128::from(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)),
+            prefix: 7,
+        },
+    ]
+    .to_vec()
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WebUiFileConfig {
@@ -18,6 +159,8 @@ pub struct WebUiFileConfig {
     pub port: Option<u16>,
     #[serde(default)]
     pub trust_proxy: Option<bool>,
+    #[serde(default)]
+    pub trusted_proxy_cidrs: Option<String>,
     #[serde(default)]
     pub tls_cert: Option<String>,
     #[serde(default)]
@@ -42,6 +185,7 @@ pub struct CliArgs {
     pub password: Option<String>,
     pub no_auth: bool,
     pub trust_proxy: Option<bool>,
+    pub trusted_proxy_cidrs: Option<String>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub static_dir: Option<PathBuf>,
@@ -57,6 +201,7 @@ pub struct WebServerConfig {
     pub password_override: Option<String>,
     pub no_auth: bool,
     pub trust_proxy: bool,
+    pub trusted_proxy_cidrs: Vec<IpCidr>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
     pub static_dir: Option<PathBuf>,
@@ -114,17 +259,19 @@ pub fn usage_text() -> &'static str {
         "USAGE:\n",
         "  ecpa-web [OPTIONS]\n\n",
         "OPTIONS:\n",
-        "  --host <ADDR>         Listen IP address (default: 127.0.0.1, env: ECPA_WEB_HOST)\n",
-        "  --port <PORT>         Listen TCP port (default: 9317, env: ECPA_WEB_PORT)\n",
-        "  --data-dir <PATH>     Data directory for config/DB/credentials (env: ECPA_DATA_DIR)\n",
-        "  --password <PASS>     Set/rotate WebUI login password (env: ECPA_WEB_PASSWORD)\n",
-        "  --no-auth             Disable WebUI auth (loopback only, env: ECPA_WEB_NO_AUTH=1)\n",
-        "  --trust-proxy         Trust X-Forwarded-Proto/Host/For from reverse proxy (env: ECPA_WEB_TRUST_PROXY=1)\n",
-        "  --tls-cert <PATH>     PEM certificate chain for built-in HTTPS (env: ECPA_WEB_TLS_CERT)\n",
-        "  --tls-key <PATH>      PEM private key for built-in HTTPS (env: ECPA_WEB_TLS_KEY)\n",
-        "  --static-dir <PATH>   Serve frontend assets from directory instead of embedded dist (env: ECPA_WEB_STATIC_DIR)\n",
-        "  -h, --help            Print this help message\n",
-        "  -V, --version         Print version information\n"
+        "  --host <ADDR>                  Listen IP address (default: 127.0.0.1, env: ECPA_WEB_HOST)\n",
+        "  --port <PORT>                  Listen TCP port (default: 9317, env: ECPA_WEB_PORT)\n",
+        "  --data-dir <PATH>              Data directory for config/DB/credentials (env: ECPA_DATA_DIR)\n",
+        "  --management-key <KEY>         Set/rotate unified management & WebUI login key (env: ECPA_MANAGEMENT_KEY)\n",
+        "  --password <PASS>              Alias for --management-key (or legacy WebUI password, env: ECPA_WEB_PASSWORD)\n",
+        "  --no-auth                      Disable WebUI auth (loopback only, env: ECPA_WEB_NO_AUTH=1)\n",
+        "  --trust-proxy                  Trust forwarding headers from loopback/private proxy peers (env: ECPA_WEB_TRUST_PROXY=1)\n",
+        "  --trusted-proxy-cidrs <CIDRS>  Comma-separated reverse-proxy IPs/CIDRs trusted for X-Forwarded-* (env: ECPA_WEB_TRUSTED_PROXY_CIDRS)\n",
+        "  --tls-cert <PATH>              PEM certificate chain for built-in HTTPS (env: ECPA_WEB_TLS_CERT)\n",
+        "  --tls-key <PATH>               PEM private key for built-in HTTPS (env: ECPA_WEB_TLS_KEY)\n",
+        "  --static-dir <PATH>            Serve frontend assets from directory instead of embedded dist (env: ECPA_WEB_STATIC_DIR)\n",
+        "  -h, --help                     Print this help message\n",
+        "  -V, --version                  Print version information\n"
     )
 }
 
@@ -163,11 +310,15 @@ where
             "--data-dir" => {
                 args.data_dir = Some(PathBuf::from(next_val("--data-dir", inline_value, &mut it)?));
             }
-            "--password" => {
-                args.password = Some(next_val("--password", inline_value, &mut it)?);
+            "--password" | "--management-key" => {
+                args.password = Some(next_val(&flag, inline_value, &mut it)?);
             }
             "--no-auth" => args.no_auth = true,
             "--trust-proxy" => args.trust_proxy = Some(true),
+            "--trusted-proxy-cidrs" => {
+                args.trusted_proxy_cidrs =
+                    Some(next_val("--trusted-proxy-cidrs", inline_value, &mut it)?);
+            }
             "--tls-cert" => {
                 args.tls_cert = Some(PathBuf::from(next_val("--tls-cert", inline_value, &mut it)?));
             }
@@ -279,9 +430,11 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         }
         None => None,
     };
-    let env_password = non_empty_env("ECPA_WEB_PASSWORD");
+    let env_password =
+        non_empty_env("ECPA_MANAGEMENT_KEY").or_else(|| non_empty_env("ECPA_WEB_PASSWORD"));
     let env_no_auth = parse_env_bool("ECPA_WEB_NO_AUTH").unwrap_or(false);
     let env_trust_proxy = parse_env_bool("ECPA_WEB_TRUST_PROXY");
+    let env_trusted_proxy_cidrs = non_empty_env("ECPA_WEB_TRUSTED_PROXY_CIDRS");
     let env_tls_cert = non_empty_env("ECPA_WEB_TLS_CERT").map(PathBuf::from);
     let env_tls_key = non_empty_env("ECPA_WEB_TLS_KEY").map(PathBuf::from);
     let env_static_dir = non_empty_env("ECPA_WEB_STATIC_DIR").map(PathBuf::from);
@@ -298,11 +451,22 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         .or(file_config.port)
         .unwrap_or(DEFAULT_WEB_PORT);
     let no_auth = cli.no_auth || env_no_auth;
-    let trust_proxy = cli
+    let raw_trusted_cidrs = cli
+        .trusted_proxy_cidrs
+        .clone()
+        .or(env_trusted_proxy_cidrs)
+        .or_else(|| file_config.trusted_proxy_cidrs.clone());
+    let trust_proxy_flag = cli
         .trust_proxy
         .or(env_trust_proxy)
         .or(file_config.trust_proxy)
         .unwrap_or(false);
+    let trusted_proxy_cidrs = match raw_trusted_cidrs.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => parse_cidr_list(raw)?,
+        _ if trust_proxy_flag => default_private_proxy_cidrs(),
+        _ => Vec::new(),
+    };
+    let trust_proxy = !trusted_proxy_cidrs.is_empty();
     let tls_cert = cli
         .tls_cert
         .clone()
@@ -333,6 +497,7 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         password_override,
         no_auth,
         trust_proxy,
+        trusted_proxy_cidrs,
         tls_cert,
         tls_key,
         static_dir,
@@ -406,5 +571,19 @@ mod tests {
             Some(Path::new("key.pem")),
         )
         .is_ok());
+    }
+
+    #[test]
+    fn parses_cidr_lists_and_matches_ipv4_and_ipv6() {
+        let cidrs = parse_cidr_list("127.0.0.1/32, 172.16.0.0/12, ::1, 2001:db8::/32").unwrap();
+        assert_eq!(cidrs.len(), 4);
+        assert!(cidrs.iter().any(|c| c.contains("127.0.0.1".parse().unwrap())));
+        assert!(cidrs.iter().any(|c| c.contains("::ffff:127.0.0.1".parse().unwrap())));
+        assert!(cidrs.iter().any(|c| c.contains("172.18.0.1".parse().unwrap())));
+        assert!(!cidrs.iter().any(|c| c.contains("8.8.8.8".parse().unwrap())));
+        assert!(cidrs.iter().any(|c| c.contains("::1".parse().unwrap())));
+        assert!(cidrs.iter().any(|c| c.contains("2001:db8::1".parse().unwrap())));
+        assert!(parse_cidr_list("127.0.0.1/33").is_err());
+        assert!(parse_cidr_list("not-an-ip").is_err());
     }
 }

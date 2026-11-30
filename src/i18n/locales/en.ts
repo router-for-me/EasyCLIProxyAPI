@@ -1392,7 +1392,7 @@ export const en: Record<MessageKey, string> = {
   'config.webuiKey.title': 'Management Key',
   'config.webuiKey.heading': 'Management access credential',
   'config.webuiKey.description': 'Used to sign in to the CPA web management console and call the Management API. It is different from the API authentication keys above.',
-  'config.webuiKey.securityHint': 'The current key is not displayed. If you forget it, simply reset the key.',
+  'config.webuiKey.securityHint': 'The current key is masked by default and can be revealed or copied on demand. You can rotate it at any time.',
   'config.webuiKey.newKey': 'New management key',
   'config.webuiKey.confirmKey': 'Confirm new key',
   'config.webuiKey.placeholder': 'Enter a new plaintext key',
