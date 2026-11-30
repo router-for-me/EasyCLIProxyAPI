@@ -616,6 +616,7 @@ fn portable_update_test_manifest(version: &str) -> PortableUpdateManifest {
         .into_iter()
         .collect(),
         full_assets: None,
+        web_assets: None,
     }
 }
 
@@ -1339,6 +1340,7 @@ fn portable_update_state_supports_cancellation_and_snapshot_recovery() {
         version: "1.2.3".to_string(),
         asset: portable_update_test_asset("1.2.3", "amd64"),
         arch: "amd64".to_string(),
+        variant: AppUpdateVariant::Desktop,
     };
     state.set_available(AppUpdateTask {
         phase: "available".to_string(),
@@ -1441,6 +1443,7 @@ async fn installing_refreshes_an_old_offer_and_bypasses_cached_manifest_response
             version: normalize_version(&manifest.version),
             asset: manifest.assets.get(key).unwrap().clone(),
             arch: arch.to_string(),
+            variant: AppUpdateVariant::Desktop,
         })
     })
     .await
@@ -1490,6 +1493,7 @@ async fn failed_or_cancelled_refresh_never_downloads_the_previous_offer() {
         version: "v0.3.3".to_string(),
         asset: portable_update_test_asset("0.3.3", "amd64"),
         arch: "amd64".to_string(),
+        variant: AppUpdateVariant::Desktop,
     };
     assert!(state.start_download(&pending).is_err());
 }
@@ -1572,6 +1576,7 @@ fn portable_update_zip_accepts_the_complete_release_package() {
         version: "1.2.3".into(),
         asset: portable_update_test_asset("1.2.3", "amd64"),
         arch: "amd64".into(),
+        variant: AppUpdateVariant::Desktop,
     };
     let staged = crate::app_update::stage_portable_update(
         &work, &valid_zip, &pending, executable.clone(), true,
@@ -1705,6 +1710,8 @@ fn portable_update_replacement_preserves_user_data_and_can_roll_back() {
         work_dir,
         target_version: "1.2.3".to_string(),
         preserve_core: false,
+        application: None,
+        relaunch_args: Vec::new(),
     };
 
     replace_portable_update_files(&descriptor).unwrap();
@@ -2157,6 +2164,7 @@ fn app_update_preservation_is_per_attempt_and_survives_download_refresh() {
             size_bytes: 100,
         },
         arch: "amd64".to_string(),
+        variant: AppUpdateVariant::Desktop,
     };
     state.start_download(&pending).unwrap();
     assert!(state.snapshot().preserve_core);
@@ -2207,4 +2215,171 @@ fn app_update_display_overrides_only_a_config_snapshot() {
     }
     assert!(app_display_config(saved.clone(), "preview-20261109-1316").is_err());
     assert!(app_display_config(saved, "unknown").is_err());
+}
+
+#[test]
+fn webui_portable_update_manifest_validates_web_assets() {
+    let (platform, display_platform, _) = portable_update_asset_platform().unwrap();
+    let web_suffix = if platform == "windows" { "zip" } else { "tar.gz" };
+    let make_web_asset = |arch: &str| PortableUpdateAsset {
+        url: format!(
+            "https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v1.2.3/EasyCLIProxyAPI-web-v1.2.3-{display_platform}-{arch}.{web_suffix}"
+        ),
+        fallback_urls: vec![gitcode_release_attachment_url(
+            "lzt404/EasyCLIProxyAPI",
+            "v1.2.3",
+            &format!("EasyCLIProxyAPI-web-v1.2.3-{display_platform}-{arch}.{web_suffix}"),
+        )],
+        sha256: "cd".repeat(32),
+        size_bytes: 2048,
+    };
+    let mut manifest = portable_update_test_manifest("1.2.3");
+    manifest.web_assets = Some(
+        [
+            (format!("{platform}-amd64"), make_web_asset("amd64")),
+            (format!("{platform}-aarch64"), make_web_asset("aarch64")),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    validate_portable_update_manifest_for_repository(&manifest, Some("lzt404/EasyCLIProxyAPI"))
+        .unwrap();
+
+    // Desktop package URL inside web_assets must be rejected.
+    manifest
+        .web_assets
+        .as_mut()
+        .unwrap()
+        .get_mut(&format!("{platform}-amd64"))
+        .unwrap()
+        .url = manifest.assets[&format!("{platform}-amd64")].url.clone();
+    assert!(
+        validate_portable_update_manifest_for_repository(&manifest, Some("lzt404/EasyCLIProxyAPI"))
+            .is_err()
+    );
+}
+
+#[test]
+fn webui_relaunch_args_preserve_runtime_flags_and_strip_internal_update_flags() {
+    let args = [
+        "/opt/ecpa/EasyCLIProxyAPI-web",
+        "--host",
+        "192.168.100.184",
+        "--port=9317",
+        "--portable-update-ack",
+        "/tmp/update-started.ack",
+        "--preserve-core",
+        "--data-dir",
+        "/data",
+        "--portable-update-ack=/tmp/other.ack",
+        "--portable-update-helper",
+        "/tmp/desc.json",
+        "--trust-proxy",
+    ];
+    let preserved = collect_relaunch_args_from(args);
+    assert_eq!(
+        preserved,
+        vec![
+            "--host",
+            "192.168.100.184",
+            "--port=9317",
+            "--data-dir",
+            "/data",
+            "--trust-proxy",
+        ]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn webui_portable_update_tar_gz_stages_replaces_and_rolls_back() {
+    use flate2::{write::GzEncoder, Compression};
+    use tar::{Builder, Header};
+
+    let root = agent_test_home("portable-webui-linux-e2e");
+    let app_dir = root.join("app");
+    fs::create_dir_all(app_dir.join("cpa-core")).unwrap();
+    let current_exe = app_dir.join(PORTABLE_WEB_BINARY);
+    fs::write(&current_exe, b"old web binary").unwrap();
+    fs::write(
+        app_dir.join(PORTABLE_APP_MANIFEST_FILE),
+        br#"{"schemaVersion":1,"application":"EasyCLIProxyAPI-web","version":"1.2.2","platform":"linux","arch":"amd64","autoUpdate":true}"#,
+    )
+    .unwrap();
+    fs::write(app_dir.join(CORE_VERSION_FILE), b"7.2.100\n").unwrap();
+    fs::write(app_dir.join("config.toml"), b"[webui]\nhost = \"192.168.100.184\"\n").unwrap();
+
+    let archive_path = root.join("update.tar.gz");
+    let file = File::create(&archive_path).unwrap();
+    let encoder = GzEncoder::new(file, Compression::default());
+    let mut archive = Builder::new(encoder);
+    let package_root = "EasyCLIProxyAPI-web-v1.2.3-Linux-amd64";
+    let new_manifest = br#"{"schemaVersion":1,"application":"EasyCLIProxyAPI-web","variant":"webui","version":"1.2.3","platform":"linux","arch":"amd64","autoUpdate":true}"#;
+    for (path, contents, mode) in [
+        (format!("{package_root}/EasyCLIProxyAPI-web"), b"new web binary".as_slice(), 0o755),
+        (format!("{package_root}/portable-app.json"), new_manifest.as_slice(), 0o644),
+        (format!("{package_root}/core-version.txt"), b"7.2.109\n".as_slice(), 0o644),
+        (
+            format!("{package_root}/cpa-core/CLIProxyAPI_7.2.109_linux_amd64.tar.gz"),
+            b"new core archive".as_slice(),
+            0o644,
+        ),
+    ] {
+        let mut header = Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(mode);
+        header.set_cksum();
+        archive.append_data(&mut header, path, contents).unwrap();
+    }
+    archive.into_inner().unwrap().finish().unwrap();
+
+    let work_dir = env::temp_dir().join(format!(
+        "EasyCLIProxyAPI-update-webui-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+    let pending = PendingAppUpdate {
+        version: "1.2.3".to_string(),
+        asset: PortableUpdateAsset {
+            url: "https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v1.2.3/EasyCLIProxyAPI-web-v1.2.3-Linux-amd64.tar.gz".to_string(),
+            fallback_urls: Vec::new(),
+            sha256: "ef".repeat(32),
+            size_bytes: 1024,
+        },
+        arch: "amd64".to_string(),
+        variant: AppUpdateVariant::WebUi,
+    };
+    let mut descriptor = crate::app_update::stage_portable_file_update(
+        &work_dir,
+        &archive_path,
+        &pending,
+        current_exe.clone(),
+        false,
+    )
+    .unwrap();
+    descriptor.relaunch_args = vec!["--host".into(), "192.168.100.184".into()];
+    assert_eq!(descriptor.variant(), AppUpdateVariant::WebUi);
+    let descriptor_path = work_dir.join("update-descriptor.json");
+    fs::write(&descriptor_path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    validate_portable_update_descriptor(&descriptor_path, &descriptor).unwrap();
+    descriptor.validate_cached(&current_exe).unwrap();
+
+    // Unsafe relaunch args must be rejected by descriptor validation.
+    let mut bad_descriptor = descriptor.clone();
+    bad_descriptor.relaunch_args.push("--portable-update-ack=/tmp/evil".into());
+    assert!(validate_portable_update_descriptor(&descriptor_path, &bad_descriptor).is_err());
+
+    replace_portable_update_files(&descriptor).unwrap();
+    assert_eq!(fs::read(&current_exe).unwrap(), b"new web binary");
+    assert_eq!(
+        fs::read(app_dir.join("config.toml")).unwrap(),
+        b"[webui]\nhost = \"192.168.100.184\"\n"
+    );
+
+    restore_portable_update_backup(&descriptor).unwrap();
+    assert_eq!(fs::read(&current_exe).unwrap(), b"old web binary");
+
+    let _ = fs::remove_dir_all(&work_dir);
+    let _ = fs::remove_dir_all(&root);
 }

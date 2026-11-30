@@ -16,14 +16,17 @@ mod window_material;
 #[cfg(target_os = "windows")]
 mod windows_frame;
 
+use ecpa_app::{
+    bootstrap_core_states, shutdown_core_services, start_local_background_services,
+    try_run_helper_subcommand,
+};
 use ecpa_core::{
-    acquire_app_instance_guard, bootstrap_core_states, configured_window_size, core_base_dir,
-    current_core_status, emit_core_status, lock_core_operation, normalize_app_locale,
-    open_directory_in_file_manager, path_to_string, restart_core_process_with_state,
-    should_start_hidden, shutdown_core_services, start_core_process_with_state,
-    start_local_background_services, stop_core_process_with_state, try_run_helper_subcommand,
-    AppHandle as CoreAppHandle, CoreProcessState, CoreStatus, GuiConfigState, HostPlatform,
-    OpenUrlOutcome, RuntimeCapabilities, WindowsCloseAction, WindowsCloseBehavior,
+    acquire_app_instance_guard, configured_window_size, core_base_dir, current_core_status,
+    emit_core_status, lock_core_operation, normalize_app_locale, open_directory_in_file_manager,
+    path_to_string, restart_core_process_with_state, should_start_hidden,
+    start_core_process_with_state, stop_core_process_with_state, AppHandle as CoreAppHandle,
+    CoreProcessState, CoreStatus, GuiConfigState, HostPlatform, OpenUrlOutcome,
+    RuntimeCapabilities, WindowsCloseAction, WindowsCloseBehavior,
 };
 #[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
@@ -212,9 +215,9 @@ async fn add_acp_account(
     core_app: tauri::State<'_, CoreAppHandle>,
     label: String,
     replace: Option<String>,
-    on_link: tauri::ipc::Channel<ecpa_core::acp::manual_auth::ManualLink>,
-) -> Result<ecpa_core::acp::AcpStatus, String> {
-    ecpa_core::acp::add_acp_account_with_callback(
+    on_link: tauri::ipc::Channel<ecpa_app::acp::manual_auth::ManualLink>,
+) -> Result<ecpa_app::acp::AcpStatus, String> {
+    ecpa_app::acp::add_acp_account_with_callback(
         core_app.inner().clone(),
         label,
         replace,
@@ -568,7 +571,7 @@ fn main() {
         };
         let resolver = invoke.resolver;
         tauri::async_runtime::spawn(async move {
-            match ecpa_core::rpc::dispatch(core_app, &command, payload).await {
+            match ecpa_app::rpc::dispatch(core_app, &command, payload).await {
                 Ok(value) => resolver.resolve(value),
                 Err(error) => resolver.reject(error),
             }

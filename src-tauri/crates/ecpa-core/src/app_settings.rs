@@ -1,9 +1,9 @@
 use super::*;
 
-type UsageViewPreferences = std::collections::BTreeMap<String, String>;
+pub type UsageViewPreferences = std::collections::BTreeMap<String, String>;
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn get_usage_view_preferences() -> Result<UsageViewPreferences, String> {
+pub fn get_usage_view_preferences() -> Result<UsageViewPreferences, String> {
     let path = core_base_dir()?.join("usage-view-preferences.json");
     match fs::read(&path) {
         Ok(content) => serde_json::from_slice(&content)

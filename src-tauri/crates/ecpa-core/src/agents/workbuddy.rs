@@ -62,7 +62,7 @@ fn workbuddy_resources(executable: &Path) -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn find_workbuddy_desktop_executable(home: &Path) -> Option<PathBuf> {
+pub fn find_workbuddy_desktop_executable(home: &Path) -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     let mut candidates = Vec::new();
     #[cfg(target_os = "windows")]

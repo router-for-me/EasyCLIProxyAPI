@@ -914,7 +914,7 @@ fn write_bytes_directly_inner(
     Ok(())
 }
 
-pub(crate) fn write_bytes_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
+pub fn write_bytes_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -956,7 +956,7 @@ pub(crate) fn normalized_config_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-pub(crate) fn remember_software_write(path: &Path, content: &[u8]) {
+pub fn remember_software_write(path: &Path, content: &[u8]) {
     if let Ok(mut hashes) = CONFIG_WRITE_HASHES.lock() {
         hashes.insert(normalized_config_path(path), sha256_bytes(content));
     }
@@ -996,7 +996,7 @@ pub(crate) fn write_core_config_if_changed(path: &Path, content: &str) -> Result
 }
 
 #[cfg(not(windows))]
-pub(crate) fn replace_file_atomically(
+pub fn replace_file_atomically(
     temporary_path: &Path,
     destination_path: &Path,
 ) -> io::Result<()> {
@@ -1056,7 +1056,7 @@ pub(crate) fn is_wsl_path(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) fn replace_file_atomically(
+pub fn replace_file_atomically(
     temporary_path: &Path,
     destination_path: &Path,
 ) -> io::Result<()> {
@@ -2042,7 +2042,7 @@ pub(crate) fn gui_api_key_values(entries: &[GuiApiKeyEntry]) -> Vec<String> {
     entries.iter().map(|entry| entry.key.clone()).collect()
 }
 
-pub(crate) fn effective_agent_api_key(config: &GuiConfigFile) -> &str {
+pub fn effective_agent_api_key(config: &GuiConfigFile) -> &str {
     config
         .api_keys
         .iter()
@@ -2051,7 +2051,7 @@ pub(crate) fn effective_agent_api_key(config: &GuiConfigFile) -> &str {
         .unwrap_or(DEFAULT_API_KEY)
 }
 
-pub(crate) fn resolve_agent_api_key<'a>(
+pub fn resolve_agent_api_key<'a>(
     config: &'a GuiConfigFile,
     requested_key: Option<&'a str>,
 ) -> &'a str {

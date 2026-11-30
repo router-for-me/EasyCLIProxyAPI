@@ -1,13 +1,13 @@
 use super::*;
 use std::collections::HashMap;
 
-pub(crate) type AgentConfigDirectories = HashMap<String, String>;
+pub type AgentConfigDirectories = HashMap<String, String>;
 
 tokio::task_local! {
-    pub(crate) static AGENT_CONFIG_DIRECTORIES: AgentConfigDirectories;
+    pub static AGENT_CONFIG_DIRECTORIES: AgentConfigDirectories;
 }
 
-pub(crate) fn validate_agent_config_directories(
+pub fn validate_agent_config_directories(
     directories: Option<AgentConfigDirectories>,
 ) -> Result<AgentConfigDirectories, String> {
     let mut directories = directories.unwrap_or_default();

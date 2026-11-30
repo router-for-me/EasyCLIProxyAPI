@@ -1,0 +1,15 @@
+[package]
+name = "ecpa-tools"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Desktop theme, MCP server, and agent skill managers for EasyCLIProxyAPI"
+
+[dependencies]
+base64.workspace = true
+ecpa-core = { path = "../ecpa-core" }
+ecpa-macros = { path = "../ecpa-macros" }
+json5.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true

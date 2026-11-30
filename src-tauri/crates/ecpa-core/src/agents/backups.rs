@@ -2,7 +2,7 @@ use super::*;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(crate) mod restore;
+pub mod restore;
 pub(crate) use restore::*;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);

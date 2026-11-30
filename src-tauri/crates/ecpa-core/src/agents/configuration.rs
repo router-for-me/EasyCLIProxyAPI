@@ -1194,7 +1194,7 @@ pub(crate) fn parse_agent_json5_object(
         .ok_or_else(|| format!("{label} root must be an object"))
 }
 
-pub(crate) fn ensure_json_object_entry<'a>(
+pub fn ensure_json_object_entry<'a>(
     root: &'a mut serde_json::Map<String, serde_json::Value>,
     key: &str,
 ) -> &'a mut serde_json::Map<String, serde_json::Value> {
@@ -1499,7 +1499,7 @@ pub(crate) fn repair_claude_desktop_meta_names(root: &mut serde_json::Map<String
     }
 }
 
-pub(crate) fn clear_agent_managed_configuration(
+pub fn clear_agent_managed_configuration(
     client: AgentClient,
     home: &Path,
     port: u16,

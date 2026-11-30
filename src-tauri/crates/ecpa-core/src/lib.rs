@@ -1,37 +1,29 @@
-pub mod account_switch;
-pub mod acp;
-mod agent_skills;
-pub mod agent_usage;
-mod agent_usage_store;
-mod agents;
-pub mod antigravity_bridge;
+extern crate self as ecpa_core;
+
+pub mod agents;
 pub mod app_settings;
 pub mod app_update;
 mod app_version_series;
 pub mod auto_update;
 mod claude_catalog;
 mod codex_catalog;
-mod codex_sessions;
 pub mod configuration_watcher;
 pub mod core_config;
 pub mod core_recovery;
 pub mod core_runtime;
-pub mod desktop_theme;
 pub mod filesystem;
 pub mod instance_lock;
 pub mod management_api;
-mod mcp_servers;
 pub mod network_proxy;
-mod oauth_browser;
+pub mod oauth_browser;
 pub mod plugins;
-mod privacy_mode;
+pub mod privacy_mode;
 mod progress;
-mod provider_health;
+pub mod provider_health;
 pub mod remote_cpa;
 pub mod reverse_proxy;
-pub mod rpc;
 pub mod runtime;
-mod sensitive_words;
+pub mod sensitive_words;
 pub mod usage;
 
 #[cfg(test)]
@@ -49,6 +41,11 @@ use provider_health::{
 };
 
 use agents::*;
+pub use agents::antigravity::find_antigravity_cli;
+#[cfg(windows)]
+pub use agents::launch::windows_literal_cli_command;
+pub use agents::native_oauth::write_codex_private_file;
+pub use agents::state::sha256_bytes;
 #[cfg(target_os = "windows")]
 pub use agents::windows_probe::windows_build_number;
 pub use app_settings::*;
@@ -112,17 +109,21 @@ const APP_UPDATE_PROGRESS_EVENT: &str = "app-update-progress";
 const PORTABLE_APP_MANIFEST_FILE: &str = "portable-app.json";
 #[cfg(windows)]
 const PORTABLE_APP_BINARY: &str = "EasyCLIProxyAPI.exe";
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 const PORTABLE_APP_BINARY: &str = "EasyCLIProxyAPI";
+#[cfg(windows)]
+const PORTABLE_WEB_BINARY: &str = "EasyCLIProxyAPI-web.exe";
+#[cfg(not(windows))]
+const PORTABLE_WEB_BINARY: &str = "EasyCLIProxyAPI-web";
 const CORE_INSTALL_PROGRESS_EVENT: &str = "core-install-progress";
 const CORE_STATUS_EVENT: &str = "core-status-changed";
-const CONFIG_FILES_CHANGED_EVENT: &str = "config-files-changed";
+pub const CONFIG_FILES_CHANGED_EVENT: &str = "config-files-changed";
 static VERSION_SOURCE_DETECTION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(dead_code)]
 const WINDOWS_CLOSE_REQUEST_EVENT: &str = "windows-close-requested";
 const CORE_METADATA_FILE: &str = "cpa-gui-meta.json";
-const CORE_CONFIG_FILE: &str = "config.yaml";
+pub const CORE_CONFIG_FILE: &str = "config.yaml";
 const CORE_EXAMPLE_CONFIG_FILE: &str = "config.example.yaml";
 const CORE_VERSION_FILE: &str = "core-version.txt";
 const CORE_CHECKSUMS_FILE: &str = "checksums.txt";
@@ -150,7 +151,7 @@ const DEFAULT_LOGS_MAX_TOTAL_SIZE_MB: u32 = 0;
 const DEFAULT_ERROR_LOGS_MAX_FILES: u32 = 10;
 const DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS: u32 = 60;
 const LEGACY_DEFAULT_MANAGEMENT_SECRET_KEY: &str = "123456";
-const MANAGED_AGENT_PROVIDER_ID: &str = "cpa-gui";
+pub const MANAGED_AGENT_PROVIDER_ID: &str = "cpa-gui";
 const ZCODE_PROVIDER_CONFIG_FILE: &str = "provider_config.json";
 const KIMI_CODE_CONFIG_FILE: &str = "config.toml";
 const GROK_BUILD_CONFIG_FILE: &str = "config.toml";
@@ -227,13 +228,13 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (+https://github.com/router-for-me/CLIProxyAPI)"
 );
-const APP_USER_AGENT: &str = concat!(
+pub const APP_USER_AGENT: &str = concat!(
     "EasyCLIProxyAPI/",
     env!("CARGO_PKG_VERSION"),
     " (+https://github.com/router-for-me/EasyCLIProxyAPI)"
 );
 static CORE_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
-static AGENT_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
+pub static AGENT_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static CODEX_APPLIED_STATES: LazyLock<
     Mutex<std::collections::HashMap<PathBuf, AgentAppliedState>>,
@@ -385,7 +386,7 @@ impl AgentConfigStatusCache {
         Ok(())
     }
 
-    pub(crate) fn clear(&self) -> Result<(), String> {
+    pub fn clear(&self) -> Result<(), String> {
         let mut current = self
             .entry
             .lock()
@@ -483,6 +484,8 @@ struct PortableUpdateManifest {
     assets: std::collections::HashMap<String, PortableUpdateAsset>,
     #[serde(default)]
     full_assets: Option<std::collections::HashMap<String, PortableUpdateAsset>>,
+    #[serde(default)]
+    web_assets: Option<std::collections::HashMap<String, PortableUpdateAsset>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -514,12 +517,112 @@ struct PortableAppManifest {
     auto_update: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppUpdateVariant {
+    Desktop,
+    WebUi,
+}
+
+impl AppUpdateVariant {
+    pub(crate) fn from_app(app: &crate::runtime::AppHandle) -> Self {
+        if app.capabilities().mode == "webui" {
+            Self::WebUi
+        } else {
+            Self::Desktop
+        }
+    }
+
+    pub(crate) fn from_application_name(name: Option<&str>) -> Self {
+        if name == Some("EasyCLIProxyAPI-web") {
+            Self::WebUi
+        } else {
+            Self::Desktop
+        }
+    }
+
+    pub(crate) fn application_name(self) -> &'static str {
+        match self {
+            Self::Desktop => "EasyCLIProxyAPI",
+            Self::WebUi => "EasyCLIProxyAPI-web",
+        }
+    }
+
+    pub(crate) fn package_prefix(self) -> &'static str {
+        self.application_name()
+    }
+
+    pub(crate) fn binary_name(self) -> &'static str {
+        match self {
+            Self::Desktop => PORTABLE_APP_BINARY,
+            Self::WebUi => PORTABLE_WEB_BINARY,
+        }
+    }
+
+    pub(crate) fn backup_binary_name(self) -> &'static str {
+        match self {
+            Self::Desktop => {
+                if cfg!(windows) {
+                    ".EasyCLIProxyAPI.exe.update-backup"
+                } else {
+                    ".EasyCLIProxyAPI.update-backup"
+                }
+            }
+            Self::WebUi => {
+                if cfg!(windows) {
+                    ".EasyCLIProxyAPI-web.exe.update-backup"
+                } else {
+                    ".EasyCLIProxyAPI-web.update-backup"
+                }
+            }
+        }
+    }
+
+    pub(crate) fn replacement_binary_name(self) -> &'static str {
+        match self {
+            Self::Desktop => {
+                if cfg!(windows) {
+                    ".EasyCLIProxyAPI.exe.update-new"
+                } else {
+                    ".EasyCLIProxyAPI.update-new"
+                }
+            }
+            Self::WebUi => {
+                if cfg!(windows) {
+                    ".EasyCLIProxyAPI-web.exe.update-new"
+                } else {
+                    ".EasyCLIProxyAPI-web.update-new"
+                }
+            }
+        }
+    }
+
+    pub(crate) fn updater_helper_name(self) -> &'static str {
+        match self {
+            Self::Desktop => {
+                if cfg!(windows) {
+                    "EasyCLIProxyAPI-updater.exe"
+                } else {
+                    "EasyCLIProxyAPI-updater"
+                }
+            }
+            Self::WebUi => {
+                if cfg!(windows) {
+                    "EasyCLIProxyAPI-web-updater.exe"
+                } else {
+                    "EasyCLIProxyAPI-web-updater"
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct PendingAppUpdate {
     version: String,
     asset: PortableUpdateAsset,
     #[cfg_attr(not(windows), allow(dead_code))]
     arch: String,
+    variant: AppUpdateVariant,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -555,13 +658,13 @@ impl Default for AppUpdateTask {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 struct PortablePackagePayload {
     manifest: PortableAppManifest,
     core_archive_name: Option<String>,
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PortableUpdateDescriptor {
@@ -583,6 +686,17 @@ struct PortableUpdateDescriptor {
     target_version: String,
     #[serde(default)]
     preserve_core: bool,
+    #[serde(default)]
+    application: Option<String>,
+    #[serde(default)]
+    relaunch_args: Vec<String>,
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+impl PortableUpdateDescriptor {
+    pub(crate) fn variant(&self) -> AppUpdateVariant {
+        AppUpdateVariant::from_application_name(self.application.as_deref())
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -651,7 +765,7 @@ pub struct GuiConfigFile {
     auth_dir_user_selected: bool,
     image_generation_user_selected: bool,
     #[serde(deserialize_with = "deserialize_gui_api_keys")]
-    api_keys: Vec<GuiApiKeyEntry>,
+    pub api_keys: Vec<GuiApiKeyEntry>,
     api_access_remarks: Vec<GuiApiAccessRemark>,
     management_secret_key: String,
     management_secret_key_unmanaged: bool,
@@ -670,11 +784,11 @@ pub struct GuiConfigFile {
     request_log: bool,
     plugins_enabled: bool,
     routing_strategy: String,
-    proxy_url: String,
+    pub proxy_url: String,
     proxy_override: bool,
-    download_source: VersionDownloadSource,
+    pub download_source: VersionDownloadSource,
     custom_download_mirrors: Vec<String>,
-    active_custom_download_mirror: String,
+    pub active_custom_download_mirror: String,
     prefer_gitcode_downloads: bool,
     routing_session_affinity: bool,
     routing_session_affinity_ttl: String,
@@ -694,7 +808,7 @@ pub struct GuiConfigFile {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum VersionDownloadSource {
+pub enum VersionDownloadSource {
     #[default]
     Github,
     Gitcode,
@@ -735,7 +849,7 @@ impl VersionDownloadSource {
         }
     }
 
-    fn github_proxy_prefix(self) -> Option<&'static str> {
+    pub fn github_proxy_prefix(self) -> Option<&'static str> {
         match self {
             Self::GhProxy => Some("https://gh-proxy.com/"),
             Self::GhFast => Some("https://ghfast.top/"),
@@ -873,10 +987,10 @@ impl WindowsCloseBehavior {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct GuiApiKeyEntry {
-    key: String,
+pub struct GuiApiKeyEntry {
+    pub key: String,
     #[serde(default)]
-    remark: String,
+    pub remark: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1155,11 +1269,11 @@ struct DeepSeekHarnessProcessStatus {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct AgentConfigActionResult {
+pub struct AgentConfigActionResult {
     outcome: String,
     enabled: bool,
     model: Option<String>,
-    changed_files: Vec<String>,
+    pub changed_files: Vec<String>,
     conflict_files: Vec<String>,
 }
 
@@ -1283,7 +1397,7 @@ fn default_claude_auto_compact_pct() -> u8 {
     DEFAULT_CLAUDE_AUTO_COMPACT_PCT
 }
 
-fn default_true() -> bool {
+pub fn default_true() -> bool {
     true
 }
 
@@ -1454,7 +1568,7 @@ struct AgentAppliedBackupFile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AgentClient {
+pub enum AgentClient {
     ClaudeCode,
     ClaudeDesktop,
     Codex,
@@ -1521,7 +1635,7 @@ impl AgentClient {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::ClaudeDesktop => "Claude Desktop",
@@ -2162,7 +2276,7 @@ impl GuiConfigState {
             .map_err(|_| "GUI configuration status lock is poisoned".to_string())
     }
 
-    fn replace_external(&self, config: GuiConfigFile) -> Result<(), String> {
+    pub fn replace_external(&self, config: GuiConfigFile) -> Result<(), String> {
         let mut current = self
             .inner
             .lock()
@@ -2593,16 +2707,6 @@ struct GithubAsset {
 /// process handled a helper invocation and should exit immediately.
 pub fn try_run_helper_subcommand() -> Option<i32> {
     let helper_args = env::args_os().collect::<Vec<_>>();
-    if helper_args.get(1).is_some_and(|arg| arg == "--cpa-acp-tools") {
-        let result = acp::run_mcp_helper();
-        return Some(match result {
-            Ok(()) => 0,
-            Err(error) => {
-                eprintln!("{error}");
-                1
-            }
-        });
-    }
     if helper_args.get(1).is_some_and(|a| a == "--cpa-copilot-cli") {
         let code = run_copilot_helper(&helper_args).unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -2686,7 +2790,6 @@ pub fn bootstrap_core_states(
     app.manage(AppInstanceGuardState::new(instance_guard));
     app.manage(remote_cpa);
     app.manage(CoreDownloadState::default());
-    app.manage(acp::AcpState::default());
     app.manage(AppUpdateState::default());
     app.manage(auto_update::AutoUpdateState::default());
     app.manage(CoreProcessState::new(
@@ -2694,7 +2797,6 @@ pub fn bootstrap_core_states(
     ));
     app.manage(DeepSeekHarnessProcessState::default());
     app.manage(usage::UsageCollectorState::default());
-    app.manage(agent_usage::AgentUsageState::default());
     app.manage(GuiConfigState::new(gui_config.clone()));
     app.manage(AgentConfigStatusCache::default());
     app.manage(reverse_proxy::ReverseProxyManagerState::default());
@@ -2739,7 +2841,6 @@ pub fn start_local_background_services(
 
     network_proxy::start_monitor(app.clone());
     core_recovery::start(app.clone());
-    agent_usage::start_background_sync(app.clone());
 
     let usage_app = app.clone();
     runtime::async_runtime::spawn_blocking(move || {
@@ -2854,8 +2955,9 @@ pub fn start_local_background_services(
 
         process_state.set_starting(false);
 
-        let acp_app = core_app.clone();
-        runtime::async_runtime::spawn(acp::restore(acp_app));
+        if let Some(hooks) = core_app.try_state::<runtime::RegisteredLocalBridgeHooks>() {
+            hooks.0.restore(core_app.clone());
+        }
 
         let proxy_app = core_app.clone();
         runtime::async_runtime::spawn(async move {
@@ -2899,7 +3001,9 @@ pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
     let process_state = app.state::<CoreProcessState>();
     process_state.shutting_down.store(true, Ordering::Release);
     process_state.recovery.cancel();
-    app.state::<acp::AcpState>().shutdown();
+    if let Some(hooks) = app.try_state::<runtime::RegisteredLocalBridgeHooks>() {
+        hooks.0.shutdown(app);
+    }
     app.state::<CoreDownloadState>().cancel();
     app.state::<auto_update::AutoUpdateState>().shutdown();
     usage::stop_usage_collector(app);
@@ -2979,8 +3083,8 @@ pub fn ensure_local_management_secret_key(app: &AppHandle) -> Result<(String, bo
 
 /// Returns a path under the system temporary directory that is unique for the
 /// lifetime of the test process.
-#[cfg(test)]
-pub(crate) fn unique_test_temp_path(prefix: &str) -> PathBuf {
+#[doc(hidden)]
+pub fn unique_test_temp_path(prefix: &str) -> PathBuf {
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     std::env::temp_dir().join(format!(
         "{prefix}-{}-{}-{}",

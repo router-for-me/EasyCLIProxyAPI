@@ -1742,7 +1742,7 @@ fn windows_encoded_cli_launch_arguments(
 }
 
 #[cfg(windows)]
-pub(crate) fn windows_literal_cli_command(executable: &Path, arguments: &[String]) -> Result<Command, String> {
+pub fn windows_literal_cli_command(executable: &Path, arguments: &[String]) -> Result<Command, String> {
     let (executable, arguments) = windows_literal_cli_invocation(executable, arguments)?;
     if executable.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("ps1")) {
         let mut command = Command::new(windows_powershell_executable());

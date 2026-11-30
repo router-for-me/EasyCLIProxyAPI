@@ -1,0 +1,27 @@
+[package]
+name = "ecpa-antigravity"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Antigravity CPA bridge runtime and copy builder for EasyCLIProxyAPI"
+
+[dependencies]
+chrono.workspace = true
+dirs.workspace = true
+ecpa-core = { path = "../ecpa-core" }
+ecpa-macros = { path = "../ecpa-macros" }
+flate2.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sysinfo.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+zip.workspace = true

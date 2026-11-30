@@ -12,7 +12,7 @@ use std::{
 use tokio::sync::Mutex;
 
 #[path = "config_document.rs"]
-pub(crate) mod config_document;
+pub mod config_document;
 
 const PROFILE_FILE: &str = "remote-cpa.json";
 const VERSION_PATH: &str = "config/config-version";
@@ -1044,8 +1044,10 @@ pub(crate) async fn select_cpa_connection(
             } else {
                 crate::usage::switch_collector(&app);
                 crate::emit_core_status(&app, &status);
-                app.state::<crate::acp::AcpState>().prepare_for_local();
-                crate::runtime::async_runtime::spawn(crate::acp::restore(app.clone()));
+                if let Some(hooks) = app.try_state::<crate::runtime::RegisteredLocalBridgeHooks>() {
+                    hooks.0.prepare_for_local(&app);
+                    hooks.0.restore(app.clone());
+                }
             }
             return result;
         }
@@ -1074,7 +1076,9 @@ pub(crate) async fn select_cpa_connection(
         tokio::time::sleep(Duration::from_secs(3)).await;
     } else {
         if remote {
-            app.state::<crate::acp::AcpState>().suspend_for_remote();
+            if let Some(hooks) = app.try_state::<crate::runtime::RegisteredLocalBridgeHooks>() {
+                hooks.0.suspend_for_remote(&app);
+            }
         }
         crate::usage::switch_collector(&app);
     }

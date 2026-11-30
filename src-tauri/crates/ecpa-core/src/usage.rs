@@ -400,12 +400,12 @@ pub(crate) struct UsageStorageSettings {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ModelPrice {
+pub struct ModelPrice {
     model: String,
-    pub(crate) prompt: f64,
-    pub(crate) completion: f64,
-    pub(crate) cache_read: f64,
-    pub(crate) cache_creation: f64,
+    pub prompt: f64,
+    pub completion: f64,
+    pub cache_read: f64,
+    pub cache_creation: f64,
     prompt_configured: bool,
     completion_configured: bool,
     cache_read_configured: bool,
@@ -4856,7 +4856,7 @@ fn canonical_model_tail(value: &str) -> String {
         .collect()
 }
 
-pub(crate) fn normalized_model_tail(value: &str) -> String {
+pub fn normalized_model_tail(value: &str) -> String {
     value
         .trim()
         .rsplit('/')
@@ -5451,11 +5451,11 @@ pub(crate) async fn fixture_usage_totals(base: &Path, external: Option<&crate::r
     Ok((overview.total_requests, overview.total_tokens))
 }
 
-pub(crate) fn usage_database_path() -> Result<PathBuf, String> {
+pub fn usage_database_path() -> Result<PathBuf, String> {
     Ok(usage_root_dir()?.join(USAGE_DATABASE_FILE))
 }
 
-pub(crate) fn load_agent_usage_prices() -> HashMap<String, ModelPrice> {
+pub fn load_agent_usage_prices() -> HashMap<String, ModelPrice> {
     let prices = usage_database_path()
         .ok()
         .filter(|path| path.is_file())
@@ -5471,7 +5471,7 @@ pub(crate) fn load_agent_usage_prices() -> HashMap<String, ModelPrice> {
     prices.unwrap_or_else(|| bundled_model_prices().unwrap_or_default())
 }
 
-pub(crate) fn resolve_agent_usage_price<'a>(
+pub fn resolve_agent_usage_price<'a>(
     prices: &'a HashMap<String, ModelPrice>,
     model: &str,
 ) -> Option<&'a ModelPrice> {

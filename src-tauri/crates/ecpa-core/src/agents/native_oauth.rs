@@ -4,7 +4,7 @@ use super::*;
 mod tests;
 
 pub(crate) const CODEX_NATIVE_OAUTH_STATE_FILE: &str = "cpa-native-oauth.json";
-pub(crate) fn write_codex_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
+pub fn write_codex_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -53,7 +53,7 @@ struct NativeOAuthState {
 }
 
 // This is CPA routing under the built-in provider ID, not official direct access.
-pub(crate) fn codex_uses_openai_proxy(document: &toml_edit::Document) -> bool {
+pub fn codex_uses_openai_proxy(document: &toml_edit::Document) -> bool {
     document.get("model_provider").and_then(toml_edit::Item::as_str) == Some("openai")
         && codex_provider_table(document).is_some_and(|provider| {
             provider.get("name").and_then(toml_edit::Item::as_str).is_some_and(is_codex_managed_provider_name)
@@ -358,7 +358,7 @@ pub(crate) fn available_codex_oauth_auth(home: &Path) -> Result<String, String> 
     Err(CODEX_OAUTH_LOGIN_REQUIRED_ERROR.to_string())
 }
 
-pub(crate) fn close_codex_configuration(home: &Path) -> Result<AgentConfigActionResult, String> {
+pub fn close_codex_configuration(home: &Path) -> Result<AgentConfigActionResult, String> {
     let directory = codex_configuration_directory(home);
     let paths = vec![
         directory.join(CODEX_NATIVE_OAUTH_STATE_FILE),

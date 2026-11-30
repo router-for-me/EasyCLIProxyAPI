@@ -224,7 +224,7 @@ pub(crate) fn patch_core_session_routing_settings(config: &GuiConfigFile) -> Res
     patch_installed_core_config_with(|content| patch_core_session_routing_yaml(content, config))
 }
 
-pub(crate) fn lock_core_config_file() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+pub fn lock_core_config_file() -> Result<std::sync::MutexGuard<'static, ()>, String> {
     CORE_CONFIG_FILE_LOCK
         .lock()
         .map_err(|_| "Kernel configuration file lock is poisoned".to_string())
@@ -783,7 +783,7 @@ where
     Ok(())
 }
 
-pub(crate) fn patch_core_yaml_document<F>(
+pub fn patch_core_yaml_document<F>(
     content: &str,
     update: F,
 ) -> Result<Option<String>, String>
@@ -1378,7 +1378,7 @@ pub(crate) fn set_core_yaml_nested_value(
     set_core_yaml_path_value(document, &[section, key], value)
 }
 
-pub(crate) fn core_config_uses_v8(document: &serde_norway::Value) -> bool {
+pub fn core_config_uses_v8(document: &serde_norway::Value) -> bool {
     let Some(root) = document.as_mapping() else {
         return false;
     };
@@ -1462,7 +1462,7 @@ pub(crate) fn core_config_declares_v8(document: &serde_norway::Value) -> bool {
         .is_some_and(|version| version >= 8)
 }
 
-pub(crate) fn set_core_yaml_path_value(
+pub fn set_core_yaml_path_value(
     document: &mut serde_norway::Value,
     path: &[&str],
     value: serde_norway::Value,

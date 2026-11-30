@@ -141,7 +141,7 @@ test('web variant prepares headless EasyCLIProxyAPI-web packages across Linux, m
       expect(manifest.variant).toBe('webui');
       expect(manifest.platform).toBe(item.os);
       expect(manifest.arch).toBe(item.arch);
-      expect(manifest.autoUpdate).toBe(false);
+      expect(manifest.autoUpdate).toBe(true);
     }
   });
 });

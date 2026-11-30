@@ -1,0 +1,23 @@
+[package]
+name = "ecpa-acp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Antigravity ACP bridge and account pool for EasyCLIProxyAPI"
+
+[dependencies]
+base64.workspace = true
+ecpa-core = { path = "../ecpa-core" }
+ecpa-macros = { path = "../ecpa-macros" }
+futures-util.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

@@ -16,7 +16,7 @@ pub(crate) fn antigravity_config_paths(_client: AgentClient, home: &Path) -> Vec
     ]
 }
 
-pub(crate) fn find_antigravity_cli(home: &Path) -> Option<PathBuf> {
+pub fn find_antigravity_cli(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     let native = agent_configuration_environment("LOCALAPPDATA")
         .unwrap_or_else(|| home.join("AppData/Local"))
