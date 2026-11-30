@@ -342,7 +342,7 @@
 }
 
 .oauth-login-page > .oauth-grid {
-  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(370px, 100%), 1fr));
 }
 
 .oauth-browser-picker {
@@ -354,7 +354,7 @@
 .oauth-browser-picker select {
   min-width: 0;
   max-width: 100%;
-  flex: 0 1 240px;
+  flex: 0 1 210px;
 }
 
 .oauth-card .oauth-auth-url-actions,
@@ -367,7 +367,7 @@
 
 .oauth-card .management-card-actions > button {
   flex: 0 0 auto;
-  min-width: 112px;
+  min-width: 0;
 }
 
 .oauth-card .oauth-callback-row {

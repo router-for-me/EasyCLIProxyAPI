@@ -15,17 +15,23 @@ export function VertexLoginCard() {
   return (
     <>
       <section className="panel surface-panel oauth-card vertex-login-card">
-        <div className="provider-title-row">
-          <img src={vertexIcon} alt="" className="provider-logo" />
-          <h2>{t('oauth.vertex.title')}</h2>
-        </div>
-        <div className="oauth-card-body">
-          <p className="oauth-hint">{t('oauth.vertex.cardHint')}</p>
-        </div>
-        <div className="button-row management-card-actions">
-          <button type="button" className="primary-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-            <Upload size={16} aria-hidden="true" />{t('oauth.vertex.import')}
-          </button>
+        <div className="oauth-card-head">
+          <div className="provider-title-row">
+            <div className="oauth-provider-icon">
+              <img src={vertexIcon} alt="" className="provider-logo" />
+            </div>
+            <div className="oauth-provider-meta">
+              <h2 title={t('oauth.vertex.title')}>{t('oauth.vertex.title')}</h2>
+              <span className="oauth-provider-subtitle" title={t('oauth.vertex.cardHint')}>
+                {t('oauth.vertex.cardHint')}
+              </span>
+            </div>
+          </div>
+          <div className="button-row management-card-actions">
+            <button type="button" className="primary-button compact-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+              <Upload size={15} aria-hidden="true" />{t('oauth.vertex.import')}
+            </button>
+          </div>
         </div>
       </section>
       {open ? <VertexImportDialog onClose={() => setOpen(false)} /> : null}
