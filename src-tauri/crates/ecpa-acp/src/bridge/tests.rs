@@ -1213,22 +1213,22 @@ fn profile_normalizes_only_bridge_generated_history_separators() {
         }
     }
     body["messages"] =
-        json!([{"role":"system","content":"X".repeat(MAX_BODY-1)},{"role":"user","content":"a"}]);
+        json!([{"role":"system","content":"X".repeat(MAX_REQUEST_BODY-1)},{"role":"user","content":"a"}]);
     let mut req = parse_with_profile(&body, &models(), PromptProfile::FirstTurnContext).unwrap();
-    assert!(req.frame_opening().unwrap_err().contains("1 MiB"));
+    assert!(req.frame_opening().unwrap_err().contains("16 MiB"));
 }
 
 #[test]
 fn oversized_flattened_prompt_is_rejected() {
     let mut value = request(false);
-    let big = "x".repeat(MAX_BODY - 8);
+    let big = "x".repeat(MAX_REQUEST_BODY - 8);
     value["messages"] = json!([
         {"role":"user","content":big},
         {"role":"assistant","content":big},
         {"role":"user","content":"tail"},
     ]);
     let error = parse_completion(&value, &models()).err().unwrap();
-    assert!(error.contains("1 MiB"), "{error}");
+    assert!(error.contains("16 MiB"), "{error}");
 }
 
 #[test]
@@ -1297,6 +1297,10 @@ fn fake_official_server() {
                 let prompt = blocks[0]["text"].as_str().unwrap_or("");
                 prompt_count += 1;
                 assert_eq!(value["params"]["sessionId"], "isolated-session");
+                if prompt.starts_with("large-probe:") {
+                    assert!(prompt.ends_with(":end-of-large-probe"), "large ACP prompt was truncated");
+                    assert!(prompt.len() > 1024 * 1024);
+                }
                 if matches!(
                     prompt,
                     "native-first" | "native-second" | "native-third" | "native-independent"
@@ -1872,6 +1876,30 @@ async fn authenticated_http_bridge_lists_models_completes_streams_and_cancels_di
         .unwrap();
     assert_eq!(listing["data"][0]["id"], "acp/test-model");
     let advertised_model = listing["data"][0]["id"].as_str().unwrap();
+    // A long conversation that previously exceeded the 1 MiB request cap
+    // must reach the ACP process without truncation. Oversized bodies stay bounded.
+    let mut large = request(false);
+    large["messages"][0]["content"] =
+        json!(format!("large-probe:{}:end-of-large-probe", "x".repeat(1024 * 1024 + 16 * 1024)));
+    let response = http
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth("internal-test-key")
+        .json(&large)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "ACP_OK");
+    large["messages"][0]["content"] = json!("x".repeat(MAX_REQUEST_BODY));
+    let oversized = http
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth("internal-test-key")
+        .json(&large)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     for (model, stream) in [
         (advertised_model, false),
         (advertised_model, true),
