@@ -2,11 +2,15 @@ import { invoke } from './platform';
 
 export type KeyRemark = { key: string; remark: string };
 
+export type ConfigDocumentSource = 'managementApi' | 'localYamlFallback';
+
 export type ConfigDocument = {
   yaml: string;
   etag: string | null;
   remarks: KeyRemark[];
   remarksUnavailable: boolean;
+  source?: ConfigDocumentSource;
+  localFilePath?: string | null;
 };
 
 type ConfigSaveResult = {
