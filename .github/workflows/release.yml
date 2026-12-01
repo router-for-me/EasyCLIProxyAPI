@@ -37,6 +37,15 @@ on:
         required: false
         default: false
         type: boolean
+      macos_runner:
+        description: macOS runner image (switch to macos-15-intel when ARM64 pool is congested)
+        required: false
+        default: macos-15
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
   push:
     branches:
       - preview
@@ -165,6 +174,7 @@ jobs:
           RESOLVED_VERSION: ${{ steps.resolve.outputs.version }}
           EVENT_NAME: ${{ github.event_name }}
           MIAOMIAO_PREVIEW: ${{ inputs.preview }}
+          MACOS_RUNNER: ${{ inputs.macos_runner || '' }}
         run: node scripts/release-matrix.mjs >> "$GITHUB_OUTPUT"
 
   frontend:
