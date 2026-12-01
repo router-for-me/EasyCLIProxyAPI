@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { EMPTY_BOUNDS, effectiveBounds, hasArea, newWebviewToken, roundBounds, sameBounds } from '../src/services/pluginWebview';
 
 describe('plugin webview bounds', () => {
@@ -29,5 +31,17 @@ describe('plugin webview bounds', () => {
     tokens.slice(1).forEach((token, index) => expect(token).toBeGreaterThan(tokens[index]));
     expect(tokens.every(Number.isSafeInteger)).toBe(true);
     expect(tokens[0]).toBeGreaterThanOrEqual(Date.now() * 1000 - 1_000_000);
+  });
+
+  test('PluginResourcePage directly imports its own @layer pages container styles for lazy loading', () => {
+    const pageSource = readFileSync(join(import.meta.dir, '..', 'src/pages/PluginResourcePage.tsx'), 'utf8');
+    expect(pageSource).toMatch(/import\s+['"]\.\/PluginResourcePage\.css['"];/);
+
+    const cssSource = readFileSync(join(import.meta.dir, '..', 'src/pages/PluginResourcePage.css'), 'utf8');
+    expect(cssSource).toMatch(/@layer\s+pages\s*\{/);
+    expect(cssSource).toContain('.content:has(> .plugin-resource-page)');
+    expect(cssSource).toContain('.plugin-resource-page');
+    expect(cssSource).toContain('.plugin-resource-host');
+    expect(cssSource).toContain('.plugin-resource-iframe');
   });
 });

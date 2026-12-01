@@ -67,18 +67,6 @@
 .plugin-dialog-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 18px 20px; border-top: 1px solid var(--border-color); }
 .plugins-page .primary-button, .plugins-page .secondary-button, .plugin-install-dialog .primary-button, .plugin-install-dialog .secondary-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .plugins-page button svg { flex-shrink: 0; }
-.workspace:has(> .content > .plugin-resource-page) { overflow: hidden; }
-.content:has(> .plugin-resource-page) { height: 100%; padding: 0; }
-.plugin-resource-page { display: flex; height: 100%; flex-direction: column; }
-.plugin-resource-host { position: relative; min-height: 0; flex: 1 1 auto; }
-.plugin-resource-iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--color-workspace); }
-.plugin-iframe-toolbar { position: absolute; right: 12px; bottom: 12px; z-index: 10; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border: var(--border-width) solid var(--color-border-default); border-radius: var(--radius-full); background: var(--color-surface); box-shadow: var(--shadow-sm); opacity: 0.45; transition: opacity 150ms ease; }
-.plugin-iframe-toolbar:hover, .plugin-iframe-toolbar:focus-within { opacity: 1; }
-.plugin-iframe-toolbar-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--color-text-primary); cursor: pointer; }
-.plugin-iframe-toolbar-btn:hover { background: var(--color-surface-hover); }
-@media (max-width: 900px) { .app-shell:has(.plugin-resource-page) { grid-template-rows: max-content minmax(0, 1fr); } }
-.plugin-resource-status { margin: 24px; }
-.plugin-resource-host > .plugin-banner { margin: 16px; }
 @container (max-width: 760px) { .plugin-toolbar .plugin-search { flex-basis: 100%; } .plugin-toolbar-actions { flex: 1 1 100%; } }
 @media (max-width: 420px) { .plugin-card-title { grid-template-columns: 40px minmax(0, 1fr); } .plugin-card-title > .plugin-badge { grid-column: 2; justify-self: start; } }
 
