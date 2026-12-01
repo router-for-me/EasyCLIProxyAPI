@@ -207,6 +207,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await page.goto(`${base}/?mock=stopped`);
     await openNav(page, 'Advanced Settings');
     await config.getByText(/Start the built-in CPA core/).waitFor();
+    assert.equal(await config.locator('[data-local-yaml-fallback]').count(), 0);
     await button('Start core').click();
     await port.waitFor();
     assert.equal(await port.inputValue(), '8317');
@@ -240,12 +241,39 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await yaml.waitFor();
     assert.equal(await yaml.getAttribute('contenteditable'), 'false');
 
+    await page.goto(`${base}/?mock=error`);
+    await page.addStyleTag({ content: '#browser-mock-toolbar { display: none; }' });
+    await openNav(page, 'Advanced Settings');
+    const fallbackCard = config.locator('[data-local-yaml-fallback]');
+    await fallbackCard.waitFor();
+    // Shows ONLY the focused visual recovery card (not the full 7-tab config form).
+    assert.equal(await config.getByRole('tab').count(), 0);
+    assert.equal(await port.count(), 0);
+    const allowRemoteCheckbox = fallbackCard.locator('#cfg-fallback-allow-remote');
+    assert.equal(await allowRemoteCheckbox.isChecked(), false);
+    await allowRemoteCheckbox.check();
+    await fallbackCard.getByRole('button', { name: 'Generate', exact: true }).click();
+    const generatedKey = await fallbackCard.locator('#cfg-fallback-secret-key').inputValue();
+    assert.match(generatedKey, /^webui-[0-9a-f]{48}$/);
+    await mode('Source').click();
+    await yaml.waitFor();
+    const fallbackDraft = await yamlText();
+    assert.match(fallbackDraft, /allow-remote:\s*true/);
+    assert.ok(fallbackDraft.includes(generatedKey));
+    await save.click();
+    await diff.waitFor();
+    assert.match(await diff.getByRole('alert').innerText(), /management\.allow-remote/);
+    assert.match(await diff.getByRole('alert').innerText(), /management\.secret-key/);
+    await diff.getByRole('button', { name: 'Confirm Save', exact: true }).click();
+    await config.getByText(/Saved to local config\.yaml/).waitFor();
+    await save.waitFor({ state: 'hidden' });
+
     await page.goto(`${base}/?mock=off`);
     await page.waitForFunction(() => document.querySelector('#root')?.childElementCount > 0);
     assert.equal(await management.count(), 0);
     assert.equal(await config.count(), 0);
     assert.deepEqual(external, []);
-    console.log('PASS: configuration form/YAML, connection warning, conflict review, saved-but-offline recovery, and stopped core.');
+    console.log('PASS: configuration form/YAML, connection warning, conflict review, saved-but-offline recovery, local YAML fallback, and stopped core.');
   } finally {
     await browser?.close();
     await server.close();

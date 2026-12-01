@@ -1566,7 +1566,13 @@ export function createBrowserMockRuntime(
     }, 4200);
   }
   let configVersion = 1;
-  const configDocument: ConfigDocument = { yaml: initialMockConfigYaml, etag: `"${'1'.padStart(64, '0')}"`, remarks: [], remarksUnavailable: false };
+  const configDocument: ConfigDocument = {
+    yaml: initialMockConfigYaml,
+    etag: `"${'1'.padStart(64, '0')}"`,
+    remarks: [],
+    remarksUnavailable: false,
+    source: 'managementApi',
+  };
   let reverseProxyConfig = {
     enabled: false,
     listenHost: '0.0.0.0',
@@ -1719,9 +1725,44 @@ export function createBrowserMockRuntime(
       case 'read_cpa_config_document':
       case 'save_cpa_config_document': {
         if (payload.revision !== 0) throw 'targetChanged';
+        const localFallbackEtag = (version: number) => `"local-yaml-sha256:${version.toString(16).padStart(64, '0')}"`;
+        const localFallbackDocument = (): ConfigDocument => ({
+          ...clone(configDocument),
+          etag: localFallbackEtag(configVersion),
+          source: 'localYamlFallback',
+          localFilePath: '/mock/cpa/config.yaml',
+        });
+        const isLocalFallbackSave = command === 'save_cpa_config_document'
+          && typeof payload.etag === 'string'
+          && payload.etag.startsWith('"local-yaml-sha256:');
+        if (command === 'read_cpa_config_document') {
+          if (scenario === 'error') return localFallbackDocument();
+          if (!state.coreStatus.ready) throw 'startCore';
+          return clone(configDocument);
+        }
+        if (isLocalFallbackSave) {
+          if (!state.coreStatus.ready && scenario !== 'error') throw 'startCore';
+          if (payload.etag !== localFallbackEtag(configVersion)) throw 'conflict';
+          if (typeof payload.yaml !== 'string') throw 'rejected';
+          if (payload.yaml !== configDocument.yaml) {
+            configDocument.yaml = payload.yaml;
+            configDocument.etag = `"${(++configVersion).toString(16).padStart(64, '0')}"`;
+          }
+          for (const { key, remark } of (payload.remarks ?? []) as KeyRemark[]) {
+            configDocument.remarks = configDocument.remarks.filter(entry => entry.key !== key);
+            if (remark) configDocument.remarks.push({ key, remark });
+          }
+          const recovered = scenario !== 'error';
+          return {
+            document: recovered ? clone(configDocument) : localFallbackDocument(),
+            restartRequired: false,
+            syncFailed: false,
+            remarksFailed: false,
+            readbackChanged: false,
+          };
+        }
         if (scenario === 'error') throw 'unavailable';
         if (!state.coreStatus.ready) throw 'startCore';
-        if (command === 'read_cpa_config_document') return clone(configDocument);
         if (payload.etag !== configDocument.etag) throw 'conflict';
         if (typeof payload.yaml !== 'string') throw 'rejected';
         if (payload.yaml !== configDocument.yaml) {
