@@ -49,7 +49,87 @@
     background: var(--color-surface-subtle);
   }
 
-  /* ── Reader's seat button in PageHeader ──────────────────────────────────── */
+  /* ── Scheduled upload quick pill & seat button in PageHeader ─────────────── */
+
+  .ranking-schedule-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 0 7px 0 12px;
+    border: 1px solid var(--border-color, var(--color-border-default));
+    border-radius: var(--radius-full);
+    background: var(--bg-primary, var(--color-surface));
+    color: var(--text-secondary, var(--color-text-secondary));
+    font-size: var(--font-size-meta);
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out),
+      box-shadow var(--motion-fast) var(--ease-out);
+  }
+
+  .ranking-schedule-pill:hover:not([data-disabled='true']) {
+    background: var(--bg-tertiary, var(--color-surface-hover));
+    border-color: var(--border-primary, var(--color-border-strong));
+    color: var(--text-primary, var(--color-text-primary));
+  }
+
+  .ranking-schedule-pill[data-active='true'] {
+    background: color-mix(in srgb, var(--color-success-subtle) 85%, var(--color-surface));
+    border-color: var(--color-success-border);
+    color: var(--color-text-primary);
+  }
+
+  .ranking-schedule-pill[data-active='true']:hover:not([data-disabled='true']) {
+    background: var(--color-success-subtle);
+    border-color: color-mix(in srgb, var(--color-success) 55%, var(--color-border-default));
+  }
+
+  .ranking-schedule-pill[data-disabled='true'] {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .ranking-schedule-pill-icon {
+    flex: none;
+    color: var(--color-text-muted);
+    transition: color var(--motion-fast) var(--ease-out);
+  }
+
+  .ranking-schedule-pill[data-active='true'] .ranking-schedule-pill-icon {
+    color: var(--color-success-text);
+  }
+
+  .ranking-schedule-pill-label {
+    letter-spacing: -0.005em;
+  }
+
+  .ranking-schedule-pill .switch-control {
+    width: 34px;
+    height: 20px;
+  }
+
+  .ranking-schedule-pill .switch-track::after {
+    width: 14px;
+    height: 14px;
+    margin: 2px;
+  }
+
+  .ranking-schedule-pill .switch-control input:checked + .switch-track {
+    border-color: var(--color-success);
+    background: var(--color-success);
+  }
+
+  .ranking-schedule-pill .switch-control input:checked + .switch-track::after {
+    background: var(--color-text-on-accent);
+    transform: translateX(14px);
+  }
 
   .ranking-seat-button {
     max-width: 220px;
@@ -164,6 +244,7 @@
     align-items: stretch;
     gap: 4px;
     min-width: 0;
+    max-width: 100%;
   }
 
   .ranking-board-tabs.secondary-page-tabs {
@@ -202,6 +283,8 @@
 
   .ranking-period-tabs.segmented-control {
     align-self: center;
+    max-width: 100%;
+    overflow-x: auto;
     margin-block: 8px;
     padding: 3px;
     gap: 2px;
@@ -467,8 +550,7 @@
 
   .ranking-row[data-podium='1'],
   .ranking-stand[data-place='1'],
-  .ranking-stand-vacant[data-place='1'],
-  .ranking-specialty-leader {
+  .ranking-stand-vacant[data-place='1'] {
     --ranking-fill: var(--ranking-gold-fill);
     --ranking-ink: var(--ranking-gold-ink);
   }
@@ -623,201 +705,6 @@
 
     .ranking-stand-place {
       font-size: 46px;
-    }
-  }
-
-  /* ── Specialty leaders row ───────────────────────────────────────────────── */
-
-  .ranking-specialties {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .ranking-specialties-heading {
-    margin: 0;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-caption);
-    font-weight: 500;
-  }
-
-  .ranking-specialty-list {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .ranking-specialty-item {
-    display: flex;
-    min-width: 0;
-  }
-
-  .ranking-specialty-card {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    gap: 12px;
-    min-width: 0;
-    padding: 13px 16px;
-    border: 1px solid var(--color-border-default);
-    border-radius: var(--radius-lg);
-    background: color-mix(in srgb, var(--color-surface-subtle) 30%, var(--color-surface));
-    color: inherit;
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-    transition:
-      border-color var(--motion-fast) var(--ease-out),
-      background-color var(--motion-fast) var(--ease-out),
-      box-shadow var(--motion-fast) var(--ease-out);
-  }
-
-  .ranking-specialty-card:hover {
-    border-color: var(--color-border-hover);
-    background: var(--color-surface);
-    box-shadow: var(--shadow-sm);
-  }
-
-  .ranking-specialty-head {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-    min-height: 22px;
-  }
-
-  .ranking-specialty-icon {
-    flex: none;
-    display: inline-grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--palette-blue-600) 10%, var(--color-surface));
-    color: var(--palette-blue-600);
-  }
-
-  .ranking-specialty-icon[data-board='cache'] {
-    background: color-mix(in srgb, var(--palette-purple-500) 12%, var(--color-surface));
-    color: var(--palette-purple-500);
-  }
-
-  .ranking-specialty-icon[data-board='success'] {
-    background: var(--color-success-subtle);
-    color: var(--color-success);
-  }
-
-  .ranking-specialty-icon[data-board='ttft'] {
-    background: var(--color-warning-subtle);
-    color: var(--color-warning);
-  }
-
-  .ranking-specialty-label {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--color-text-secondary);
-    font-size: var(--font-size-caption);
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ranking-specialty-mine {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 5px;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-caption);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ranking-specialty-cue {
-    flex: none;
-    color: var(--color-text-muted);
-    transition: transform var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out);
-  }
-
-  .ranking-specialty-card:hover .ranking-specialty-cue {
-    color: var(--color-text-primary);
-    transform: translateX(2px);
-  }
-
-  .ranking-specialty-leader {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-    min-height: 32px;
-  }
-
-  .ranking-specialty-avatar {
-    flex: none;
-    display: inline-flex;
-  }
-
-  .ranking-specialty-avatar > .ranking-avatar {
-    box-shadow: 0 0 0 1.5px var(--color-surface), 0 0 0 3px color-mix(in oklch, var(--ranking-fill) 65%, transparent);
-  }
-
-  .ranking-specialty-who {
-    flex: 1 1 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-  }
-
-  .ranking-specialty-crown {
-    flex: none;
-    color: var(--ranking-fill);
-  }
-
-  .ranking-specialty-name {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--color-text-primary);
-    font-weight: 600;
-    font-size: var(--font-size-meta);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ranking-specialty-value {
-    flex: none;
-    color: var(--color-text-primary);
-    font-size: var(--font-size-body);
-    font-variant-numeric: tabular-nums;
-    font-weight: 700;
-  }
-
-  .ranking-specialty-empty {
-    color: var(--color-text-muted);
-    font-size: var(--font-size-caption);
-  }
-
-  .ranking-specialty-skeleton {
-    display: block;
-    width: 72%;
-    height: 16px;
-    border-radius: var(--radius-sm);
-    background: var(--color-surface-subtle);
-  }
-
-  .ranking-specialty-modal-body {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  @container ranking-board (max-width: 720px) {
-    .ranking-specialty-list {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 8px;
     }
   }
 
@@ -1006,6 +893,10 @@
     font-weight: 600;
     text-align: right;
     white-space: nowrap;
+  }
+
+  .ranking-board[data-board='single'] .ranking-metric-value {
+    min-width: 84px;
   }
 
   .ranking-cell-num {
@@ -1447,6 +1338,25 @@
     line-height: 1.55;
   }
 
+  .ranking-terms-sync-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-default);
+    background: var(--color-surface-subtle);
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-caption);
+    line-height: 1.55;
+  }
+
+  .ranking-terms-sync-note > svg {
+    flex: none;
+    margin-top: 2px;
+    color: var(--color-text-muted);
+  }
+
   .ranking-terms-agree {
     align-self: flex-start;
   }
@@ -1673,20 +1583,90 @@
     font-size: var(--font-size-caption);
   }
 
-  .ranking-setting-row {
+  .ranking-schedule-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-default);
+    background: var(--color-surface-subtle);
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out);
+  }
+
+  .ranking-schedule-card[data-active='true'] {
+    background: color-mix(in srgb, var(--color-success-subtle) 72%, var(--color-surface));
+    border-color: var(--color-success-border);
+  }
+
+  .ranking-schedule-card-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-default);
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    transition:
+      background-color var(--motion-fast) var(--ease-out),
+      border-color var(--motion-fast) var(--ease-out),
+      color var(--motion-fast) var(--ease-out);
+  }
+
+  .ranking-schedule-card[data-active='true'] .ranking-schedule-card-icon {
+    border-color: var(--color-success-border);
+    background: var(--color-success-subtle);
+    color: var(--color-success-text);
+  }
+
+  .ranking-schedule-card-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .ranking-schedule-card-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 36px;
-    padding: 4px 0;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ranking-schedule-card-title {
     color: var(--color-text-primary);
     font-size: var(--font-size-meta);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .ranking-schedule-card-desc {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
+  }
+
+  .ranking-schedule-card[data-active='true'] .switch-control input:checked + .switch-track {
+    border-color: var(--color-success);
+    background: var(--color-success);
+  }
+
+  .ranking-schedule-card[data-active='true'] .switch-control input:checked + .switch-track::after {
+    background: var(--color-text-on-accent);
   }
 
   .ranking-days {
     display: flex;
     flex-direction: column;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border-default);
+    background: var(--color-surface);
+    overflow: hidden;
   }
 
   .ranking-day-row {
@@ -1694,7 +1674,8 @@
     grid-template-columns: minmax(0, 1fr) 84px 84px 104px;
     align-items: center;
     column-gap: 10px;
-    min-height: 42px;
+    min-height: 44px;
+    padding: 0 12px;
   }
 
   .ranking-day-row + .ranking-day-row:not(.ranking-day-head) {
@@ -1702,9 +1683,12 @@
   }
 
   .ranking-day-head {
-    min-height: 26px;
+    min-height: 32px;
+    border-bottom: 1px solid var(--color-border-subtle);
+    background: color-mix(in srgb, var(--color-surface-subtle) 70%, var(--color-surface));
     color: var(--color-text-muted);
     font-size: var(--font-size-caption);
+    font-weight: 600;
   }
 
   .ranking-day-name {
@@ -1746,7 +1730,7 @@
   }
 
   .ranking-day-note {
-    padding: 4px 0 8px;
+    padding: 4px 12px 10px;
   }
 
   .ranking-danger-actions {
@@ -1776,7 +1760,11 @@
     .ranking-board-body,
     .ranking-stand-bar > span,
     .ranking-metric-bar > span,
-    .ranking-preview-bar > span {
+    .ranking-preview-bar > span,
+    .ranking-schedule-pill,
+    .ranking-schedule-pill-icon,
+    .ranking-schedule-card,
+    .ranking-schedule-card-icon {
       transition: none;
     }
   }

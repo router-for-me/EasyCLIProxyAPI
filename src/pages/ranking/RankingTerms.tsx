@@ -1,4 +1,4 @@
-import { Check, X } from 'lucide-react';
+import { Check, Clock, X } from 'lucide-react';
 import { Checkbox } from '../../components/Checkbox';
 import { EmptyState } from '../../components/EmptyState';
 import { useI18n } from '../../i18n';
@@ -40,6 +40,7 @@ function hostOf(serviceURL: string): string {
 export interface RankingTermsProps {
   serviceURL: string;
   isDefaultService: boolean;
+  syncIntervalMinutes: number;
   isAgreed: boolean;
   onAgreedChange: (isAgreed: boolean) => void;
   isPreviewExpanded: boolean;
@@ -50,6 +51,7 @@ export interface RankingTermsProps {
 export function RankingTerms({
   serviceURL,
   isDefaultService,
+  syncIntervalMinutes,
   isAgreed,
   onAgreedChange,
   isPreviewExpanded,
@@ -133,6 +135,11 @@ export function RankingTerms({
         </ul>
         <p className="ranking-terms-penalty">{t('ranking.terms.penalty')}</p>
       </section>
+
+      <div className="ranking-terms-sync-note" data-testid="ranking-terms-default-off-note">
+        <Clock size={15} aria-hidden="true" />
+        <span>{t('ranking.terms.default_off_note', { minutes: String(syncIntervalMinutes) })}</span>
+      </div>
 
       <Checkbox
         checked={isAgreed}

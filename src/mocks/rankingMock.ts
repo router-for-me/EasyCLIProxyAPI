@@ -320,8 +320,8 @@ export function createRankingMock(scenario: BrowserMockScenario) {
   let status: RankingStatus = {
     service_url: 'https://ranking.router-for.ai',
     is_default_service: true,
-    participation_state: scenario === 'running' ? 'active' : 'not_joined',
-    reporting_enabled: scenario === 'running',
+    participation_state: scenario === 'running' ? 'paused' : 'not_joined',
+    reporting_enabled: false,
     has_credential: scenario === 'running',
     client_id: scenario === 'running' ? '105' : '',
     display_name: scenario === 'running' ? 'ecpa-local' : '',
@@ -368,6 +368,7 @@ export function createRankingMock(scenario: BrowserMockScenario) {
       has_ingest_gap: false,
       consecutive_failures: 0,
     },
+    sync_interval_seconds: 120,
     config_revision: 1,
   };
 
@@ -493,10 +494,14 @@ export function createRankingMock(scenario: BrowserMockScenario) {
       if (completePollCount < 2) {
         return { outcome: 'pending', retry_after_seconds: 2, status: structuredClone(status) };
       }
+      const keepActive = Boolean(status.client_id)
+        && status.participation_state === 'active'
+        && status.reporting_enabled
+        && status.usage_ingest_active;
       status = {
         ...status,
-        participation_state: 'active',
-        reporting_enabled: true,
+        participation_state: keepActive ? 'active' : 'paused',
+        reporting_enabled: keepActive,
         has_credential: true,
         client_id: '105',
         display_name: 'ecpa-local',

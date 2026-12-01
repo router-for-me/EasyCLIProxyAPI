@@ -80,6 +80,7 @@ export interface RankingStatus {
   last_error_at_ms?: number | null;
   today: RankingDaySyncStatus;
   yesterday: RankingDaySyncStatus;
+  sync_interval_seconds?: number;
   config_revision: number;
 }
 
@@ -560,6 +561,15 @@ export function formatCompactServerId(serverId: string): string {
   const trimmed = serverId.trim();
   if (trimmed.length <= 18) return trimmed;
   return `${trimmed.slice(0, 8)}\u2026${trimmed.slice(-8)}`;
+}
+
+export const DEFAULT_RANKING_SYNC_INTERVAL_SECONDS = 120;
+
+export function rankingSyncIntervalMinutes(seconds?: number | null): number {
+  const value = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? seconds
+    : DEFAULT_RANKING_SYNC_INTERVAL_SECONDS;
+  return Math.max(1, Math.round(value / 60));
 }
 
 export function formatLocalMonthDayTime(ms: number): string {
