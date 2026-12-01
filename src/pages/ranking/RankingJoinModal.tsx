@@ -17,6 +17,7 @@ import {
 import {
   computePreviewModelShares,
   parseRankingRpcError,
+  rankingSyncIntervalMinutes,
   type RankingCompleteOutcome,
   type RankingPreviewSnapshot,
   type RankingStatus,
@@ -371,6 +372,7 @@ export function RankingJoinModal({
           <RankingTerms
             serviceURL={status.service_url}
             isDefaultService={status.is_default_service}
+            syncIntervalMinutes={rankingSyncIntervalMinutes(status.sync_interval_seconds)}
             isAgreed={isAgreed}
             onAgreedChange={setIsAgreed}
             isPreviewExpanded={isPreviewExpanded}

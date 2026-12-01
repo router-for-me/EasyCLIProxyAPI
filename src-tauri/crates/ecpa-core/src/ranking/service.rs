@@ -130,6 +130,7 @@ pub struct RankingStatusDto {
     pub last_error_at_ms: Option<i64>,
     pub today: DaySyncStatusDto,
     pub yesterday: DaySyncStatusDto,
+    pub sync_interval_seconds: i64,
     pub config_revision: i64,
 }
 
@@ -1151,17 +1152,16 @@ impl RankingEngine {
         }
 
         let now_ms = self.now().timestamp_millis();
-        let was_paused =
-            !cfg.client_id.is_empty() && cfg.participation_state == RANKING_STATE_PAUSED;
+        let keep_active = !cfg.client_id.is_empty()
+            && cfg.participation_state == RANKING_STATE_ACTIVE
+            && cfg.reporting_enabled
+            && ctx.ingest_active;
         cfg.client_id = result.client_id;
         cfg.display_name = result.display_name;
         cfg.avatar_id = result.avatar_id;
         cfg.avatar_url = result.avatar_url.unwrap_or_default();
         clear_pending_registration(&mut cfg);
-        if was_paused {
-            cfg.participation_state = RANKING_STATE_PAUSED.to_string();
-            cfg.reporting_enabled = false;
-        } else if ctx.ingest_active {
+        if keep_active {
             cfg.participation_state = RANKING_STATE_ACTIVE.to_string();
             cfg.reporting_enabled = true;
         } else {
@@ -1350,13 +1350,17 @@ impl RankingEngine {
                     status,
                 });
             }
-            if !cfg.reporting_enabled || cfg.participation_state != RANKING_STATE_ACTIVE {
-                if opts.manual {
+            if opts.manual {
+                if !matches!(
+                    cfg.participation_state.as_str(),
+                    RANKING_STATE_ACTIVE | RANKING_STATE_PAUSED
+                ) {
                     return Err(RankingError::new(
                         "not_joined",
                         "ranking participation is not active",
                     ));
                 }
+            } else if !cfg.reporting_enabled || cfg.participation_state != RANKING_STATE_ACTIVE {
                 let status = self.build_status(&conn, ctx, &cfg, "", false)?;
                 return Ok(RankingSyncResultDto {
                     synced_days: Vec::new(),
@@ -1466,7 +1470,7 @@ impl RankingEngine {
             }
         }
 
-        if stop_loop {
+        if stop_loop || !synced_days.is_empty() {
             self.invalidate_leaderboard_cache();
         } else {
             self.invalidate_day_summary_cache();
@@ -1967,6 +1971,7 @@ impl RankingEngine {
             last_error_at_ms: cfg.last_error_at_ms,
             today,
             yesterday,
+            sync_interval_seconds: DEFAULT_SYNC_INTERVAL.as_secs() as i64,
             config_revision: cfg.config_revision,
         })
     }
@@ -2219,6 +2224,7 @@ pub fn start_ranking_sync(app: crate::runtime::AppHandle) {
 
         let mut interval = tokio::time::interval(DEFAULT_SYNC_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
         loop {
             if token.is_cancelled() {
                 break;
@@ -2233,7 +2239,9 @@ pub fn start_ranking_sync(app: crate::runtime::AppHandle) {
             }
             tokio::select! {
                 _ = token.cancelled() => break,
-                _ = wake.notified() => {}
+                _ = wake.notified() => {
+                    interval.reset();
+                }
                 _ = interval.tick() => {}
             }
         }
