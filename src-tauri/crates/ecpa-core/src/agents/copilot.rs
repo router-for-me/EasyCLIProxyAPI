@@ -46,6 +46,13 @@ fn copilot_probe_output(executable: &Path, home: &Path, args: &[&str]) -> Option
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+pub(crate) fn is_vscode_copilot_shim(path: &Path) -> bool {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+        .contains("/copilot-shim/")
+}
+
 pub(crate) fn detect_copilot_cli(
     home: &Path,
     override_path: Option<&Path>,
@@ -68,7 +75,11 @@ pub(crate) fn detect_copilot_cli(
         #[cfg(not(target_os = "windows"))]
         let names = ["copilot"];
         for name in names {
-            if let Some(found) = probe(&directory.join(name)) {
+            let candidate = directory.join(name);
+            if is_vscode_copilot_shim(&candidate) {
+                continue;
+            }
+            if let Some(found) = probe(&candidate) {
                 return Some(found);
             }
         }

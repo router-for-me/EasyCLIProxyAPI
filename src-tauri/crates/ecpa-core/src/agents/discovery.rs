@@ -187,8 +187,76 @@ pub(crate) fn omp_agent_directory(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("omp") {
         return directory;
     }
-    agent_configuration_environment("PI_CODING_AGENT_DIR")
-        .unwrap_or_else(|| home.join(".omp/agent"))
+    let config_dir = agent_configuration_environment("PI_CONFIG_DIR")
+        .map(|path| path.to_string_lossy().into_owned());
+    let profile = agent_configuration_environment("OMP_PROFILE")
+        .or_else(|| agent_configuration_environment("PI_PROFILE"))
+        .map(|path| path.to_string_lossy().into_owned());
+    let inherited_profile = agent_configuration_environment("PI_PROFILE")
+        .map(|path| path.to_string_lossy().into_owned());
+    let agent_dir = agent_configuration_environment("PI_CODING_AGENT_DIR");
+    omp_agent_directory_from_environment(
+        home,
+        config_dir.as_deref(),
+        profile.as_deref(),
+        inherited_profile.as_deref(),
+        agent_dir.as_deref(),
+    )
+}
+
+fn normalize_omp_profile_name(raw: Option<&str>) -> Option<String> {
+    let name = raw.unwrap_or_default().trim();
+    if name.is_empty() || name == "default" || name.len() > 64 {
+        return None;
+    }
+    let reserved = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved_device = matches!(reserved.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (reserved.len() == 4
+            && (reserved.starts_with("COM") || reserved.starts_with("LPT"))
+            && reserved.as_bytes()[3].is_ascii_digit());
+    let valid_start = name.as_bytes()[0].is_ascii_lowercase() || name.as_bytes()[0].is_ascii_digit();
+    let valid_chars = name
+        .bytes()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c));
+    if !valid_start || !valid_chars || name.ends_with('.') || reserved_device {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+pub(crate) fn omp_agent_directory_from_environment(
+    home: &Path,
+    config_dir: Option<&str>,
+    profile: Option<&str>,
+    inherited_profile: Option<&str>,
+    agent_dir: Option<&Path>,
+) -> PathBuf {
+    let config_dir = config_dir
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(".omp");
+    let root = home.join(config_dir.trim_start_matches(['/', '\\']));
+    if let Some(profile) = normalize_omp_profile_name(profile) {
+        return root.join("profiles").join(profile).join("agent");
+    }
+    let inherited = normalize_omp_profile_name(inherited_profile);
+    let agent_dir = agent_dir.filter(|agent| {
+        inherited
+            .as_deref()
+            .is_none_or(|name| *agent != root.join("profiles").join(name).join("agent"))
+    });
+    if let Some(agent) = agent_dir.filter(|path| !path.as_os_str().is_empty()) {
+        return if agent.is_absolute() {
+            agent.to_path_buf()
+        } else {
+            home.join(agent)
+        };
+    }
+    root.join("agent")
 }
 
 pub(crate) fn deepseek_harness_home(home: &Path) -> PathBuf {
@@ -1081,9 +1149,12 @@ pub(crate) fn claude_desktop_config_paths(_home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     let (normal, threep) = {
-        let config_home = agent_configuration_environment("XDG_CONFIG_HOME")
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| _home.join(".config"));
+        let xdg_config_home = agent_configuration_environment("XDG_CONFIG_HOME");
+        let config_home = linux_claude_desktop_config_dir_from_home(
+            _home,
+            xdg_config_home.as_deref(),
+            Path::new("/.flatpak-info").is_file(),
+        );
         (config_home.join("Claude"), config_home.join("Claude-3p"))
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -1093,6 +1164,21 @@ pub(crate) fn claude_desktop_config_paths(_home: &Path) -> Vec<PathBuf> {
     {
         claude_desktop_config_paths_from_directories(normal, threep)
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_claude_desktop_config_dir_from_home(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    running_in_flatpak: bool,
+) -> PathBuf {
+    if running_in_flatpak {
+        return home.join(".config");
+    }
+    xdg_config_home
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".config"))
 }
 
 pub(crate) fn claude_desktop_config_paths_from_directories(
@@ -1108,7 +1194,45 @@ pub(crate) fn claude_desktop_config_paths_from_directories(
     ]
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
+pub(crate) const CLAUDE_DESKTOP_APPX_PREFIXES: &[&str] = &[
+    "Claude",
+    "Anthropic.Claude",
+    "AnthropicPBC.Claude",
+    "ClaudeDesktop",
+    "ClaudeBeta",
+    "ClaudeCanary",
+];
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn claude_desktop_appx_name_matches(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    CLAUDE_DESKTOP_APPX_PREFIXES.iter().any(|prefix| {
+        let prefix_lower = prefix.to_ascii_lowercase();
+        lower == prefix_lower || lower.starts_with(&format!("{prefix_lower}_"))
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_windows_claude_desktop_data_dir_name(name: &str, threep: bool) -> bool {
+    let exact_name = if threep { "Claude-3p" } else { "Claude" };
+    if name.eq_ignore_ascii_case(exact_name) {
+        return true;
+    }
+    let Some(rest) = name.strip_prefix("Claude") else {
+        return false;
+    };
+    if !(rest.is_empty() || rest.starts_with(['-', ' ', '_'])) {
+        return false;
+    }
+    let normalized = name.to_ascii_lowercase();
+    if normalized.starts_with("claude-cli") || normalized.starts_with("claude-code") {
+        return false;
+    }
+    normalized.contains("-3p") == threep
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn claude_desktop_config_paths_from_local_app_data(
     local_app_data: &Path,
 ) -> Vec<PathBuf> {
@@ -1119,7 +1243,7 @@ pub(crate) fn claude_desktop_config_paths_from_local_app_data(
     claude_desktop_config_paths_from_directories(normal, threep)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn find_windows_claude_data_directory(
     local_app_data: &Path,
     threep: bool,
@@ -1136,15 +1260,96 @@ pub(crate) fn find_windows_claude_data_directory(
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
         .filter(|path| {
-            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-                return false;
-            };
-            let normalized = name.to_ascii_lowercase();
-            normalized.starts_with("claude") && normalized.contains("-3p") == threep
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .is_some_and(|name| is_windows_claude_desktop_data_dir_name(name, threep))
         })
         .collect::<Vec<_>>();
     candidates.sort();
     candidates.into_iter().next()
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn has_windows_claude_desktop_msix_package_data(local_app_data: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(local_app_data.join("Packages")) else {
+        return false;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .any(|path| {
+            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                return false;
+            };
+            name.contains('_')
+                && claude_desktop_appx_name_matches(name)
+                && (path.join("LocalCache/Roaming/Claude").is_dir()
+                    || path.join("LocalState").is_dir())
+        })
+}
+
+/// Platform-specific Claude Desktop installation inference from data directories:
+/// - macOS relies strictly on `Claude.app` (not leftover `Application Support/Claude`).
+/// - Windows and Linux have no single fixed installation path, so the normal `Claude`
+///   data directory (never `Claude-3p`, which CPA itself writes) counts as installed.
+pub(crate) fn detect_claude_desktop_data_directory_for_platform(
+    is_macos: bool,
+    paths: &[PathBuf],
+    windows_roaming_claude_dir: Option<&Path>,
+    windows_local_app_data: Option<&Path>,
+) -> bool {
+    if is_macos {
+        return false;
+    }
+    if paths
+        .first()
+        .and_then(|path| path.parent())
+        .is_some_and(Path::is_dir)
+    {
+        return true;
+    }
+    #[cfg(any(target_os = "windows", test))]
+    {
+        if windows_roaming_claude_dir.is_some_and(Path::is_dir) {
+            return true;
+        }
+        if windows_local_app_data.is_some_and(has_windows_claude_desktop_msix_package_data) {
+            return true;
+        }
+    }
+    #[cfg(not(any(target_os = "windows", test)))]
+    {
+        let _ = (windows_roaming_claude_dir, windows_local_app_data);
+    }
+    false
+}
+
+pub(crate) fn detect_claude_desktop_data_directory(home: &Path, paths: &[PathBuf]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let local = agent_configuration_environment("LOCALAPPDATA")
+            .unwrap_or_else(|| home.join("AppData/Local"));
+        let roaming = agent_configuration_environment("APPDATA")
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("Claude");
+        detect_claude_desktop_data_directory_for_platform(
+            false,
+            paths,
+            Some(&roaming),
+            Some(&local),
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = home;
+        detect_claude_desktop_data_directory_for_platform(
+            cfg!(target_os = "macos"),
+            paths,
+            None,
+            None,
+        )
+    }
 }
 
 pub(crate) fn hermes_agent_config_path(home: &Path) -> PathBuf {
@@ -1301,7 +1506,9 @@ pub(crate) fn inspect_agent_config_and_executable(
         .flatten();
     let app_version = match client {
         AgentClient::VscodeCopilot => executable.as_deref().and_then(|path| read_vscode_version(path, home)),
-        AgentClient::ClaudeDesktop => read_claude_desktop_version(home),
+        AgentClient::ClaudeDesktop => {
+            read_claude_desktop_version_with_executable(home, executable.as_deref())
+        }
         AgentClient::Codex => codex_app_installation
             .as_ref()
             .and_then(|installation| read_codex_app_installation_version(installation, home)),
@@ -1320,15 +1527,23 @@ pub(crate) fn inspect_agent_config_and_executable(
             .then(|| read_deepseek_harness_profile_version(home))
             .flatten()
     }) };
+    #[cfg(target_os = "windows")]
+    let claude_desktop_store_installed =
+        client == AgentClient::ClaudeDesktop && find_windows_claude_app_id().is_some();
+    #[cfg(not(target_os = "windows"))]
+    let claude_desktop_store_installed = false;
     let app_installed = codex_app_installation.is_some()
         || opencode_desktop_application.is_some()
-        || harness_desktop_application.is_some();
+        || harness_desktop_application.is_some()
+        || claude_desktop_store_installed;
+    let claude_desktop_data_installed = client == AgentClient::ClaudeDesktop
+        && (configured || detect_claude_desktop_data_directory(home, &paths));
     let installed = agent_installation_detected(
         client,
         version.as_deref(),
         executable.is_some(),
         app_installed,
-    );
+    ) || claude_desktop_data_installed;
     let launch_targets = if installed { agent_launch_targets(
         client,
         executable.as_deref(),
@@ -1432,7 +1647,7 @@ pub(crate) fn agent_launch_targets(
     let mut targets = Vec::new();
     match client {
         AgentClient::ClaudeDesktop => {
-            if executable.is_some() || app_version.is_some() {
+            if executable.is_some() || app_version.is_some() || app_installed {
                 targets.push(AgentLaunchTarget {
                     id: "app".to_string(),
                     label: "Claude Desktop".to_string(),
@@ -2417,30 +2632,47 @@ fn linux_package_version_from_output(command: &mut Command, separator: char) -> 
         })
 }
 
+#[cfg(test)]
 pub(crate) fn read_claude_desktop_version(home: &Path) -> Option<String> {
+    read_claude_desktop_version_with_executable(home, None)
+}
+
+pub(crate) fn read_claude_desktop_version_with_executable(
+    home: &Path,
+    executable: Option<&Path>,
+) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
+        let read_exe = |path: &Path| {
+            read_windows_executable_version(path)
+                .or_else(|| extract_windows_squirrel_claude_version(path))
+        };
         read_windows_claude_desktop_store_version().or_else(|| {
-            find_claude_desktop_executable(home)
-                .and_then(|path| read_windows_executable_version(&path))
+            executable
+                .and_then(read_exe)
+                .or_else(|| find_claude_desktop_executable(home).and_then(|path| read_exe(&path)))
         })
     }
     #[cfg(target_os = "macos")]
     {
-        find_claude_desktop_executable(home).and_then(|path| {
-            let application = path.ancestors().find(|candidate| {
-                candidate.extension().and_then(|value| value.to_str()) == Some("app")
-            })?;
-            read_macos_app_version(application)
-        })
+        let path = executable
+            .map(Path::to_path_buf)
+            .or_else(|| find_claude_desktop_executable(home))?;
+        let application = path.ancestors().find(|candidate| {
+            candidate.extension().and_then(|value| value.to_str()) == Some("app")
+        })?;
+        read_macos_app_version(application)
     }
     #[cfg(target_os = "linux")]
     {
-        find_claude_desktop_executable(home).and_then(|path| read_agent_version(&path, home))
+        let path = executable
+            .map(Path::to_path_buf)
+            .or_else(|| find_claude_desktop_executable(home))?;
+        read_agent_version(&path, home)
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
-        let _ = home;
+        let _ = (home, executable);
         None
     }
 }
@@ -2730,7 +2962,13 @@ pub(crate) fn find_windows_codex_app_executable(home: &Path) -> Option<PathBuf> 
 }
 
 pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf> {
+    if client == AgentClient::ClaudeCode {
+        return find_claude_code_executable(home);
+    }
     if client == AgentClient::CopilotCli { return detect_copilot_cli(home, None).map(|(path, _)| path); }
+    if client == AgentClient::VscodeCopilot {
+        return find_vscode_executable(home);
+    }
     if client == AgentClient::AntigravityCli { return find_antigravity_cli(home); }
     if client == AgentClient::ClaudeDesktop {
         return find_claude_desktop_executable(home);
@@ -2762,17 +3000,174 @@ pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf
     find_named_agent_executable(home, client.executable_names())
 }
 
-pub(crate) fn find_opencode_executable(home: &Path) -> Option<PathBuf> {
-    find_named_agent_executable(home, &["opencode"])
-        .or_else(|| find_opencode_managed_executable(home))
-        .or_else(|| find_named_agent_executable(home, &["opencode-cli"]))
+pub(crate) fn find_claude_code_executable(home: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let local = agent_configuration_environment("LOCALAPPDATA")
+            .unwrap_or_else(|| home.join("AppData/Local"));
+        if let Some(native) = find_named_agent_executable_in_directories(
+            &[local.join("Programs/claude")],
+            &["claude"],
+        ) {
+            return Some(native);
+        }
+    }
+    find_named_agent_executable(home, &["claude"])
 }
 
-pub(crate) fn find_opencode_managed_executable(home: &Path) -> Option<PathBuf> {
+pub(crate) fn find_vscode_executable(home: &Path) -> Option<PathBuf> {
+    find_named_agent_executable(home, &["code"]).or_else(|| find_vscode_standard_executable(home))
+}
+
+fn find_vscode_standard_executable(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         [
-            home.join(".opencode/bin/opencode"),
+            PathBuf::from("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+            home.join("Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+            PathBuf::from(
+                "/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code",
+            ),
+            home.join(
+                "Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code",
+            ),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let local = agent_configuration_environment("LOCALAPPDATA")
+            .unwrap_or_else(|| home.join("AppData/Local"));
+        let mut roots = vec![local.join("Programs")];
+        for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(root) = agent_configuration_environment(variable) {
+                roots.push(root);
+            }
+        }
+        let mut candidates = Vec::new();
+        for root in roots {
+            candidates.extend([
+                root.join("Microsoft VS Code/bin/code.cmd"),
+                root.join("Microsoft VS Code/Code.exe"),
+                root.join("Microsoft VS Code Insiders/bin/code-insiders.cmd"),
+                root.join("Microsoft VS Code Insiders/Code - Insiders.exe"),
+            ]);
+        }
+        candidates.into_iter().find(|path| path.is_file())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = home;
+        [
+            PathBuf::from("/usr/share/code/bin/code"),
+            PathBuf::from("/usr/share/code/code"),
+            PathBuf::from("/opt/visual-studio-code/bin/code"),
+            PathBuf::from("/usr/share/code-insiders/bin/code-insiders"),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = home;
+        None
+    }
+}
+
+/// On Windows, OpenCode Desktop installs `opencode.exe` alongside either a root-level
+/// `opencode-cli.exe` or an Electron `resources/opencode-cli.exe` sidecar. Some Electron
+/// builds omit the sidecar; `resources/app.asar` still marks the Desktop bundle so we skip
+/// the GUI binary instead of probing `opencode.exe --version`.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn resolve_windows_opencode_executable(path: &Path) -> Option<PathBuf> {
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("opencode.exe"))
+    {
+        if let Some(parent) = path.parent() {
+            let sidecar = parent.join("opencode-cli.exe");
+            if sidecar.is_file() {
+                return Some(sidecar);
+            }
+            let resources = parent.join("resources");
+            let bundled_sidecar = resources.join("opencode-cli.exe");
+            if bundled_sidecar.is_file() {
+                return Some(bundled_sidecar);
+            }
+            if resources.join("app.asar").is_file() {
+                return None;
+            }
+        }
+    }
+    Some(path.to_path_buf())
+}
+
+pub(crate) fn opencode_managed_directories_from_environment(
+    home: &Path,
+    install_dir: Option<&Path>,
+    xdg_bin_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && !directories.contains(&path) {
+            directories.push(path);
+        }
+    };
+    if let Some(path) = install_dir.filter(|path| !path.as_os_str().is_empty()) {
+        push(path.to_path_buf());
+    }
+    if let Some(path) = xdg_bin_dir.filter(|path| !path.as_os_str().is_empty()) {
+        push(path.to_path_buf());
+    }
+    push(home.join(".opencode/bin"));
+    directories
+}
+
+pub(crate) fn find_opencode_executable(home: &Path) -> Option<PathBuf> {
+    let search_in = |directories: &[PathBuf], names: &[&str]| -> Option<PathBuf> {
+        let candidates = find_all_named_agent_executables_in_directories(directories, names);
+        #[cfg(target_os = "windows")]
+        {
+            candidates
+                .into_iter()
+                .find_map(|path| resolve_windows_opencode_executable(&path))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            candidates.into_iter().next()
+        }
+    };
+    let directories = agent_executable_directories(home);
+    search_in(&directories, &["opencode"])
+        .or_else(|| find_opencode_managed_executable(home))
+        .or_else(|| search_in(&directories, &["opencode-cli"]))
+}
+
+pub(crate) fn find_opencode_managed_executable(home: &Path) -> Option<PathBuf> {
+    let install_dir = agent_configuration_environment("OPENCODE_INSTALL_DIR");
+    let xdg_bin_dir = agent_configuration_environment("XDG_BIN_DIR");
+    let directories = opencode_managed_directories_from_environment(
+        home,
+        install_dir.as_deref(),
+        xdg_bin_dir.as_deref(),
+    );
+    let candidates = find_all_named_agent_executables_in_directories(&directories, &["opencode"]);
+    #[cfg(target_os = "windows")]
+    if let Some(resolved) = candidates
+        .into_iter()
+        .find_map(|path| resolve_windows_opencode_executable(&path))
+    {
+        return Some(resolved);
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Some(found) = candidates.into_iter().next() {
+        return Some(found);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        [
             PathBuf::from("/Applications/OpenCode.app/Contents/MacOS/opencode-cli"),
             home.join("Applications/OpenCode.app/Contents/MacOS/opencode-cli"),
         ]
@@ -2781,7 +3176,7 @@ pub(crate) fn find_opencode_managed_executable(home: &Path) -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        find_named_agent_executable_in_directories(&[home.join(".opencode/bin")], &["opencode"])
+        None
     }
 }
 
@@ -2820,32 +3215,84 @@ pub(crate) fn find_deepseek_harness_managed_executable_in_roots(
         .find(|path| agent_cli_executable(path))
 }
 
+pub(crate) fn kimi_managed_directories_from_environment(
+    home: &Path,
+    install_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(dir) = install_dir.filter(|path| !path.as_os_str().is_empty()) {
+        directories.push(dir.join("bin"));
+    }
+    let home_bin = kimi_code_home(home).join("bin");
+    if !directories.contains(&home_bin) {
+        directories.push(home_bin);
+    }
+    directories
+}
+
 pub(crate) fn find_kimi_code_executable(home: &Path) -> Option<PathBuf> {
-    let directory = kimi_code_home(home).join("bin");
-    #[cfg(target_os = "windows")]
-    let managed = [directory.join("kimi.exe"), directory.join("kimi.cmd")];
-    #[cfg(not(target_os = "windows"))]
-    let managed = [directory.join("kimi")];
-    managed
-        .into_iter()
-        .find(|path| agent_cli_executable(path))
+    let install_dir = agent_configuration_environment("KIMI_INSTALL_DIR");
+    let directories = kimi_managed_directories_from_environment(home, install_dir.as_deref());
+    find_named_agent_executable_in_directories(&directories, &["kimi"])
         .or_else(|| find_named_agent_executable(home, &["kimi"]))
 }
 
+pub(crate) fn grok_managed_directories_from_environment(
+    home: &Path,
+    bin_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(dir) = bin_dir.filter(|path| !path.as_os_str().is_empty()) {
+        directories.push(dir.to_path_buf());
+    }
+    let home_bin = grok_build_home(home).join("bin");
+    if !directories.contains(&home_bin) {
+        directories.push(home_bin);
+    }
+    directories
+}
+
 pub(crate) fn find_grok_build_executable(home: &Path) -> Option<PathBuf> {
-    let directory = grok_build_home(home).join("bin");
-    #[cfg(target_os = "windows")]
-    let managed = [directory.join("grok.exe"), directory.join("grok.cmd")];
-    #[cfg(not(target_os = "windows"))]
-    let managed = [directory.join("grok")];
-    managed
-        .into_iter()
-        .find(|path| agent_cli_executable(path))
+    let bin_dir = agent_configuration_environment("GROK_BIN_DIR");
+    let directories = grok_managed_directories_from_environment(home, bin_dir.as_deref());
+    find_named_agent_executable_in_directories(&directories, &["grok"])
         .or_else(|| find_named_agent_executable(home, &["grok"]))
 }
 
+/// Pi ships via npm/managed installer, while PyPI has an unrelated Python package named `pi`
+/// whose Windows console script lands at `<python>/Scripts/pi.exe`. Skip that foreign launcher.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_foreign_pip_pi_launcher(path: &Path) -> bool {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+        .ends_with("/scripts/pi.exe")
+}
+
 pub(crate) fn find_pi_executable(home: &Path) -> Option<PathBuf> {
-    find_named_agent_executable(home, &["pi"])
+    let mut directories = Vec::new();
+    let agent_bin = pi_agent_directory(home).join("bin");
+    directories.push(agent_bin);
+    let default_bin = home.join(".pi/agent/bin");
+    if !directories.contains(&default_bin) {
+        directories.push(default_bin);
+    }
+    for dir in agent_executable_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    let candidates = find_all_named_agent_executables_in_directories(&directories, &["pi"]);
+    #[cfg(target_os = "windows")]
+    {
+        candidates
+            .into_iter()
+            .find(|path| !is_foreign_pip_pi_launcher(path))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.into_iter().next()
+    }
 }
 
 pub(crate) fn find_named_agent_executable(home: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -2927,9 +3374,22 @@ pub(crate) fn resolve_codex_cli(
 ) -> Result<Option<ResolvedCodexCli>, String> {
     let environment_override = env::var_os("CODEX_CLI_PATH")
         .filter(|path| !path.to_string_lossy().trim().is_empty()).map(PathBuf::from);
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut directories = agent_executable_directories(home);
+    #[cfg(target_os = "windows")]
+    {
+        // Standalone OpenAI Codex Installer.exe/.msi install location (distinct from the
+        // private Codex Desktop versioned bin directory).
+        let local = agent_configuration_environment("LOCALAPPDATA")
+            .unwrap_or_else(|| home.join("AppData/Local"));
+        let standalone = local.join("Programs/OpenAI/Codex/bin");
+        if !directories.contains(&standalone) {
+            directories.push(standalone);
+        }
+    }
     resolve_codex_cli_in_directories(
         home, executable_override, environment_override.as_deref(),
-        &agent_executable_directories(home),
+        &directories,
     )
 }
 
@@ -2958,10 +3418,241 @@ pub(crate) fn resolve_codex_cli_in_directories(
         .into_iter().find_map(validate))
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_windows_app_execution_alias_dir(path: &Path) -> bool {
+    let normalized = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    normalized
+        .trim_end_matches('\\')
+        .ends_with("\\microsoft\\windowsapps")
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn expand_windows_env_vars_with_lookup(
+    raw: &str,
+    process: &impl Fn(&str) -> Option<String>,
+    registry: &impl Fn(&str) -> Option<String>,
+    expanding: &mut Vec<String>,
+) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open) = rest.find('%') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('%') {
+            None => {
+                out.push('%');
+                out.push_str(after);
+                rest = "";
+                break;
+            }
+            Some(close) => {
+                let name = &after[..close];
+                let is_ident =
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let value = if is_ident {
+                    process(name).or_else(|| {
+                        if expanding.len() >= 32
+                            || expanding.iter().any(|var| var.eq_ignore_ascii_case(name))
+                        {
+                            return None;
+                        }
+                        let nested = registry(name)?;
+                        expanding.push(name.to_owned());
+                        let expanded = expand_windows_env_vars_with_lookup(
+                            &nested, process, registry, expanding,
+                        );
+                        expanding.pop();
+                        Some(expanded)
+                    })
+                } else {
+                    None
+                };
+                match value {
+                    Some(value) => out.push_str(&value),
+                    None => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[close + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) const LOGIN_SHELL_PATH_MARKER: &str = "\0__ECPA_LOGIN_PATH__\0";
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn is_valid_login_shell(shell: &str) -> bool {
+    matches!(
+        shell.rsplit('/').next().unwrap_or(shell),
+        "sh" | "bash" | "zsh" | "fish" | "dash"
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn login_shell_flag(shell: &str) -> &'static str {
+    match shell.rsplit('/').next().unwrap_or(shell) {
+        "dash" | "sh" => "-c",
+        "fish" => "-lc",
+        _ => "-lic",
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn parse_login_shell_path_output(raw: &str) -> Vec<PathBuf> {
+    let Some((_, records)) = raw.split_once(LOGIN_SHELL_PATH_MARKER) else {
+        return Vec::new();
+    };
+    for (key, value) in records
+        .split('\0')
+        .filter_map(|entry| entry.split_once('='))
+    {
+        if key == "PATH" && !value.is_empty() {
+            return env::split_paths(value)
+                .filter(|path| path.is_absolute())
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn cached_login_shell_path_directories() -> &'static [PathBuf] {
+    static LOGIN_SHELL_PATHS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    LOGIN_SHELL_PATHS.get_or_init(|| {
+        let shell = env::var("SHELL")
+            .ok()
+            .filter(|value| is_valid_login_shell(value))
+            .unwrap_or_else(|| "/bin/sh".to_string());
+        let mut command = Command::new(&shell);
+        command.arg(login_shell_flag(&shell)).arg(
+            r#"exec /usr/bin/env awk 'BEGIN {
+            printf "%c__ECPA_LOGIN_PATH__%c", 0, 0
+            if ("PATH" in ENVIRON) printf "PATH=%s%c", ENVIRON["PATH"], 0
+        }'"#,
+        );
+        let Ok(Some(output)) = command_output_with_timeout_and_process_group(
+            &mut command,
+            AGENT_VERSION_PROBE_TIMEOUT,
+            true,
+        ) else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        parse_login_shell_path_output(&String::from_utf8_lossy(&output.stdout))
+    })
+}
+
+fn push_sorted_child_directories(
+    root: &Path,
+    suffix: &[&str],
+    push: &mut impl FnMut(PathBuf),
+) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut entries = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect::<Vec<_>>();
+    entries.sort();
+    for entry in entries.into_iter().rev() {
+        let mut candidate = entry;
+        for component in suffix {
+            candidate.push(component);
+        }
+        if suffix.is_empty() || candidate.is_dir() {
+            push(candidate);
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_cli_manager_search_directories(
+    home: &Path,
+    environment: &impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && !directories.contains(&path) {
+            directories.push(path);
+        }
+    };
+    let app_data = environment("APPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData/Roaming"));
+    let local = environment("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData/Local"));
+    let program_data = environment("ProgramData")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+
+    push(app_data.join("npm"));
+    push(home.join(".npm-global"));
+    push(local.join("pnpm"));
+    push(local.join("Volta/bin"));
+    push(local.join("Yarn/bin"));
+    push(PathBuf::from(r"C:\Program Files\nodejs"));
+
+    // fnm only modifies PATH via `fnm env` per shell; aliases\default is stable for GUI processes.
+    if let Some(fnm_dir) = environment("FNM_DIR").filter(|path| !path.is_empty()) {
+        push(PathBuf::from(fnm_dir).join("aliases/default"));
+    }
+    push(home.join(".fnm/aliases/default"));
+    push(app_data.join("fnm/aliases/default"));
+
+    // NVM for Windows
+    if let Some(nvm_home) = environment("NVM_HOME").filter(|path| !path.is_empty()) {
+        let nvm_home = PathBuf::from(nvm_home);
+        push(nvm_home.clone());
+        push_sorted_child_directories(&nvm_home, &[], &mut push);
+    }
+    let default_nvm = app_data.join("nvm");
+    push(default_nvm.clone());
+    push_sorted_child_directories(&default_nvm, &[], &mut push);
+
+    // Scoop shims
+    if let Some(scoop) = environment("SCOOP").filter(|path| !path.is_empty()) {
+        push(PathBuf::from(scoop).join("shims"));
+    }
+    if let Some(scoop_global) = environment("SCOOP_GLOBAL").filter(|path| !path.is_empty()) {
+        push(PathBuf::from(scoop_global).join("shims"));
+    }
+    push(home.join("scoop/shims"));
+    push(program_data.join("scoop/shims"));
+
+    for root in [
+        local.join("Programs/Python"),
+        local.join("Python"),
+        app_data.join("Python"),
+    ] {
+        push_sorted_child_directories(&root, &["Scripts"], &mut push);
+    }
+
+    directories
+}
+
 pub(crate) fn agent_executable_directories(home: &Path) -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     let registered = windows_registered_path_directories();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    let registered = cached_login_shell_path_directories().to_vec();
+    #[cfg(all(not(target_os = "windows"), test))]
     let registered = Vec::new();
     agent_executable_directories_from_environment(home, |name| env::var_os(name), &registered)
 }
@@ -2974,7 +3665,14 @@ pub(crate) fn agent_executable_directories_from_environment(
     let mut directories = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut push = |path: PathBuf| {
-        if !path.as_os_str().is_empty() && seen.insert(path.clone()) {
+        if path.as_os_str().is_empty() || !path.is_absolute() {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if is_windows_app_execution_alias_dir(&path) {
+            return;
+        }
+        if seen.insert(path.clone()) {
             directories.push(path);
         }
     };
@@ -2986,12 +3684,20 @@ pub(crate) fn agent_executable_directories_from_environment(
     [
         home.join(".local/bin"),
         home.join(".npm-global/bin"),
+        home.join(".npm-packages/bin"),
+        home.join("n/bin"),
         home.join(".bun/bin"),
         home.join(".cargo/bin"),
         home.join(".volta/bin"),
+        home.join(".asdf/shims"),
+        home.join(".local/share/mise/shims"),
+        home.join(".config/mise/shims"),
+        home.join(".nvm/current/bin"),
+        home.join(".local/share/pnpm/bin"),
         home.join(".local/share/pnpm"),
         home.join(".pyenv/shims"),
         home.join("bin"),
+        home.join("go/bin"),
     ]
     .into_iter()
     .for_each(&mut push);
@@ -3002,40 +3708,81 @@ pub(crate) fn agent_executable_directories_from_environment(
         "npm_config_prefix",
         "VOLTA_HOME",
         "UV_TOOL_BIN_DIR",
+        "XDG_BIN_DIR",
+        "ASDF_DATA_DIR",
         "NVM_SYMLINK",
     ] {
         if let Some(path) = environment(variable).filter(|path| !path.is_empty()) {
             let path = PathBuf::from(path);
-            if matches!(variable, "NPM_CONFIG_PREFIX" | "npm_config_prefix") {
-                push(if cfg!(target_os = "windows") {
-                    path
-                } else {
-                    path.join("bin")
-                });
-            } else {
-                push(if matches!(variable, "BUN_INSTALL" | "VOLTA_HOME") {
-                    path.join("bin")
-                } else {
-                    path
-                });
+            match variable {
+                "NPM_CONFIG_PREFIX" | "npm_config_prefix" => {
+                    push(if cfg!(target_os = "windows") {
+                        path
+                    } else {
+                        path.join("bin")
+                    });
+                }
+                "BUN_INSTALL" | "VOLTA_HOME" => push(path.join("bin")),
+                "ASDF_DATA_DIR" => push(path.join("shims")),
+                "PNPM_HOME" => {
+                    #[cfg(not(target_os = "windows"))]
+                    push(path.join("bin"));
+                    push(path);
+                }
+                _ => push(path),
             }
         }
     }
-    for root in [
-        home.join(".nvm/versions/node"),
-        home.join(".local/state/fnm_multishells"),
-    ] {
-        if let Ok(entries) = fs::read_dir(root) {
-            let mut entries = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect::<Vec<_>>();
-            entries.sort();
-            for entry in entries.into_iter().rev() {
+    if let Some(mise_data_dir) = environment("MISE_DATA_DIR").filter(|path| !path.is_empty()) {
+        let mise_data_dir = PathBuf::from(mise_data_dir);
+        push(mise_data_dir.join("shims"));
+        push_sorted_child_directories(&mise_data_dir.join("installs/node"), &["bin"], &mut push);
+    }
+    if let Some(nvm_dir) = environment("NVM_DIR").filter(|path| !path.is_empty()) {
+        let nvm_dir = PathBuf::from(nvm_dir);
+        push(nvm_dir.join("current/bin"));
+        push_sorted_child_directories(&nvm_dir.join("versions/node"), &["bin"], &mut push);
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Some(fnm_dir) = environment("FNM_DIR").filter(|path| !path.is_empty()) {
+        push_sorted_child_directories(
+            &PathBuf::from(fnm_dir).join("node-versions"),
+            &["installation", "bin"],
+            &mut push,
+        );
+    }
+    if let Some(gopath) = environment("GOPATH").filter(|path| !path.is_empty()) {
+        for entry in env::split_paths(&gopath) {
+            if !entry.as_os_str().is_empty() {
                 push(entry.join("bin"));
             }
         }
+    }
+
+    for root in [
+        home.join(".local/share/mise/installs/node"),
+        home.join(".nvm/versions/node"),
+        home.join(".local/state/fnm_multishells"),
+    ] {
+        push_sorted_child_directories(&root, &["bin"], &mut push);
+    }
+    push_sorted_child_directories(
+        &home.join(".local/share/fnm/node-versions"),
+        &["installation", "bin"],
+        &mut push,
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        push(home.join("Library/pnpm/bin"));
+        push(home.join("Library/pnpm"));
+        push(PathBuf::from("/opt/homebrew/bin"));
+        push_sorted_child_directories(
+            &home.join("Library/Application Support/fnm/node-versions"),
+            &["installation", "bin"],
+            &mut push,
+        );
+        push_sorted_child_directories(&home.join("Library/Python"), &["bin"], &mut push);
     }
 
     #[cfg(unix)]
@@ -3043,40 +3790,142 @@ pub(crate) fn agent_executable_directories_from_environment(
         push(PathBuf::from(path));
     }
 
-    #[cfg(target_os = "macos")]
-    push(PathBuf::from("/opt/homebrew/bin"));
-
     #[cfg(target_os = "windows")]
-    {
-        let app_data = environment("APPDATA")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Roaming"));
-        let local = environment("LOCALAPPDATA")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Local"));
-        push(app_data.join("npm"));
-        push(home.join(".npm-global"));
-        push(local.join("Microsoft/WindowsApps"));
-        push(local.join("pnpm"));
-        push(local.join("Volta/bin"));
-        for root in [local.join("Programs/Python"), local.join("Python")] {
-            if let Ok(entries) = fs::read_dir(root) {
-                let mut entries = entries
-                    .flatten()
-                    .map(|entry| entry.path())
-                    .filter(|path| path.is_dir())
-                    .collect::<Vec<_>>();
-                entries.sort();
-                for entry in entries.into_iter().rev() {
-                    push(entry.join("Scripts"));
-                }
-            }
-        }
+    for path in windows_cli_manager_search_directories(home, &environment) {
+        push(path);
     }
 
     directories
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_display_name_matches_claude_desktop(name: &str) -> bool {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "claude" | "claude desktop" | "anthropic claude") {
+        return true;
+    }
+    if lower.starts_with("claude desktop") {
+        let rest = &lower["claude desktop".len()..];
+        return rest.starts_with([' ', '(', '-']);
+    }
+    if lower.starts_with("anthropic claude") {
+        let rest = &lower["anthropic claude".len()..];
+        return rest.starts_with([' ', '(', '-']);
+    }
+    if let Some(rest) = lower.strip_prefix("claude") {
+        return rest.starts_with(['(', '-'])
+            || rest.starts_with(" (")
+            || rest.starts_with(" -");
+    }
+    false
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_dotted_version_sort_key(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| {
+            let digits = part
+                .chars()
+                .take_while(|character| character.is_ascii_digit())
+                .collect::<String>();
+            digits.parse::<u64>().unwrap_or(0)
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn find_windows_claude_exe_in_dir(dir: &Path) -> Option<PathBuf> {
+    ["Claude.exe", "claude.exe"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn sorted_windows_squirrel_app_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut app_dirs = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter_map(|path| {
+            let version = {
+                let name = path.file_name()?.to_str()?;
+                let lower = name.to_ascii_lowercase();
+                let suffix = lower.strip_prefix("app-")?.trim();
+                (!suffix.is_empty()).then(|| name[4..].trim().to_string())
+            }?;
+            Some((version, path))
+        })
+        .collect::<Vec<_>>();
+    app_dirs.sort_by(|(left_ver, left_path), (right_ver, right_path)| {
+        parse_dotted_version_sort_key(right_ver)
+            .cmp(&parse_dotted_version_sort_key(left_ver))
+            .then_with(|| right_path.cmp(left_path))
+    });
+    app_dirs
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn find_windows_squirrel_claude_executable(root: &Path) -> Option<PathBuf> {
+    for (_, app_dir) in sorted_windows_squirrel_app_dirs(root) {
+        if let Some(exe) = find_windows_claude_exe_in_dir(&app_dir) {
+            return Some(exe);
+        }
+    }
+    find_windows_claude_exe_in_dir(root)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn extract_windows_squirrel_claude_version(executable: &Path) -> Option<String> {
+    let parent = executable.parent()?;
+    if let Some(parent_name) = parent.file_name().and_then(|value| value.to_str()) {
+        if parent_name.len() > 4 && parent_name[..4].eq_ignore_ascii_case("app-") {
+            if let Some(version) = normalize_detected_agent_version(&parent_name[4..]) {
+                return Some(version);
+            }
+        }
+    }
+    sorted_windows_squirrel_app_dirs(parent)
+        .into_iter()
+        .find_map(|(version, _)| normalize_detected_agent_version(&version))
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn find_windows_claude_desktop_executable_in_roots(
+    local_app_data: &Path,
+    program_files_roots: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(exe) =
+        find_windows_squirrel_claude_executable(&local_app_data.join("AnthropicClaude"))
+    {
+        return Some(exe);
+    }
+    for directory in [
+        local_app_data.join("Programs/Claude"),
+        local_app_data.join("Programs/AnthropicClaude"),
+        local_app_data.join("Claude"),
+    ] {
+        if let Some(exe) = find_windows_claude_exe_in_dir(&directory) {
+            return Some(exe);
+        }
+    }
+    for root in program_files_roots {
+        if let Some(exe) = find_windows_claude_exe_in_dir(&root.join("Claude")) {
+            return Some(exe);
+        }
+        if let Some(exe) = find_windows_squirrel_claude_executable(&root.join("AnthropicClaude")) {
+            return Some(exe);
+        }
+        if let Some(exe) = find_windows_claude_exe_in_dir(&root.join("Anthropic/Claude")) {
+            return Some(exe);
+        }
+    }
+    None
 }
 
 pub(crate) fn find_claude_desktop_executable(home: &Path) -> Option<PathBuf> {
@@ -3093,13 +3942,16 @@ pub(crate) fn find_claude_desktop_executable(home: &Path) -> Option<PathBuf> {
     {
         let local = env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| home.join("AppData/Local"));
-        [
-            local.join("Programs/Claude/Claude.exe"),
-            local.join("Claude/Claude.exe"),
-        ]
-        .into_iter()
-        .find(|path| path.is_file())
+        let program_files = ["ProgramFiles", "ProgramFiles(x86)"]
+            .into_iter()
+            .filter_map(env::var_os)
+            .map(PathBuf::from)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect::<Vec<_>>();
+        find_windows_claude_desktop_executable_in_roots(&local, &program_files)
+            .or_else(find_windows_registered_claude_desktop_executable)
     }
     #[cfg(target_os = "linux")]
     {

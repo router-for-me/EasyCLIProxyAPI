@@ -213,16 +213,31 @@ fn current_version_roots() -> [RegistryRoot; 4] {
 }
 
 pub(crate) fn windows_registered_path_directories() -> Vec<PathBuf> {
+    let user_key = RegistryKey::open(HKEY_CURRENT_USER, r"Environment");
+    let machine_key = RegistryKey::open(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    );
+    let expand = |raw: &str| {
+        let mut expanding = Vec::new();
+        let expanded = expand_windows_env_vars_with_lookup(
+            raw,
+            &|name| env::var(name).ok(),
+            &|name| {
+                user_key
+                    .as_ref()
+                    .and_then(|key| key.string(name))
+                    .or_else(|| machine_key.as_ref().and_then(|key| key.string(name)))
+            },
+            &mut expanding,
+        );
+        expand_environment_strings(&expanded).unwrap_or(expanded)
+    };
+
     let mut paths = Vec::new();
-    for (hive, key) in [
-        (HKEY_CURRENT_USER, r"Environment"),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        ),
-    ] {
-        if let Some(value) = RegistryKey::open(hive, key).and_then(|key| key.string("Path")) {
-            let expanded = expand_environment_strings(&value).unwrap_or(value);
+    for key in [user_key.as_ref(), machine_key.as_ref()].into_iter().flatten() {
+        if let Some(value) = key.string("Path") {
+            let expanded = expand(&value);
             paths.extend(env::split_paths(&expanded).filter(|path| path.is_absolute()));
         }
     }
@@ -329,29 +344,34 @@ pub(crate) fn parse_windows_zcode_registration(kind: &str, value: &str) -> Optio
     parse_windows_desktop_registration(kind, value, "ZCode.exe")
 }
 
-pub(crate) fn parse_windows_desktop_registration(kind: &str, value: &str, executable_name: &str) -> Option<PathBuf> {
+fn extract_windows_registration_path<'a>(kind: &str, value: &'a str) -> Option<&'a str> {
     let value = value.trim();
-    let value =
-        if let Some(quoted) = value.strip_prefix('"') {
-            quoted.split_once('"')?.0
-        } else if kind == "uninstaller" {
-            let end = value.to_ascii_lowercase().match_indices(".exe").find_map(
-                |(index, extension)| {
-                    let end = index + extension.len();
-                    (value[end..].is_empty() || value[end..].starts_with(char::is_whitespace))
-                        .then_some(end)
-                },
-            )?;
-            &value[..end]
-        } else if kind == "icon" {
+    if let Some(quoted) = value.strip_prefix('"') {
+        quoted.split_once('"').map(|(path, _)| path)
+    } else if kind == "uninstaller" {
+        let end = value.to_ascii_lowercase().match_indices(".exe").find_map(
+            |(index, extension)| {
+                let end = index + extension.len();
+                (value[end..].is_empty() || value[end..].starts_with(char::is_whitespace))
+                    .then_some(end)
+            },
+        )?;
+        Some(&value[..end])
+    } else if kind == "icon" {
+        Some(
             value
                 .rsplit_once(',')
                 .filter(|(_, index)| index.trim().parse::<i32>().is_ok())
                 .map(|(path, _)| path.trim())
-                .unwrap_or(value)
-        } else {
-            value
-        };
+                .unwrap_or(value),
+        )
+    } else {
+        Some(value)
+    }
+}
+
+pub(crate) fn parse_windows_desktop_registration(kind: &str, value: &str, executable_name: &str) -> Option<PathBuf> {
+    let value = extract_windows_registration_path(kind, value)?;
     let path = PathBuf::from(value);
     if !path.is_absolute() {
         return None;
@@ -390,6 +410,33 @@ pub(crate) fn find_windows_registered_workbuddy_executable() -> Option<PathBuf> 
         }
     }
     None
+}
+
+pub(crate) fn find_windows_registered_claude_desktop_executable() -> Option<PathBuf> {
+    collect_windows_desktop_registrations("Claude.exe", windows_display_name_matches_claude_desktop)
+        .into_iter()
+        .find_map(|registration| {
+            let raw_path = extract_windows_registration_path(registration.kind, &registration.value)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute());
+            let squirrel_dir = match registration.kind {
+                "directory" => raw_path,
+                "icon" | "uninstaller" => {
+                    raw_path.and_then(|path| path.parent().map(Path::to_path_buf))
+                }
+                _ => None,
+            };
+            squirrel_dir
+                .filter(|dir| dir.is_dir())
+                .and_then(|dir| find_windows_squirrel_claude_executable(&dir))
+                .or_else(|| {
+                    parse_windows_desktop_registration(
+                        registration.kind,
+                        &registration.value,
+                        "Claude.exe",
+                    )
+                })
+        })
 }
 
 pub(crate) fn read_windows_executable_version(path: &Path) -> Option<String> {
@@ -541,11 +588,15 @@ fn list_appx_packages() -> Vec<WindowsAppxPackage> {
 }
 
 fn package_matches_prefixes(full_name: &str, prefixes: &[&str]) -> bool {
+    let lower_full = full_name.to_ascii_lowercase();
+    let lower_family = family_name_from_full_name(full_name).map(|f| f.to_ascii_lowercase());
     prefixes.iter().any(|prefix| {
-        full_name == *prefix
-            || full_name.starts_with(&format!("{prefix}_"))
-            || family_name_from_full_name(full_name).is_some_and(|family| {
-                family == *prefix || family.starts_with(&format!("{prefix}_"))
+        let lower_prefix = prefix.to_ascii_lowercase();
+        let prefix_underscore = format!("{lower_prefix}_");
+        lower_full == lower_prefix
+            || lower_full.starts_with(&prefix_underscore)
+            || lower_family.as_deref().is_some_and(|family| {
+                family == lower_prefix || family.starts_with(&prefix_underscore)
             })
     })
 }
@@ -667,11 +718,11 @@ pub(crate) fn find_windows_appx_app_id(prefixes: &[&str]) -> Option<String> {
 }
 
 pub(crate) fn find_windows_claude_app_id() -> Option<String> {
-    find_windows_appx_app_id(&["Claude", "Anthropic.Claude"])
+    find_windows_appx_app_id(CLAUDE_DESKTOP_APPX_PREFIXES)
 }
 
 pub(crate) fn read_windows_claude_desktop_store_version() -> Option<String> {
-    find_windows_appx_packages(&["Claude", "Anthropic.Claude"])
+    find_windows_appx_packages(CLAUDE_DESKTOP_APPX_PREFIXES)
         .into_iter()
         .find_map(|package| normalize_detected_agent_version(&package.version))
 }
