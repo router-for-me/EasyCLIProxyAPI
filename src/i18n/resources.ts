@@ -173,6 +173,7 @@ export const zhTW: Record<MessageKey, string> = {
   'oauth.vertex.email': '服務帳號信箱',
   'oauth.vertex.authFile': '憑證檔案',
   'oauth.vertex.import': '匯入 Vertex 憑證',
+  'oauth.vertex.cardAction': '匯入憑證',
   'oauth.vertex.importing': '正在匯入…',
   'authFiles.cooldown.resetButton': '清除冷卻',
   'authFiles.cooldown.resetHint': '清除此憑證的本機路由冷卻狀態',
