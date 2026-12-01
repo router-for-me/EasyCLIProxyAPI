@@ -494,7 +494,7 @@ impl Client {
         } else {
             json!({})
         };
-        let response = self.call("initialize", json!({"protocolVersion":1,"clientCapabilities":capabilities,"clientInfo":{"name":"EasyCLIProxyAPI","version":env!("CARGO_PKG_VERSION")}}), cancel, |_| {})?;
+        let response = self.call("initialize", json!({"protocolVersion":1,"clientCapabilities":capabilities,"clientInfo":{"name":"EasyCLIProxyAPI","version":ecpa_core::app_version()}}), cancel, |_| {})?;
         self.supports_logout = response["agentCapabilities"]["auth"]
             .get("logout")
             .is_some_and(|value| value.is_object() || value == true);

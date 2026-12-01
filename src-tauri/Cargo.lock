@@ -1370,7 +1370,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecpa-account-switch"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-acp"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ecpa-core",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-agent-usage"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "ecpa-core",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-antigravity"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-app"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "ecpa-account-switch",
  "ecpa-acp",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-codex-sessions"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1494,21 +1494,25 @@ dependencies = [
 
 [[package]]
 name = "ecpa-core"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bitflags 2.13.0",
  "chrono",
  "ecpa-macros",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "icu_properties",
  "json5",
  "libc",
  "mime_guess",
+ "miniz_oxide",
  "notify",
  "regex",
  "reqwest 0.12.28",
@@ -1523,6 +1527,8 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "shlex",
+ "simd-adler32",
+ "smallvec",
  "tar",
  "tokio",
  "tokio-rustls",
@@ -1531,6 +1537,7 @@ dependencies = [
  "toml_edit 0.20.2",
  "tower",
  "tracing",
+ "typenum",
  "windows-sys 0.59.0",
  "yaml-edit",
  "zip",
@@ -1538,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-macros"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1547,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-tools"
-version = "0.3.124"
+version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ecpa-core",
