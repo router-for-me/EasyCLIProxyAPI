@@ -1,57 +1,84 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import appLogo from '../../assets/logo.jpg';
-import { Badge } from '../Badge';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import { Monitor } from 'lucide-react';
 import { BrandIcon } from '../BrandIcon';
+import { Tooltip } from '../Tooltip';
 import { useI18n } from '../../i18n';
 import { usePrivacyMask } from '../../privacy';
 import {
-  formatRoutingCooldownShort,
+  edgeIdOf,
   groupRoutingRoutes,
-  routingCooldownSeconds,
+  routingActiveCooldown,
   routingRecordId,
   topologyFromLiveView,
   type buildLiveRouting,
-  type RoutingCooldown,
-  type RoutingModelSummary,
-  type RoutingTargetSummary,
+  type RoutingTopology,
+  type RoutingTopologyEdge,
+  type RoutingTopologyNode,
 } from '../../services/usageRouting';
 import type { UsageRecord } from '../../services/usage';
 import type { RoutingDisplay, RoutingGroup } from '../../services/usageRoutingView';
-import { createPacketPlayer, edgeKey, GATEWAY_NODE, laneKey, type PacketRoute } from './routingPackets';
-import { ROUTE_EXIT_MS, ROUTE_PRESENCE_MS, prefersReducedMotion, useFlip, useLaneMotion, usePrefersReducedMotion, useRowMotion } from './rowMotion';
+import { CooldownLabel, cooldownUntilText } from './CooldownLabel';
+import {
+  computeRoutingLayout,
+  easingOf,
+  laneBetween,
+  routingMetrics,
+  type RoutingLayout,
+  type RoutingMetrics,
+} from './routingLayout';
+import {
+  MOTION_ROUTE_ENTER,
+  MOTION_ROUTE_EXIT,
+  MOTION_ROUTE_PRESENCE,
+  prefersReducedMotion,
+  usePrefersReducedMotion,
+} from './routingMotion';
+import { createPacketPlayer, type PacketRoute } from './routingPackets';
 import { usePresence, type PresencePhase } from './usePresence';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-interface Point {
-  x: number;
-  y: number;
-}
+const ENTER_RISE_PX = 4;
+const LANE_DELAY_MS = Math.round(MOTION_ROUTE_ENTER.duration * 0.6);
+const GLIDE_EASE = easingOf(MOTION_ROUTE_PRESENCE.easing);
 
-const PRESENCE_SHIFT_PX = 12;
-const COMPACT_SPINE_MAX_WIDTH = 620;
-const DENSE_ROWS = 4;
-const GHOST_ID = '\u0000ghost';
-const ORBIT_BOX = 184;
-const TRACKING_MS = ROUTE_PRESENCE_MS + 180;
+/**
+ * Models hold the fixed centre and never lift. Outer cards (clients and
+ * credentials) breathe up 2px and settle back when a request docks, running as
+ * an additive compositor `translate` so it composes with layout glides and
+ * entrance motion without repainting lanes.
+ */
+const BREATH_LIFT_PX = 2;
+const BREATH_RISE_MS = 160;
+const BREATH_MS = 920;
 
-function curve(from: Point, to: Point): string {
-  const dx = (to.x - from.x) * 0.55;
-  return `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${(from.x + dx).toFixed(1)} ${from.y.toFixed(1)}, ${(to.x - dx).toFixed(1)} ${to.y.toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
-}
+const SSR_FALLBACK_WIDTH = 960;
 
-function awayFrom(side: 1 | -1, container: HTMLElement | null): string {
-  const panel = container?.closest<HTMLElement>('[data-testid="dashboard-routing"]') ?? container;
-  const effectiveSide = side === 1 && panel && panel.clientWidth > 0 && panel.clientWidth <= COMPACT_SPINE_MAX_WIDTH ? -1 : side;
-  return `translateX(${effectiveSide * PRESENCE_SHIFT_PX}px)`;
-}
+const STAGES: ReadonlyArray<{
+  stage: 'client' | 'model' | 'target';
+  key: 'clients' | 'models' | 'targets';
+  ariaKey: 'ui.liveRouting.clientsAria' | 'ui.liveRouting.modelsAria' | 'ui.liveRouting.targetsAria';
+}> = [
+  { stage: 'client', key: 'clients', ariaKey: 'ui.liveRouting.clientsAria' },
+  { stage: 'model', key: 'models', ariaKey: 'ui.liveRouting.modelsAria' },
+  { stage: 'target', key: 'targets', ariaKey: 'ui.liveRouting.targetsAria' },
+];
 
-function formatLatency(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return '—';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
-}
+const nodeKeyOf = (node: RoutingTopologyNode) => node.id;
+const edgeKeyOf = (edge: RoutingTopologyEdge) => edge.id;
 
+/** Elements registered by key, releasing detached callbacks on unmount. */
 function useRegistry<T extends Element>() {
   return useMemo(() => {
     const elements = new Map<string, T>();
@@ -63,8 +90,12 @@ function useRegistry<T extends Element>() {
         let callback = callbacks.get(key);
         if (!callback) {
           callback = (element: T | null) => {
-            if (element) elements.set(key, element);
-            else elements.delete(key);
+            if (element) {
+              elements.set(key, element);
+              return;
+            }
+            elements.delete(key);
+            callbacks.delete(key);
           };
           callbacks.set(key, callback);
         }
@@ -74,18 +105,75 @@ function useRegistry<T extends Element>() {
   }, []);
 }
 
-const modelKeyOf = (row: RoutingModelSummary) => row.id;
-const targetKeyOf = (target: RoutingTargetSummary) => target.id;
-const ghostKeyOf = (key: string) => key;
+function restingOpacityOf(element: Element): number {
+  if (typeof getComputedStyle !== 'function') return 1;
+  const value = Number(getComputedStyle(element).opacity);
+  return Number.isFinite(value) ? value : 1;
+}
 
-export function RoutingMap({
-  view,
-  packets,
-  now,
-  paused = false,
-  error,
-}: {
+/**
+ * Fades an element in on mount (drifting from `away`, after `delayMs`) and out
+ * on exit, targeting its own computed resting opacity so neither end snaps.
+ */
+function usePresenceMotion(
+  ref: RefObject<Element | null>,
+  phase: PresencePhase,
+  delayMs: number,
+  away = 'none',
+) {
+  const isReducedMotion = usePrefersReducedMotion();
+  const entranceRef = useRef<Animation | undefined>(undefined);
+
+  useIsomorphicLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || phase !== 'entering' || prefersReducedMotion() || typeof element.animate !== 'function') {
+      return undefined;
+    }
+    const rest = restingOpacityOf(element);
+    entranceRef.current = element.animate(
+      [
+        { opacity: 0, translate: away === 'none' ? '0' : away },
+        { opacity: rest, translate: '0' },
+      ],
+      {
+        duration: MOTION_ROUTE_ENTER.duration,
+        easing: MOTION_ROUTE_ENTER.easing,
+        delay: delayMs,
+        fill: 'backwards',
+      },
+    );
+    return () => entranceRef.current?.cancel();
+    // Run entrance animation strictly once on initial mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (isReducedMotion) entranceRef.current?.cancel();
+  }, [isReducedMotion]);
+
+  useIsomorphicLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || phase !== 'exiting' || isReducedMotion || typeof element.animate !== 'function') {
+      return undefined;
+    }
+    const animation = element.animate(
+      [
+        { opacity: restingOpacityOf(element), translate: '0' },
+        { opacity: 0, translate: away === 'none' ? '0' : away },
+      ],
+      {
+        duration: MOTION_ROUTE_EXIT.duration,
+        easing: MOTION_ROUTE_EXIT.easing,
+        fill: 'forwards',
+      },
+    );
+    return () => animation.cancel();
+  }, [phase, away, isReducedMotion, ref]);
+}
+
+export interface RoutingMapProps {
   view: ReturnType<typeof buildLiveRouting>;
+  topology?: RoutingTopology;
   packets: UsageRecord[];
   now: number;
   paused?: boolean;
@@ -94,160 +182,256 @@ export function RoutingMap({
   focusedRecord?: UsageRecord;
   onFocusRecord?: (record: UsageRecord) => void;
   error?: string;
-}) {
-  const { t } = useI18n();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const layerRef = useRef<SVGGElement>(null);
-  const hubRef = useRef<HTMLDivElement>(null);
-  const gatewayRef = useRef<HTMLSpanElement>(null);
+}
 
-  const paths = useRegistry<SVGPathElement>();
-  const modelTiles = useRegistry<HTMLElement>();
-  const targetTiles = useRegistry<HTMLElement>();
+export const RoutingMap = memo(function RoutingMap({
+  view,
+  topology: passedTopology,
+  packets,
+  now,
+  paused = false,
+}: RoutingMapProps) {
+  const { t } = useI18n();
+  const isServer = typeof window === 'undefined';
+  const planeRef = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<SVGGElement>(null);
+
+  const tiles = useRegistry<HTMLElement>();
+  const lanes = useRegistry<SVGPathElement>();
   const washes = useRegistry<HTMLElement>();
   const halos = useRegistry<HTMLElement>();
 
   const isReducedMotion = usePrefersReducedMotion();
-  const exitMs = isReducedMotion ? 0 : ROUTE_EXIT_MS;
+  const exitMs = isReducedMotion ? 0 : MOTION_ROUTE_EXIT.duration;
 
-  const topology = useMemo(() => topologyFromLiveView(view, now), [view, now]);
-  const isModelsEmpty = topology.models.length === 0;
-  const isTargetsEmpty = topology.targets.length === 0;
-
-  const models = usePresence(topology.models, modelKeyOf, exitMs);
-  const targets = usePresence(topology.targets, targetKeyOf, exitMs);
-  const modelGhostItems = useMemo(() => (isModelsEmpty ? [GHOST_ID] : []), [isModelsEmpty]);
-  const targetGhostItems = useMemo(() => (isTargetsEmpty ? [GHOST_ID] : []), [isTargetsEmpty]);
-  const modelGhosts = usePresence(modelGhostItems, ghostKeyOf, exitMs);
-  const targetGhosts = usePresence(targetGhostItems, ghostKeyOf, exitMs);
-
-  const draw = useCallback(() => {
-    const container = containerRef.current;
-    const gateway = gatewayRef.current;
-    if (!container || !gateway) return;
-
-    const box = container.getBoundingClientRect();
-    if (!(box.width > 0 && box.height > 0)) return;
-    const gwRect = gateway.getBoundingClientRect();
-    const middleY = gwRect.top + gwRect.height / 2 - box.top;
-    const gwLeftX = gwRect.left - box.left;
-    const gwRightX = gwRect.right - box.left;
-    const gwMidX = gwLeftX + gwRect.width / 2;
-
-    const modelAnchors = new Map<string, Point>();
-    for (const [id, element] of modelTiles.entries()) {
-      const rect = element.getBoundingClientRect();
-      modelAnchors.set(id, { x: rect.right - box.left, y: rect.top + rect.height / 2 - box.top });
-    }
-
-    let isSpineLayout = false;
-    const targetAnchors = new Map<string, Point>();
-    for (const [id, element] of targetTiles.entries()) {
-      const rect = element.getBoundingClientRect();
-      const targetMidX = rect.left - box.left + rect.width / 2;
-      const isLeftOfGateway = targetMidX < gwMidX;
-      if (isLeftOfGateway) isSpineLayout = true;
-      targetAnchors.set(id, {
-        x: (isLeftOfGateway ? rect.right : rect.left) - box.left,
-        y: rect.top + rect.height / 2 - box.top,
-      });
-    }
-
-    const portSpread = Math.min(10, gwRect.height * 0.16);
-    const hubIn: Point = isSpineLayout ? { x: gwLeftX, y: middleY - portSpread } : { x: gwLeftX, y: middleY };
-    const hubOut: Point = isSpineLayout ? { x: gwLeftX, y: middleY + portSpread } : { x: gwRightX, y: middleY };
-
-    for (const [key, path] of paths.entries()) {
-      let d = '';
-      if (key.startsWith('in:')) {
-        const from = modelAnchors.get(key.slice(3));
-        if (from) d = curve(from, hubIn);
-      } else if (key.startsWith('out:')) {
-        const to = targetAnchors.get(key.slice(4));
-        if (to) d = curve(hubOut, to);
-      }
-      if (path.getAttribute('d') !== d) path.setAttribute('d', d);
-    }
-  }, [modelTiles, targetTiles, paths]);
-
-  const keysSignature = `${models.map((e) => e.key).join(',')}|${targets.map((e) => `${e.key}:${e.item.cooldown ? 1 : 0}`).join(',')}|${modelGhosts.length}:${targetGhosts.length}`;
-
-  useIsomorphicLayoutEffect(() => {
-    draw();
-  }, [draw, keysSignature]);
-
-  const trackingUntilRef = useRef(0);
-  const trackingFrameRef = useRef(0);
-  const settleFrameRef = useRef(0);
-
-  const stopTracking = useCallback(() => {
-    if (trackingFrameRef.current) {
-      cancelAnimationFrame(trackingFrameRef.current);
-      trackingFrameRef.current = 0;
-    }
-    if (settleFrameRef.current) {
-      cancelAnimationFrame(settleFrameRef.current);
-      settleFrameRef.current = 0;
-    }
-    trackingUntilRef.current = 0;
-  }, []);
-
-  const extendTracking = useCallback(
-    (durationMs = TRACKING_MS) => {
-      if (prefersReducedMotion()) return;
-      trackingUntilRef.current = Math.max(trackingUntilRef.current, performance.now() + durationMs);
-      if (trackingFrameRef.current) return;
-      const step = (ts: number) => {
-        draw();
-        if (ts < trackingUntilRef.current && !prefersReducedMotion()) {
-          trackingFrameRef.current = requestAnimationFrame(step);
-        } else {
-          trackingFrameRef.current = 0;
-          trackingUntilRef.current = 0;
-          settleFrameRef.current = requestAnimationFrame(() => {
-            settleFrameRef.current = 0;
-            draw();
-          });
-        }
-      };
-      trackingFrameRef.current = requestAnimationFrame(step);
-    },
-    [draw],
+  const topology = useMemo(
+    () => passedTopology ?? topologyFromLiveView(view, now),
+    [passedTopology, view, now],
   );
 
-  useEffect(() => () => stopTracking(), [stopTracking]);
-  useIsomorphicLayoutEffect(() => {
-    if (isReducedMotion) stopTracking();
-  }, [isReducedMotion, stopTracking]);
+  const clients = usePresence(topology.clients, nodeKeyOf, exitMs);
+  const models = usePresence(topology.models, nodeKeyOf, exitMs);
+  const targets = usePresence(topology.targets, nodeKeyOf, exitMs);
+  const edges = usePresence(topology.edges, edgeKeyOf, exitMs);
+  const columns = { clients, models, targets };
 
-  const notifyRowMotion = useCallback(() => {
-    extendTracking(TRACKING_MS);
-  }, [extendTracking]);
-
-  const prevKeysRef = useRef(keysSignature);
-  const hasTransientPhase =
-    models.some((entry) => entry.phase !== 'present') ||
-    targets.some((entry) => entry.phase !== 'present') ||
-    modelGhosts.some((entry) => entry.phase !== 'present') ||
-    targetGhosts.some((entry) => entry.phase !== 'present');
+  const [width, setWidth] = useState(() => (isServer ? SSR_FALLBACK_WIDTH : 0));
 
   useIsomorphicLayoutEffect(() => {
-    const keysChanged = prevKeysRef.current !== keysSignature;
-    prevKeysRef.current = keysSignature;
-    if (!isReducedMotion && (hasTransientPhase || keysChanged)) {
-      extendTracking(TRACKING_MS);
+    const plane = planeRef.current;
+    if (!plane) return undefined;
+    const measure = () => {
+      const next = Math.round(plane.getBoundingClientRect().width || plane.clientWidth || 0);
+      if (next > 0) setWidth(next);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const next = Math.round(entries[0]?.contentRect.width ?? plane.clientWidth ?? 0);
+      if (next > 0) setWidth(next);
+    });
+    observer.observe(plane);
+    return () => observer.disconnect();
+  }, []);
+
+  const effectiveWidth = width > 0 ? width : isServer ? SSR_FALLBACK_WIDTH : 0;
+  const metrics = useMemo(() => routingMetrics(effectiveWidth), [effectiveWidth]);
+
+  // Lay out only present/entering nodes and edges; exiting nodes fade where they stood.
+  const layout = useMemo<RoutingLayout>(() => {
+    if (!(effectiveWidth > 0)) return new Map();
+    const present = <T,>(entries: ReadonlyArray<{ key: string; item: T; phase: PresencePhase }>) =>
+      entries.filter((entry) => entry.phase !== 'exiting');
+    return computeRoutingLayout({
+      width: effectiveWidth,
+      columns: {
+        client: present(clients).map((entry) => entry.key),
+        model: present(models).map((entry) => entry.key),
+        target: present(targets).map((entry) => entry.key),
+      },
+      links: present(edges).map((entry) => [entry.item.from, entry.item.to] as const),
+    });
+  }, [effectiveWidth, clients, models, targets, edges]);
+
+  const laneEndsRef = useRef(new Map<string, readonly [string, string]>());
+  laneEndsRef.current = new Map(edges.map((entry) => [entry.key, [entry.item.from, entry.item.to] as const]));
+
+  const paint = useCallback(
+    (positions: RoutingLayout, shape: RoutingMetrics) => {
+      for (const [id, element] of tiles.entries()) {
+        const point = positions.get(id);
+        if (!point) continue;
+        const transform = `translate3d(${point.x.toFixed(2)}px, ${point.y.toFixed(2)}px, 0)`;
+        if (element.style.transform !== transform) element.style.transform = transform;
+      }
+      for (const [id, path] of lanes.entries()) {
+        const ends = laneEndsRef.current.get(id);
+        const from = ends && positions.get(ends[0]);
+        const to = ends && positions.get(ends[1]);
+        const d = from && to ? laneBetween(from, to, shape) : '';
+        if (path.getAttribute('d') !== d) path.setAttribute('d', d);
+      }
+    },
+    [tiles, lanes],
+  );
+
+  const targetRef = useRef<RoutingLayout>(new Map());
+  const shownRef = useRef<RoutingLayout>(new Map());
+  const glideRef = useRef<{ from: RoutingLayout; startedAt: number } | undefined>(undefined);
+  const breathsRef = useRef(new Map<string, Animation>());
+  const modelIdsRef = useRef(new Set<string>());
+  modelIdsRef.current = new Set(topology.models.map((node) => node.id));
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
+  const frameRef = useRef(0);
+
+  const leavingRef = useRef(new Set<string>());
+  const hiddenRef = useRef(new Set<string>());
+
+  const withLeaving = useCallback(
+    (positions: RoutingLayout, shown: RoutingLayout): RoutingLayout => {
+      for (const id of hiddenRef.current) {
+        if (leavingRef.current.has(id)) continue;
+        const element = tiles.get(id);
+        if (element) element.style.visibility = '';
+        hiddenRef.current.delete(id);
+      }
+      if (leavingRef.current.size === 0) return positions;
+      const result = new Map(positions);
+      const { cardWidth, cardHeight } = metricsRef.current;
+      for (const id of leavingRef.current) {
+        const point = shown.get(id);
+        if (!point || result.has(id)) continue;
+        const isCovered = [...positions].some(
+          ([other, at]) =>
+            other !== id && Math.abs(at.x - point.x) < cardWidth && Math.abs(at.y - point.y) < cardHeight,
+        );
+        const element = tiles.get(id);
+        if (element) element.style.visibility = isCovered ? 'hidden' : '';
+        if (isCovered) hiddenRef.current.add(id);
+        else hiddenRef.current.delete(id);
+        if (isCovered) continue;
+        result.set(id, point);
+      }
+      return result;
+    },
+    [tiles],
+  );
+
+  const tick = useCallback(
+    (ts: number) => {
+      frameRef.current = 0;
+      const target = targetRef.current;
+      let base = target;
+      const glide = glideRef.current;
+      if (glide) {
+        const progress = GLIDE_EASE(Math.min(1, (ts - glide.startedAt) / MOTION_ROUTE_PRESENCE.duration));
+        base = new Map();
+        for (const [id, point] of target) {
+          const from = glide.from.get(id) ?? point;
+          base.set(id, {
+            x: from.x + (point.x - from.x) * progress,
+            y: from.y + (point.y - from.y) * progress,
+          });
+        }
+        if (progress >= 1) glideRef.current = undefined;
+      }
+      base = withLeaving(base, glide?.from ?? shownRef.current);
+      shownRef.current = base;
+      paint(base, metricsRef.current);
+      if (glideRef.current) frameRef.current = requestAnimationFrame(tick);
+    },
+    [paint, withLeaving],
+  );
+
+  const kick = useCallback(() => {
+    if (!frameRef.current) frameRef.current = requestAnimationFrame(tick);
+  }, [tick]);
+
+  const settleBreaths = useCallback(() => {
+    for (const animation of breathsRef.current.values()) animation.cancel();
+    breathsRef.current.clear();
+  }, []);
+
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frameRef.current);
+      settleBreaths();
+    },
+    [settleBreaths],
+  );
+
+  const breathe = useCallback(
+    (nodeId: string) => {
+      const element = tiles.get(nodeId);
+      if (
+        prefersReducedMotion() ||
+        !element ||
+        typeof element.animate !== 'function' ||
+        modelIdsRef.current.has(nodeId)
+      ) {
+        return;
+      }
+      const breaths = breathsRef.current;
+      if (breaths.has(nodeId)) return;
+      const animation = element.animate(
+        [
+          { translate: '0 0', easing: 'cubic-bezier(0, 0, 0.4, 1)' },
+          {
+            translate: `0 ${-BREATH_LIFT_PX}px`,
+            offset: BREATH_RISE_MS / BREATH_MS,
+            easing: MOTION_ROUTE_PRESENCE.easing,
+          },
+          { translate: '0 0' },
+        ],
+        { duration: BREATH_MS, composite: 'add' },
+      );
+      breaths.set(nodeId, animation);
+      const settle = () => {
+        if (breaths.get(nodeId) === animation) breaths.delete(nodeId);
+      };
+      animation.finished.then(settle, settle);
+    },
+    [tiles],
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    if (!(width > 0)) return;
+    const from = shownRef.current;
+    targetRef.current = layout;
+    leavingRef.current = new Set(
+      [...clients, ...models, ...targets]
+        .filter((entry) => entry.phase === 'exiting')
+        .map((entry) => entry.key),
+    );
+    const isMoving = [...layout].some(([id, point]) => {
+      const was = from.get(id);
+      return was !== undefined && (Math.abs(was.x - point.x) > 0.5 || Math.abs(was.y - point.y) > 0.5);
+    });
+    if (isMoving && !isReducedMotion && !paused) {
+      glideRef.current = { from, startedAt: performance.now() };
+      paint(
+        withLeaving(new Map([...layout].map(([id, point]) => [id, from.get(id) ?? point])), from),
+        metrics,
+      );
+      kick();
+    } else {
+      glideRef.current = undefined;
+      shownRef.current = withLeaving(layout, from);
+      paint(shownRef.current, metrics);
     }
-  }, [keysSignature, hasTransientPhase, isReducedMotion, extendTracking]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout, width, paint, kick, isReducedMotion, paused]);
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => {
-      draw();
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [draw]);
+    if (!paused && !isReducedMotion) return;
+    cancelAnimationFrame(frameRef.current);
+    frameRef.current = 0;
+    glideRef.current = undefined;
+    settleBreaths();
+    shownRef.current = targetRef.current;
+    if (targetRef.current.size > 0) paint(targetRef.current, metricsRef.current);
+  }, [paused, isReducedMotion, paint, settleBreaths]);
 
   const playerRef = useRef<ReturnType<typeof createPacketPlayer> | undefined>(undefined);
   useEffect(() => {
@@ -258,15 +442,16 @@ export function RoutingMap({
     }
     const player = createPacketPlayer({
       layer: () => layerRef.current,
-      path: paths.get,
+      path: lanes.get,
       wash: washes.get,
       halo: halos.get,
-      gateway: () => hubRef.current,
+      lane: (route) => edgeIdOf(route.clientId, route.modelId),
+      edge: (route, targetId) => edgeIdOf(route.modelId, targetId),
+      onArrive: breathe,
       classNames: {
         packet: 'live-routing-packet',
         packetHead: 'live-routing-packet-head',
         packetTail: 'live-routing-packet-tail',
-        gatewayBusy: 'live-routing-hub-busy',
         washRequest: 'live-routing-wash-request',
         washSuccess: 'live-routing-wash-success',
         washFailure: 'live-routing-wash-failure',
@@ -277,11 +462,11 @@ export function RoutingMap({
       player.dispose();
       playerRef.current = undefined;
     };
-  }, [paths, washes, halos, paused]);
+  }, [lanes, washes, halos, paused, breathe]);
 
   const lastBatchKeyRef = useRef('');
   useEffect(() => {
-    if (paused || !packets.length) return;
+    if (paused || !packets.length || !(width > 0)) return;
     const batchKey = packets.map(routingRecordId).join('|');
     if (!batchKey || batchKey === lastBatchKeyRef.current) return;
     lastBatchKeyRef.current = batchKey;
@@ -290,6 +475,7 @@ export function RoutingMap({
       .slice()
       .reverse()
       .map((route) => ({
+        clientId: route.clientId,
         modelId: route.modelId,
         attempts: route.attempts.map((attempt) => ({
           targetId: attempt.targetId,
@@ -301,407 +487,225 @@ export function RoutingMap({
     if (routes.length > 0) {
       playerRef.current?.play(routes);
     }
-  }, [packets, paused]);
-
-  const isDense = Math.max(models.length, targets.length) > DENSE_ROWS;
+  }, [packets, paused, width]);
 
   return (
-    <div
-      ref={containerRef}
-      className={[
-        'live-routing-wire',
-        'live-routing-map',
-        isDense ? 'live-routing-map-dense' : '',
-        isModelsEmpty ? 'live-routing-map-idle' : '',
-      ]
-        .filter(Boolean)
-        .join(' ')}
-      data-testid="routing-map"
-      data-routing-map=""
-    >
-      <svg className="live-routing-edges" aria-hidden="true">
-        {modelGhosts.map(({ key, phase }) => (
-          <GhostLane key={`ghost-in:${key}`} phase={phase} modelId={GHOST_ID} pathRef={paths.ref(laneKey(GHOST_ID))} />
-        ))}
-        {targetGhosts.map(({ key, phase }) => (
-          <GhostLane key={`ghost-out:${key}`} phase={phase} targetId={GHOST_ID} pathRef={paths.ref(edgeKey(GHOST_ID))} />
-        ))}
-        {models.map(({ key, item, phase }) => (
-          <Lane
-            key={`in:${key}`}
-            phase={phase}
-            modelId={key}
-            isFailing={item.requests > 0 && item.failures === item.requests}
-            pathRef={paths.ref(laneKey(key))}
-          />
-        ))}
-        {targets.map(({ key, item, phase }) => (
-          <Lane
-            key={`out:${key}`}
-            phase={phase}
-            targetId={key}
-            isFailing={item.attempts > 0 && item.failures === item.attempts}
-            isResting={Boolean(item.cooldown)}
-            pathRef={paths.ref(edgeKey(key))}
-          />
-        ))}
-        <g ref={layerRef} data-testid="routing-packets" />
-      </svg>
+    <div className="live-routing-wire live-routing-map" data-testid="routing-map" data-routing-map="">
+      <div
+        ref={planeRef}
+        className={`live-routing-plane${metrics.isCompact ? ' live-routing-plane-compact' : ''}`}
+        style={
+          {
+            height: metrics.planeHeight,
+            '--tile-size': `${metrics.tile}px`,
+            '--card-width': `${metrics.cardWidth}px`,
+            '--card-height': `${metrics.cardHeight}px`,
+          } as CSSProperties
+        }
+      >
+        <svg className="live-routing-lanes" aria-hidden="true">
+          {edges.map(({ key, item, phase }) => {
+            let initialD: string | undefined;
+            if (isServer) {
+              const from = layout.get(item.from);
+              const to = layout.get(item.to);
+              if (from && to) initialD = laneBetween(from, to, metrics);
+            }
+            return (
+              <Lane
+                key={key}
+                phase={phase}
+                fromId={item.from}
+                toId={item.to}
+                initialD={initialD}
+                pathRef={lanes.ref(key)}
+              />
+            );
+          })}
+          <g ref={layerRef} data-testid="routing-packets" />
+        </svg>
 
-      <div className="live-routing-column live-routing-column-models" role="list" aria-label={t('ui.liveRouting.modelsColumn')}>
-        <ColumnHead label={t('ui.liveRouting.modelsColumn')} containerRef={containerRef} onMotion={notifyRowMotion} />
-        {modelGhosts.map(({ key, phase }) => (
-          <GhostNode
-            key={key}
-            side={-1}
-            phase={phase}
-            containerRef={containerRef}
-            onMotion={notifyRowMotion}
-            tileRef={modelTiles.ref(GHOST_ID)}
-            title={error || t(paused ? 'routing.pausedEmpty' : 'routing.waiting')}
-            hint={t('ui.liveRouting.emptyModelsHint')}
-            testId="routing-empty"
-          />
-        ))}
-        {models.map(({ key, item, phase }) => (
-          <ModelNode
-            key={key}
-            row={item}
-            phase={phase}
-            containerRef={containerRef}
-            onMotion={notifyRowMotion}
-            tileRef={modelTiles.ref(key)}
-            washRef={washes.ref(key)}
-            haloRef={halos.ref(key)}
-          />
-        ))}
-        {topology.hiddenModels > 0 ? (
-          <div className="live-routing-column-more">{t('ui.liveRouting.moreModels', { count: topology.hiddenModels })}</div>
-        ) : null}
-      </div>
-
-      <div className="live-routing-center">
-        <div ref={hubRef} className="live-routing-hub" data-testid="routing-gateway" data-route-gateway="true">
-          <svg className="live-routing-orbits" viewBox={`0 0 ${ORBIT_BOX} ${ORBIT_BOX}`} aria-hidden="true">
-            <circle className="live-routing-orbit-outer" cx={ORBIT_BOX / 2} cy={ORBIT_BOX / 2} r={ORBIT_BOX / 2 - 1} />
-            <circle className="live-routing-orbit-inner" cx={ORBIT_BOX / 2} cy={ORBIT_BOX / 2} r={ORBIT_BOX / 2 - 26} />
-          </svg>
-          <span className="live-routing-hub-glow" aria-hidden="true" />
-          <span
-            ref={gatewayRef}
-            className="live-routing-tile live-routing-gateway"
-            data-route-hub=""
-            role="img"
-            aria-label={t('ui.liveRouting.gatewayLabel')}
-          >
-            <TileLight washRef={washes.ref(GATEWAY_NODE)} haloRef={halos.ref(GATEWAY_NODE)} />
-            <img src={appLogo} width={34} height={34} alt="" />
-          </span>
-        </div>
-      </div>
-
-      <div className="live-routing-column live-routing-column-targets" role="list" aria-label={t('ui.liveRouting.targetsColumn')}>
-        <ColumnHead label={t('ui.liveRouting.targetsColumn')} containerRef={containerRef} onMotion={notifyRowMotion} />
-        {targetGhosts.map(({ key, phase }) => (
-          <GhostNode
-            key={key}
-            side={1}
-            phase={phase}
-            containerRef={containerRef}
-            onMotion={notifyRowMotion}
-            tileRef={targetTiles.ref(GHOST_ID)}
-            title={t('ui.liveRouting.emptyTargetsTitle')}
-            hint={t('ui.liveRouting.emptyTargetsHint')}
-          />
-        ))}
-        {targets.map(({ key, item, phase }) => (
-          <TargetNode
-            key={key}
-            target={item}
-            phase={phase}
-            now={now}
-            containerRef={containerRef}
-            onMotion={notifyRowMotion}
-            tileRef={targetTiles.ref(key)}
-            washRef={washes.ref(key)}
-            haloRef={halos.ref(key)}
-          />
-        ))}
-        {topology.hiddenTargets > 0 ? (
-          <div className="live-routing-column-more">{t('ui.liveRouting.moreTargets', { count: topology.hiddenTargets })}</div>
-        ) : null}
+        {effectiveWidth > 0
+          ? STAGES.map(({ stage, key, ariaKey }) => (
+              <div
+                key={stage}
+                role="list"
+                aria-label={t(ariaKey, { count: topology[key].length + topology.hidden[stage] })}
+              >
+                {columns[key].map(({ key: id, item, phase }) => {
+                  const ssrPoint = isServer ? layout.get(id) : undefined;
+                  const initialTransform = ssrPoint
+                    ? `translate3d(${ssrPoint.x}px, ${ssrPoint.y}px, 0)`
+                    : undefined;
+                  return (
+                    <TopologyNode
+                      key={id}
+                      node={item}
+                      phase={phase}
+                      isCompact={metrics.isCompact}
+                      now={now}
+                      initialTransform={initialTransform}
+                      tileRef={tiles.ref(id)}
+                      washRef={washes.ref(id)}
+                      haloRef={halos.ref(id)}
+                    />
+                  );
+                })}
+              </div>
+            ))
+          : null}
       </div>
     </div>
   );
-}
-
-function ColumnHead({
-  label,
-  containerRef,
-  onMotion,
-}: {
-  label: string;
-  containerRef: RefObject<HTMLElement | null>;
-  onMotion: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useFlip(ref, containerRef, onMotion);
-  return (
-    <div ref={ref} className="live-routing-column-head">
-      {label}
-    </div>
-  );
-}
+});
 
 function Lane({
   phase,
-  modelId,
-  targetId,
-  isFailing,
-  isResting = false,
+  fromId,
+  toId,
+  initialD,
   pathRef,
 }: {
   phase: PresencePhase;
-  modelId?: string;
-  targetId?: string;
-  isFailing: boolean;
-  isResting?: boolean;
+  fromId: string;
+  toId: string;
+  initialD?: string;
   pathRef: (element: SVGPathElement | null) => void;
 }) {
-  const groupRef = useRef<SVGGElement>(null);
-  useLaneMotion(groupRef, phase);
-  const classes = [
-    'live-routing-edge',
-    isFailing ? 'live-routing-edge-failing' : '',
-    isResting ? 'live-routing-edge-resting' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return (
-    <g ref={groupRef} data-testid="routing-lane">
-      <path ref={pathRef} data-model={modelId} data-target={targetId} className={classes} />
-    </g>
+  const ref = useRef<SVGPathElement | null>(null);
+  const setRef = useCallback(
+    (element: SVGPathElement | null) => {
+      ref.current = element;
+      pathRef(element);
+    },
+    [pathRef],
   );
-}
-
-function GhostLane({
-  phase,
-  modelId,
-  targetId,
-  pathRef,
-}: {
-  phase: PresencePhase;
-  modelId?: string;
-  targetId?: string;
-  pathRef: (element: SVGPathElement | null) => void;
-}) {
-  const groupRef = useRef<SVGGElement>(null);
-  useLaneMotion(groupRef, phase);
+  usePresenceMotion(ref, phase, LANE_DELAY_MS);
   return (
-    <g ref={groupRef}>
-      <path ref={pathRef} data-model={modelId} data-target={targetId} className="live-routing-edge live-routing-edge-ghost" />
-    </g>
-  );
-}
-
-function GhostNode({
-  side,
-  phase,
-  containerRef,
-  onMotion,
-  tileRef,
-  title,
-  hint,
-  testId,
-}: {
-  side: 1 | -1;
-  phase: PresencePhase;
-  containerRef: RefObject<HTMLElement | null>;
-  onMotion: () => void;
-  tileRef: (element: HTMLElement | null) => void;
-  title: string;
-  hint: string;
-  testId?: string;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useRowMotion(ref, containerRef, { phase, away: awayFrom(side, containerRef.current), onMotion });
-  const tile = (
-    <span
-      ref={tileRef}
-      className="live-routing-tile live-routing-tile-ghost"
-      data-route-model={side < 0 ? GHOST_ID : undefined}
-      data-route-target={side > 0 ? GHOST_ID : undefined}
-      aria-hidden="true"
+    <path
+      ref={setRef}
+      d={initialD}
+      className="live-routing-edge"
+      data-testid="routing-lane"
+      data-from={fromId}
+      data-to={toId}
+      data-phase={phase}
     />
   );
-  return (
-    <div ref={ref} className="live-routing-node live-routing-node-ghost" data-testid={testId}>
-      {side > 0 ? tile : null}
-      <span className="live-routing-row-text">
-        <span className="live-routing-row-name">{title}</span>
-        <span className="live-routing-row-meta">{hint}</span>
-      </span>
-      {side < 0 ? tile : null}
-    </div>
-  );
 }
 
-function TileLight({
-  washRef,
-  haloRef,
-}: {
-  washRef: (element: HTMLElement | null) => void;
-  haloRef: (element: HTMLElement | null) => void;
-}) {
-  return (
-    <>
-      <span ref={haloRef} className="live-routing-halo" aria-hidden="true" />
-      <span ref={washRef} className="live-routing-wash" aria-hidden="true" />
-    </>
-  );
+function nodeMark(node: RoutingTopologyNode): ReactNode {
+  if (node.stage === 'client') {
+    if (!node.iconHint || node.clientId === 'unknown' || node.clientId === 'other') {
+      return <Monitor size={18} aria-hidden="true" />;
+    }
+    return <BrandIcon name={node.iconHint} size={18} />;
+  }
+  return <BrandIcon name={node.iconHint || node.name} size={20} />;
 }
 
-function ModelNode({
-  row,
+const TopologyNode = memo(function TopologyNode({
+  node,
   phase,
-  containerRef,
-  onMotion,
+  isCompact,
+  now,
+  initialTransform,
   tileRef,
   washRef,
   haloRef,
 }: {
-  row: RoutingModelSummary;
+  node: RoutingTopologyNode;
   phase: PresencePhase;
-  containerRef: RefObject<HTMLElement | null>;
-  onMotion: () => void;
+  isCompact: boolean;
+  now: number;
+  initialTransform?: string;
   tileRef: (element: HTMLElement | null) => void;
   washRef: (element: HTMLElement | null) => void;
   haloRef: (element: HTMLElement | null) => void;
 }) {
   const { t, formatNumber } = useI18n();
   const privacy = usePrivacyMask();
-  const ref = useRef<HTMLDivElement>(null);
-  useRowMotion(ref, containerRef, { phase, away: awayFrom(-1, containerRef.current), onMotion });
-  const shownName = privacy.text(row.name);
+  const ref = useRef<HTMLDivElement | null>(null);
+  usePresenceMotion(ref, phase, 0, `0 ${ENTER_RISE_PX}px`);
 
-  return (
-    <div ref={ref} role="listitem" className="live-routing-node" data-testid="routing-model" data-phase={phase}>
+  const setRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      ref.current = element;
+      tileRef(element);
+    },
+    [tileRef],
+  );
+
+  const rawName =
+    node.stage === 'client'
+      ? node.clientId === 'unknown'
+        ? t('routing.unknownClient')
+        : node.clientId === 'other'
+          ? t('routing.otherClient')
+          : node.name || t('routing.unknownClient')
+      : node.name;
+  const shownName = node.stage === 'client' ? rawName : privacy.text(rawName);
+  const shownMeta = node.meta ? privacy.text(node.meta) : '';
+  const rate = t('ui.liveRouting.rate', { count: formatNumber(node.count) });
+
+  const activeCooldown =
+    node.stage === 'target' && node.cooldown ? routingActiveCooldown(node.cooldown, now) : null;
+  const isResting = Boolean(activeCooldown);
+  const isRefusing = node.stage === 'target' && node.failures > 0 && !isResting;
+
+  const untilText =
+    isCompact && isResting && node.cooldown ? cooldownUntilText(t, node.cooldown, now) : '';
+  const failText = isRefusing ? t('ui.liveRouting.failedShort', { count: formatNumber(node.failures) }) : '';
+
+  const compactTooltipMeta = isCompact ? (
+    <span className="live-routing-tip-rows">
+      <span>{shownMeta || rate}</span>
+      {untilText ? <span className="live-routing-tip-warn">{untilText}</span> : null}
+      {failText ? <span className="live-routing-tip-danger">{failText}</span> : null}
+    </span>
+  ) : undefined;
+
+  const card = (
+    <div
+      ref={setRef}
+      role="listitem"
+      className={`live-routing-node${isResting ? ' live-routing-node-resting' : ''}`}
+      data-testid={`routing-${node.stage}`}
+      data-node={node.id}
+      data-phase={phase}
+      tabIndex={isCompact ? 0 : undefined}
+      style={initialTransform ? { transform: initialTransform } : undefined}
+    >
+      <span ref={haloRef} className="live-routing-halo live-routing-card-halo" aria-hidden="true" />
+      <span ref={washRef} className="live-routing-wash live-routing-card-wash" aria-hidden="true" />
+      <span className="live-routing-tile live-routing-mark-well" aria-hidden="true">
+        {nodeMark(node)}
+      </span>
+      {isCompact && (isResting || isRefusing) ? (
+        <span
+          className={`live-routing-corner-mark ${
+            isResting ? 'live-routing-corner-resting' : 'live-routing-corner-refusing'
+          }`}
+          aria-hidden="true"
+        />
+      ) : null}
       <span className="live-routing-row-text">
-        <span className="live-routing-row-name" title={shownName}>
+        <span className="live-routing-row-name" title={!isCompact ? shownName : undefined}>
           {shownName}
         </span>
         <span className="live-routing-row-meta">
-          {t('ui.liveRouting.requestsCount', { count: formatNumber(row.requests) })}
-          {row.latencyMs > 0 ? ` · ${formatLatency(row.latencyMs)}` : ''}
-          {row.failures > 0 ? (
-            <span className="live-routing-row-failures">
-              {t('routing.failures', { count: formatNumber(row.failures) })}
-            </span>
-          ) : null}
-        </span>
-      </span>
-      <span ref={tileRef} className="live-routing-tile" data-route-model={row.id}>
-        <TileLight washRef={washRef} haloRef={haloRef} />
-        <BrandIcon name={row.name || row.provider} size={20} />
-      </span>
-    </div>
-  );
-}
-
-function CooldownBadge({ cooldown, now }: { cooldown: RoutingCooldown; now: number }) {
-  const { t } = useI18n();
-  const [tickNow, setTickNow] = useState(now);
-
-  useEffect(() => {
-    setTickNow(now);
-  }, [now]);
-
-  useEffect(() => {
-    const remainingSec = routingCooldownSeconds(cooldown, tickNow);
-    if (remainingSec <= 0) return undefined;
-    const stepMs = remainingSec <= 120 ? 1000 : 15_000;
-    const timer = setTimeout(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        setTickNow(Date.now());
-      }
-    }, stepMs);
-    return () => clearTimeout(timer);
-  }, [cooldown, tickNow]);
-
-  const seconds = routingCooldownSeconds(cooldown, tickNow);
-  const formatted = formatRoutingCooldownShort(seconds);
-  const unitKey =
-    formatted.unit === 's'
-      ? 'ui.liveRouting.unitS'
-      : formatted.unit === 'min'
-        ? 'ui.liveRouting.unitMin'
-        : 'ui.liveRouting.unitH';
-
-  return (
-    <Badge tone="warning" size="sm">
-      {t('ui.liveRouting.coolingShort', { value: formatted.value, unit: t(unitKey) })}
-    </Badge>
-  );
-}
-
-function TargetNode({
-  target,
-  phase,
-  now,
-  containerRef,
-  onMotion,
-  tileRef,
-  washRef,
-  haloRef,
-}: {
-  target: RoutingTargetSummary;
-  phase: PresencePhase;
-  now: number;
-  containerRef: RefObject<HTMLElement | null>;
-  onMotion: () => void;
-  tileRef: (element: HTMLElement | null) => void;
-  washRef: (element: HTMLElement | null) => void;
-  haloRef: (element: HTMLElement | null) => void;
-}) {
-  const { t, formatNumber } = useI18n();
-  const privacy = usePrivacyMask();
-  const ref = useRef<HTMLDivElement>(null);
-  useRowMotion(ref, containerRef, { phase, away: awayFrom(1, containerRef.current), onMotion });
-  const shownTitle = privacy.text(target.title);
-  const shownCred = privacy.text(target.credential);
-  const metaParts = [
-    shownCred,
-    target.attempts > 0 ? `${formatNumber(target.attempts)} · ${formatLatency(target.latencyMs)}` : '',
-  ].filter(Boolean);
-
-  return (
-    <div
-      ref={ref}
-      role="listitem"
-      className={`live-routing-node${target.cooldown ? ' live-routing-node-resting' : ''}`}
-      data-testid="routing-target"
-      data-phase={phase}
-    >
-      <span ref={tileRef} className="live-routing-tile" data-route-target={target.id}>
-        <TileLight washRef={washRef} haloRef={haloRef} />
-        <BrandIcon name={target.iconHint} size={20} />
-      </span>
-      <span className="live-routing-row-text">
-        <span className="live-routing-row-title">
-          <span className="live-routing-row-name" title={shownTitle}>
-            {shownTitle}
-          </span>
-          {target.cooldown ? <CooldownBadge cooldown={target.cooldown} now={now} /> : null}
-        </span>
-        <span className="live-routing-row-meta" title={shownCred || undefined}>
-          {metaParts.join(' · ') || '—'}
-          {target.failures > 0 && !target.cooldown ? (
-            <span className="live-routing-row-failures">
-              {t('routing.failures', { count: formatNumber(target.failures) })}
-            </span>
-          ) : null}
+          <span title={!isCompact && shownMeta ? shownMeta : undefined}>{shownMeta || rate}</span>
+          {isResting && node.cooldown ? <CooldownLabel cooldown={node.cooldown} nowMs={now} /> : null}
+          {isRefusing ? <span className="live-routing-row-failures">{failText}</span> : null}
         </span>
       </span>
     </div>
   );
-}
+
+  if (!isCompact) return card;
+  return (
+    <Tooltip content={shownName} meta={compactTooltipMeta} placement="top" delay={120}>
+      {card}
+    </Tooltip>
+  );
+});

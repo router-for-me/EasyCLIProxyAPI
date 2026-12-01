@@ -65,7 +65,7 @@ const dense = (count = 12) =>
   );
 
 const render = (node: React.ReactNode) => renderToStaticMarkup(<I18nProvider>{node}</I18nProvider>);
-const wires = (html: string) => html.match(/<svg class="live-routing-edges"[^>]*>([\s\S]*?)<\/svg>/)?.[1] ?? '';
+const wires = (html: string) => html.match(/<svg class="live-routing-lanes"[^>]*>([\s\S]*?)<\/svg>/)?.[1] ?? '';
 
 describe('routing projection and view helpers', () => {
   it('isolates Agent, requested model, and recorded upstream provider with stable polling identities', () => {
@@ -121,8 +121,8 @@ describe('routing projection and view helpers', () => {
     expect(group.coolingCount).toBe(1);
     const html = render(<RoutingMap view={view} packets={[]} now={now} />);
     expect(html).toContain('shared-model');
-    expect(html).toContain('2 failed');
-    expect(html).toContain('Cooling 20s');
+    expect(html).toContain('1 failed');
+    expect(html).toContain('Quota exceeded, back in 20 s');
     expect(wires(html)).not.toMatch(/<(text|tspan|title|foreignObject)\b/);
   });
 
@@ -177,7 +177,7 @@ describe('routing projection and view helpers', () => {
 
     const html = render(<RoutingSnapshot view={buildLiveRouting([old, newest], [], now)} packets={[]} now={now} />);
     expect(html).toContain('requested-model');
-    expect(html).toContain('2 req');
+    expect(html).toContain('<b>2</b> req/min');
     expect(html).toContain('1 failed');
     for (const secret of ['raw-secret', 'private@email.test', 'token=secret']) {
       expect(html).not.toContain(secret);
@@ -192,19 +192,24 @@ describe('routing projection and view helpers', () => {
     for (const locale of supportedLocales) {
       for (const key of [
         'ui.liveRouting.liveBadge',
-        'ui.liveRouting.modelsColumn',
-        'ui.liveRouting.targetsColumn',
-        'ui.liveRouting.gatewayLabel',
-        'ui.liveRouting.emptyModelsHint',
-        'ui.liveRouting.emptyTargetsTitle',
-        'ui.liveRouting.emptyTargetsHint',
-        'ui.liveRouting.requestsCount',
-        'ui.liveRouting.moreModels',
-        'ui.liveRouting.moreTargets',
-        'ui.liveRouting.coolingShort',
+        'ui.liveRouting.rate',
+        'ui.liveRouting.clientsAria',
+        'ui.liveRouting.modelsAria',
+        'ui.liveRouting.targetsAria',
+        'ui.liveRouting.emptyTitle',
+        'ui.liveRouting.emptyHint',
+        'ui.liveRouting.failedShort',
+        'ui.liveRouting.quotaExceeded',
+        'ui.liveRouting.rateLimited',
+        'ui.liveRouting.resting',
+        'ui.liveRouting.backIn',
+        'ui.liveRouting.backAt',
+        'ui.liveRouting.unitS',
+        'ui.liveRouting.unitMin',
+        'ui.liveRouting.unitH',
       ] as const) {
-        expect(translate(locale, key, { count: 2, value: 15, unit: 's' })).not.toBe(key);
-        expect(translate(locale, key, { count: 2, value: 15, unit: 's' }).length).toBeGreaterThan(0);
+        expect(translate(locale, key, { count: 2, cause: 'Rate limited', value: 15, unit: 's', time: '12:30' })).not.toBe(key);
+        expect(translate(locale, key, { count: 2, cause: 'Rate limited', value: 15, unit: 's', time: '12:30' }).length).toBeGreaterThan(0);
       }
     }
   });
