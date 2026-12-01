@@ -117,7 +117,7 @@ pub fn acknowledge_update_runtime_with_probe(
     };
     let ack = UpdateRuntimeAck {
         schema_version: 1,
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: crate::app_version().to_string(),
         gui_pid: std::process::id(),
         core,
     };
@@ -294,9 +294,10 @@ pub(crate) fn open_external_url(app: crate::runtime::AppHandle, url: String) -> 
 }
 
 pub(crate) fn local_app_version_baselines() -> AppVersionBaselines {
-    let family = option_env!("ECPA_RELEASE_FAMILY");
-    let stable = option_env!("ECPA_STABLE_SERIES_VERSION");
-    let preview = option_env!("ECPA_PREVIEW_SERIES_VERSION");
+    let info = crate::build_info();
+    let family = info.release_family;
+    let stable = info.stable_series_version;
+    let preview = info.preview_series_version;
     let marker = if family.is_none() {
         read_local_portable_app_manifest().filter(|manifest| {
             manifest.schema_version == 1
@@ -314,7 +315,7 @@ pub(crate) fn local_app_version_baselines() -> AppVersionBaselines {
         family,
         stable,
         preview,
-        env!("CARGO_PKG_VERSION"),
+        info.app_version,
         marker.as_ref().map(|manifest| manifest.version.as_str()),
     )
 }
@@ -323,12 +324,13 @@ fn apply_webui_version_baseline(
     app: &crate::runtime::AppHandle,
     baselines: &mut AppVersionBaselines,
 ) {
+    let app_version = crate::app_version();
     if app.capabilities().mode == "webui"
         && baselines.stable.is_none()
         && baselines.installed_series != Some(AppVersionSeries::Preview)
-        && AppVersionSeries::Stable.accepts(env!("CARGO_PKG_VERSION"))
+        && AppVersionSeries::Stable.accepts(app_version)
     {
-        baselines.stable = Some(normalize_version(env!("CARGO_PKG_VERSION")));
+        baselines.stable = Some(normalize_version(app_version));
         if baselines.installed_series.is_none() {
             baselines.installed_series = Some(AppVersionSeries::Stable);
         }
@@ -491,7 +493,7 @@ pub(crate) async fn resolve_app_update_for_variant(
         "Failed to create version check client",
     )?;
     let requested_source = config.selected_download_candidate();
-    let package_version = env!("CARGO_PKG_VERSION");
+    let package_version = crate::app_version();
     let update_channel = normalize_update_channel(&config.update_channel);
     let mut channel_tag = update_channel_tag(&update_channel);
     validate_version_download_source(
@@ -708,7 +710,7 @@ pub(crate) async fn fetch_portable_update_manifest_from_gitcode(
     let release_url = format!("https://api.gitcode.com/api/v5/repos/{repository}/releases/latest");
     let release = app_update_metadata_request(client, &release_url)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, APP_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, app_user_agent())
         .send()
         .await
         .map_err(|error| format!("query GitCode latest release: {}", update_request_error(error)))?
@@ -729,7 +731,7 @@ pub(crate) async fn fetch_portable_update_manifest_url(
 ) -> Result<PortableUpdateManifest, String> {
     let manifest = app_update_metadata_request(client, url)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, APP_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, app_user_agent())
         .send()
         .await
         .map_err(|error| format!("request update manifest: {}", update_request_error(error)))?
@@ -772,11 +774,11 @@ async fn gui_github_token(
 }
 
 pub(crate) fn configured_gitcode_gui_repository() -> Option<&'static str> {
-    configured_gitcode_repository(option_env!("GITCODE_GUI_REPOSITORY"))
+    configured_gitcode_repository(crate::build_info().gitcode_gui_repository)
 }
 
 pub(crate) fn configured_gitcode_core_repository() -> Option<&'static str> {
-    configured_gitcode_repository(option_env!("GITCODE_CORE_REPOSITORY"))
+    configured_gitcode_repository(crate::build_info().gitcode_core_repository)
 }
 
 pub(crate) fn configured_gitcode_repository(
@@ -1293,7 +1295,7 @@ pub(crate) fn validate_local_portable_app_manifest_for_variant(
         fs::read_to_string(&path).map_err(|error| format!("Failed to read portable version marker: {error}"))?;
     let manifest = serde_json::from_str::<PortableAppManifest>(&contents)
         .map_err(|error| format!("Failed to parse portable version marker: {error}"))?;
-    let binary_version = env!("CARGO_PKG_VERSION");
+    let binary_version = crate::app_version();
     let version_matches = normalize_version(&manifest.version) == normalize_version(binary_version);
     let is_test_environment = is_test_or_prerelease_version(&manifest.version)
         || is_test_or_prerelease_version(binary_version)
@@ -2072,7 +2074,7 @@ pub(crate) async fn download_portable_update_archive_url(
     let response = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/octet-stream")
-        .header(reqwest::header::USER_AGENT, APP_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, app_user_agent())
         .send()
         .await
         .map_err(|error| format!("Failed to download application update: {}", update_request_error(error)))?

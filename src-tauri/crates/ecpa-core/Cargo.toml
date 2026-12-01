@@ -1,23 +1,27 @@
 [package]
 name = "ecpa-core"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 description = "Shared headless-capable core backend for EasyCLIProxyAPI"
 
 [dependencies]
 base64.workspace = true
+bitflags.workspace = true
 chrono.workspace = true
 ecpa-macros = { path = "../ecpa-macros" }
 flate2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+getrandom_04.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
+icu_properties.workspace = true
 json5.workspace = true
 mime_guess.workspace = true
+miniz_oxide.workspace = true
 notify.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -32,6 +36,8 @@ serde_norway.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
 shlex.workspace = true
+simd-adler32.workspace = true
+smallvec.workspace = true
 tar.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
@@ -40,6 +46,7 @@ toml.workspace = true
 toml_edit.workspace = true
 tower.workspace = true
 tracing.workspace = true
+typenum.workspace = true
 yaml-edit.workspace = true
 zip.workspace = true
 

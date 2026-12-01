@@ -146,7 +146,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     }))).toThrow('cargo metadata failed with exit code 101: manifest parse error');
   });
 
-  it('supports workspace-inherited package version and updates all local workspace members in Cargo.lock', async () => {
+  it('supports workspace-inherited package version for app binaries without bumping internal library crates in Cargo.lock', async () => {
     const manifest = `[workspace]
 resolver = "2"
 members = ["crates/ecpa-core", "crates/ecpa-web"]
@@ -169,7 +169,7 @@ version = "1.0.0"
 
 [[package]]
 name = "ecpa-core"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "ecpa-web"
@@ -188,7 +188,7 @@ version = "1.0.0"
       validateProject: async () => {},
     });
     expect(files.get('Cargo.lock')).toContain('name = "cpa-gui"\nversion = "2.1.0"');
-    expect(files.get('Cargo.lock')).toContain('name = "ecpa-core"\nversion = "2.1.0"');
+    expect(files.get('Cargo.lock')).toContain('name = "ecpa-core"\nversion = "0.1.0"');
     expect(files.get('Cargo.lock')).toContain('name = "ecpa-web"\nversion = "2.1.0"');
   });
 });

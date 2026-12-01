@@ -1,6 +1,6 @@
 [package]
 name = "ecpa-codex-sessions"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 description = "Codex session browser, context editor, and repair tools for EasyCLIProxyAPI"

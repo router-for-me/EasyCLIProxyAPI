@@ -1,0 +1,46 @@
+name: Forward tag release to main
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'only-preview'
+      - 'preview-*'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    name: Dispatch release build on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Forward tag to release.yml on default branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+          TAG_SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          # Mirror release.yml's tag classification: only pure stable semver tags
+          # (vX.Y.Z) publish as stable; prerelease and preview tags stay prerelease.
+          prerelease="true"
+          if [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            prerelease="false"
+          fi
+
+          gh workflow run release.yml \
+            --repo "$GH_REPO" \
+            --ref "$DEFAULT_BRANCH" \
+            -f "release_tag=$TAG_NAME" \
+            -f "prerelease=$prerelease" \
+            -f "source_sha=$TAG_SHA" \
+            -f "from_tag_push=true"
+
+          echo "Forwarded tag \`$TAG_NAME\` (\`$TAG_SHA\`) to \`release.yml\` on \`$DEFAULT_BRANCH\` (prerelease=$prerelease) so Rust build caches are read from and saved to \`refs/heads/$DEFAULT_BRANCH\`." >> "$GITHUB_STEP_SUMMARY"

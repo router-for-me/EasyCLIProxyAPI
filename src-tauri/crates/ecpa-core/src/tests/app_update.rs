@@ -2046,12 +2046,12 @@ fn update_runtime_ack_rejects_gui_only_ack_and_times_out_without_deleting_backup
     fs::write(&backup, b"recoverable old app").unwrap();
     let ack = root.join("update-started.ack");
     // The old GUI setup acknowledgement is not runtime readiness.
-    fs::write(&ack, env!("CARGO_PKG_VERSION")).unwrap();
+    fs::write(&ack, crate::app_version()).unwrap();
     let mut child = Command::new("sleep").arg("30").spawn().unwrap();
     let result = wait_for_update_runtime_ack(
         &mut child,
         &ack,
-        env!("CARGO_PKG_VERSION"),
+        crate::app_version(),
         Duration::from_millis(75),
     );
     child.kill().unwrap();

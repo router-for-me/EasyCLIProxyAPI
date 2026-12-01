@@ -5,6 +5,7 @@ pub mod app_settings;
 pub mod app_update;
 mod app_version_series;
 pub mod auto_update;
+pub mod build_info;
 mod claude_catalog;
 mod codex_catalog;
 pub mod configuration_watcher;
@@ -50,6 +51,8 @@ pub use agents::state::sha256_bytes;
 pub use agents::windows_probe::windows_build_number;
 pub use app_settings::*;
 pub use app_update::*;
+pub use build_info::{app_user_agent, app_version, build_info, init_build_info, AppBuildInfo};
+use build_info::cpa_user_agent;
 pub use core_config::*;
 pub use core_runtime::*;
 use flate2::read::GzDecoder;
@@ -223,16 +226,6 @@ const AGENT_PHASE_RESTORING: &str = "restoring";
 const AGENT_PHASE_RECOVERY: &str = "recovery";
 #[cfg(test)]
 const AGENT_MODIFICATION_STATE_CONFLICT: &str = "conflict";
-const USER_AGENT: &str = concat!(
-    "CPA-GUI/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/router-for-me/CLIProxyAPI)"
-);
-pub const APP_USER_AGENT: &str = concat!(
-    "EasyCLIProxyAPI/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/router-for-me/EasyCLIProxyAPI)"
-);
 static CORE_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 pub static AGENT_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
@@ -1404,9 +1397,10 @@ pub fn default_true() -> bool {
 
 fn default_update_channel() -> String {
     // Official packages use their explicit family; retain the historic default for older builds.
-    let preview = match option_env!("ECPA_RELEASE_FAMILY") {
+    let info = build_info();
+    let preview = match info.release_family {
         Some(family) => family == "preview",
-        None => app_version_series::is_preview_package(env!("CARGO_PKG_VERSION")),
+        None => app_version_series::is_preview_package(info.app_version),
     };
     if preview {
         "preview".to_string()

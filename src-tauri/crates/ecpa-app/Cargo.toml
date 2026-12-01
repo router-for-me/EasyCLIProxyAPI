@@ -1,6 +1,6 @@
 [package]
 name = "ecpa-app"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 description = "Unified RPC dispatcher and lifecycle coordinator for EasyCLIProxyAPI shells"

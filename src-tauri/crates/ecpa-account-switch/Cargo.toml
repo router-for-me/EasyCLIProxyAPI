@@ -1,6 +1,6 @@
 [package]
 name = "ecpa-account-switch"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 description = "Direct account switching, vault encryption, and OAuth adapters for EasyCLIProxyAPI"

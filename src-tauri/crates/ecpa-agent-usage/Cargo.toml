@@ -1,6 +1,6 @@
 [package]
 name = "ecpa-agent-usage"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 description = "Standalone agent usage collectors and SQLite store for EasyCLIProxyAPI"

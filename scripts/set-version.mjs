@@ -56,18 +56,9 @@ export async function applyAppVersion(requestedVersion, {
     version,
     lockfile,
   );
-  for (const member of [
-    'ecpa-core',
-    'ecpa-acp',
-    'ecpa-agent-usage',
-    'ecpa-account-switch',
-    'ecpa-codex-sessions',
-    'ecpa-antigravity',
-    'ecpa-tools',
-    'ecpa-app',
-    'ecpa-web',
-    'ecpa-macros',
-  ]) {
+  // Only top-level binary crates inherit workspace.package.version; internal library
+  // crates pin a fixed version so release version bumps do not invalidate their caches.
+  for (const member of ['ecpa-web']) {
     nextLockContents = setCargoLockPackageVersion(
       nextLockContents,
       member,

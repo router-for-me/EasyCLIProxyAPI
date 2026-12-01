@@ -452,7 +452,7 @@ pub(crate) async fn download_electron_runtime(
     };
 
     let client = reqwest::Client::builder()
-        .user_agent(ecpa_core::APP_USER_AGENT)
+        .user_agent(ecpa_core::app_user_agent())
         .build()
         .map_err(|e| format!("Failed to create download client: {e}"))?;
 
