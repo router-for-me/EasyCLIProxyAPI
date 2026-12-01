@@ -35,7 +35,7 @@ export const SIDEBAR_HUBS: readonly SidebarHubDefinition[] = [
   { id: 'config', pageIds: ['config'] },
   { id: 'account-switching', pageIds: ['account-switching'] },
   { id: 'agents', labelKey: 'app.nav.hub.agents', pageIds: ['agents', 'mcp-skills', 'antigravity-manage'] },
-  { id: 'usage', labelKey: 'app.nav.hub.usage', pageIds: ['usage-records', 'agent-usage'] },
+  { id: 'usage', labelKey: 'app.nav.hub.usage', pageIds: ['usage-records', 'agent-usage', 'ranking'] },
   { id: 'plugins', pageIds: ['plugins'] },
   { id: 'config-management', pageIds: ['config-management'], footer: true },
   { id: 'versions', pageIds: ['versions'], footer: true },

@@ -6,6 +6,7 @@ authors.workspace = true
 description = "Shared headless-capable core backend for EasyCLIProxyAPI"
 
 [dependencies]
+aes-gcm.workspace = true
 base64.workspace = true
 bitflags.workspace = true
 chrono.workspace = true
@@ -47,6 +48,8 @@ toml_edit.workspace = true
 tower.workspace = true
 tracing.workspace = true
 typenum.workspace = true
+url.workspace = true
+uuid.workspace = true
 yaml-edit.workspace = true
 zip.workspace = true
 

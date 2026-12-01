@@ -6,6 +6,7 @@ const alwaysAvailablePages = new Set([
   'config-management',
   'usage-records',
   'agent-usage',
+  'ranking',
   'agents',
   'mcp-skills',
   'antigravity-manage',

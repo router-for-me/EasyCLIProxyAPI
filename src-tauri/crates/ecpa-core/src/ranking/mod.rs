@@ -1,0 +1,229 @@
+pub(crate) mod crypto;
+pub(crate) mod protocol;
+pub(crate) mod service;
+pub(crate) mod snapshot;
+pub(crate) mod storage;
+pub(crate) mod url;
+
+#[cfg(test)]
+mod tests;
+
+pub use service::{
+    start_ranking_sync, stop_ranking_sync, RankingAvatarDto, RankingCompleteOutcomeDto,
+    RankingLeaderboardEntryDto, RankingLeaderboardResponseDto, RankingPreviewSnapshotDto,
+    RankingState, RankingStatusDto, RankingSyncResultDto,
+};
+pub(crate) use service::wake_ranking_sync;
+
+use service::{resolve_runtime_context, SyncOptions};
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn get_ranking_status(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+) -> Result<RankingStatusDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .get_status(&ctx)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn get_ranking_leaderboard(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+    board: Option<String>,
+    period: Option<String>,
+    refresh: Option<bool>,
+) -> Result<RankingLeaderboardResponseDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .get_leaderboard(
+            &ctx,
+            board.as_deref(),
+            period.as_deref(),
+            refresh.unwrap_or(false),
+        )
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn get_ranking_avatar(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+    avatar_id: Option<String>,
+    github_avatar_url: Option<String>,
+) -> Result<RankingAvatarDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .get_avatar_data_url(&ctx, avatar_id.as_deref(), github_avatar_url.as_deref())
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn get_ranking_preview(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+    day: Option<String>,
+) -> Result<RankingPreviewSnapshotDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    let engine = ranking.engine.clone();
+    crate::runtime::async_runtime::spawn_blocking(move || {
+        engine.preview_day(&ctx, day.as_deref())
+    })
+    .await
+    .map_err(|err| format!("Ranking preview task failed: {err}"))?
+    .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn update_ranking_settings(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+    reporting_enabled: Option<bool>,
+    config_revision: Option<i64>,
+) -> Result<RankingStatusDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .update_settings(&ctx, reporting_enabled, config_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn start_ranking_registration(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+) -> Result<RankingStatusDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .start_registration(&ctx)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn complete_ranking_registration(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+) -> Result<RankingCompleteOutcomeDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .complete_registration(&ctx)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn cancel_ranking_pending_registration(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+) -> Result<RankingStatusDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .cancel_pending_registration(&ctx)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn sync_ranking_now(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+    force_conflict_override: Option<bool>,
+    target_day: Option<String>,
+) -> Result<RankingSyncResultDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .sync_now(
+            &ctx,
+            SyncOptions {
+                manual: true,
+                force_conflict_override: force_conflict_override.unwrap_or(false),
+                target_day,
+            },
+        )
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn withdraw_ranking(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+) -> Result<RankingStatusDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .withdraw(&ctx)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn reset_ranking_local(
+    ranking: crate::runtime::State<'_, RankingState>,
+    remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
+    gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
+    target_revision: Option<u32>,
+) -> Result<RankingStatusDto, String> {
+    let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
+        .await
+        .map_err(|err| err.to_rpc_string())?;
+    ranking
+        .engine
+        .reset_local(&ctx)
+        .await
+        .map_err(|err| err.to_rpc_string())
+}

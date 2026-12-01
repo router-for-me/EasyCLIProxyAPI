@@ -44,6 +44,7 @@ import {
   ServerCog,
   Settings,
   Sprout,
+  Trophy,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -108,6 +109,7 @@ const QuotaPage = lazy(() => import('./pages/QuotaPage').then((m) => ({ default:
 const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
 const AccountSwitchPage = lazy(() => import('./pages/AccountSwitchPage').then((m) => ({ default: m.AccountSwitchPage })));
 const AgentUsagePage = lazy(() => import('./pages/AgentUsagePage').then((m) => ({ default: m.AgentUsagePage })));
+const RankingPage = lazy(() => import('./pages/ranking/RankingPage').then((m) => ({ default: m.RankingPage })));
 const EasyModePage = lazy(() => import('./pages/EasyModePage').then((m) => ({ default: m.EasyModePage })));
 const UsageRecordsPage = lazy(() => import('./pages/UsageRecordsPage').then((m) => ({ default: m.UsageRecordsPage })));
 const RoutingPage = lazy(() => import('./pages/routing/RoutingPage').then((m) => ({ default: m.RoutingPage })));
@@ -183,6 +185,12 @@ const pages = [
     labelKey: 'app.nav.agentUsage',
     icon: Activity,
     component: AgentUsagePage,
+  },
+  {
+    id: 'ranking',
+    labelKey: 'app.nav.ranking',
+    icon: Trophy,
+    component: RankingPage,
   },
   {
     id: 'config',

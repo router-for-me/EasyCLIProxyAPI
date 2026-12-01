@@ -8,12 +8,14 @@ import { themeDiyJa } from './themeDiy';
 import { agentSystemPromptsJa } from './agentSystemPrompts';
 import { accountSwitchJa } from './accountSwitch';
 import { uiPrimitivesJa } from './uiPrimitives';
+import { rankingJa } from './ranking';
 
 export const jaOverrides = {
   ...autoUpdateJa,
   ...agentSystemPromptsJa,
   ...accountSwitchJa,
   ...uiPrimitivesJa,
+  ...rankingJa,
   'agents.responseLanguage.label': '応答言語',
   'agents.responseLanguage.unmanaged': '既存の設定を保持（管理しない）',
   'agents.responseLanguage.default': 'Claude の既定（上書きを削除）',

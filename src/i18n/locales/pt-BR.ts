@@ -11,6 +11,7 @@ import { acpPtBR } from '../acp';
 import { agentSystemPromptsPtBR } from '../agentSystemPrompts';
 import { accountSwitchPtBR } from '../accountSwitch';
 import { uiPrimitivesPtBR } from '../uiPrimitives';
+import { rankingPtBR } from '../ranking';
 export const ptBR: Record<MessageKey, string> = {
   ...remoteCpaPtBR,
   ...autoUpdatePtBR,
@@ -18,6 +19,7 @@ export const ptBR: Record<MessageKey, string> = {
   ...agentSystemPromptsPtBR,
   ...accountSwitchPtBR,
   ...uiPrimitivesPtBR,
+  ...rankingPtBR,
   'agents.responseLanguage.label': "Idioma das respostas",
   'agents.responseLanguage.unmanaged': "Manter a configuração atual (sem gerenciar)",
   'agents.responseLanguage.default': "Padrão do Claude (remover substituição)",

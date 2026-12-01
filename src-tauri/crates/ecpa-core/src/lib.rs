@@ -21,6 +21,7 @@ pub mod plugins;
 pub mod privacy_mode;
 mod progress;
 pub mod provider_health;
+pub mod ranking;
 pub mod remote_cpa;
 pub mod reverse_proxy;
 pub mod runtime;
@@ -2792,6 +2793,7 @@ pub fn bootstrap_core_states(
     ));
     app.manage(DeepSeekHarnessProcessState::default());
     app.manage(usage::UsageCollectorState::default());
+    app.manage(ranking::RankingState::default());
     app.manage(GuiConfigState::new(gui_config.clone()));
     app.manage(AgentConfigStatusCache::default());
     app.manage(reverse_proxy::ReverseProxyManagerState::default());
@@ -2839,7 +2841,8 @@ pub fn start_local_background_services(
 
     let usage_app = app.clone();
     runtime::async_runtime::spawn_blocking(move || {
-        usage::start_usage_collector(usage_app);
+        usage::start_usage_collector(usage_app.clone());
+        ranking::start_ranking_sync(usage_app);
     });
 
     let agent_status_app = app.clone();
@@ -2989,6 +2992,7 @@ pub fn start_local_background_services(
 /// Gracefully shuts down all managed core background services and releases the instance lock.
 pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
     if remote_launch {
+        ranking::stop_ranking_sync(app);
         usage::stop_usage_collector(app);
         app.state::<AppInstanceGuardState>().release();
         return;
@@ -3001,6 +3005,7 @@ pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
     }
     app.state::<CoreDownloadState>().cancel();
     app.state::<auto_update::AutoUpdateState>().shutdown();
+    ranking::stop_ranking_sync(app);
     usage::stop_usage_collector(app);
     let deepseek_process_state = app.state::<DeepSeekHarnessProcessState>();
     if let Err(error) = stop_managed_deepseek_harness(deepseek_process_state.inner()) {

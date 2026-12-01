@@ -464,6 +464,7 @@ fn main() {
         }
         if remote_launch {
             ecpa_core::usage::start_usage_collector(setup_core.clone());
+            ecpa_core::ranking::start_ranking_sync(setup_core.clone());
             start_linux_activation_for_main_window(app.handle());
             configure_initial_main_window(app.handle(), false)?;
             if let Some(ack_path) = portable_update_ack.as_ref() {

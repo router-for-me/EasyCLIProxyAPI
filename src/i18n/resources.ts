@@ -5,6 +5,7 @@ import { agentSystemPromptsZhTW } from './agentSystemPrompts';
 import { authFileTagsZhTW } from './authFileList';
 import { accountSwitchZhTW } from './accountSwitch';
 import { uiPrimitivesZhTW } from './uiPrimitives';
+import { rankingZhTW } from './ranking';
 import { jaOverrides } from './ja';
 import { en } from './locales/en';
 import { zhCN, type MessageKey } from './locales/zh-CN';
@@ -44,6 +45,7 @@ export const zhTW: Record<MessageKey, string> = {
   ...authFileTagsZhTW,
   ...accountSwitchZhTW,
   ...uiPrimitivesZhTW,
+  ...rankingZhTW,
   'app.nav.mcpSkills': 'MCP 與技能',
   'app.nav.antigravityManage': 'Antigravity管理',
   'quota.service.cloud.label': '雲端工作階段額度',

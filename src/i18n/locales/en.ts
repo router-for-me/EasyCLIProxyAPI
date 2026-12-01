@@ -11,6 +11,7 @@ import { acpEn } from '../acp';
 import { agentSystemPromptsEn } from '../agentSystemPrompts';
 import { accountSwitchEn } from '../accountSwitch';
 import { uiPrimitivesEn } from '../uiPrimitives';
+import { rankingEn } from '../ranking';
 export const en: Record<MessageKey, string> = {
   ...remoteCpaEn,
   ...autoUpdateEn,
@@ -18,6 +19,7 @@ export const en: Record<MessageKey, string> = {
   ...agentSystemPromptsEn,
   ...accountSwitchEn,
   ...uiPrimitivesEn,
+  ...rankingEn,
   'agents.responseLanguage.label': 'Response language',
   'agents.responseLanguage.unmanaged': 'Keep existing setting (unmanaged)',
   'agents.responseLanguage.default': 'Claude default (remove override)',
