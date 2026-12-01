@@ -262,7 +262,7 @@ pub(crate) async fn fetch_core_versions_from_source(
                 reqwest::header::ACCEPT,
                 "application/atom+xml,application/xml,text/xml",
             )
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::USER_AGENT, cpa_user_agent())
             .send()
             .await
             .map_err(|error| error.to_string())?
@@ -289,7 +289,7 @@ async fn fetch_core_version_list(
     client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::USER_AGENT, cpa_user_agent())
         .send()
         .await
         .map_err(|error| format!("Failed to query CPA kernel versions: {error}"))?
@@ -1053,7 +1053,7 @@ pub(crate) async fn fetch_release_from_gitcode(
     let release = client
         .get(release_url)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::USER_AGENT, cpa_user_agent())
         .send()
         .await
         .map_err(|error| format!("Failed to query latest GitCode kernel release: {error}"))?
@@ -1074,7 +1074,7 @@ pub(crate) async fn fetch_release_from_page(
     let response = client
         .get(release_page_url)
         .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::USER_AGENT, cpa_user_agent())
         .send()
         .await
         .map_err(|err| format!("GitHub release page request failed: {err}"))?;
@@ -1108,7 +1108,7 @@ pub(crate) async fn fetch_release_from_atom(
             reqwest::header::ACCEPT,
             "application/atom+xml,application/xml,text/xml",
         )
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::USER_AGENT, cpa_user_agent())
         .send()
         .await
         .map_err(|err| format!("GitHub Atom feed request failed: {err}"))?;
@@ -1504,7 +1504,7 @@ pub(crate) async fn download_asset_inner(
 
     let request = client
         .get(url)
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::USER_AGENT, cpa_user_agent())
         .send();
     let response = tokio::select! {
         response = request => response.map_err(|err| format!("Failed to download kernel archive: {err}"))?,

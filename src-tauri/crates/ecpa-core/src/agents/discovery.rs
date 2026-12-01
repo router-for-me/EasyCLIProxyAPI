@@ -419,7 +419,7 @@ pub(crate) async fn fetch_pi_provider_latest_version(proxy_url: &str) -> Result<
     let response = client
         .get(PI_CLIPROXYAPI_NPM_LATEST_URL)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, APP_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, app_user_agent())
         .send()
         .await
         .map_err(|error| format!("Failed to query latest Pi provider version: {error}"))?;

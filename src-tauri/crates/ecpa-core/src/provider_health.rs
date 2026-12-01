@@ -1,7 +1,7 @@
 use super::{
     build_http_client_with_proxy, effective_agent_api_key, fetch_agent_model_payload, is_loopback_host,
     managed_core_loopback_origin, managed_core_tls_enabled, usage, validate_agent_model,
-    GuiConfigFile, GuiConfigState, APP_USER_AGENT,
+    app_user_agent, GuiConfigFile, GuiConfigState,
 };
 use chrono::Local;
 use futures_util::StreamExt;
@@ -584,7 +584,7 @@ pub(crate) async fn execute_health_probe(
     if !headers.contains_key(reqwest::header::USER_AGENT) {
         headers.insert(
             reqwest::header::USER_AGENT,
-            reqwest::header::HeaderValue::from_static(APP_USER_AGENT),
+            reqwest::header::HeaderValue::from_static(app_user_agent()),
         );
     }
 

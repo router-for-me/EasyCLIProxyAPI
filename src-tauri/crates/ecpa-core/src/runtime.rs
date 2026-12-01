@@ -60,7 +60,7 @@ impl RuntimeCapabilities {
             supports_tray: true,
             supports_autostart: true,
             supports_window_material: cfg!(any(target_os = "windows", target_os = "macos")),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::app_version().to_string(),
             data_dir,
         }
     }
@@ -77,7 +77,7 @@ impl RuntimeCapabilities {
             supports_tray: false,
             supports_autostart: false,
             supports_window_material: false,
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::app_version().to_string(),
             data_dir,
         }
     }

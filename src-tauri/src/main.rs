@@ -267,6 +267,15 @@ fn spawn_event_bridge(core_app: &CoreAppHandle, tauri_app: tauri::AppHandle) {
 }
 
 fn main() {
+    ecpa_core::init_build_info(ecpa_core::AppBuildInfo {
+        app_version: env!("CARGO_PKG_VERSION"),
+        release_family: option_env!("ECPA_RELEASE_FAMILY"),
+        stable_series_version: option_env!("ECPA_STABLE_SERIES_VERSION"),
+        preview_series_version: option_env!("ECPA_PREVIEW_SERIES_VERSION"),
+        gitcode_gui_repository: option_env!("GITCODE_GUI_REPOSITORY"),
+        gitcode_core_repository: option_env!("GITCODE_CORE_REPOSITORY"),
+    });
+
     if let Some(code) = try_run_helper_subcommand() {
         if code != 0 {
             std::process::exit(code);
