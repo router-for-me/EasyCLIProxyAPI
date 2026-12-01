@@ -4,16 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, LogIn, Plus, RefreshCw, UserRound } from 'lucide-react';
 import { PluginLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n';
-import { usePrivacyMask } from '../privacy';
 import { pluginOAuthText } from '../i18n/pluginOAuth';
 import { collectPluginOAuthProviders } from '../services/pluginOAuthProviders';
 import { getPluginTitle, PLUGIN_RESOURCES_REFRESH_EVENT } from '../services/pluginResources';
 import { groupOAuthAccountsByProvider, normalizeOAuthProvider, type OAuthAccountSummary } from '../services/authFiles';
 import { managementApi, responseList } from '../services/managementApi';
+import { OAuthAccountPreview } from './OAuthAccountPreview';
 import { PluginOAuthDialog } from './PluginOAuthDialog';
 import './PluginOAuthProviders.css';
-
-const OAUTH_ACCOUNT_PREVIEW_LIMIT = 3;
 
 export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', onOpenAuthFiles }: {
   builtInProviderIds: readonly string[];
@@ -21,7 +19,6 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
   onOpenAuthFiles?: (provider?: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const privacy = usePrivacyMask();
   const [plugins, setPlugins] = useState<PluginListEntry[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [completed, setCompleted] = useState<Set<string>>(() => new Set());
@@ -151,23 +148,11 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
         </div>
         {hasAccounts ? (
           <div className="oauth-card-body">
-            <ul className="oauth-account-list" aria-label={t('oauth.accounts.listLabel', { provider: getPluginTitle(plugin) })}>
-              {providerAccounts.slice(0, OAUTH_ACCOUNT_PREVIEW_LIMIT).map(account => {
-                const label = privacy.text(account.label, account.identities);
-                const itemClass = [
-                  account.disabled ? 'disabled' : '',
-                  account.tone ? `tone-${account.tone}` : '',
-                ].filter(Boolean).join(' ') || undefined;
-                return (
-                  <li key={account.name} className={itemClass} title={account.disabled ? `${label} · ${t('oauth.accounts.disabled')}` : label}>
-                    {label}
-                  </li>
-                );
-              })}
-              {providerAccounts.length > OAUTH_ACCOUNT_PREVIEW_LIMIT ? (
-                <li className="more">{t('oauth.accounts.more', { count: providerAccounts.length - OAUTH_ACCOUNT_PREVIEW_LIMIT })}</li>
-              ) : null}
-            </ul>
+            <OAuthAccountPreview
+              accounts={providerAccounts}
+              providerName={getPluginTitle(plugin)}
+              onOpenAuthFiles={onOpenAuthFiles ? () => onOpenAuthFiles(providerAccounts[0]?.provider ?? provider) : undefined}
+            />
           </div>
         ) : null}
       </section>;
