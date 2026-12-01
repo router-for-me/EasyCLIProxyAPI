@@ -17,17 +17,32 @@ pub(crate) fn antigravity_config_paths(_client: AgentClient, home: &Path) -> Vec
 }
 
 pub fn find_antigravity_cli(home: &Path) -> Option<PathBuf> {
+    let local_app_data = agent_configuration_environment("LOCALAPPDATA")
+        .unwrap_or_else(|| home.join("AppData/Local"));
+    find_antigravity_cli_in_native_dirs(home, &local_app_data)
+        .or_else(|| find_named_agent_executable(home, &["agy"]))
+}
+
+pub(crate) fn find_antigravity_cli_in_native_dirs(
+    home: &Path,
+    local_app_data: &Path,
+) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
-    let native = agent_configuration_environment("LOCALAPPDATA")
-        .unwrap_or_else(|| home.join("AppData/Local"))
-        .join("agy/bin/agy.exe");
+    let candidates = [
+        local_app_data.join("agy/bin/agy.exe"),
+        local_app_data.join("agy/bin/agy.cmd"),
+        // The Antigravity desktop installer ships `agy.exe` here without adding it to PATH.
+        home.join(".gemini/bin/agy.exe"),
+        home.join(".gemini/bin/agy.cmd"),
+    ];
     #[cfg(not(target_os = "windows"))]
-    let native = home.join(".local/bin/agy");
-    if agent_cli_executable(&native) {
-        Some(native)
-    } else {
-        find_named_agent_executable(home, &["agy"])
-    }
+    let candidates = {
+        let _ = local_app_data;
+        [home.join(".local/bin/agy"), home.join(".gemini/bin/agy")]
+    };
+    candidates
+        .into_iter()
+        .find(|path| agent_cli_executable(path))
 }
 
 fn object_at<'a>(root: &'a mut Value, keys: &[&str]) -> Result<&'a mut Value, String> {
