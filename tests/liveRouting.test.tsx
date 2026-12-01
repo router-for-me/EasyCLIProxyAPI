@@ -112,15 +112,14 @@ describe('live routing telemetry', () => {
     expect(buildLiveRouting([], [], now).metrics.latency).toBeNull();
   });
 
-  it('renders the quiet ghost topology and gateway hub before the first poll without redundant chrome', () => {
+  it('renders the topology loading skeleton before the first poll without redundant chrome', () => {
     const html = renderToStaticMarkup(
       <I18nProvider>
         <RoutingPanel />
       </I18nProvider>,
     );
-    expect(html).toContain('data-testid="routing-empty"');
-    expect(html).toContain('data-testid="routing-gateway"');
-    expect(html.match(/Waiting for recorded requests…/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="routing-skeleton"');
+    expect(html).not.toContain('data-testid="routing-gateway"');
     expect(html).not.toContain('routing-record-control');
     expect(html).not.toContain('routing-request-context');
     expect(html).not.toContain('<footer');
@@ -135,13 +134,17 @@ const renderEmpty = (state: Partial<Pick<Parameters<typeof RoutingSnapshot>[0], 
   );
 
 it('does not present a paused or failed empty snapshot as a functioning live feed', () => {
+  const quiet = renderEmpty({ updated: now });
+  expect(quiet).toContain('data-testid="routing-empty"');
+  expect(quiet).toContain('No requests in the last minute');
+
   const paused = renderEmpty({ paused: true, updated: now });
   expect(paused).toContain('No requests in the paused snapshot.');
   expect(paused).toContain('Paused');
-  expect(paused).not.toContain('Waiting for recorded requests…');
+  expect(paused).not.toContain('No requests in the last minute');
 
   const failed = renderEmpty({ error: 'Unable to read usage' });
   expect(failed).toContain('Unable to read usage');
   expect(failed).toContain('Unavailable');
-  expect(failed).not.toContain('Waiting for recorded requests…');
+  expect(failed).not.toContain('No requests in the last minute');
 });
