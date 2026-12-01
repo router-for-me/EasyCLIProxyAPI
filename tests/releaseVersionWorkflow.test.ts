@@ -377,4 +377,20 @@ describe('CI Rust cache sharing and quota safeguards', () => {
     expect(result.stdout).toContain('--target tag-commit-sha');
     expect(result.stdout).not.toContain('unexpected');
   });
+
+  it('allows overriding macOS runner image via workflow_dispatch input without touching Linux or Windows', () => {
+    const matrixStep = releaseWorkflow.jobs.version.steps.find((step: any) => step.id === 'matrix');
+    expect(matrixStep.env.MACOS_RUNNER).toBe("${{ inputs.macos_runner || '' }}");
+    expect(releaseWorkflow.on.workflow_dispatch.inputs.macos_runner.options).toContain('macos-15-intel');
+
+    const overridden = resolveBuildMatrix({
+      version: '0.3.125',
+      eventName: 'workflow_dispatch',
+      macosRunner: 'macos-15-intel',
+    });
+    const darwinRunners = overridden.matrix.include.filter((item) => item.os === 'darwin').map((item) => item.runner);
+    const nonDarwinRunners = overridden.matrix.include.filter((item) => item.os !== 'darwin').map((item) => item.runner);
+    expect(darwinRunners).toEqual(['macos-15-intel', 'macos-15-intel']);
+    expect(nonDarwinRunners).toEqual(['ubuntu-22.04', 'ubuntu-22.04-arm', 'windows-2025', 'windows-11-arm']);
+  });
 });
