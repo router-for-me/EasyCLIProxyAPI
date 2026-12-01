@@ -1,5 +1,5 @@
 use crate::{
-    auth::{AuthManager, SetupPasswordError, WebServerRuntimeInfo},
+    auth::{AuthManager, WebServerRuntimeInfo},
     config::WebServerConfig,
     proxy::{is_blocked_management_proxy_path, proxy_to_local_core},
     upload::stage_multipart_upload,
@@ -31,7 +31,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
@@ -51,8 +51,6 @@ pub struct WebHostPlatform {
     data_dir: PathBuf,
     data_dir_string: String,
     active_sse_clients: Arc<AtomicUsize>,
-    uses_management_key: Arc<AtomicBool>,
-    loopback_bind: bool,
     shutdown: CancellationToken,
 }
 
@@ -60,8 +58,6 @@ impl WebHostPlatform {
     pub fn new(
         data_dir: PathBuf,
         active_sse_clients: Arc<AtomicUsize>,
-        uses_management_key: Arc<AtomicBool>,
-        loopback_bind: bool,
         shutdown: CancellationToken,
     ) -> Self {
         let data_dir_string = ecpa_core::path_to_string(&data_dir);
@@ -69,8 +65,6 @@ impl WebHostPlatform {
             data_dir,
             data_dir_string,
             active_sse_clients,
-            uses_management_key,
-            loopback_bind,
             shutdown,
         }
     }
@@ -110,14 +104,6 @@ impl HostPlatform for WebHostPlatform {
     fn open_path(&self, _path: &Path) -> Result<(), String> {
         Err("Opening server folders in a desktop file manager is unavailable in headless WebUI mode".to_string())
     }
-
-    fn requires_management_secret_key(&self) -> bool {
-        self.uses_management_key.load(Ordering::Acquire)
-    }
-
-    fn rejects_legacy_default_management_secret_key(&self) -> bool {
-        self.uses_management_key.load(Ordering::Acquire) && !self.loopback_bind
-    }
 }
 
 #[derive(Clone)]
@@ -134,10 +120,6 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/auth/status", get(handle_auth_status))
-        .route(
-            "/api/auth/setup",
-            post(handle_auth_setup).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)),
-        )
         .route(
             "/api/auth/login",
             post(handle_auth_login).layer(DefaultBodyLimit::max(MAX_AUTH_BODY_BYTES)),
@@ -192,7 +174,6 @@ fn with_api_headers(mut resp: Response) -> Response {
 struct AuthStatusResponse {
     auth_required: bool,
     authenticated: bool,
-    needs_setup: bool,
     auth_mode: &'static str,
     mode: &'static str,
     version: &'static str,
@@ -206,77 +187,12 @@ async fn handle_auth_status(
         Json(AuthStatusResponse {
             auth_required: state.auth.auth_required(),
             authenticated: state.auth.is_authenticated(&headers),
-            needs_setup: state.auth.needs_setup(),
             auth_mode: state.auth.auth_mode_str(),
             mode: "webui",
             version: env!("CARGO_PKG_VERSION"),
         })
         .into_response(),
     )
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetupPasswordRequest {
-    password: String,
-    #[serde(default)]
-    remember: bool,
-}
-
-async fn handle_auth_setup(
-    State(state): State<AppState>,
-    extensions: axum::http::Extensions,
-    headers: HeaderMap,
-    Json(body): Json<SetupPasswordRequest>,
-) -> Response {
-    let peer_ip = extract_peer_ip(&extensions);
-    if let Err(reason) = state.auth.check_csrf(peer_ip, &headers) {
-        return with_api_headers(
-            (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "ok": false, "error": reason })),
-            )
-                .into_response(),
-        );
-    }
-
-    match state
-        .auth
-        .setup_initial_password(&body.password, body.remember)
-    {
-        Ok((token, ttl_secs)) => {
-            let cookie =
-                state
-                    .auth
-                    .build_session_cookie(&token, ttl_secs, peer_ip, &headers);
-            let mut resp = (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-            if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
-                resp.headers_mut().insert(header::SET_COOKIE, cookie_val);
-            }
-            with_api_headers(resp)
-        }
-        Err(SetupPasswordError::AlreadyConfigured) => with_api_headers(
-            (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "ok": false, "error": "WebUI password is already configured" })),
-            )
-                .into_response(),
-        ),
-        Err(SetupPasswordError::Invalid(error)) => with_api_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "ok": false, "error": error })),
-            )
-                .into_response(),
-        ),
-        Err(SetupPasswordError::Internal(error)) => with_api_headers(
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "ok": false, "error": error })),
-            )
-                .into_response(),
-        ),
-    }
 }
 
 #[derive(Deserialize)]
@@ -299,15 +215,6 @@ async fn handle_auth_login(
             (
                 StatusCode::FORBIDDEN,
                 Json(json!({ "ok": false, "error": reason })),
-            )
-                .into_response(),
-        );
-    }
-    if state.auth.needs_setup() {
-        return with_api_headers(
-            (
-                StatusCode::CONFLICT,
-                Json(json!({ "ok": false, "error": "Initial WebUI password has not been set yet" })),
             )
                 .into_response(),
         );
@@ -495,9 +402,9 @@ async fn handle_rpc(
     body: axum::body::Bytes,
 ) -> Response {
     let peer_ip = extract_peer_ip(&extensions);
-    let Some(session) = state.auth.verify_session(&headers) else {
+    if !state.auth.is_authenticated(&headers) {
         return unauthorized_response();
-    };
+    }
     if let Err(reason) = state.auth.check_csrf(peer_ip, &headers) {
         return with_api_headers(
             (
@@ -525,26 +432,9 @@ async fn handle_rpc(
         }
     };
 
-    let before_key = state.auth.active_management_key();
     match ecpa_app::rpc::dispatch(state.core_app.clone(), &command, payload).await {
         Ok(data) => {
-            let mut resp =
-                (StatusCode::OK, Json(json!({ "ok": true, "data": data }))).into_response();
-            if state.auth.uses_management_key() {
-                let after_key = state.auth.active_management_key();
-                if !after_key.is_empty() && after_key != before_key {
-                    if let Ok(cookie) = state.auth.issue_management_session_cookie(
-                        session.remembered,
-                        peer_ip,
-                        &headers,
-                    ) {
-                        if let Ok(cookie_val) = HeaderValue::from_str(&cookie) {
-                            resp.headers_mut().insert(header::SET_COOKIE, cookie_val);
-                        }
-                    }
-                }
-            }
-            with_api_headers(resp)
+            with_api_headers((StatusCode::OK, Json(json!({ "ok": true, "data": data }))).into_response())
         }
         Err(error) => with_api_headers(
             (
@@ -1023,20 +913,16 @@ mod tests {
             file_config,
         };
         let sse_counter = Arc::new(AtomicUsize::new(0));
-        let uses_management_key = Arc::new(AtomicBool::new(false));
         let host = Arc::new(WebHostPlatform::new(
             dir.clone(),
             Arc::clone(&sse_counter),
-            Arc::clone(&uses_management_key),
-            crate::config::is_loopback_host(&cfg.host),
             CancellationToken::new(),
         ));
         let core_app = CoreAppHandle::new(host);
         core_app.manage(ecpa_core::GuiConfigState::new(
             ecpa_core::GuiConfigFile::default(),
         ));
-        let bootstrap = AuthManager::initialize(&cfg, &core_app, false, None).unwrap();
-        uses_management_key.store(bootstrap.auth.uses_management_key(), Ordering::Release);
+        let bootstrap = AuthManager::initialize(&cfg).unwrap();
         let runtime = WebServerRuntimeInfo::from(&cfg);
         let state = AppState {
             core_app,
@@ -1063,7 +949,7 @@ mod tests {
         let (state, dir) = test_state(false);
         let router = build_router(state);
 
-        // Auth status reports unified management-key mode with Cache-Control: no-store
+        // Auth status reports standalone password mode with Cache-Control: no-store
         let status = router
             .clone()
             .oneshot(
@@ -1081,7 +967,7 @@ mod tests {
             &axum::body::to_bytes(status.into_body(), 1024 * 64).await.unwrap(),
         )
         .unwrap();
-        assert_eq!(status_body["authMode"], "management-key");
+        assert_eq!(status_body["authMode"], "password");
         assert_eq!(status_body["authenticated"], false);
 
         // Unauthenticated RPC is rejected with 401
@@ -1162,7 +1048,7 @@ mod tests {
         assert_eq!(json["data"]["mode"], "webui");
         assert_eq!(json["data"]["supportsNativeDialog"], false);
 
-        // Clearing management key is rejected while unified WebUI auth relies on it
+        // Clearing or modifying CPA management key is allowed and does NOT affect WebUI session
         let clear_resp = router
             .clone()
             .oneshot(
@@ -1176,10 +1062,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(clear_resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(clear_resp.status(), StatusCode::OK);
+        assert!(clear_resp.headers().get(header::SET_COOKIE).is_none());
 
-        // Rotating management key via RPC refreshes caller cookie and invalidates the old one
-        let rotate_resp = router
+        let set_cpa_key_resp = router
             .clone()
             .oneshot(
                 Request::builder()
@@ -1188,7 +1074,43 @@ mod tests {
                     .header(header::COOKIE, &cookie_pair)
                     .header("x-ecpa-client", "webui")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"secretKey":"rotated-new-key-9999"}"#))
+                    .body(Body::from(r#"{"secretKey":"cpa-only-key-9999"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set_cpa_key_resp.status(), StatusCode::OK);
+        assert!(set_cpa_key_resp.headers().get(header::SET_COOKIE).is_none());
+
+        // Existing WebUI cookie still works after CPA management key changes
+        let still_ok = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/rpc/get_runtime_capabilities")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header("x-ecpa-client", "webui")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(still_ok.status(), StatusCode::OK);
+
+        // Rotating WebUI password via /api/auth/password refreshes caller cookie and invalidates old one
+        let rotate_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/password")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"currentPassword":"test-pass-1234","newPassword":"rotated-new-pass-9999"}"#,
+                    ))
                     .unwrap(),
             )
             .await
@@ -1197,7 +1119,7 @@ mod tests {
         let refreshed_cookie = rotate_resp
             .headers()
             .get(header::SET_COOKIE)
-            .expect("rotating management key must refresh caller session cookie")
+            .expect("rotating WebUI password must refresh caller session cookie")
             .to_str()
             .unwrap()
             .split(';')
@@ -1282,15 +1204,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_webui_password_hash_is_preserved_without_downgrade() {
-        let mut legacy = WebUiFileConfig::default();
-        legacy.password_hash = Some(hash_password("legacy-strong-password-42").unwrap());
-        let (state, dir) = test_state_with(false, legacy);
-        assert!(!state.auth.uses_management_key());
+    async fn standalone_webui_password_is_independent_from_cpa_management_key() {
+        let mut file_cfg = WebUiFileConfig::default();
+        file_cfg.password_hash = Some(hash_password("standalone-strong-password-42").unwrap());
+        let (state, dir) = test_state_with(false, file_cfg);
         assert_eq!(state.auth.auth_mode_str(), "password");
         let router = build_router(state);
 
-        // Legacy default 123456 from GuiConfigFile::default() must NOT unlock a legacy webui.toml deployment
+        // CPA default management key must NOT unlock WebUI
         let bad_login = router
             .clone()
             .oneshot(
@@ -1314,7 +1235,7 @@ mod tests {
                     .uri("/api/auth/login")
                     .header("x-ecpa-client", "webui")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"password":"legacy-strong-password-42"}"#))
+                    .body(Body::from(r#"{"password":"standalone-strong-password-42"}"#))
                     .unwrap(),
             )
             .await
@@ -1325,7 +1246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_loopback_webui_rejects_rotating_key_back_to_123456() {
+    async fn non_loopback_webui_allows_changing_cpa_management_key_freely() {
         let (state, dir) = test_state_with_host("0.0.0.0", false, WebUiFileConfig::default());
         let router = build_router(state);
 
@@ -1354,7 +1275,7 @@ mod tests {
             .unwrap()
             .to_string();
 
-        let downgrade = router
+        let update_cpa = router
             .clone()
             .oneshot(
                 Request::builder()
@@ -1368,7 +1289,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(downgrade.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(update_cpa.status(), StatusCode::OK);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1482,9 +1403,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_run_remote_setup_creates_password_and_locks_setup_endpoint() {
+    async fn first_run_auto_generates_password_for_login() {
         let dir = std::env::temp_dir().join(format!(
-            "ecpa-web-setup-test-{}",
+            "ecpa-web-autogen-server-test-{}",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -1493,7 +1414,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let _ = shared_test_core_dir();
         let cfg = WebServerConfig {
-            host: DEFAULT_WEB_HOST.to_string(),
+            host: "0.0.0.0".to_string(),
             port: DEFAULT_WEB_PORT,
             host_source: crate::config::SettingSource::Default,
             port_source: crate::config::SettingSource::Default,
@@ -1509,21 +1430,20 @@ mod tests {
             file_config: WebUiFileConfig::default(),
         };
         let sse_counter = Arc::new(AtomicUsize::new(0));
-        let uses_management_key = Arc::new(AtomicBool::new(false));
         let host = Arc::new(WebHostPlatform::new(
             dir.clone(),
             Arc::clone(&sse_counter),
-            Arc::clone(&uses_management_key),
-            true,
             CancellationToken::new(),
         ));
         let core_app = CoreAppHandle::new(host);
         core_app.manage(ecpa_core::GuiConfigState::new(
             ecpa_core::GuiConfigFile::default(),
         ));
-        // remote_launch = true without existing password -> PasswordHash mode requiring initial setup
-        let bootstrap = AuthManager::initialize(&cfg, &core_app, true, None).unwrap();
-        assert!(bootstrap.needs_setup);
+        let bootstrap = AuthManager::initialize(&cfg).unwrap();
+        let generated = bootstrap
+            .generated_password
+            .clone()
+            .expect("first run must generate password");
         let runtime = WebServerRuntimeInfo::from(&cfg);
         let router = build_router(AppState {
             core_app,
@@ -1535,55 +1455,21 @@ mod tests {
             shutdown: CancellationToken::new(),
         });
 
-        let status_resp = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/api/auth/status")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let status_json: Value = serde_json::from_slice(
-            &axum::body::to_bytes(status_resp.into_body(), 1024 * 64)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(status_json["needsSetup"], true);
-        assert_eq!(status_json["authenticated"], false);
-
-        let setup_resp = router
-            .clone()
+        let login_resp = router
             .oneshot(
                 Request::builder()
                     .method(Method::POST)
-                    .uri("/api/auth/setup")
+                    .uri("/api/auth/login")
                     .header("x-ecpa-client", "webui")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"password":"my-initial-pass-2026"}"#))
+                    .body(Body::from(
+                        serde_json::json!({ "password": generated }).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(setup_resp.status(), StatusCode::OK);
-
-        let second_resp = router
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/api/auth/setup")
-                    .header("x-ecpa-client", "webui")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"password":"attacker-override-pass"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(second_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(login_resp.status(), StatusCode::OK);
 
         let _ = fs::remove_dir_all(&dir);
     }

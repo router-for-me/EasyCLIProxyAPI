@@ -273,8 +273,7 @@ pub fn usage_text() -> &'static str {
         "  --host <ADDR>                  Listen IP address (default: 127.0.0.1, env: ECPA_WEB_HOST)\n",
         "  --port <PORT>                  Listen TCP port (default: 9317, env: ECPA_WEB_PORT)\n",
         "  --data-dir <PATH>              Data directory for config/DB/credentials (env: ECPA_DATA_DIR)\n",
-        "  --management-key <KEY>         Set/rotate unified management & WebUI login key (env: ECPA_MANAGEMENT_KEY)\n",
-        "  --password <PASS>              Alias for --management-key (or legacy WebUI password, env: ECPA_WEB_PASSWORD)\n",
+        "  --password <PASS>              Set or reset standalone WebUI login password (env: ECPA_WEB_PASSWORD)\n",
         "  --no-auth                      Disable WebUI auth (loopback only, env: ECPA_WEB_NO_AUTH=1)\n",
         "  --trust-proxy                  Trust forwarding headers from loopback/private proxy peers (env: ECPA_WEB_TRUST_PROXY=1)\n",
         "  --trusted-proxy-cidrs <CIDRS>  Comma-separated reverse-proxy IPs/CIDRs trusted for X-Forwarded-* (env: ECPA_WEB_TRUSTED_PROXY_CIDRS)\n",
@@ -321,8 +320,8 @@ where
             "--data-dir" => {
                 args.data_dir = Some(PathBuf::from(next_val("--data-dir", inline_value, &mut it)?));
             }
-            "--password" | "--management-key" => {
-                args.password = Some(next_val(&flag, inline_value, &mut it)?);
+            "--password" => {
+                args.password = Some(next_val("--password", inline_value, &mut it)?);
             }
             "--no-auth" => args.no_auth = true,
             "--trust-proxy" => args.trust_proxy = Some(true),
@@ -414,8 +413,7 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         }
         None => None,
     };
-    let env_password =
-        non_empty_env("ECPA_MANAGEMENT_KEY").or_else(|| non_empty_env("ECPA_WEB_PASSWORD"));
+    let env_password = non_empty_env("ECPA_WEB_PASSWORD");
     let env_no_auth = parse_env_bool("ECPA_WEB_NO_AUTH").unwrap_or(false);
     let env_trust_proxy = parse_env_bool("ECPA_WEB_TRUST_PROXY");
     let env_trusted_proxy_cidrs = non_empty_env("ECPA_WEB_TRUSTED_PROXY_CIDRS");
@@ -630,5 +628,6 @@ mod tests {
         ])
         .unwrap();
         assert!(inline.host.is_none());
+        assert!(parse_cli_args(["--management-key", "some-key"]).is_err());
     }
 }

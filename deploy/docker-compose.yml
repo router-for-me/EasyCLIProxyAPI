@@ -15,10 +15,9 @@ services:
       ECPA_DATA_DIR: /data
       ECPA_WEB_HOST: 0.0.0.0
       ECPA_WEB_PORT: "9317"
-      # Unified CPA management & WebUI login key. Leave commented out to auto-generate a strong
-      # random key on first startup (printed once in `docker compose logs ecpa-web`).
-      # ECPA_MANAGEMENT_KEY: "change-me-to-a-strong-management-key"
-      # Legacy alias still supported:
+      # Standalone ECPA WebUI login password (independent of CPA management key).
+      # Leave commented out to auto-generate a strong random password on first startup
+      # (printed once in `docker compose logs ecpa-web`).
       # ECPA_WEB_PASSWORD: "change-me-to-a-strong-password"
       # Enable when serving behind an HTTPS reverse proxy (Nginx / Caddy / Traefik).
       # Prefer explicit proxy CIDRs so forged X-Forwarded-For headers from untrusted peers are ignored.

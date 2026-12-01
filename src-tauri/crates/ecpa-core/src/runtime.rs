@@ -136,20 +136,6 @@ pub trait HostPlatform: Send + Sync + 'static {
     fn open_path(&self, _path: &Path) -> Result<(), String> {
         Err("Opening local paths on the server is unavailable in headless WebUI mode".to_string())
     }
-
-    /// Returns true when the active host (e.g. headless `ecpa-web` in unified
-    /// management-key mode) depends on a non-empty local CPA management key for
-    /// operator authentication and must therefore reject disabling it.
-    fn requires_management_secret_key(&self) -> bool {
-        false
-    }
-
-    /// Returns true when the active host refuses rotating the local CPA
-    /// management key back to the legacy `"123456"` default (e.g. headless
-    /// `ecpa-web` bound to a non-loopback address).
-    fn rejects_legacy_default_management_secret_key(&self) -> bool {
-        false
-    }
 }
 
 pub struct NullHostPlatform {
@@ -390,16 +376,6 @@ impl AppHandle {
 
     pub fn capabilities(&self) -> RuntimeCapabilities {
         self.inner.host.capabilities()
-    }
-
-    pub fn requires_management_secret_key(&self) -> bool {
-        self.inner.host.requires_management_secret_key()
-    }
-
-    pub fn rejects_legacy_default_management_secret_key(&self) -> bool {
-        self.inner
-            .host
-            .rejects_legacy_default_management_secret_key()
     }
 }
 

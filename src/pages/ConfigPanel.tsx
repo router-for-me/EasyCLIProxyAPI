@@ -383,7 +383,6 @@ export function ConfigPanelPage() {
   const [showWebUiPassword, setShowWebUiPassword] = useState(false);
   const [webUiPasswordError, setWebUiPasswordError] = useState('');
   const webUiPasswordSupported = webUiNetworkSupported && webAuthStatus.authRequired && !webUiNetwork?.noAuth;
-  const webUiIsManagementKeyMode = webAuthStatus.authMode === 'management-key';
 
   const discardWebUiPasswordDraft = () => {
     setWebUiCurrentPassword('');
@@ -400,7 +399,7 @@ export function ConfigPanelPage() {
     webUiPasswordFeedback.clearNotice();
     setWebUiPasswordError('');
     if (!webUiCurrentPassword.trim()) {
-      setWebUiPasswordError(t(webUiIsManagementKeyMode ? 'ui.webLogin.emptyManagementKey' : 'ui.webLogin.emptyPassword'));
+      setWebUiPasswordError(t('ui.webLogin.emptyPassword'));
       return;
     }
     if (webUiNewPassword.trim().length < 8) {
@@ -415,10 +414,7 @@ export function ConfigPanelPage() {
     try {
       await webAuth.changePassword(webUiCurrentPassword, webUiNewPassword);
       discardWebUiPasswordDraft();
-      webUiPasswordFeedback.showNotice(
-        t(webUiIsManagementKeyMode ? 'ui.webLogin.managementKeyUpdated' : 'ui.webLogin.updated'),
-        'success',
-      );
+      webUiPasswordFeedback.showNotice(t('ui.webLogin.updated'), 'success');
     } catch (error) {
       setWebUiPasswordError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -1633,9 +1629,9 @@ export function ConfigPanelPage() {
     ...(webUiPasswordSupported ? [{
       category: 'general' as const,
       target: 'config-webui-password',
-      title: st(webUiIsManagementKeyMode ? 'webUiManagementKeyTitle' : 'webUiPasswordTitle'),
-      context: webUiIsManagementKeyMode ? 'config.toml management.secret-key' : 'config.toml [webui]',
-      keywords: 'webui ecpa-web password login management key secret 登录密码 登录密钥 管理密钥 访问密码 密码 密钥 config.toml',
+      title: st('webUiPasswordTitle'),
+      context: 'config.toml [webui]',
+      keywords: 'webui ecpa-web password login secret 登录密码 登录密钥 访问密码 密码 密钥 config.toml',
     }] : []),
     ...(!external ? [{ category: 'general' as const, target: 'config-system-proxy', title: st('outboundProxyTitle'), context: t('config.network.systemProxy'), keywords: 'IP proxy HTTP SOCKS 代理 URL 系统代理' }] : []),
     { category: 'general', target: 'config-native-tls', title: t('config.tls.enable'), context: '', keywords: [t('config.tls.cert'), t('config.tls.key'), 'TLS HTTPS cert key certificate 证书 私钥 加密'].join(' ') },
@@ -2136,16 +2132,39 @@ export function ConfigPanelPage() {
                         <span id="config-webui-network-title">{st('webUiNetworkTitle')}</span>
                         <SettingsHelp label={st('webUiNetworkTitle')}>
                           {st('webUiNetworkHostHint')}
+                          {webUiNetworkOverridden ? ` ${st('webUiNetworkOverrideNotice')}` : ''}
                         </SettingsHelp>
                       </div>
                       <p className="config-service-row-desc">{st('webUiNetworkSubtitle')}</p>
+                      {webUiNetwork && (webUiNetworkOverridden || webUiNetwork.restartRequired || webUiNetwork.noAuth) ? (
+                        <div className="config-service-row-meta">
+                          {webUiNetworkOverridden ? (
+                            <span className="config-service-meta-item is-warn" title={st('webUiNetworkOverrideNotice')}>
+                              <span className="config-service-meta-dot" aria-hidden="true" />
+                              <span>{st('webUiNetworkActivePrefix')}</span>
+                              <code>{formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)}</code>
+                              <span aria-hidden="true">·</span>
+                              <span>{st('webUiNetworkOverrideShort')}</span>
+                            </span>
+                          ) : webUiNetwork.restartRequired ? (
+                            <span className="config-service-meta-item is-info" title={st('webUiNetworkRestartPending')}>
+                              <span className="config-service-meta-dot" aria-hidden="true" />
+                              <span>{st('webUiNetworkActivePrefix')}</span>
+                              <code>{formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)}</code>
+                              <span aria-hidden="true">·</span>
+                              <span>{st('webUiNetworkRestartPendingShort')}</span>
+                            </span>
+                          ) : null}
+                          {webUiNetwork.noAuth ? (
+                            <span className="config-service-meta-item" title={st('webUiNetworkNoAuthNotice')}>
+                              <span className="config-service-meta-dot" aria-hidden="true" />
+                              <span>{st('webUiNetworkNoAuthShort')}</span>
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
                     <div className="config-service-row-controls">
-                      {webUiNetwork?.restartRequired ? (
-                        <span className="state-pill">
-                          {st('webUiNetworkActivePrefix')}: {formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)}
-                        </span>
-                      ) : null}
                       <label
                         className="config-proxy-system-toggle"
                         title={webUiNetwork?.noAuth ? st('webUiNetworkNoAuthNotice') : st('webUiNetworkRestartHint')}
@@ -2206,17 +2225,6 @@ export function ConfigPanelPage() {
                 )}
                 {webUiHostError ? <span id="config-webui-host-error" className="config-field-error" role="alert">{webUiHostError}</span> : null}
                 {webUiPortError ? <span id="config-webui-port-error" className="config-field-error" role="alert">{webUiPortError}</span> : null}
-                {webUiNetwork?.noAuth ? (
-                  <Notice tone="info">{st('webUiNetworkNoAuthNotice')}</Notice>
-                ) : null}
-                {webUiNetworkOverridden ? (
-                  <Notice tone="warn">{st('webUiNetworkOverrideNotice')}</Notice>
-                ) : null}
-                {webUiNetwork?.restartRequired ? (
-                  <Notice tone="info">
-                    {st('webUiNetworkRestartPending')} ({st('webUiNetworkActivePrefix')}: {formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)} → {st('webUiNetworkSavedPrefix')}: {formatListenAddress(webUiNetwork.savedHost, webUiNetwork.savedPort)})
-                  </Notice>
-                ) : null}
                 {renderFeedback(webUiNetworkFeedback, !searching && activeSubpage === 'general')}
                 {webUiNetworkDirty ? (
                   <div className="config-card-dirty-footer config-service-row-footer">
@@ -2253,13 +2261,13 @@ export function ConfigPanelPage() {
                 <div className="config-service-row">
                   <div className="config-service-row-info">
                     <div className="config-service-row-label">
-                      <span>{st(webUiIsManagementKeyMode ? 'webUiManagementKeyTitle' : 'webUiPasswordTitle')}</span>
-                      <SettingsHelp label={st(webUiIsManagementKeyMode ? 'webUiManagementKeyTitle' : 'webUiPasswordTitle')}>
-                        {st(webUiIsManagementKeyMode ? 'webUiManagementKeyHelp' : 'webUiPasswordHelp')}
+                      <span>{st('webUiPasswordTitle')}</span>
+                      <SettingsHelp label={st('webUiPasswordTitle')}>
+                        {st('webUiPasswordHelp')}
                       </SettingsHelp>
                     </div>
                     <p className="config-service-row-desc">
-                      {st(webUiIsManagementKeyMode ? 'webUiManagementKeySubtitle' : 'webUiPasswordSubtitle')}
+                      {st('webUiPasswordSubtitle')}
                     </p>
                   </div>
                   <div className="config-service-row-controls">
@@ -2278,7 +2286,7 @@ export function ConfigPanelPage() {
                           setWebUiPasswordEditorOpen(true);
                         }}
                       >
-                        {st(webUiIsManagementKeyMode ? 'coreManagementKeyChange' : 'webUiPasswordChange')}
+                        {st('webUiPasswordChange')}
                       </button>
                     ) : null}
                   </div>
@@ -2292,7 +2300,7 @@ export function ConfigPanelPage() {
                     <div className="config-service-key-inputs config-service-key-inputs-3">
                       <div className="config-service-key-field">
                         <label className="config-field-label" htmlFor="config-webui-current-password">
-                          {t(webUiIsManagementKeyMode ? 'ui.webLogin.currentManagementKey' : 'ui.webLogin.currentPassword')}
+                          {t('ui.webLogin.currentPassword')}
                         </label>
                         <div className="config-secret-input">
                           <input
@@ -2302,7 +2310,7 @@ export function ConfigPanelPage() {
                             value={webUiCurrentPassword}
                             disabled={busyAction !== null}
                             aria-invalid={Boolean(webUiPasswordError)}
-                            placeholder={t(webUiIsManagementKeyMode ? 'ui.webLogin.managementKeyPlaceholder' : 'ui.webLogin.passwordPlaceholder')}
+                            placeholder={t('ui.webLogin.passwordPlaceholder')}
                             onChange={(event) => {
                               setWebUiCurrentPassword(event.currentTarget.value);
                               setWebUiPasswordError('');
@@ -2327,7 +2335,7 @@ export function ConfigPanelPage() {
                       </div>
                       <div className="config-service-key-field">
                         <label className="config-field-label" htmlFor="config-webui-new-password">
-                          {t(webUiIsManagementKeyMode ? 'ui.webLogin.newManagementKey' : 'ui.webLogin.newPassword')}
+                          {t('ui.webLogin.newPassword')}
                         </label>
                         <div className="config-secret-input">
                           <input
@@ -2362,7 +2370,7 @@ export function ConfigPanelPage() {
                       </div>
                       <div className="config-service-key-field">
                         <label className="config-field-label" htmlFor="config-webui-confirm-password">
-                          {t(webUiIsManagementKeyMode ? 'ui.webLogin.confirmManagementKey' : 'ui.webLogin.confirmPassword')}
+                          {t('ui.webLogin.confirmPassword')}
                         </label>
                         <div className="config-secret-input">
                           <input
@@ -2417,11 +2425,7 @@ export function ConfigPanelPage() {
                           disabled={busyAction !== null || !webUiCurrentPassword.trim() || !webUiNewPassword}
                         >
                           <Check size={16} aria-hidden="true" />
-                          {t(
-                            busyAction === 'webui-password'
-                              ? 'ui.webLogin.saving'
-                              : (webUiIsManagementKeyMode ? 'ui.webLogin.saveKey' : 'ui.webLogin.save'),
-                          )}
+                          {t(busyAction === 'webui-password' ? 'ui.webLogin.saving' : 'ui.webLogin.save')}
                         </button>
                       </div>
                     </div>

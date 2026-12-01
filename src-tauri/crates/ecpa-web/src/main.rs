@@ -16,10 +16,7 @@ use ecpa_core::{
 use server::{build_router, serve, AppState, WebHostPlatform};
 use std::{
     env,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::{atomic::AtomicUsize, Arc},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -79,12 +76,9 @@ fn main() {
 
     let shutdown = CancellationToken::new();
     let active_sse_clients = Arc::new(AtomicUsize::new(0));
-    let uses_management_key = Arc::new(AtomicBool::new(false));
     let host = Arc::new(WebHostPlatform::new(
         web_config.data_dir.clone(),
         Arc::clone(&active_sse_clients),
-        Arc::clone(&uses_management_key),
-        config::is_loopback_host(&web_config.host),
         shutdown.clone(),
     ));
     let core_app = CoreAppHandle::new(host);
@@ -98,12 +92,7 @@ fn main() {
     };
 
     let remote_launch = bootstrap.remote_launch;
-    let auth_bootstrap = match AuthManager::initialize(
-        &web_config,
-        &core_app,
-        remote_launch,
-        bootstrap.generated_management_secret,
-    ) {
+    let auth_bootstrap = match AuthManager::initialize(&web_config) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
             eprintln!("Failed to initialize WebUI authentication: {error}");
@@ -111,7 +100,6 @@ fn main() {
             std::process::exit(1);
         }
     };
-    uses_management_key.store(auth_bootstrap.auth.uses_management_key(), Ordering::Release);
 
     if remote_launch {
         ecpa_core::usage::start_usage_collector(core_app.clone());
@@ -153,23 +141,13 @@ fn main() {
         AuthMode::None => {
             println!("  Auth      : DISABLED (--no-auth, loopback only)");
         }
-        AuthMode::ManagementKey => {
-            if let Some(generated) = auth_bootstrap.generated_secret.as_deref() {
-                println!("  Auth      : Unified CPA management key (generated & saved)");
-                println!("  Key       : {generated}");
-                println!("  Note      : Use this management key to sign in; you can also view or rotate it in Quick Configuration.");
-            } else {
-                println!("  Auth      : Unified CPA management key (cookie session)");
-            }
-            if auth_bootstrap.legacy_default_warning {
-                println!("  WARNING   : Legacy default key '123456' is still configured. Rotate it immediately in Quick Configuration or via --management-key.");
-            }
-        }
         AuthMode::PasswordHash => {
-            if auth_bootstrap.needs_setup {
-                println!("  Auth      : Initial setup required (open WebUI in browser to set a password)");
+            if let Some(generated) = auth_bootstrap.generated_password.as_deref() {
+                println!("  Auth      : Standalone WebUI password (generated & saved)");
+                println!("  Password  : {generated}");
+                println!("  Note      : Use this password to sign in (independent of CPA management key). You can change it in Quick Configuration or reset via --password / ECPA_WEB_PASSWORD.");
             } else {
-                println!("  Auth      : Standalone password (config.toml [webui], cookie session)");
+                println!("  Auth      : Standalone WebUI password (config.toml [webui], cookie session)");
             }
         }
     }

@@ -3035,53 +3035,6 @@ pub fn local_core_proxy_target(app: &AppHandle) -> Result<(String, Option<String
     Ok((origin, auth, tls_enabled))
 }
 
-/// Returns the current local plaintext CPA management secret key (or empty string
-/// if disabled / hashed).
-pub fn current_local_management_secret_key(app: &AppHandle) -> Result<String, String> {
-    let config = app.state::<GuiConfigState>().snapshot()?;
-    let key = config.management_secret_key.trim();
-    if key.is_empty() || is_hashed_management_secret_key(key) {
-        return Ok(String::new());
-    }
-    Ok(key.to_string())
-}
-
-/// Validates and updates the local CPA management secret key across both the
-/// kernel `config.yaml` (if installed) and `config.toml`.
-pub fn update_local_management_secret_key(
-    app: &AppHandle,
-    secret_key: String,
-) -> Result<String, String> {
-    let secret_key = normalize_management_secret_key(secret_key)?;
-    let gui_config_state = app.state::<GuiConfigState>();
-    let previous = gui_config_state.snapshot()?;
-    patch_core_management_secret_key(&secret_key)?;
-    match gui_config_state.set_management_secret_key(secret_key.clone()) {
-        Ok(_) => {
-            let _ = app.emit(CONFIG_FILES_CHANGED_EVENT, ());
-            Ok(secret_key)
-        }
-        Err(error) => {
-            let rollback_error =
-                patch_core_management_secret_key(&previous.management_secret_key).err();
-            Err(config_update_error_with_rollback(error, rollback_error))
-        }
-    }
-}
-
-/// Ensures a usable plaintext local CPA management secret key exists. If the
-/// current key is empty or hashed, generates a fresh strong random key, persists
-/// it to both kernel and GUI config, and returns `(key, true)`.
-pub fn ensure_local_management_secret_key(app: &AppHandle) -> Result<(String, bool), String> {
-    let existing = current_local_management_secret_key(app)?;
-    if !existing.is_empty() {
-        return Ok((existing, false));
-    }
-    let generated = generate_management_secret_key()?;
-    let saved = update_local_management_secret_key(app, generated)?;
-    Ok((saved, true))
-}
-
 /// Returns a path under the system temporary directory that is unique for the
 /// lifetime of the test process.
 #[doc(hidden)]
