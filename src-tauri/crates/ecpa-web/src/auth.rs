@@ -5,7 +5,6 @@ use crate::config::{
 };
 use axum::http::{header, HeaderMap};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use ecpa_core::AppHandle as CoreAppHandle;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,8 +19,8 @@ pub const SESSION_COOKIE_NAME: &str = "ecpa_session";
 pub const CLIENT_HEADER_NAME: &str = "x-ecpa-client";
 pub const CLIENT_HEADER_VALUE: &str = "webui";
 
-const MANAGEMENT_SESSION_SIGNING_LABEL: &[u8] = b"ecpa-web session signing secret v2";
-const MANAGEMENT_KEY_SESSION_VERSION: u64 = 2;
+const GENERATED_PASSWORD_PREFIX: &str = "ecpa-";
+const GENERATED_PASSWORD_RANDOM_BYTES: usize = 16;
 const PBKDF2_PREFIX: &str = "pbkdf2-sha256";
 const PBKDF2_ITERATIONS: u32 = 600_000;
 const MIN_PASSWORD_LEN: usize = 8;
@@ -31,7 +30,6 @@ const LOGIN_IDLE_RESET: Duration = Duration::from_secs(15 * 60);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthMode {
     None,
-    ManagementKey,
     PasswordHash,
 }
 
@@ -39,7 +37,6 @@ impl AuthMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::ManagementKey => "management-key",
             Self::PasswordHash => "password",
         }
     }
@@ -53,16 +50,7 @@ pub struct VerifiedSession {
 #[derive(Debug)]
 pub struct AuthBootstrap {
     pub auth: AuthManager,
-    pub generated_secret: Option<String>,
-    pub legacy_default_warning: bool,
-    pub needs_setup: bool,
-}
-
-#[derive(Debug)]
-pub enum SetupPasswordError {
-    AlreadyConfigured,
-    Invalid(String),
-    Internal(String),
+    pub generated_password: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -120,7 +108,6 @@ struct LoginAttempt {
 
 pub struct AuthManager {
     mode: AuthMode,
-    core_app: CoreAppHandle,
     trusted_proxy_cidrs: Vec<IpCidr>,
     tls_enabled: bool,
     session_ttl_secs: u64,
@@ -151,16 +138,10 @@ struct SessionClaims {
 }
 
 impl AuthManager {
-    pub fn initialize(
-        config: &WebServerConfig,
-        core_app: &CoreAppHandle,
-        remote_launch: bool,
-        core_generated_management_secret: Option<String>,
-    ) -> Result<AuthBootstrap, String> {
+    pub fn initialize(config: &WebServerConfig) -> Result<AuthBootstrap, String> {
         let mut file_config = config.file_config.clone();
         let mut dirty = false;
-        let mut generated_secret = None;
-        let mut legacy_default_warning = false;
+        let mut generated_password = None;
 
         if file_config.host.is_none() {
             file_config.host = Some(DEFAULT_WEB_HOST.to_string());
@@ -185,55 +166,9 @@ impl AuthManager {
             .max(REMEMBERED_SESSION_TTL_HOURS)
             .saturating_mul(3600);
 
-        let has_legacy_password_hash = file_config
-            .password_hash
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-
         let (mode, session_secret, session_version) = if config.no_auth {
             (AuthMode::None, Vec::new(), 1)
-        } else if !remote_launch && !has_legacy_password_hash {
-            // Unified management-key mode: the local CPA management key is the single
-            // operator credential and derives the HMAC session signing key.
-            let active_key = if let Some(override_key) = config.password_override.as_deref() {
-                if !is_loopback_host(&config.host)
-                    && ecpa_core::is_legacy_default_secret(override_key)
-                {
-                    return Err(format!(
-                        "Refusing to bind non-loopback host '{}' while using the legacy default management key '123456'. Set a strong key via --management-key / ECPA_MANAGEMENT_KEY or rotate it first.",
-                        config.host
-                    ));
-                }
-                ecpa_core::update_local_management_secret_key(core_app, override_key.to_string())?
-            } else {
-                let (key, newly_generated) =
-                    ecpa_core::ensure_local_management_secret_key(core_app)?;
-                if newly_generated {
-                    generated_secret = Some(key.clone());
-                } else if core_generated_management_secret.as_deref() == Some(key.as_str()) {
-                    generated_secret = core_generated_management_secret;
-                }
-                key
-            };
-
-            if ecpa_core::is_legacy_default_secret(&active_key) {
-                if !is_loopback_host(&config.host) {
-                    return Err(format!(
-                        "Refusing to bind non-loopback host '{}' while using the legacy default management key '123456'. Set a strong key via --management-key / ECPA_MANAGEMENT_KEY or rotate it first.",
-                        config.host
-                    ));
-                }
-                legacy_default_warning = true;
-            }
-
-            (
-                AuthMode::ManagementKey,
-                Vec::new(),
-                MANAGEMENT_KEY_SESSION_VERSION,
-            )
         } else {
-            // Legacy standalone webui.toml password hash (preserved so existing
-            // deployments never silently downgrade) or remote-launch standalone mode.
             let session_secret = match file_config
                 .session_secret
                 .as_deref()
@@ -261,6 +196,12 @@ impl AuthManager {
                     file_config.session_version = Some(session_version);
                     dirty = true;
                 }
+            } else if file_config.password_hash.is_none() {
+                let generated = generate_webui_password()?;
+                file_config.password_hash = Some(hash_password(&generated)?);
+                file_config.session_version = Some(session_version);
+                generated_password = Some(generated);
+                dirty = true;
             }
 
             (AuthMode::PasswordHash, session_secret, session_version)
@@ -271,11 +212,8 @@ impl AuthManager {
         }
 
         let password_hash = file_config.password_hash.clone();
-        let needs_setup = mode == AuthMode::PasswordHash
-            && password_hash.as_deref().is_none_or(|s| s.trim().is_empty());
         let auth = Self {
             mode,
-            core_app: core_app.clone(),
             trusted_proxy_cidrs: config.trusted_proxy_cidrs.clone(),
             tls_enabled: config.tls_enabled(),
             session_ttl_secs,
@@ -292,9 +230,7 @@ impl AuthManager {
 
         Ok(AuthBootstrap {
             auth,
-            generated_secret,
-            legacy_default_warning,
-            needs_setup,
+            generated_password,
         })
     }
 
@@ -310,43 +246,9 @@ impl AuthManager {
         self.mode != AuthMode::None
     }
 
-    pub fn needs_setup(&self) -> bool {
-        if self.mode != AuthMode::PasswordHash {
-            return false;
-        }
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        inner
-            .password_hash
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-    }
-
-    pub fn uses_management_key(&self) -> bool {
-        self.mode == AuthMode::ManagementKey
-    }
-
-    pub fn active_management_key(&self) -> String {
-        if self.mode != AuthMode::ManagementKey {
-            return String::new();
-        }
-        ecpa_core::current_local_management_secret_key(&self.core_app).unwrap_or_default()
-    }
-
     pub fn verify_session(&self, headers: &HeaderMap) -> Option<VerifiedSession> {
         match self.mode {
             AuthMode::None => Some(VerifiedSession { remembered: false }),
-            AuthMode::ManagementKey => {
-                let token = extract_session_cookie(headers)?;
-                let key = self.active_management_key();
-                if key.is_empty() {
-                    return None;
-                }
-                let secret = derive_management_session_secret(&key);
-                verify_session_token(&token, &secret, MANAGEMENT_KEY_SESSION_VERSION)
-            }
             AuthMode::PasswordHash => {
                 let token = extract_session_cookie(headers)?;
                 let inner = self
@@ -548,25 +450,6 @@ impl AuthManager {
         let ttl_secs = self.ttl_for(remember);
         match self.mode {
             AuthMode::None => Ok((String::new(), ttl_secs)),
-            AuthMode::ManagementKey => {
-                let current = self.active_management_key();
-                if current.is_empty() {
-                    return Err("CPA management key is not configured");
-                }
-                let expected = derive_management_session_secret(&current);
-                let provided = derive_management_session_secret(password.trim());
-                if !ct_eq(&provided, &expected) {
-                    return Err("Invalid management key");
-                }
-                let token = sign_session_token(
-                    &expected,
-                    MANAGEMENT_KEY_SESSION_VERSION,
-                    ttl_secs,
-                    remember,
-                )
-                .map_err(|_| "Failed to create session")?;
-                Ok((token, ttl_secs))
-            }
             AuthMode::PasswordHash => {
                 let inner = self
                     .inner
@@ -601,37 +484,6 @@ impl AuthManager {
         match self.mode {
             AuthMode::None => {
                 Err("Cannot change credentials when --no-auth is enabled".to_string())
-            }
-            AuthMode::ManagementKey => {
-                let current_trimmed = current_password.trim();
-                let new_trimmed = new_password.trim();
-                if new_trimmed.chars().count() < MIN_PASSWORD_LEN {
-                    return Err(format!(
-                        "New management key must be at least {MIN_PASSWORD_LEN} characters long"
-                    ));
-                }
-                ecpa_core::validate_strong_management_secret_key(new_trimmed)?;
-                let existing = self.active_management_key();
-                if existing.is_empty() {
-                    return Err("CPA management key is not configured".to_string());
-                }
-                let expected = derive_management_session_secret(&existing);
-                let provided = derive_management_session_secret(current_trimmed);
-                if !ct_eq(&provided, &expected) {
-                    return Err("Current management key is incorrect".to_string());
-                }
-                let saved = ecpa_core::update_local_management_secret_key(
-                    &self.core_app,
-                    new_trimmed.to_string(),
-                )?;
-                let derived = derive_management_session_secret(&saved);
-                let token = sign_session_token(
-                    &derived,
-                    MANAGEMENT_KEY_SESSION_VERSION,
-                    ttl_secs,
-                    remember,
-                )?;
-                Ok((token, ttl_secs))
             }
             AuthMode::PasswordHash => {
                 if new_password.chars().count() < MIN_PASSWORD_LEN {
@@ -673,53 +525,6 @@ impl AuthManager {
         }
     }
 
-    pub fn setup_initial_password(
-        &self,
-        new_password: &str,
-        remember: bool,
-    ) -> Result<(String, u64), SetupPasswordError> {
-        if self.mode != AuthMode::PasswordHash {
-            return Err(SetupPasswordError::AlreadyConfigured);
-        }
-        if new_password.chars().count() < MIN_PASSWORD_LEN {
-            return Err(SetupPasswordError::Invalid(format!(
-                "Password must be at least {MIN_PASSWORD_LEN} characters long"
-            )));
-        }
-        let ttl_secs = self.ttl_for(remember);
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if inner
-            .password_hash
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            return Err(SetupPasswordError::AlreadyConfigured);
-        }
-        let new_hash = hash_password(new_password).map_err(SetupPasswordError::Internal)?;
-        let next_version = inner.session_version.max(1);
-        let mut next_file_config = inner.file_config.clone();
-        next_file_config.password_hash = Some(new_hash.clone());
-        next_file_config.session_version = Some(next_version);
-        save_file_config(&self.config_path, &next_file_config)
-            .map_err(SetupPasswordError::Internal)?;
-
-        inner.password_hash = Some(new_hash);
-        inner.session_version = next_version;
-        inner.file_config = next_file_config;
-
-        let token = sign_session_token(
-            &inner.session_secret,
-            inner.session_version,
-            ttl_secs,
-            remember,
-        )
-        .map_err(SetupPasswordError::Internal)?;
-        Ok((token, ttl_secs))
-    }
-
     pub fn network_settings(&self, runtime: &WebServerRuntimeInfo) -> WebUiNetworkSettings {
         let inner = self
             .inner
@@ -741,14 +546,6 @@ impl AuthManager {
         if self.mode == AuthMode::None && !is_loopback_host(&normalized_host) {
             return Err(format!(
                 "Refusing to bind outside 127.0.0.1 / ::1 while --no-auth is enabled (requested '{normalized_host}')."
-            ));
-        }
-        if self.mode == AuthMode::ManagementKey
-            && !is_loopback_host(&normalized_host)
-            && ecpa_core::is_legacy_default_secret(&self.active_management_key())
-        {
-            return Err(format!(
-                "Refusing to bind outside 127.0.0.1 / ::1 while using the legacy default management key '123456' (requested '{normalized_host}'). Rotate the management key first."
             ));
         }
         let mut inner = self
@@ -792,22 +589,6 @@ impl AuthManager {
             restart_required,
             config_path: ecpa_core::path_to_string(&self.config_path),
         }
-    }
-
-    pub fn issue_management_session_cookie(
-        &self,
-        remember: bool,
-        peer: IpAddr,
-        headers: &HeaderMap,
-    ) -> Result<String, String> {
-        let key = self.active_management_key();
-        if key.is_empty() {
-            return Err("CPA management key is not configured".to_string());
-        }
-        let ttl_secs = self.ttl_for(remember);
-        let secret = derive_management_session_secret(&key);
-        let token = sign_session_token(&secret, MANAGEMENT_KEY_SESSION_VERSION, ttl_secs, remember)?;
-        Ok(self.build_session_cookie(&token, ttl_secs, peer, headers))
     }
 
     pub fn build_session_cookie(
@@ -859,11 +640,17 @@ impl AuthManager {
     }
 }
 
-fn derive_management_session_secret(management_key: &str) -> [u8; 32] {
-    hmac_sha256(
-        management_key.trim().as_bytes(),
-        MANAGEMENT_SESSION_SIGNING_LABEL,
-    )
+fn generate_webui_password() -> Result<String, String> {
+    let bytes = random_bytes(GENERATED_PASSWORD_RANDOM_BYTES)?;
+    let mut out = String::with_capacity(
+        GENERATED_PASSWORD_PREFIX.len() + GENERATED_PASSWORD_RANDOM_BYTES * 2,
+    );
+    out.push_str(GENERATED_PASSWORD_PREFIX);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
 }
 
 fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
@@ -1056,34 +843,12 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::config::{
-        parse_cidr_list, DEFAULT_SESSION_TTL_HOURS, DEFAULT_WEB_HOST, DEFAULT_WEB_PORT,
+        load_file_config, parse_cidr_list, DEFAULT_SESSION_TTL_HOURS, DEFAULT_WEB_HOST,
+        DEFAULT_WEB_PORT,
     };
     use axum::http::HeaderValue;
     use std::fs;
     use std::net::Ipv4Addr;
-
-    fn shared_test_core_dir() -> PathBuf {
-        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        DIR.get_or_init(|| {
-            let dir = std::env::temp_dir().join(format!(
-                "ecpa-web-shared-core-test-{}",
-                std::process::id()
-            ));
-            let _ = fs::create_dir_all(&dir);
-            ecpa_core::set_data_dir_override(dir.clone());
-            dir
-        })
-        .clone()
-    }
-
-    fn mock_core_with_config() -> CoreAppHandle {
-        let _ = shared_test_core_dir();
-        let app = CoreAppHandle::mock();
-        app.manage(ecpa_core::GuiConfigState::new(
-            ecpa_core::GuiConfigFile::default(),
-        ));
-        app
-    }
 
     #[test]
     fn pbkdf2_hashes_and_verifies_passwords() {
@@ -1109,6 +874,57 @@ mod tests {
     }
 
     #[test]
+    fn first_run_generates_and_persists_standalone_password_then_reuses_it() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ecpa-web-autogen-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let cfg = WebServerConfig {
+            host: "0.0.0.0".to_string(),
+            port: DEFAULT_WEB_PORT,
+            host_source: SettingSource::Default,
+            port_source: SettingSource::Default,
+            data_dir: tmp.clone(),
+            password_override: None,
+            no_auth: false,
+            trust_proxy: false,
+            trusted_proxy_cidrs: Vec::new(),
+            tls_cert: None,
+            tls_key: None,
+            static_dir: None,
+            session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
+            file_config: WebUiFileConfig::default(),
+        };
+        let first = AuthManager::initialize(&cfg).unwrap();
+        assert_eq!(first.auth.mode(), AuthMode::PasswordHash);
+        let generated = first
+            .generated_password
+            .as_deref()
+            .expect("first run must generate a standalone password");
+        assert!(generated.starts_with(GENERATED_PASSWORD_PREFIX));
+        assert!(generated.len() >= GENERATED_PASSWORD_PREFIX.len() + 32);
+        assert!(first.auth.verify_login(generated, false).is_ok());
+        assert!(first.auth.verify_login("wrong-password", false).is_err());
+
+        // Second start loads persisted hash and does not regenerate
+        let reloaded_file = load_file_config(&cfg.config_path()).unwrap();
+        assert!(reloaded_file.password_hash.is_some());
+        let cfg2 = WebServerConfig {
+            file_config: reloaded_file,
+            ..cfg
+        };
+        let second = AuthManager::initialize(&cfg2).unwrap();
+        assert!(second.generated_password.is_none());
+        assert!(second.auth.verify_login(generated, false).is_ok());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn trusted_proxy_cidr_resolves_rightmost_untrusted_client_ip() {
         let tmp = std::env::temp_dir().join(format!(
             "ecpa-web-cidr-test-{}",
@@ -1118,14 +934,13 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&tmp).unwrap();
-        let core_app = mock_core_with_config();
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
             host_source: SettingSource::Default,
             port_source: SettingSource::Default,
             data_dir: tmp.clone(),
-            password_override: Some("strong-management-key-123".to_string()),
+            password_override: Some("strong-webui-password-123".to_string()),
             no_auth: false,
             trust_proxy: true,
             trusted_proxy_cidrs: parse_cidr_list("127.0.0.1/32,10.0.0.0/8").unwrap(),
@@ -1135,7 +950,7 @@ mod tests {
             session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
             file_config: WebUiFileConfig::default(),
         };
-        let bootstrap = AuthManager::initialize(&cfg, &core_app, false, None).unwrap();
+        let bootstrap = AuthManager::initialize(&cfg).unwrap();
 
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1171,14 +986,13 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&tmp).unwrap();
-        let core_app = mock_core_with_config();
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
             host_source: SettingSource::Default,
             port_source: SettingSource::Default,
             data_dir: tmp.clone(),
-            password_override: Some("strong-management-key-123".to_string()),
+            password_override: Some("strong-webui-password-123".to_string()),
             no_auth: false,
             trust_proxy: false,
             trusted_proxy_cidrs: Vec::new(),
@@ -1188,7 +1002,7 @@ mod tests {
             session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
             file_config: WebUiFileConfig::default(),
         };
-        let bootstrap = AuthManager::initialize(&cfg, &core_app, false, None).unwrap();
+        let bootstrap = AuthManager::initialize(&cfg).unwrap();
         for _ in 0..4 {
             bootstrap.auth.record_login_failure("203.0.113.10");
             assert!(bootstrap.auth.check_rate_limit("203.0.113.10").is_ok());
@@ -1201,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn management_key_rotation_immediately_invalidates_old_sessions() {
+    fn password_rotation_immediately_invalidates_old_sessions() {
         let tmp = std::env::temp_dir().join(format!(
             "ecpa-web-rotate-test-{}",
             SystemTime::now()
@@ -1210,14 +1024,13 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&tmp).unwrap();
-        let core_app = mock_core_with_config();
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
             host_source: SettingSource::Default,
             port_source: SettingSource::Default,
             data_dir: tmp.clone(),
-            password_override: Some("initial-strong-key-1234".to_string()),
+            password_override: Some("initial-strong-pass-1234".to_string()),
             no_auth: false,
             trust_proxy: false,
             trusted_proxy_cidrs: Vec::new(),
@@ -1227,12 +1040,12 @@ mod tests {
             session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
             file_config: WebUiFileConfig::default(),
         };
-        let bootstrap = AuthManager::initialize(&cfg, &core_app, false, None).unwrap();
-        assert_eq!(bootstrap.auth.mode(), AuthMode::ManagementKey);
+        let bootstrap = AuthManager::initialize(&cfg).unwrap();
+        assert_eq!(bootstrap.auth.mode(), AuthMode::PasswordHash);
 
         let (old_token, _) = bootstrap
             .auth
-            .verify_login("initial-strong-key-1234", false)
+            .verify_login("initial-strong-pass-1234", false)
             .unwrap();
         let mut old_headers = HeaderMap::new();
         old_headers.insert(
@@ -1241,10 +1054,10 @@ mod tests {
         );
         assert!(bootstrap.auth.is_authenticated(&old_headers));
 
-        // Rotating the management key invalidates the previous cookie immediately
+        // Rotating the password bumps session_version and invalidates the previous cookie immediately
         let (new_token, _) = bootstrap
             .auth
-            .change_password("initial-strong-key-1234", "rotated-strong-key-5678", true)
+            .change_password("initial-strong-pass-1234", "rotated-strong-pass-5678", true)
             .unwrap();
         assert!(!bootstrap.auth.is_authenticated(&old_headers));
 
@@ -1260,77 +1073,6 @@ mod tests {
     }
 
     #[test]
-    fn non_loopback_bind_rejects_legacy_123456_management_key() {
-        let tmp = std::env::temp_dir().join(format!(
-            "ecpa-web-legacy-reject-test-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&tmp).unwrap();
-        let core_app = mock_core_with_config();
-        let cfg = WebServerConfig {
-            host: "0.0.0.0".to_string(),
-            port: DEFAULT_WEB_PORT,
-            host_source: SettingSource::Default,
-            port_source: SettingSource::Default,
-            data_dir: tmp.clone(),
-            password_override: None,
-            no_auth: false,
-            trust_proxy: false,
-            trusted_proxy_cidrs: Vec::new(),
-            tls_cert: None,
-            tls_key: None,
-            static_dir: None,
-            session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
-            file_config: WebUiFileConfig::default(),
-        };
-        assert!(AuthManager::initialize(&cfg, &core_app, false, None).is_err());
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn non_loopback_override_with_legacy_123456_refuses_without_mutating_existing_key() {
-        let tmp = std::env::temp_dir().join(format!(
-            "ecpa-web-legacy-override-test-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&tmp).unwrap();
-        let core_app = mock_core_with_config();
-        ecpa_core::update_local_management_secret_key(
-            &core_app,
-            "existing-strong-key-9876".to_string(),
-        )
-        .unwrap();
-        let cfg = WebServerConfig {
-            host: "0.0.0.0".to_string(),
-            port: DEFAULT_WEB_PORT,
-            host_source: SettingSource::Default,
-            port_source: SettingSource::Default,
-            data_dir: tmp.clone(),
-            password_override: Some("123456".to_string()),
-            no_auth: false,
-            trust_proxy: false,
-            trusted_proxy_cidrs: Vec::new(),
-            tls_cert: None,
-            tls_key: None,
-            static_dir: None,
-            session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
-            file_config: WebUiFileConfig::default(),
-        };
-        assert!(AuthManager::initialize(&cfg, &core_app, false, None).is_err());
-        assert_eq!(
-            ecpa_core::current_local_management_secret_key(&core_app).unwrap(),
-            "existing-strong-key-9876"
-        );
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn csrf_checks_client_header_and_origin_match() {
         let tmp = std::env::temp_dir().join(format!(
             "ecpa-web-auth-test-{}",
@@ -1340,7 +1082,6 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&tmp).unwrap();
-        let core_app = mock_core_with_config();
         let cfg = WebServerConfig {
             host: DEFAULT_WEB_HOST.to_string(),
             port: DEFAULT_WEB_PORT,
@@ -1357,8 +1098,8 @@ mod tests {
             session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
             file_config: WebUiFileConfig::default(),
         };
-        let bootstrap = AuthManager::initialize(&cfg, &core_app, false, None).unwrap();
-        assert!(bootstrap.generated_secret.is_none());
+        let bootstrap = AuthManager::initialize(&cfg).unwrap();
+        assert!(bootstrap.generated_password.is_none());
 
         let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let mut headers = HeaderMap::new();
