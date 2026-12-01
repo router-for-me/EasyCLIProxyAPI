@@ -26,7 +26,7 @@ struct UpdateRuntimeCore {
     model_count: usize,
 }
 
-#[cfg(any(windows, target_os = "linux", all(unix, test)))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", all(unix, test)))]
 pub(crate) fn wait_for_update_runtime_ack(
     child: &mut Child,
     ack_path: &Path,
