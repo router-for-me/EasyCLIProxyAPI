@@ -174,8 +174,7 @@ export function installBrowserMock(): InstalledBrowserMock | null {
   const mockHostParam = searchParams.get('mockHost');
   const mockLanIpParam = searchParams.get('mockLanIp');
   const mockWebUiParam = searchParams.get('mockWebUi');
-  const mockWebUiSetup = mockWebUiParam === 'setup';
-  const mockWebUiEnabled = mockWebUiParam === '1' || mockWebUiParam === 'true' || mockWebUiSetup;
+  const mockWebUiEnabled = mockWebUiParam === '1' || mockWebUiParam === 'true';
   const initialHost = mockHostParam !== null ? mockHostParam.trim() : '127.0.0.1';
   const networkOptions = {
     ...(mockHostParam !== null ? { host: initialHost } : {}),
@@ -185,21 +184,14 @@ export function installBrowserMock(): InstalledBrowserMock | null {
   };
 
   if (mockWebUiEnabled) {
-    let mockWebPassword = mockWebUiSetup ? '' : 'demo1234';
+    let mockWebPassword = 'demo1234';
     registerMockWebAuth({
       initialStatus: {
         mode: 'webui',
         authRequired: true,
-        authenticated: !mockWebUiSetup,
-        authMode: mockWebUiSetup ? 'password' : 'management-key',
-        needsSetup: mockWebUiSetup,
+        authenticated: true,
+        authMode: 'password',
         version: '0.3.122',
-      },
-      setupPassword: async (password) => {
-        if (password.length < 8) {
-          throw new Error('Password must be at least 8 characters long');
-        }
-        mockWebPassword = password;
       },
       login: async (password) => {
         if (!mockWebPassword || password !== mockWebPassword) {

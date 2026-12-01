@@ -447,20 +447,9 @@ fn local_fallback_changes(before: &str, after: &str) -> Result<(bool, Option<Str
 }
 
 fn validate_local_management_key_policy(
-    requires_key: bool,
-    rejects_legacy_default: bool,
     key_override: Option<&str>,
     after_key: Option<&str>,
 ) -> Result<(), DocumentError> {
-    if requires_key && key_override == Some("") {
-        return Err(DocumentError::Rejected);
-    }
-    if rejects_legacy_default
-        && (key_override.is_some_and(crate::is_legacy_default_secret)
-            || after_key.is_some_and(crate::is_legacy_default_secret))
-    {
-        return Err(DocumentError::Rejected);
-    }
     if let Some(key) = key_override.filter(|key| !key.is_empty()) {
         crate::validate_strong_management_secret_key(key).map_err(|_| DocumentError::Rejected)?;
     }
@@ -474,8 +463,6 @@ fn apply_local_fallback_write(
     config_path: &Path,
     etag: &str,
     yaml: &str,
-    requires_key: bool,
-    rejects_legacy_default: bool,
 ) -> Result<(String, crate::CoreConfigSettings, bool, Option<String>, bool), DocumentError> {
     let _file_guard = crate::lock_core_config_file().map_err(|_| DocumentError::Unavailable)?;
     if !config_path.is_file() {
@@ -493,8 +480,6 @@ fn apply_local_fallback_write(
         (false, None)
     };
     validate_local_management_key_policy(
-        requires_key,
-        rejects_legacy_default,
         key_override.as_deref(),
         settings.management_secret_key.as_deref(),
     )?;
@@ -550,13 +535,8 @@ async fn save_local_yaml_fallback(
         })
         .ok_or(DocumentError::StartCore)?;
     let config_path = local_config_path()?;
-    let (saved_yaml, settings, restart_required, key_override, changed) = apply_local_fallback_write(
-        &config_path,
-        etag,
-        &yaml,
-        app.requires_management_secret_key(),
-        app.rejects_legacy_default_management_secret_key(),
-    )?;
+    let (saved_yaml, settings, restart_required, key_override, changed) =
+        apply_local_fallback_write(&config_path, etag, &yaml)?;
     let mut sync_failed = false;
     if changed {
         selection.keys_etag = None;
@@ -669,12 +649,7 @@ pub(crate) async fn save_cpa_config_document(
         (false, None)
     };
     if local {
-        validate_local_management_key_policy(
-            app.requires_management_secret_key(),
-            app.rejects_legacy_default_management_secret_key(),
-            key_override.as_deref(),
-            None,
-        )?;
+        validate_local_management_key_policy(key_override.as_deref(), None)?;
     }
     let mut sync_failed = false;
     let mut readback_changed = false;
@@ -863,34 +838,21 @@ mod tests {
 
         let updated = "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\nmanagement:\n  allow-remote: true\n  secret-key: webui-recovered-secret\n";
         assert_eq!(
-            apply_local_fallback_write(&config_path, &etag, "invalid: [", false, false).err(),
+            apply_local_fallback_write(&config_path, &etag, "invalid: [").err(),
             Some(DocumentError::Rejected)
         );
         assert_eq!(
             apply_local_fallback_write(
                 &config_path,
                 &etag,
-                &updated.replace("webui-recovered-secret", "123456"),
-                false,
-                true,
-            )
-            .err(),
-            Some(DocumentError::Rejected)
-        );
-        assert_eq!(
-            apply_local_fallback_write(
-                &config_path,
-                &etag,
-                &updated.replace("webui-recovered-secret", ""),
-                true,
-                false,
+                &updated.replace("webui-recovered-secret", "bad\u{0007}key"),
             )
             .err(),
             Some(DocumentError::Rejected)
         );
 
         let (saved_yaml, settings, restart_required, key_override, changed) =
-            apply_local_fallback_write(&config_path, &etag, updated, true, true).unwrap();
+            apply_local_fallback_write(&config_path, &etag, updated).unwrap();
         assert!(changed);
         assert!(!restart_required);
         assert_eq!(key_override.as_deref(), Some("webui-recovered-secret"));
@@ -903,7 +865,7 @@ mod tests {
 
         // Stale ETag must be rejected with Conflict without overwriting disk.
         assert_eq!(
-            apply_local_fallback_write(&config_path, &etag, initial, false, false).err(),
+            apply_local_fallback_write(&config_path, &etag, initial).err(),
             Some(DocumentError::Conflict)
         );
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), updated);
@@ -923,7 +885,7 @@ mod tests {
         let etag = doc.etag.unwrap();
         let fixed = "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\nmanagement:\n  allow-remote: true\n  secret-key: webui-fixed-key\n";
         let (saved_yaml, _, restart_required, key_override, changed) =
-            apply_local_fallback_write(&config_path, &etag, fixed, true, true).unwrap();
+            apply_local_fallback_write(&config_path, &etag, fixed).unwrap();
         assert!(changed);
         assert!(restart_required);
         assert_eq!(key_override.as_deref(), Some("webui-fixed-key"));
