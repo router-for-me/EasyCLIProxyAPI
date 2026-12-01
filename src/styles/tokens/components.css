@@ -118,6 +118,15 @@
   --settings-help-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
   --thinking-model-list-shadow: 0 12px 28px rgba(45, 42, 38, 0.16);
   --lang-menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --ranking-gold-fill: oklch(0.8 0.15 82);
+  --ranking-gold-ink: oklch(0.32 0.07 70);
+  --ranking-silver-fill: oklch(0.76 0.03 250);
+  --ranking-silver-ink: oklch(0.28 0.02 250);
+  --ranking-bronze-fill: oklch(0.68 0.12 52);
+  --ranking-bronze-ink: oklch(0.26 0.06 45);
+  --ranking-medal-highlight: #ffffff;
+  --ranking-bar-self: var(--palette-blue-600);
+  --ranking-bar-default: #94a3b8;
   --agent-compact-checked-border: rgba(174, 92, 82, 0.48);
   --agent-compact-checked-bg: rgba(174, 92, 82, 0.06);
   --config-network-focus-ring: 0 0 0 3px rgba(119, 112, 103, 0.12);

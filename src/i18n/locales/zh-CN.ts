@@ -10,6 +10,7 @@ import { acpZhCN } from '../acp';
 import { agentSystemPromptsZhCN } from '../agentSystemPrompts';
 import { accountSwitchZhCN } from '../accountSwitch';
 import { uiPrimitivesZhCN } from '../uiPrimitives';
+import { rankingZhCN } from '../ranking';
 export const zhCN: Record<string, string> = {
   ...remoteCpaZhCN,
   ...autoUpdateZhCN,
@@ -17,6 +18,7 @@ export const zhCN: Record<string, string> = {
   ...agentSystemPromptsZhCN,
   ...accountSwitchZhCN,
   ...uiPrimitivesZhCN,
+  ...rankingZhCN,
   'agents.responseLanguage.label': '回复语言',
   'agents.responseLanguage.unmanaged': '保留现有设置（不管理）',
   'agents.responseLanguage.default': 'Claude 默认（移除覆盖）',
