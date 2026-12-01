@@ -29,7 +29,7 @@ export function VertexLoginCard() {
           </div>
           <div className="button-row management-card-actions">
             <button type="button" className="primary-button compact-button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-              <Upload size={15} aria-hidden="true" />{t('oauth.vertex.import')}
+              <Upload size={15} aria-hidden="true" />{t('oauth.vertex.cardAction')}
             </button>
           </div>
         </div>

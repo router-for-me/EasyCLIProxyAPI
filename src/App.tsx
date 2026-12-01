@@ -97,6 +97,7 @@ import { getCpaConnection, type CpaConnection } from './services/remoteCpa';
 import { hasBackend } from './services/platform';
 import { WebAccountControls } from './components/WebLoginScreen';
 import { ServerPathPickerHost } from './components/ServerPathPickerModal';
+import type { PluginPageTab } from './pages/PluginsPage';
 
 const QQ_CONTACT_URL = 'https://qm.qq.com/q/3queDaIG';
 const DISCORD_SERVER_URL = 'https://discord.gg/PxvX4D9kgs';
@@ -442,6 +443,10 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     provider?: string;
     focusAlerts?: boolean;
   }>({ key: 0 });
+  const [pluginsNavIntent, setPluginsNavIntent] = useState<{
+    key: number;
+    tab?: PluginPageTab;
+  }>({ key: 0 });
   const [navElement, setNavElement] = useState<HTMLElement | null>(null);
   const { entries: pluginEntries, plugins: installedPluginList, fetched: pluginEntriesFetched, pluginUpdates } = usePluginNavEntries(coreReady, remote ? connection.revision : undefined);
   const pluginEntry = findPluginNavEntry(pluginEntries, active);
@@ -606,7 +611,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     };
   }, [isDrawerMode, mobileDrawerOpen, closeMobileDrawer]);
 
-  const select = useCallback((pageId: AppPageId) => {
+  const select = useCallback((pageId: AppPageId, options?: { preservePluginsIntent?: boolean }) => {
     if (
       (pageId === 'config-management' && !configManagementAvailable) ||
       (pageId === 'account-switching' && !ACCOUNT_SWITCHING_ENTRY_VISIBLE) ||
@@ -615,6 +620,9 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       return;
     }
     setMobileDrawerOpen(false);
+    if (pageId === 'plugins' && !options?.preservePluginsIntent) {
+      setPluginsNavIntent((prev) => (prev.tab ? { key: prev.key + 1 } : prev));
+    }
     if (pageId !== active) requestAppNavigation(() => setActive(pageId));
     else if (isPluginRoute(pageId)) setPluginReload((value) => value + 1);
   }, [active, coreReady, configManagementAvailable]);
@@ -650,13 +658,15 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   useEffect(() => {
     const handleNavigate = (event: Event) => {
       const customEvent = event as CustomEvent<
-        AppPageId | { page: AppPageId; provider?: string; focusAlerts?: boolean }
+        AppPageId | { page: AppPageId; provider?: string; focusAlerts?: boolean; tab?: PluginPageTab }
       >;
       const detail = customEvent.detail;
       if (!detail) return;
       if (typeof detail === 'string') {
         if (detail === 'auth-files') {
           setAuthFilesNavIntent((prev) => ({ key: prev.key + 1 }));
+        } else if (detail === 'plugins') {
+          setPluginsNavIntent((prev) => ({ key: prev.key + 1 }));
         }
         select(detail);
       } else if (detail.page) {
@@ -666,8 +676,13 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             provider: detail.provider,
             focusAlerts: detail.focusAlerts,
           }));
+        } else if (detail.page === 'plugins') {
+          setPluginsNavIntent((prev) => ({
+            key: prev.key + 1,
+            tab: detail.tab,
+          }));
         }
-        select(detail.page);
+        select(detail.page, { preservePluginsIntent: detail.page === 'plugins' });
       }
     };
     window.addEventListener('app:navigate', handleNavigate);
@@ -1168,6 +1183,8 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                   <VersionManagementPage displaySeries={appVersionDisplay} />
                 ) : active === 'plugins' ? (
                   <PluginsPage
+                    key={`${pluginsNavIntent.key}:${pluginsNavIntent.tab ?? 'installed'}`}
+                    initialTab={pluginsNavIntent.tab}
                     discoveredPlugins={installedPluginList}
                     discoveredUpdates={pluginUpdates}
                     onPluginUpdatesResolved={forgetUpdatedPlugins}
