@@ -5,6 +5,8 @@ import { applyTemplateChanges, readTemplatePath, sameTemplateValue, type Templat
 import { requestBucketRangeLabel } from '../services/authFileRequests';
 import { createPluginMock, type PluginWebviewMockState } from './pluginMock';
 import { createAccountSwitchMock } from './accountSwitchMock';
+import { createRankingMock } from './rankingMock';
+import type { RankingBoard, RankingPeriod } from '../types/ranking';
 import { createQuotaMock, createQuotaMockFiles } from './quotaMock';
 import { normalizeAuthFileTags } from '../services/authFiles';
 import { hasDeepSeekArgumentConflict, parseAgentLaunchArguments } from '../services/agentLaunchArguments';
@@ -1647,6 +1649,7 @@ export function createBrowserMockRuntime(
   ];
 
   const accountSwitchMock = createAccountSwitchMock();
+  const rankingMock = createRankingMock(scenario);
 
   const invoke = async (command: string, rawPayload?: unknown): Promise<unknown> => {
     await sleep(delayMs);
@@ -2317,6 +2320,24 @@ export function createBrowserMockRuntime(
         totalRecords: state.usageEvents.length,
       };
       case 'get_usage_overview': return mockUsageOverview(filterMockUsage(state.usageEvents, asObject(payload.query) as UsageQuery), state.usagePrices, asObject(payload.query).speed_mode);
+      case 'get_ranking_status': return rankingMock.getStatus();
+      case 'get_ranking_leaderboard':
+        return rankingMock.getLeaderboard(
+          (readString(payload.board) || 'overall') as RankingBoard,
+          (readString(payload.period) || 'today') as RankingPeriod,
+        );
+      case 'get_ranking_avatar':
+        return rankingMock.getAvatar(readString(payload.avatarId), readString(payload.githubAvatarUrl));
+      case 'get_ranking_preview':
+        return rankingMock.getPreview(readString(payload.day) === 'yesterday' ? 'yesterday' : 'today');
+      case 'update_ranking_settings':
+        return rankingMock.updateSettings(typeof payload.reportingEnabled === 'boolean' ? payload.reportingEnabled : undefined);
+      case 'start_ranking_registration': return rankingMock.startRegistration();
+      case 'complete_ranking_registration': return rankingMock.completeRegistration();
+      case 'cancel_ranking_pending_registration': return rankingMock.cancelPending();
+      case 'sync_ranking_now': return rankingMock.syncNow();
+      case 'withdraw_ranking': return rankingMock.withdraw();
+      case 'reset_ranking_local': return rankingMock.resetLocal();
       case 'get_usage_analysis': {
         const analysis = mockUsageAnalysis(filterMockUsage(state.usageEvents, asObject(payload.query) as UsageQuery));
         if (scenario === 'empty') delete analysis.upstreams;
