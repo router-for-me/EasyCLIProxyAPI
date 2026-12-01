@@ -1,11 +1,13 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import {
   Ban,
+  Clock,
   Copy,
   ExternalLink,
   Eye,
   RefreshCw,
   RotateCcw,
+  Upload,
 } from 'lucide-react';
 import { publishGlobalNotice } from '../../appNotice';
 import { Badge } from '../../components/Badge';
@@ -20,7 +22,6 @@ import { openExternalUrl } from '../../services/appSettings';
 import {
   resetRankingLocal,
   syncRankingNow,
-  updateRankingSettings,
   withdrawRanking,
 } from '../../services/ranking';
 import {
@@ -30,6 +31,7 @@ import {
   parseRankingRpcError,
   rankingDayTone,
   rankingParticipationTone,
+  rankingSyncIntervalMinutes,
   type RankingDaySyncStatus,
   type RankingStatus,
 } from '../../types/ranking';
@@ -40,6 +42,8 @@ import { RankingPreviewModal } from './RankingPreviewModal';
 export interface RankingManageDrawerProps {
   open: boolean;
   status: RankingStatus;
+  togglingReporting: boolean;
+  onToggleReporting: (enabled: boolean) => Promise<void> | void;
   onClose: () => void;
   onStatusUpdated: (next: RankingStatus) => void;
   onLeaderboardDirty: () => void;
@@ -49,6 +53,8 @@ export interface RankingManageDrawerProps {
 export function RankingManageDrawer({
   open,
   status,
+  togglingReporting,
+  onToggleReporting,
   onClose,
   onStatusUpdated,
   onLeaderboardDirty,
@@ -56,8 +62,9 @@ export function RankingManageDrawer({
 }: RankingManageDrawerProps) {
   const { t, locale } = useI18n();
   const askConfirmation = useGlobalConfirmation();
+  const scheduleSwitchId = useId();
+  const scheduleDescId = useId();
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-  const [toggling, setToggling] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -68,13 +75,14 @@ export function RankingManageDrawer({
 
   if (!open) return null;
 
+  const syncIntervalMinutes = rankingSyncIntervalMinutes(status.sync_interval_seconds);
   const canResetBinding = status.has_credential || status.participation_state === 'service_url_mismatch';
   const canToggleReporting = status.participation_state === 'active' || status.participation_state === 'paused';
   const canWithdraw = status.has_credential && status.participation_state !== 'withdrawn';
   const canSync = status.has_credential
+    && Boolean(status.client_id)
     && status.usage_ingest_active
-    && status.reporting_enabled
-    && status.participation_state === 'active';
+    && (status.participation_state === 'active' || status.participation_state === 'paused');
   const canSyncProfile = status.has_credential && status.participation_state !== 'disabled';
   const fullServerId = status.cpa_server_id || status.bound_server_id || '';
 
@@ -82,22 +90,6 @@ export function RankingManageDrawer({
     void navigator.clipboard?.writeText(text).then(() => {
       publishGlobalNotice(t('ranking.toast.copied'), 'info');
     });
-  };
-
-  const handleToggleReporting = async (enabled: boolean) => {
-    setToggling(true);
-    try {
-      const next = await updateRankingSettings({
-        reportingEnabled: enabled,
-        configRevision: status.config_revision,
-      });
-      onStatusUpdated(next);
-      publishGlobalNotice(t(enabled ? 'ranking.toast.resumed' : 'ranking.toast.paused'), 'success');
-    } catch (err) {
-      publishGlobalNotice(parseRankingRpcError(err).message, 'error');
-    } finally {
-      setToggling(false);
-    }
   };
 
   const handleSync = async (payload?: { forceConflictOverride?: boolean; targetDay?: string }) => {
@@ -170,68 +162,74 @@ export function RankingManageDrawer({
     });
   };
 
-  const renderDay = (label: string, day: RankingDaySyncStatus) => (
-    <Fragment key={day.utc_day}>
-      <div role="row" className="ranking-day-row" data-testid={`ranking-day-${day.utc_day}`}>
-        <span role="cell" className="ranking-day-name">
-          <span>{label}</span>
-          <span className="ranking-day-date">{day.utc_day}</span>
-        </span>
-        <span
-          role="cell"
-          className="ranking-day-num"
-          title={t('ranking.strip.today_requests', { requests: day.local_requests.toLocaleString('en-US') })}
-        >
-          {formatRankingCount(String(day.local_tokens), locale)}
-        </span>
-        <span role="cell" className="ranking-day-num">
-          {day.committed_revision > 0 ? (
-            <span title={t('ranking.drawer.revision_tag', { rev: String(day.committed_revision) })}>
-              {formatRankingCount(String(day.committed_tokens), locale)}
-            </span>
-          ) : (
-            <span className="ranking-day-none">—</span>
-          )}
-        </span>
-        <span role="cell" className="ranking-day-state">
-          <Badge tone={rankingDayTone(day.status)} size="sm">
-            {t(`ranking.day_status.${day.status}` as MessageKey)}
-          </Badge>
-        </span>
-      </div>
-      {day.has_ingest_gap ? (
-        <div className="ranking-day-note">
-          <Notice tone="info" title={t('ranking.drawer.ingest_gap_note')} />
+  const renderDay = (label: string, day: RankingDaySyncStatus) => {
+    const dayStatusKey: MessageKey =
+      day.status === 'idle' && !status.reporting_enabled && day.committed_revision === 0
+        ? 'ranking.day_status.unreported'
+        : (`ranking.day_status.${day.status}` as MessageKey);
+    return (
+      <Fragment key={day.utc_day}>
+        <div role="row" className="ranking-day-row" data-testid={`ranking-day-${day.utc_day}`}>
+          <span role="cell" className="ranking-day-name">
+            <span>{label}</span>
+            <span className="ranking-day-date">{day.utc_day}</span>
+          </span>
+          <span
+            role="cell"
+            className="ranking-day-num"
+            title={t('ranking.strip.today_requests', { requests: day.local_requests.toLocaleString('en-US') })}
+          >
+            {formatRankingCount(String(day.local_tokens), locale)}
+          </span>
+          <span role="cell" className="ranking-day-num">
+            {day.committed_revision > 0 ? (
+              <span title={t('ranking.drawer.revision_tag', { rev: String(day.committed_revision) })}>
+                {formatRankingCount(String(day.committed_tokens), locale)}
+              </span>
+            ) : (
+              <span className="ranking-day-none">—</span>
+            )}
+          </span>
+          <span role="cell" className="ranking-day-state">
+            <Badge tone={rankingDayTone(day.status)} size="sm">
+              {t(dayStatusKey)}
+            </Badge>
+          </span>
         </div>
-      ) : null}
-      {day.status === 'conflict' || day.status === 'regression_hold' ? (
-        <div className="ranking-day-note">
-          <Notice
-            tone="warn"
-            title={
-              day.status === 'conflict'
-                ? t('ranking.drawer.conflict_note', { remote: String(day.remote_conflict_revision ?? day.committed_revision) })
-                : t('ranking.drawer.regression_note')
-            }
-            action={canSync ? (
-              <Button
-                size="sm"
-                icon={<RefreshCw size={13} aria-hidden="true" />}
-                loading={syncing}
-                onClick={() => handleForceOverwrite(day.utc_day)}
-              >
-                {t('ranking.action.force_sync')}
-              </Button>
-            ) : undefined}
-          />
-        </div>
-      ) : day.last_error_message ? (
-        <div className="ranking-day-note">
-          <Notice tone="error" title={day.last_error_message} />
-        </div>
-      ) : null}
-    </Fragment>
-  );
+        {day.has_ingest_gap ? (
+          <div className="ranking-day-note">
+            <Notice tone="info" title={t('ranking.drawer.ingest_gap_note')} />
+          </div>
+        ) : null}
+        {day.status === 'conflict' || day.status === 'regression_hold' ? (
+          <div className="ranking-day-note">
+            <Notice
+              tone="warn"
+              title={
+                day.status === 'conflict'
+                  ? t('ranking.drawer.conflict_note', { remote: String(day.remote_conflict_revision ?? day.committed_revision) })
+                  : t('ranking.drawer.regression_note')
+              }
+              action={canSync ? (
+                <Button
+                  size="sm"
+                  icon={<RefreshCw size={13} aria-hidden="true" />}
+                  loading={syncing}
+                  onClick={() => handleForceOverwrite(day.utc_day)}
+                >
+                  {t('ranking.action.force_sync')}
+                </Button>
+              ) : undefined}
+            />
+          </div>
+        ) : day.last_error_message ? (
+          <div className="ranking-day-note">
+            <Notice tone="error" title={day.last_error_message} />
+          </div>
+        ) : null}
+      </Fragment>
+    );
+  };
 
   return (
     <>
@@ -340,7 +338,7 @@ export function RankingManageDrawer({
                 {canSync ? (
                   <Button
                     size="sm"
-                    icon={<RefreshCw size={14} aria-hidden="true" />}
+                    icon={<Upload size={14} aria-hidden="true" />}
                     loading={syncing}
                     onClick={() => void handleSync({})}
                     data-testid="ranking-drawer-sync-now"
@@ -352,13 +350,39 @@ export function RankingManageDrawer({
             </div>
 
             {canToggleReporting ? (
-              <div className="ranking-setting-row">
-                <span>{t('ranking.drawer.reporting_switch')}</span>
+              <div
+                className="ranking-schedule-card"
+                data-active={status.reporting_enabled ? 'true' : undefined}
+                data-testid="ranking-schedule-card"
+              >
+                <span className="ranking-schedule-card-icon" aria-hidden="true">
+                  <Clock size={16} />
+                </span>
+                <div className="ranking-schedule-card-copy">
+                  <div className="ranking-schedule-card-head">
+                    <label htmlFor={scheduleSwitchId} className="ranking-schedule-card-title">
+                      {t('ranking.drawer.reporting_switch')}
+                    </label>
+                    <Badge tone={status.reporting_enabled ? 'success' : 'neutral'} size="sm">
+                      {status.reporting_enabled
+                        ? t('ranking.schedule.interval_badge', { minutes: String(syncIntervalMinutes) })
+                        : t('ranking.schedule.off_badge')}
+                    </Badge>
+                  </div>
+                  <p id={scheduleDescId} className="ranking-schedule-card-desc">
+                    {t(
+                      status.reporting_enabled ? 'ranking.schedule.desc_on' : 'ranking.schedule.desc_off',
+                      { minutes: String(syncIntervalMinutes) },
+                    )}
+                  </p>
+                </div>
                 <Switch
+                  id={scheduleSwitchId}
                   checked={status.reporting_enabled}
-                  disabled={toggling || (!status.usage_ingest_active && !status.reporting_enabled)}
-                  onChange={(event) => void handleToggleReporting(event.currentTarget.checked)}
+                  disabled={togglingReporting || (!status.usage_ingest_active && !status.reporting_enabled)}
+                  onChange={(event) => void onToggleReporting(event.currentTarget.checked)}
                   aria-label={t('ranking.drawer.reporting_switch')}
+                  aria-describedby={scheduleDescId}
                   data-testid="ranking-reporting-switch"
                 />
               </div>

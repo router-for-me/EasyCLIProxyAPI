@@ -559,13 +559,23 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
     assert_eq!(poll1.outcome, "pending");
     assert_eq!(poll1.retry_after_seconds, 3);
 
-    // 3. Second poll -> 201 completed, seat becomes active.
+    // 3. Second poll -> 201 completed, seat starts paused with scheduled upload disabled by default.
     let poll2 = engine.complete_registration(&ctx).await.unwrap();
     assert_eq!(poll2.outcome, "completed");
     assert!(poll2.created);
-    assert_eq!(poll2.status.participation_state, RANKING_STATE_ACTIVE);
+    assert_eq!(poll2.status.participation_state, RANKING_STATE_PAUSED);
+    assert!(!poll2.status.reporting_enabled);
+    assert_eq!(poll2.status.sync_interval_seconds, 120);
     assert_eq!(poll2.status.client_id, "42");
     assert_eq!(poll2.status.display_name, "ecpa-tester");
+
+    // 3b. Automatic background sync must skip while scheduled upload is off.
+    let auto_skipped = engine
+        .sync_now(&ctx, SyncOptions::default())
+        .await
+        .unwrap();
+    assert!(auto_skipped.synced_days.is_empty());
+    assert_eq!(server_state.report_calls.load(Ordering::SeqCst), 0);
 
     // 4. Leaderboard fetch caches & handles 304 on forced revalidation.
     let lb1 = engine
@@ -584,7 +594,7 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
     assert_eq!(lb2.entries.len(), 1);
     assert_eq!(server_state.leaderboard_calls.load(Ordering::SeqCst), 2);
 
-    // 5. Manual sync uploads UTC today report and skips unchanged second pass.
+    // 5. Manual sync works even while scheduled upload is off, and preserves paused state.
     let sync1 = engine
         .sync_now(
             &ctx,
@@ -597,6 +607,8 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
         .await
         .unwrap();
     assert_eq!(sync1.synced_days, vec!["2026-12-01"]);
+    assert_eq!(sync1.status.participation_state, RANKING_STATE_PAUSED);
+    assert!(!sync1.status.reporting_enabled);
     assert_eq!(sync1.status.today.status, RANKING_DAY_SYNCED);
     assert_eq!(sync1.status.today.committed_revision, 1);
     assert!(server_state
@@ -604,6 +616,14 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
         .lock()
         .unwrap()
         .contains(REPORTING_CLIENT));
+
+    // User opts in to scheduled upload -> transitions to active.
+    let enabled = engine
+        .update_settings(&ctx, Some(true), Some(sync1.status.config_revision))
+        .await
+        .unwrap();
+    assert_eq!(enabled.participation_state, RANKING_STATE_ACTIVE);
+    assert!(enabled.reporting_enabled);
 
     let sync2 = engine
         .sync_now(

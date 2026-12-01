@@ -3,6 +3,7 @@ import { supportedLocales, translate } from '../src/i18n';
 import { rankingEn } from '../src/i18n/ranking';
 import { createBrowserMockRuntime } from '../src/mocks/browserMockRuntime';
 import {
+  RANKING_BOARDS,
   computePreviewModelShares,
   computeRankingMetricRatio,
   describeRankingRollover,
@@ -19,6 +20,7 @@ import {
   parseRankingRpcError,
   rankingDayTone,
   rankingParticipationTone,
+  rankingSyncIntervalMinutes,
   type RankingCompleteOutcome,
   type RankingLeaderboardEntry,
   type RankingLeaderboardResponse,
@@ -202,6 +204,10 @@ describe('ranking helpers', () => {
     expect(rankingDayTone('conflict')).toBe('warning');
     expect(rankingDayTone('error')).toBe('danger');
     expect(formatCompactServerId('1234567890abcdef12345678')).toBe('12345678…12345678');
+    expect(rankingSyncIntervalMinutes(undefined)).toBe(2);
+    expect(rankingSyncIntervalMinutes(120)).toBe(2);
+    expect(rankingSyncIntervalMinutes(300)).toBe(5);
+    expect(rankingSyncIntervalMinutes(20)).toBe(1);
     expect(resolveRankingClient('easy-cliproxyapi')?.name).toBe('EasyCLIProxyAPI');
     expect(resolveRankingClient('oh-my-cpa')?.name).toBe('Oh-My-CPA');
     expect(resolveRankingClient('keeper')?.name).toBe('Keeper');
@@ -231,6 +237,7 @@ describe('ranking helpers', () => {
           d: 2,
           h: 3,
           m: 15,
+          minutes: '2',
         });
         expect(value).not.toBe(key);
         expect(value.trim().length).toBeGreaterThan(0);
@@ -240,22 +247,26 @@ describe('ranking helpers', () => {
 
   test('browser mock runtime handles full ranking lifecycle commands', async () => {
     const running = createBrowserMockRuntime('running');
-    const activeStatus = await running.invoke('get_ranking_status') as RankingStatus;
-    expect(activeStatus.participation_state).toBe('active');
-    expect(activeStatus.has_credential).toBe(true);
+    const joinedStatus = await running.invoke('get_ranking_status') as RankingStatus;
+    expect(joinedStatus.participation_state).toBe('paused');
+    expect(joinedStatus.reporting_enabled).toBe(false);
+    expect(joinedStatus.sync_interval_seconds).toBe(120);
+    expect(joinedStatus.has_credential).toBe(true);
 
     const runtime = createBrowserMockRuntime('empty');
     const initial = await runtime.invoke('get_ranking_status') as RankingStatus;
     expect(initial.participation_state).toBe('not_joined');
     expect(initial.is_default_service).toBe(true);
 
-    const board = await running.invoke('get_ranking_leaderboard', {
-      board: 'overall',
-      period: 'today',
-      refresh: false,
-    }) as RankingLeaderboardResponse;
-    expect(board.board).toBe('overall');
-    expect(board.entries.length).toBeGreaterThanOrEqual(3);
+    for (const boardId of RANKING_BOARDS) {
+      const board = await running.invoke('get_ranking_leaderboard', {
+        board: boardId,
+        period: 'today',
+        refresh: false,
+      }) as RankingLeaderboardResponse;
+      expect(board.board).toBe(boardId);
+      expect(board.entries.length).toBeGreaterThanOrEqual(3);
+    }
 
     const emptyBoard = await runtime.invoke('get_ranking_leaderboard', {
       board: 'overall',
@@ -280,25 +291,28 @@ describe('ranking helpers', () => {
 
     const completed = await runtime.invoke('complete_ranking_registration') as RankingCompleteOutcome;
     expect(completed.outcome).toBe('completed');
-    expect(completed.status.participation_state).toBe('active');
+    expect(completed.status.participation_state).toBe('paused');
+    expect(completed.status.reporting_enabled).toBe(false);
     expect(completed.status.has_credential).toBe(true);
+
+    const manualSynced = await runtime.invoke('sync_ranking_now', {}) as RankingSyncResult;
+    expect(manualSynced.synced_days.length).toBeGreaterThan(0);
+    expect(manualSynced.status.participation_state).toBe('paused');
+    expect(manualSynced.status.today.status).toBe('synced');
+
+    const enabled = await runtime.invoke('update_ranking_settings', {
+      reportingEnabled: true,
+      configRevision: completed.status.config_revision,
+    }) as RankingStatus;
+    expect(enabled.participation_state).toBe('active');
+    expect(enabled.reporting_enabled).toBe(true);
 
     const paused = await runtime.invoke('update_ranking_settings', {
       reportingEnabled: false,
-      configRevision: completed.status.config_revision,
+      configRevision: enabled.config_revision,
     }) as RankingStatus;
     expect(paused.participation_state).toBe('paused');
     expect(paused.reporting_enabled).toBe(false);
-
-    const resumed = await runtime.invoke('update_ranking_settings', {
-      reportingEnabled: true,
-      configRevision: paused.config_revision,
-    }) as RankingStatus;
-    expect(resumed.participation_state).toBe('active');
-
-    const synced = await runtime.invoke('sync_ranking_now', {}) as RankingSyncResult;
-    expect(synced.synced_days.length).toBeGreaterThan(0);
-    expect(synced.status.today.status).toBe('synced');
 
     const withdrawn = await runtime.invoke('withdraw_ranking') as RankingStatus;
     expect(withdrawn.participation_state).toBe('withdrawn');

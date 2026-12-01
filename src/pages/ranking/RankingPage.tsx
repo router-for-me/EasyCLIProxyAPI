@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ExternalLink, Info, RefreshCw, Settings } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Clock, ExternalLink, Info, RefreshCw, Settings } from 'lucide-react';
 import { publishGlobalNotice } from '../../appNotice';
 import { Badge } from '../../components/Badge';
 import { Button, IconButton } from '../../components/Button';
@@ -7,13 +7,19 @@ import { Notice } from '../../components/Notice';
 import { PageHeader } from '../../components/PageHeader';
 import { SearchInput } from '../../components/SearchInput';
 import { SegmentedControl } from '../../components/SegmentedControl';
+import { Switch } from '../../components/Switch';
 import { Tabs } from '../../components/Tabs';
 import { Tooltip } from '../../components/Tooltip';
 import { useI18n } from '../../i18n';
 import type { MessageKey } from '../../i18n/resources';
 import { openExternalUrl } from '../../services/appSettings';
-import { getRankingLeaderboard, getRankingStatus } from '../../services/ranking';
 import {
+  getRankingLeaderboard,
+  getRankingStatus,
+  updateRankingSettings,
+} from '../../services/ranking';
+import {
+  RANKING_BOARDS,
   RANKING_PERIODS,
   describeRankingRollover,
   describeRankingWindow,
@@ -26,6 +32,7 @@ import {
   formatUtcMonthDayTime,
   parseRankingRpcError,
   rankingParticipationTone,
+  rankingSyncIntervalMinutes,
   type RankingBoard,
   type RankingLeaderboardResponse,
   type RankingPeriod,
@@ -37,13 +44,9 @@ import { RankingJoinModal } from './RankingJoinModal';
 import { RankingManageDrawer } from './RankingManageDrawer';
 import { GithubMark, RankingAttribution } from './RankingMark';
 import { RankingPodium } from './RankingPodium';
-import { RankingSpecialties, RankingSpecialtyModal, type RankingSpecialty } from './RankingSpecialties';
 import './RankingPage.css';
 
-type PrimaryBoard = 'overall' | 'usage';
 type JoinMode = 'join' | 'rejoin' | 'sync';
-
-const PRIMARY_BOARDS: readonly PrimaryBoard[] = ['overall', 'usage'];
 
 const PERIOD_LABEL_KEYS: Record<RankingPeriod, MessageKey> = {
   today: 'ranking.periods.today',
@@ -85,9 +88,8 @@ function useVisibleNowMs(): number {
 export function RankingPage() {
   const { t, locale } = useI18n();
 
-  const [board, setBoard] = useState<PrimaryBoard>('overall');
+  const [board, setBoard] = useState<RankingBoard>('overall');
   const [period, setPeriod] = useState<RankingPeriod>('today');
-  const [openSpecialty, setOpenSpecialty] = useState<RankingSpecialty | null>(null);
   const [searchText, setSearchText] = useState('');
   const [joinModalMode, setJoinModalMode] = useState<JoinMode | null>(null);
   const [isManageOpen, setIsManageOpen] = useState(false);
@@ -102,10 +104,23 @@ export function RankingPage() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [refreshSeq, setRefreshSeq] = useState(0);
+  const [togglingReporting, setTogglingReporting] = useState(false);
 
+  const scheduleSwitchId = useId();
   const statusReqRef = useRef(0);
   const statusUpdatedAtRef = useRef(0);
   const boardReqRef = useRef(0);
+  const lastRefreshSeqRef = useRef(0);
+  const postEnableRefreshTimerRef = useRef<number | null>(null);
+
+  const clearPostEnableRefreshTimer = useCallback(() => {
+    if (postEnableRefreshTimerRef.current !== null) {
+      window.clearTimeout(postEnableRefreshTimerRef.current);
+      postEnableRefreshTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearPostEnableRefreshTimer, [clearPostEnableRefreshTimer]);
 
   const loadStatus = useCallback(async () => {
     const reqId = ++statusReqRef.current;
@@ -129,11 +144,11 @@ export function RankingPage() {
     }
   }, []);
 
-  const loadLeaderboard = useCallback(async (targetBoard: PrimaryBoard, targetPeriod: RankingPeriod, forceRefresh: boolean) => {
+  const loadLeaderboard = useCallback(async (targetBoard: RankingBoard, targetPeriod: RankingPeriod, forceRefresh: boolean) => {
     const reqId = ++boardReqRef.current;
     setBoardLoading(true);
     setBoardError(null);
-    // Never render a usage board's token counts under overall points while switching boards.
+    // Never render a previous board's metrics under another board while switching boards.
     setLeaderboard((prev) => (prev && prev.board === targetBoard ? prev : null));
     try {
       const next = await getRankingLeaderboard(targetBoard, targetPeriod, forceRefresh);
@@ -155,7 +170,9 @@ export function RankingPage() {
   }, [loadStatus]);
 
   useEffect(() => {
-    void loadLeaderboard(board, period, refreshSeq > 0);
+    const forceRefresh = refreshSeq !== lastRefreshSeqRef.current;
+    lastRefreshSeqRef.current = refreshSeq;
+    void loadLeaderboard(board, period, forceRefresh);
   }, [board, period, refreshSeq, loadLeaderboard]);
 
   const handleStatusUpdated = useCallback((next: RankingStatus) => {
@@ -169,6 +186,48 @@ export function RankingPage() {
   const handleLeaderboardDirty = useCallback(() => {
     setRefreshSeq((v) => v + 1);
   }, []);
+
+  const handleToggleReporting = useCallback(async (enabled: boolean) => {
+    if (!status || togglingReporting) return;
+    clearPostEnableRefreshTimer();
+    setTogglingReporting(true);
+    try {
+      const next = await updateRankingSettings({
+        reportingEnabled: enabled,
+        configRevision: status.config_revision,
+      });
+      handleStatusUpdated(next);
+      const minutes = String(rankingSyncIntervalMinutes(next.sync_interval_seconds));
+      publishGlobalNotice(
+        t(enabled ? 'ranking.toast.resumed' : 'ranking.toast.paused', { minutes }),
+        'success',
+      );
+      if (enabled) {
+        const previousSyncAt = next.last_sync_at_ms ?? null;
+        postEnableRefreshTimerRef.current = window.setTimeout(() => {
+          postEnableRefreshTimerRef.current = null;
+          const startedAt = Date.now();
+          const reqId = ++statusReqRef.current;
+          void getRankingStatus()
+            .then((refreshed) => {
+              if (reqId !== statusReqRef.current || statusUpdatedAtRef.current > startedAt) return;
+              statusUpdatedAtRef.current = Date.now();
+              setStatus(refreshed);
+              if ((refreshed.last_sync_at_ms ?? null) !== previousSyncAt) {
+                setRefreshSeq((v) => v + 1);
+              }
+            })
+            .catch(() => {
+              /* ignore background refresh failure after enabling schedule */
+            });
+        }, 2500);
+      }
+    } catch (err) {
+      publishGlobalNotice(parseRankingRpcError(err).message, 'error');
+    } finally {
+      setTogglingReporting(false);
+    }
+  }, [clearPostEnableRefreshTimer, handleStatusUpdated, status, t, togglingReporting]);
 
   const handleRefreshAll = useCallback(async () => {
     setRefreshing(true);
@@ -190,7 +249,6 @@ export function RankingPage() {
       if (boardReq === boardReqRef.current) {
         setLeaderboard(nextBoard);
       }
-      setRefreshSeq((v) => v + 1);
     } catch (err) {
       publishGlobalNotice(parseRankingRpcError(err).message, 'error');
     } finally {
@@ -289,6 +347,16 @@ export function RankingPage() {
     );
   }, [status, t]);
 
+  const syncIntervalMinutes = rankingSyncIntervalMinutes(status?.sync_interval_seconds);
+  const canToggleReporting = Boolean(
+    status && (status.participation_state === 'active' || status.participation_state === 'paused'),
+  );
+  const scheduleSwitchDisabled = Boolean(
+    !status
+    || togglingReporting
+    || (!status.usage_ingest_active && !status.reporting_enabled),
+  );
+
   const seatLine = status ? (
     <span className="ranking-seat-line">
       <Badge
@@ -298,6 +366,14 @@ export function RankingPage() {
       >
         {t(`ranking.status.${status.participation_state}` as MessageKey)}
       </Badge>
+      {status.participation_state === 'active' && status.reporting_enabled ? (
+        <>
+          <span className="ranking-seat-sep" aria-hidden="true">·</span>
+          <span className="ranking-seat-meta-item" data-testid="ranking-schedule-cadence">
+            {t('ranking.schedule.interval_badge', { minutes: String(syncIntervalMinutes) })}
+          </span>
+        </>
+      ) : null}
       {status.has_credential ? (
         <>
           <span className="ranking-seat-sep" aria-hidden="true">·</span>
@@ -370,6 +446,41 @@ export function RankingPage() {
     }
   })();
 
+  const scheduleTooltip = status
+    ? !status.usage_ingest_active && !status.reporting_enabled
+      ? t('ranking.strip.ingest_disabled_notice')
+      : t(
+        status.reporting_enabled ? 'ranking.schedule.header_tip_on' : 'ranking.schedule.header_tip_off',
+        { minutes: String(syncIntervalMinutes) },
+      )
+    : undefined;
+
+  const scheduleAction = status && canToggleReporting ? (
+    <Tooltip content={scheduleTooltip} placement="bottom">
+      <label
+        htmlFor={scheduleSwitchId}
+        className="ranking-schedule-pill"
+        data-active={status.reporting_enabled ? 'true' : undefined}
+        data-disabled={scheduleSwitchDisabled ? 'true' : undefined}
+        data-testid="ranking-header-schedule-pill"
+      >
+        <Clock size={14} className="ranking-schedule-pill-icon" aria-hidden="true" />
+        <span className="ranking-schedule-pill-label">
+          {t('ranking.drawer.reporting_switch')}
+        </span>
+        <Switch
+          id={scheduleSwitchId}
+          size="sm"
+          checked={status.reporting_enabled}
+          disabled={scheduleSwitchDisabled}
+          onChange={(event) => void handleToggleReporting(event.currentTarget.checked)}
+          aria-label={t('ranking.drawer.reporting_switch')}
+          data-testid="ranking-header-schedule-switch"
+        />
+      </label>
+    </Tooltip>
+  ) : null;
+
   const manageAction = status ? (hasSeat ? (
     <Button
       className="ranking-seat-button"
@@ -434,7 +545,7 @@ export function RankingPage() {
     : undefined;
 
   const boardTabItems = useMemo(
-    () => PRIMARY_BOARDS.map((item) => ({
+    () => RANKING_BOARDS.map((item) => ({
       value: item,
       id: `ranking-board-tab-${item}`,
       label: t(BOARD_LABEL_KEYS[item]),
@@ -483,6 +594,7 @@ export function RankingPage() {
                 aria-hidden="true"
               />
             </IconButton>
+            {scheduleAction}
             {manageAction}
             {primaryAction}
           </>
@@ -508,7 +620,7 @@ export function RankingPage() {
       <section className="ranking-board-panel" aria-label={t('ranking.title')}>
         <header className="ranking-board-panel-head">
           <div className="ranking-board-title">
-            <Tabs<PrimaryBoard>
+            <Tabs<RankingBoard>
               variant="underline"
               items={boardTabItems}
               value={board}
@@ -581,18 +693,9 @@ export function RankingPage() {
 
               {!isSearching ? (
                 <RankingPodium
-                  board={board as RankingBoard}
+                  board={board}
                   entries={allEntries}
                   myClientId={myClientId}
-                />
-              ) : null}
-
-              {!isSearching && board === 'overall' ? (
-                <RankingSpecialties
-                  period={period}
-                  refreshSeq={refreshSeq}
-                  myClientId={myClientId}
-                  onOpen={setOpenSpecialty}
                 />
               ) : null}
 
@@ -666,14 +769,6 @@ export function RankingPage() {
         </div>
       </section>
 
-      <RankingSpecialtyModal
-        board={openSpecialty}
-        period={period}
-        periodLabel={t(PERIOD_LABEL_KEYS[period])}
-        myClientId={myClientId}
-        onClose={() => setOpenSpecialty(null)}
-      />
-
       {status ? (
         <>
           <RankingJoinModal
@@ -687,6 +782,8 @@ export function RankingPage() {
           <RankingManageDrawer
             open={isManageOpen}
             status={status}
+            togglingReporting={togglingReporting}
+            onToggleReporting={handleToggleReporting}
             onClose={() => setIsManageOpen(false)}
             onStatusUpdated={handleStatusUpdated}
             onLeaderboardDirty={handleLeaderboardDirty}

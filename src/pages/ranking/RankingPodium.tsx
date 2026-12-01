@@ -21,7 +21,7 @@ const PLACES = [1, 2, 3] as const;
 
 export function RankingPlaceBadge({ place }: { place: number }) {
   const { t } = useI18n();
-  const label = t('ranking.specialty.rank', { rank: String(place) });
+  const label = t('ranking.table.rank_label', { rank: String(place) });
   return (
     <span className="ranking-stand-medal" role="img" aria-label={label}>
       {place === 1 ? <Crown size={12} strokeWidth={2.4} aria-hidden="true" /> : place}
