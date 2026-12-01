@@ -5,8 +5,9 @@ import { isRecord, readBoolean, readString } from './managementApi';
 import { usageProviderDetails } from './usageProvider';
 
 export const ROUTING_WINDOW_MS = 60_000;
-export const MAX_DRAWN_MODELS = 4;
-export const MAX_DRAWN_TARGETS = 4;
+export const MAX_DRAWN_PER_STAGE = 4;
+export const MAX_DRAWN_MODELS = MAX_DRAWN_PER_STAGE;
+export const MAX_DRAWN_TARGETS = MAX_DRAWN_PER_STAGE;
 export type RoutingCooldown = { id: string; name: string; provider: string; snapshot: AuthFileCooldownSnapshot };
 export type RoutingCredential = { id: string; name: string; provider: string; disabled: boolean; unavailable: boolean };
 export type RoutingNode = { id: string; name: string; count: number; failures: number; latency: number; latestAt: number; failed: boolean; provider?: string; cooldown?: RoutingCooldown };
@@ -14,12 +15,15 @@ export type RoutingAgent = RoutingNode & { client: ClientAgent };
 export type RoutingTarget = RoutingNode & { agentId?: string; model?: string; routeProvider?: string; credentialId: string };
 export type RoutingEdge = { id: string; agentId: string; targetId: string; count: number; failed: boolean };
 export const routingRecordId = (record: UsageRecord) => record.row_id || record.id;
-export const routingModelId = (record: UsageRecord) => `model:${record.alias?.trim() || record.model?.trim() || '—'}`;
-export const routingTargetId = (record: UsageRecord) => record.auth_index?.trim()
+export const routingCallModel = (record: Pick<UsageRecord, 'alias' | 'model'>) => record.alias?.trim() || record.model?.trim() || '—';
+export const routingModelId = (record: Pick<UsageRecord, 'alias' | 'model'>) => `model:${routingCallModel(record)}`;
+export const routingTargetId = (record: Pick<UsageRecord, 'auth_index' | 'provider' | 'source_display'>) => record.auth_index?.trim()
   ? `auth:${record.auth_index.trim()}` : `provider:${JSON.stringify([record.provider, record.source_display || ''])}`;
-export const routingAgentId = (record: UsageRecord) => `agent:${usageClientAgent(record).id}`;
+export const routingClientId = (record: Pick<UsageRecord, 'client_agent'>) => `client:${usageClientAgent(record).id}`;
+export const routingAgentId = (record: Pick<UsageRecord, 'client_agent'>) => `agent:${usageClientAgent(record).id}`;
 export const routingDestinationId = (record: UsageRecord) => `route:${JSON.stringify([routingAgentId(record), routingModelId(record), record.provider || '', routingTargetId(record)])}`;
 export const routingFinishedAt = (record: UsageRecord) => Date.parse(record.timestamp) + Math.max(0, record.latency_ms || 0);
+export const edgeIdOf = (from: string, to: string) => JSON.stringify([from, to]);
 
 export function routingCooldowns(payload: unknown, now: number): RoutingCooldown[] {
   if (!isRecord(payload) || !Array.isArray(payload.files)) throw new Error('Invalid credential response');
@@ -105,6 +109,8 @@ export function buildLiveRouting(records: UsageRecord[], cooldowns: RoutingCoold
     hidden: false };
 }
 
+export type RoutingStage = 'client' | 'model' | 'target';
+
 export interface RoutingFlowAttempt {
   record: UsageRecord;
   targetId: string;
@@ -115,6 +121,7 @@ export interface RoutingFlowAttempt {
 export interface RoutingFlowRoute {
   key: string;
   requestId?: string;
+  clientId: string;
   modelId: string;
   attempts: RoutingFlowAttempt[];
   finishedAtMs: number;
@@ -122,37 +129,73 @@ export interface RoutingFlowRoute {
   isRerouted: boolean;
 }
 
-export interface RoutingModelSummary {
+export interface RoutingTopologyNode {
   id: string;
+  stage: RoutingStage;
   name: string;
-  provider: string;
-  requests: number;
-  failures: number;
-  latencyMs: number;
-  lastAtMs: number;
-}
-
-export interface RoutingTargetSummary {
-  id: string;
-  title: string;
-  credential: string;
+  meta: string;
   iconHint: string;
-  attempts: number;
+  clientId?: ClientAgent['id'];
+  sortKey: string;
+  /** Requests (client, model) or attempts (credential) in the rolling window. */
+  count: number;
   failures: number;
   latencyMs: number;
   lastAtMs: number;
   cooldown?: RoutingCooldown;
 }
 
+export interface RoutingTopologyEdge {
+  id: string;
+  from: string;
+  to: string;
+  count: number;
+}
+
 export interface RoutingTopology {
-  models: RoutingModelSummary[];
-  targets: RoutingTargetSummary[];
+  clients: RoutingTopologyNode[];
+  models: RoutingTopologyNode[];
+  targets: RoutingTopologyNode[];
+  edges: RoutingTopologyEdge[];
   routes: RoutingFlowRoute[];
   requests: number;
   attempts: number;
   failures: number;
-  hiddenModels: number;
-  hiddenTargets: number;
+  hidden: Record<RoutingStage, number>;
+}
+
+export type RoutingCooldownCause = 'quota' | 'rate_limit' | 'resting';
+
+export interface ActiveRoutingCooldown {
+  remainingSeconds: number;
+  untilAtMs: number;
+  cause: RoutingCooldownCause;
+}
+
+export function routingActiveCooldown(
+  cooldown: RoutingCooldown,
+  now: number,
+): ActiveRoutingCooldown | null {
+  let bestSeconds = 0;
+  let bestCause: RoutingCooldownCause = 'resting';
+  for (const record of cooldown.snapshot.records ?? []) {
+    const remaining = cooldownRemainingSeconds(record, cooldown.snapshot.receivedAtMs, now);
+    if (remaining > bestSeconds) {
+      bestSeconds = remaining;
+      bestCause =
+        record.reason === 'quota' || record.reason === 'credential_quota'
+          ? 'quota'
+          : record.reason === 'rate_limit' || record.httpStatus === 429
+            ? 'rate_limit'
+            : 'resting';
+    }
+  }
+  if (bestSeconds <= 0) return null;
+  return {
+    remainingSeconds: bestSeconds,
+    untilAtMs: now + bestSeconds * 1000,
+    cause: bestCause,
+  };
 }
 
 function resolveRoutingProviderLabel(rawProvider: string, authType = ''): string {
@@ -194,6 +237,7 @@ export function groupRoutingRoutes(records: readonly UsageRecord[]): RoutingFlow
     routes.push({
       key,
       requestId: items[0].request_id?.trim() || undefined,
+      clientId: routingClientId(items[0]),
       modelId: routingModelId(items[0]),
       attempts: items.map((record) => ({
         record,
@@ -207,6 +251,55 @@ export function groupRoutingRoutes(records: readonly UsageRecord[]): RoutingFlow
     });
   }
   return routes.sort((left, right) => right.finishedAtMs - left.finishedAtMs);
+}
+
+/**
+ * Orders the three columns via unweighted barycentre sweeps so links cross as
+ * little as possible without reshuffling when traffic volume changes.
+ */
+function orderColumns(
+  columns: RoutingTopologyNode[][],
+  edges: readonly RoutingTopologyEdge[],
+): RoutingTopologyNode[][] {
+  const neighbours = new Map<string, string[]>();
+  for (const edge of edges) {
+    let fromList = neighbours.get(edge.from);
+    if (!fromList) {
+      fromList = [];
+      neighbours.set(edge.from, fromList);
+    }
+    fromList.push(edge.to);
+    let toList = neighbours.get(edge.to);
+    if (!toList) {
+      toList = [];
+      neighbours.set(edge.to, toList);
+    }
+    toList.push(edge.from);
+  }
+  const ordered = columns.map((column) =>
+    [...column].sort((left, right) => left.sortKey.localeCompare(right.sortKey)),
+  );
+  const sortBy = (column: RoutingTopologyNode[], reference: RoutingTopologyNode[]) => {
+    const position = new Map(reference.map((node, index) => [node.id, index]));
+    const current = new Map(column.map((node, index) => [node.id, index]));
+    const centre = (node: RoutingTopologyNode) => {
+      const linked = (neighbours.get(node.id) ?? []).filter((id) => position.has(id));
+      if (linked.length === 0) return current.get(node.id)!;
+      return linked.reduce((sum, id) => sum + position.get(id)!, 0) / linked.length;
+    };
+    const centres = new Map(column.map((node) => [node.id, centre(node)]));
+    column.sort(
+      (left, right) =>
+        centres.get(left.id)! - centres.get(right.id)! ||
+        current.get(left.id)! - current.get(right.id)!,
+    );
+  };
+  for (let sweep = 0; sweep < 2; sweep += 1) {
+    for (let index = 1; index < ordered.length; index += 1) sortBy(ordered[index], ordered[index - 1]);
+    for (let index = ordered.length - 2; index >= 0; index -= 1) sortBy(ordered[index], ordered[index + 1]);
+  }
+  for (let index = 1; index < ordered.length; index += 1) sortBy(ordered[index], ordered[index - 1]);
+  return ordered;
 }
 
 export function buildRoutingTopology(
@@ -224,119 +317,181 @@ export function buildRoutingTopology(
     cooldowns.filter((cooldown) => routingCooldownSeconds(cooldown, now) > 0).map((cooldown) => [cooldown.id, cooldown]),
   );
 
-  const modelMap = new Map<string, RoutingModelSummary & { latencyTotal: number }>();
+  interface Tally {
+    node: RoutingTopologyNode;
+    latencyTotal: number;
+  }
+
+  const clientMap = new Map<string, Tally>();
+  const modelMap = new Map<string, Tally>();
+  const targetMap = new Map<string, Tally>();
+  const edgeMap = new Map<string, RoutingTopologyEdge>();
+
+  const bumpEdge = (from: string, to: string) => {
+    const id = edgeIdOf(from, to);
+    const existing = edgeMap.get(id);
+    if (existing) existing.count += 1;
+    else edgeMap.set(id, { id, from, to, count: 1 });
+  };
+
   for (const route of routes) {
+    const first = route.attempts[0].record;
     const last = route.attempts[route.attempts.length - 1].record;
-    const modelName = last.alias?.trim() || last.model?.trim() || '—';
-    const existing = modelMap.get(route.modelId);
-    if (!existing) {
+    const routeLatency = Math.max(0, last.latency_ms || 0);
+
+    // Client node (counted per logical request)
+    const client = usageClientAgent(first);
+    const existingClient = clientMap.get(route.clientId);
+    if (!existingClient) {
+      clientMap.set(route.clientId, {
+        node: {
+          id: route.clientId,
+          stage: 'client',
+          name: client.name || '',
+          meta: '',
+          iconHint: client.icon || '',
+          clientId: client.id,
+          sortKey: client.id,
+          count: 1,
+          failures: route.isFailed ? 1 : 0,
+          latencyMs: Math.round(routeLatency),
+          lastAtMs: route.finishedAtMs,
+        },
+        latencyTotal: routeLatency,
+      });
+    } else {
+      const { node } = existingClient;
+      node.count += 1;
+      node.failures += route.isFailed ? 1 : 0;
+      existingClient.latencyTotal += routeLatency;
+      node.latencyMs = Math.round(existingClient.latencyTotal / node.count);
+      node.lastAtMs = Math.max(node.lastAtMs, route.finishedAtMs);
+    }
+
+    // Model node (counted per logical request)
+    const callModel = routingCallModel(last);
+    const servedModel = last.model?.trim() || '';
+    const modelMeta = servedModel && servedModel !== callModel ? servedModel : '';
+    const existingModel = modelMap.get(route.modelId);
+    if (!existingModel) {
       modelMap.set(route.modelId, {
-        id: route.modelId,
-        name: modelName,
-        provider: last.provider || modelName,
-        requests: 1,
-        failures: route.isFailed ? 1 : 0,
-        latencyMs: Math.round(Math.max(0, last.latency_ms || 0)),
-        lastAtMs: route.finishedAtMs,
-        latencyTotal: Math.max(0, last.latency_ms || 0),
+        node: {
+          id: route.modelId,
+          stage: 'model',
+          name: callModel,
+          meta: modelMeta,
+          iconHint: callModel || servedModel || last.provider || '',
+          sortKey: callModel,
+          count: 1,
+          failures: route.isFailed ? 1 : 0,
+          latencyMs: Math.round(routeLatency),
+          lastAtMs: route.finishedAtMs,
+        },
+        latencyTotal: routeLatency,
       });
     } else {
-      existing.requests += 1;
-      existing.failures += route.isFailed ? 1 : 0;
-      existing.lastAtMs = Math.max(existing.lastAtMs, route.finishedAtMs);
-      existing.latencyTotal += Math.max(0, last.latency_ms || 0);
-      existing.latencyMs = Math.round(existing.latencyTotal / existing.requests);
-    }
-  }
-
-  const targetMap = new Map<string, RoutingTargetSummary & { latencyTotal: number; sortKey: string }>();
-  for (const record of recent) {
-    if (record.canceled) continue;
-    const targetId = routingTargetId(record);
-    const finished = routingFinishedAt(record);
-    const credential = inventory.get(targetId);
-    const cooldown = cooling.get(targetId);
-    const rawProvider = credential?.provider || record.provider || cooldown?.provider || '';
-    const title = resolveRoutingProviderLabel(rawProvider, record.auth_type) || credential?.name || record.source_display || '—';
-    const credLabel = credential?.name || record.source_display || cooldown?.name || '';
-    const existing = targetMap.get(targetId);
-    const latency = Math.max(0, record.latency_ms || 0);
-    if (!existing) {
-      targetMap.set(targetId, {
-        id: targetId,
-        title,
-        credential: credLabel !== title ? credLabel : record.alias?.trim() || record.model?.trim() || '',
-        iconHint: rawProvider || title,
-        attempts: 1,
-        failures: record.failed && !record.canceled ? 1 : 0,
-        latencyMs: Math.round(latency),
-        lastAtMs: finished,
-        cooldown,
-        latencyTotal: latency,
-        sortKey: `${rawProvider}\u0000${targetId}`,
-      });
-    } else {
-      existing.attempts += 1;
-      existing.failures += record.failed && !record.canceled ? 1 : 0;
-      existing.latencyTotal += latency;
-      existing.latencyMs = Math.round(existing.latencyTotal / existing.attempts);
-      if (finished >= existing.lastAtMs) {
-        existing.lastAtMs = finished;
-        existing.title = title;
-        if (credLabel && credLabel !== title) existing.credential = credLabel;
+      const { node } = existingModel;
+      node.count += 1;
+      node.failures += route.isFailed ? 1 : 0;
+      existingModel.latencyTotal += routeLatency;
+      node.latencyMs = Math.round(existingModel.latencyTotal / node.count);
+      if (route.finishedAtMs >= node.lastAtMs) {
+        node.lastAtMs = route.finishedAtMs;
+        if (modelMeta) node.meta = modelMeta;
       }
-      existing.cooldown = cooldown;
+    }
+
+    bumpEdge(route.clientId, route.modelId);
+
+    // Target credential nodes (counted per attempt)
+    for (const attempt of route.attempts) {
+      const record = attempt.record;
+      const targetId = attempt.targetId;
+      const finished = routingFinishedAt(record);
+      const credential = inventory.get(targetId);
+      const cooldown = cooling.get(targetId);
+      const rawProvider = credential?.provider || record.provider || cooldown?.provider || '';
+      const title =
+        resolveRoutingProviderLabel(rawProvider, record.auth_type) ||
+        credential?.name ||
+        record.source_display ||
+        '—';
+      const credLabel = credential?.name || record.source_display || cooldown?.name || '';
+      const targetMeta = credLabel && credLabel !== title ? credLabel : '';
+      const existingTarget = targetMap.get(targetId);
+      if (!existingTarget) {
+        targetMap.set(targetId, {
+          node: {
+            id: targetId,
+            stage: 'target',
+            name: title,
+            meta: targetMeta,
+            iconHint: rawProvider || title,
+            sortKey: `${rawProvider}\u0000${targetId}`,
+            count: 1,
+            failures: attempt.failed ? 1 : 0,
+            latencyMs: Math.round(attempt.latencyMs),
+            lastAtMs: finished,
+            cooldown,
+          },
+          latencyTotal: attempt.latencyMs,
+        });
+      } else {
+        const { node } = existingTarget;
+        node.count += 1;
+        node.failures += attempt.failed ? 1 : 0;
+        existingTarget.latencyTotal += attempt.latencyMs;
+        node.latencyMs = Math.round(existingTarget.latencyTotal / node.count);
+        if (finished >= node.lastAtMs) {
+          node.lastAtMs = finished;
+          node.name = title;
+          if (targetMeta) node.meta = targetMeta;
+        }
+        node.cooldown = cooldown;
+      }
+
+      bumpEdge(route.modelId, targetId);
     }
   }
 
-  for (const cooldown of cooling.values()) {
-    if (targetMap.has(cooldown.id)) continue;
-    const credential = inventory.get(cooldown.id);
-    const rawProvider = credential?.provider || cooldown.provider || '';
-    const title = resolveRoutingProviderLabel(rawProvider) || credential?.name || cooldown.name || '—';
-    const credLabel = credential?.name || cooldown.name || '';
-    targetMap.set(cooldown.id, {
-      id: cooldown.id,
-      title,
-      credential: credLabel !== title ? credLabel : '',
-      iconHint: rawProvider || title,
-      attempts: 0,
-      failures: 0,
-      latencyMs: 0,
-      lastAtMs: 0,
-      cooldown,
-      latencyTotal: 0,
-      sortKey: `${rawProvider}\u0000${cooldown.id}`,
-    });
+  const byVolume = (left: RoutingTopologyNode, right: RoutingTopologyNode) =>
+    right.count - left.count || right.lastAtMs - left.lastAtMs;
+  const pickDrawn = (
+    map: Map<string, Tally>,
+    isPinned: (node: RoutingTopologyNode) => boolean = () => false,
+  ) => {
+    const all = [...map.values()].map((entry) => entry.node).sort(byVolume);
+    return [...all.filter(isPinned), ...all.filter((node) => !isPinned(node))].slice(0, MAX_DRAWN_PER_STAGE);
+  };
+
+  const drawnClients = pickDrawn(clientMap);
+  const drawnModels = pickDrawn(modelMap);
+  const drawnTargets = pickDrawn(targetMap, (node) => Boolean(node.cooldown));
+
+  const isDrawn = new Set([...drawnClients, ...drawnModels, ...drawnTargets].map((node) => node.id));
+  const edges: RoutingTopologyEdge[] = [];
+  for (const edge of edgeMap.values()) {
+    if (isDrawn.has(edge.from) && isDrawn.has(edge.to)) edges.push(edge);
   }
-
-  const byVolume = <T extends { lastAtMs: number }>(count: (value: T) => number) => (left: T, right: T) =>
-    count(right) - count(left) || right.lastAtMs - left.lastAtMs;
-
-  const drawnModels = [...modelMap.values()]
-    .sort(byVolume((item) => item.requests))
-    .slice(0, MAX_DRAWN_MODELS)
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map(({ latencyTotal: _latencyTotal, ...row }) => row);
-
-  const sortedTargets = [...targetMap.values()].sort(byVolume((item) => item.attempts));
-  const drawnTargets = [
-    ...sortedTargets.filter((item) => Boolean(item.cooldown)),
-    ...sortedTargets.filter((item) => !item.cooldown),
-  ]
-    .slice(0, MAX_DRAWN_TARGETS)
-    .sort((left, right) => left.sortKey.localeCompare(right.sortKey))
-    .map(({ latencyTotal: _latencyTotal, sortKey: _sortKey, ...target }) => target);
+  const [orderedClients, orderedModels, orderedTargets] = orderColumns(
+    [drawnClients, drawnModels, drawnTargets],
+    edges,
+  );
 
   return {
-    models: drawnModels,
-    targets: drawnTargets,
+    clients: orderedClients,
+    models: orderedModels,
+    targets: orderedTargets,
+    edges,
     routes,
     requests: routes.length,
     attempts: recent.filter((record) => !record.canceled).length,
     failures: routes.filter((route) => route.isFailed).length,
-    hiddenModels: Math.max(0, modelMap.size - drawnModels.length),
-    hiddenTargets: Math.max(0, targetMap.size - drawnTargets.length),
+    hidden: {
+      client: Math.max(0, clientMap.size - drawnClients.length),
+      model: Math.max(0, modelMap.size - drawnModels.length),
+      target: Math.max(0, targetMap.size - drawnTargets.length),
+    },
   };
 }
 

@@ -175,6 +175,7 @@ export function RoutingPanel({ coreReady = true }: { coreReady?: boolean }) {
       packets={packets}
       now={now}
       paused={paused}
+      loading={updated === null && !error && !paused}
       updated={updated}
       error={error}
       cooldownError={cooldownError}
