@@ -944,10 +944,27 @@ pub(crate) async fn antigravity_bridge_build_copy(
                 profile_dir: &profile_dir,
                 skip_strict_source_hashes: false,
                 skip_binary_patch: false,
+                skip_codesign: false,
             })?;
             Ok::<(), String>(())
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            builder::build_isolated_macos_copy(&builder::BuildIsolatedCopyArgs {
+                source_dir: &source_path,
+                electron_archive: &electron_archive,
+                electron_checksums: &electron_checksums,
+                output_dir: &output_dir,
+                bridge_config_path: &bridge_cfg,
+                diagnostics_dir: &diag_dir,
+                profile_dir: &profile_dir,
+                skip_strict_source_hashes: false,
+                skip_binary_patch: false,
+                skip_codesign: false,
+            })?;
+            Ok::<(), String>(())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = (
                 source_path,
@@ -958,7 +975,7 @@ pub(crate) async fn antigravity_bridge_build_copy(
                 diag_dir,
                 profile_dir,
             );
-            Err("macOS one-click bundle build is not yet available in this build.".to_string())
+            Err("Antigravity CPA copy building is only supported on Windows x64 and macOS Apple Silicon.".to_string())
         }
     })
     .await

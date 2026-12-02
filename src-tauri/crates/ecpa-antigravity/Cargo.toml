@@ -16,6 +16,7 @@ getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+plist.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true

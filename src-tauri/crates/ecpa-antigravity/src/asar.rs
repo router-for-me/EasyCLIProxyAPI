@@ -4,6 +4,7 @@
 //! standard Chromium-Pickle-framed `.asar` archives compatible with Electron.
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -58,6 +59,25 @@ pub(crate) fn read_asar_header(asar_path: &Path) -> Result<(Value, u64), String>
         .map_err(|e| format!("Failed to parse ASAR header JSON: {e}"))?;
     let data_offset = 8u64 + u64::from(header_size);
     Ok((header, data_offset))
+}
+
+/// Returns the SHA-256 of the raw header JSON, which is the value Electron records for an
+/// archive under `ElectronAsarIntegrity` in the bundle `Info.plist`.
+pub(crate) fn header_sha256(asar_path: &Path) -> Result<String, String> {
+    let mut file = File::open(asar_path)
+        .map_err(|e| format!("Failed to open ASAR '{}': {e}", asar_path.display()))?;
+    let mut length_prefix = [0u8; 16];
+    file.read_exact(&mut length_prefix)
+        .map_err(|e| format!("Failed to read ASAR header integers: {e}"))?;
+    let json_len = u32::from_le_bytes(
+        length_prefix[12..16]
+            .try_into()
+            .expect("four-byte header length"),
+    ) as usize;
+    let mut json_bytes = vec![0u8; json_len];
+    file.read_exact(&mut json_bytes)
+        .map_err(|e| format!("Failed to read ASAR header JSON: {e}"))?;
+    Ok(format!("{:x}", Sha256::digest(json_bytes)))
 }
 
 /// Reads a single file entry from an ASAR archive by POSIX relative path (e.g. `"package.json"`).
@@ -399,6 +419,26 @@ mod tests {
                 .unwrap(),
             "#!/usr/bin/env node\n"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn asar_header_sha256_hashes_only_the_header_json() {
+        let root = ecpa_core::unique_test_temp_path("cpa-asar-header-hash");
+        let src = root.join("src");
+        let out_asar = root.join("out/app.asar");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("package.json"),
+            r#"{"name":"antigravity","version":"2.36.0"}"#,
+        )
+        .unwrap();
+        pack_asar(&src, &out_asar, None).unwrap();
+
+        let (header, _) = read_asar_header(&out_asar).unwrap();
+        let expected = format!("{:x}", Sha256::digest(serde_json::to_vec(&header).unwrap()));
+        assert_eq!(header_sha256(&out_asar).unwrap(), expected);
 
         let _ = fs::remove_dir_all(&root);
     }
