@@ -23,6 +23,9 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="License">
   </a>
+  <a href="https://discord.gg/PxvX4D9kgs">
+    <img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
+  </a>
 </p>
 
 ## What is EasyCLIProxyAPI?
@@ -153,6 +156,11 @@ In-app updates and download mirror switching (GitHub, GitCode, and custom mirror
 - [Custom Themes Guide](docs/themes/custom-theme-guide.md)
 - [Automatic Updates](docs/automatic-updates.md)
 - [Semantic Auto-Router Plugin (zh-CN)](plugins/semantic-router/README.zh-CN.md)
+
+## Community & Support
+
+- **Discord**: [Join our Discord server](https://discord.gg/PxvX4D9kgs)
+- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues)
 
 ## Related Project & License
 

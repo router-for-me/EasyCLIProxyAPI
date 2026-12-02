@@ -23,6 +23,9 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="License">
   </a>
+  <a href="https://discord.gg/PxvX4D9kgs">
+    <img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
+  </a>
 </p>
 
 ## EasyCLIProxyAPI でできること
@@ -153,6 +156,11 @@ Docker Compose（`deploy/`）でのデプロイにも対応しています。sys
 - [カスタムテーマガイド](docs/themes/custom-theme-guide.md)
 - [自動アップデートについて](docs/automatic-updates.md)
 - [セマンティック自動ルーティングプラグイン（zh-CN）](plugins/semantic-router/README.zh-CN.md)
+
+## コミュニティ・お問い合わせ
+
+- **Discord**: [Discord サーバーに参加](https://discord.gg/PxvX4D9kgs)
+- **不具合報告・ご提案**: [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues)
 
 ## 関連プロジェクト・ライセンス
 
