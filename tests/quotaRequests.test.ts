@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { managementApi } from '../src/services/managementApi';
-import { consumeCodexResetCredit, loadQuota } from '../src/services/quotaService';
+import { getQuotaCacheSnapshot, updateQuotaCache } from '../src/services/quotaCache';
+import { consumeCodexResetCredit, loadQuota, quotaKey } from '../src/services/quotaService';
 
 const success = (body: unknown) => ({ status_code: 200, body });
 const codexUsage = {
@@ -360,8 +361,10 @@ describe('quota request synchronization', () => {
     expect(await refresh).toEqual(await reset);
     const consumes = calls.filter((request) => request.url.endsWith('/consume'));
     expect(consumes).toHaveLength(1);
-    expect(JSON.parse(consumes[0].data!).redeem_request_id).toMatch(/^[0-9a-f-]{36}$/);
-    expect(calls.map((request) => request.method)).toEqual(['POST', 'GET', 'GET', 'GET']);
+    expect(JSON.parse(consumes[0].data!)).toEqual({
+      redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    expect(calls.map((request) => request.method)).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
   });
 
   it('已有刷新结束后才消费重置积分，避免把旧请求结果当成重置后的额度', async () => {
@@ -377,7 +380,94 @@ describe('quota request synchronization', () => {
     expect(calls.some((request) => request.url.endsWith('/consume'))).toBe(false);
     release();
     await Promise.all([refresh, reset]);
-    expect(calls.map((request) => request.method)).toEqual(['GET', 'GET', 'GET', 'POST', 'GET', 'GET', 'GET']);
+    expect(calls.map((request) => request.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'POST', 'GET', 'GET', 'GET']);
+  });
+
+  it('重置 Codex 额度时显式传递最早过期卡片的 credit_id，不依赖服务端默认顺序', async () => {
+    handler = (request) => {
+      if (request.url.endsWith('/rate-limit-reset-credits')) {
+        return success({
+          available_count: 3,
+          credits: [
+            { id: 'credit-mid', reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-12-13T06:46:00Z' },
+            { id: 'credit-late', reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-12-26T14:24:00Z' },
+            { id: 'credit-early', reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-12-03T00:51:00Z' },
+          ],
+        });
+      }
+      if (request.url.endsWith('/consume')) return success({ code: 'reset', windows_reset: 2 });
+      return success(request.url.endsWith('/usage') ? codexUsage : {});
+    };
+    const result = await consumeCodexResetCredit(codexFile);
+    expect(result.status).toBe('success');
+    const consumeCall = calls.find((request) => request.url.endsWith('/consume'));
+    expect(consumeCall).toBeDefined();
+    expect(JSON.parse(consumeCall!.data!)).toEqual({
+      redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      credit_id: 'credit-early',
+    });
+  });
+
+  it('消费前拉取重置卡详情失败时回退使用缓存中最早过期的 credit_id', async () => {
+    const originalCache = getQuotaCacheSnapshot();
+    updateQuotaCache({
+      ...originalCache,
+      [quotaKey(codexFile)]: {
+        status: 'success',
+        rows: [],
+        resetCredits: 2,
+        resetCreditItems: [
+          { id: 'cached-late', expiresAt: '2030-12-26T14:24:00Z' },
+          { id: 'cached-early', expiresAt: '2030-12-03T00:51:00Z' },
+        ],
+      },
+    });
+    try {
+      handler = (request) => {
+        if (request.url.endsWith('/rate-limit-reset-credits')) {
+          return { status_code: 503, body: 'temporarily unavailable' };
+        }
+        if (request.url.endsWith('/consume')) return success({ code: 'reset', windows_reset: 2 });
+        return success(request.url.endsWith('/usage') ? codexUsage : {});
+      };
+      await consumeCodexResetCredit(codexFile);
+      const consumeCall = calls.find((request) => request.url.endsWith('/consume'));
+      expect(JSON.parse(consumeCall!.data!)).toEqual({
+        redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        credit_id: 'cached-early',
+      });
+    } finally {
+      updateQuotaCache(originalCache);
+    }
+  });
+
+  it('消费前刷新明确返回空卡列表时，不复用缓存中的旧 credit_id', async () => {
+    const originalCache = getQuotaCacheSnapshot();
+    updateQuotaCache({
+      ...originalCache,
+      [quotaKey(codexFile)]: {
+        status: 'success',
+        rows: [],
+        resetCredits: 1,
+        resetCreditItems: [{ id: 'stale-credit', expiresAt: '2030-12-03T00:51:00Z' }],
+      },
+    });
+    try {
+      handler = (request) => {
+        if (request.url.endsWith('/rate-limit-reset-credits')) {
+          return success({ available_count: 0, credits: [] });
+        }
+        if (request.url.endsWith('/consume')) return success({});
+        return success(request.url.endsWith('/usage') ? codexUsage : {});
+      };
+      await consumeCodexResetCredit(codexFile);
+      const consumeCall = calls.find((request) => request.url.endsWith('/consume'));
+      expect(JSON.parse(consumeCall!.data!)).toEqual({
+        redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      });
+    } finally {
+      updateQuotaCache(originalCache);
+    }
   });
 
   it('重置失败后释放锁，允许重新刷新', async () => {
