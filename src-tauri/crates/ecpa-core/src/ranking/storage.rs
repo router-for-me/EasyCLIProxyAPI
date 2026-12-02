@@ -25,6 +25,18 @@ pub(crate) const RANKING_DAY_ERROR: &str = "error";
 
 pub(crate) const RANKING_CONFIG_CONFLICT_ERR: &str = "ranking_config_conflict";
 
+pub(crate) const DEFAULT_RANKING_SYNC_INTERVAL_SECS: i64 = 120;
+pub(crate) const MIN_RANKING_SYNC_INTERVAL_SECS: i64 = 30;
+pub(crate) const MAX_RANKING_SYNC_INTERVAL_SECS: i64 = 86_400;
+
+pub(crate) fn normalize_sync_interval_secs(raw: i64) -> i64 {
+    if raw <= 0 {
+        DEFAULT_RANKING_SYNC_INTERVAL_SECS
+    } else {
+        raw.clamp(MIN_RANKING_SYNC_INTERVAL_SECS, MAX_RANKING_SYNC_INTERVAL_SECS)
+    }
+}
+
 const RANKING_DAY_STATE_RETENTION_DAYS: i64 = 14;
 const DAY_BUCKET_MS: i64 = 86_400_000;
 
@@ -49,6 +61,7 @@ pub(crate) struct RankingConfig {
     pub(crate) last_error_code: String,
     pub(crate) last_error_message: String,
     pub(crate) last_error_at_ms: Option<i64>,
+    pub(crate) sync_interval_seconds: i64,
     pub(crate) config_revision: i64,
     pub(crate) updated_at_ms: i64,
 }
@@ -75,6 +88,7 @@ impl RankingConfig {
             last_error_code: String::new(),
             last_error_message: String::new(),
             last_error_at_ms: None,
+            sync_interval_seconds: DEFAULT_RANKING_SYNC_INTERVAL_SECS,
             config_revision: 0,
             updated_at_ms: 0,
         }
@@ -190,6 +204,7 @@ pub(crate) fn ensure_ranking_tables(connection: &Connection) -> Result<(), Strin
                 last_error_code TEXT NOT NULL DEFAULT '',
                 last_error_message TEXT NOT NULL DEFAULT '',
                 last_error_at_ms INTEGER,
+                sync_interval_seconds INTEGER NOT NULL DEFAULT 120,
                 config_revision INTEGER NOT NULL DEFAULT 1,
                 updated_at_ms INTEGER NOT NULL
             );
@@ -221,7 +236,36 @@ pub(crate) fn ensure_ranking_tables(connection: &Connection) -> Result<(), Strin
             ) WITHOUT ROWID;
             "#,
         )
-        .map_err(|error| format!("Failed to ensure ranking SQLite tables: {error}"))
+        .map_err(|error| format!("Failed to ensure ranking SQLite tables: {error}"))?;
+    ensure_ranking_config_columns(connection)
+}
+
+pub(crate) fn ensure_ranking_config_columns(connection: &Connection) -> Result<(), String> {
+    let mut stmt = connection
+        .prepare("PRAGMA table_info(usage_ranking_config)")
+        .map_err(|error| format!("Failed to inspect usage_ranking_config columns: {error}"))?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| format!("Failed to read usage_ranking_config columns: {error}"))?;
+    let mut has_sync_interval = false;
+    for col in cols {
+        let name = col.map_err(|error| format!("Failed to scan ranking column name: {error}"))?;
+        if name == "sync_interval_seconds" {
+            has_sync_interval = true;
+            break;
+        }
+    }
+    if !has_sync_interval {
+        connection
+            .execute(
+                "ALTER TABLE usage_ranking_config ADD COLUMN sync_interval_seconds INTEGER NOT NULL DEFAULT 120",
+                [],
+            )
+            .map_err(|error| {
+                format!("Failed to add usage_ranking_config.sync_interval_seconds column: {error}")
+            })?;
+    }
+    Ok(())
 }
 
 fn normalize_config_for_write(mut cfg: RankingConfig, now_ms: i64) -> RankingConfig {
@@ -233,6 +277,7 @@ fn normalize_config_for_write(mut cfg: RankingConfig, now_ms: i64) -> RankingCon
     if cfg.participation_state.is_empty() {
         cfg.participation_state = RANKING_STATE_NOT_JOINED.to_string();
     }
+    cfg.sync_interval_seconds = normalize_sync_interval_secs(cfg.sync_interval_seconds);
     if cfg.updated_at_ms <= 0 {
         cfg.updated_at_ms = now_ms;
     }
@@ -257,7 +302,7 @@ pub(crate) fn get_ranking_config(connection: &Connection) -> Result<RankingConfi
                    pending_request_id, pending_authorize_url,
                    pending_started_at_ms, pending_expires_at_ms,
                    last_sync_at_ms, last_error_code, last_error_message, last_error_at_ms,
-                   config_revision, updated_at_ms
+                   sync_interval_seconds, config_revision, updated_at_ms
             FROM usage_ranking_config
             WHERE id = 1
             "#,
@@ -277,6 +322,7 @@ pub(crate) fn get_ranking_config(connection: &Connection) -> Result<RankingConfi
                 if participation_state.trim().is_empty() {
                     participation_state = RANKING_STATE_NOT_JOINED.to_string();
                 }
+                let raw_interval: i64 = row.get(18)?;
                 Ok(RankingConfig {
                     service_url,
                     reporting_enabled: reporting_int == 1,
@@ -297,8 +343,9 @@ pub(crate) fn get_ranking_config(connection: &Connection) -> Result<RankingConfi
                     last_error_code: row.get(15)?,
                     last_error_message: row.get(16)?,
                     last_error_at_ms: row.get(17)?,
-                    config_revision: row.get(18)?,
-                    updated_at_ms: row.get(19)?,
+                    sync_interval_seconds: normalize_sync_interval_secs(raw_interval),
+                    config_revision: row.get(19)?,
+                    updated_at_ms: row.get(20)?,
                 })
             },
         )
@@ -326,8 +373,8 @@ pub(crate) fn save_ranking_config(
                     pending_request_id, pending_authorize_url,
                     pending_started_at_ms, pending_expires_at_ms,
                     last_sync_at_ms, last_error_code, last_error_message, last_error_at_ms,
-                    config_revision, updated_at_ms
-                ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 1, ?19)
+                    sync_interval_seconds, config_revision, updated_at_ms
+                ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 1, ?20)
                 ON CONFLICT(id) DO NOTHING
                 "#,
                 params![
@@ -349,6 +396,7 @@ pub(crate) fn save_ranking_config(
                     cfg.last_error_code,
                     cfg.last_error_message,
                     cfg.last_error_at_ms,
+                    cfg.sync_interval_seconds,
                     cfg.updated_at_ms,
                 ],
             )
@@ -364,8 +412,9 @@ pub(crate) fn save_ranking_config(
                     pending_request_id = ?11, pending_authorize_url = ?12,
                     pending_started_at_ms = ?13, pending_expires_at_ms = ?14,
                     last_sync_at_ms = ?15, last_error_code = ?16, last_error_message = ?17, last_error_at_ms = ?18,
-                    config_revision = config_revision + 1, updated_at_ms = ?19
-                WHERE id = 1 AND config_revision = ?20
+                    sync_interval_seconds = ?19,
+                    config_revision = config_revision + 1, updated_at_ms = ?20
+                WHERE id = 1 AND config_revision = ?21
                 "#,
                 params![
                     cfg.service_url,
@@ -386,6 +435,7 @@ pub(crate) fn save_ranking_config(
                     cfg.last_error_code,
                     cfg.last_error_message,
                     cfg.last_error_at_ms,
+                    cfg.sync_interval_seconds,
                     cfg.updated_at_ms,
                     expected_revision,
                 ],
@@ -419,8 +469,8 @@ pub(crate) fn upsert_ranking_config(
                 pending_request_id, pending_authorize_url,
                 pending_started_at_ms, pending_expires_at_ms,
                 last_sync_at_ms, last_error_code, last_error_message, last_error_at_ms,
-                config_revision, updated_at_ms
-            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, 1, ?19)
+                sync_interval_seconds, config_revision, updated_at_ms
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 1, ?20)
             ON CONFLICT(id) DO UPDATE SET
                 service_url = excluded.service_url,
                 reporting_enabled = excluded.reporting_enabled,
@@ -440,6 +490,7 @@ pub(crate) fn upsert_ranking_config(
                 last_error_code = excluded.last_error_code,
                 last_error_message = excluded.last_error_message,
                 last_error_at_ms = excluded.last_error_at_ms,
+                sync_interval_seconds = excluded.sync_interval_seconds,
                 config_revision = usage_ranking_config.config_revision + 1,
                 updated_at_ms = excluded.updated_at_ms
             "#,
@@ -462,6 +513,7 @@ pub(crate) fn upsert_ranking_config(
                 cfg.last_error_code,
                 cfg.last_error_message,
                 cfg.last_error_at_ms,
+                cfg.sync_interval_seconds,
                 cfg.updated_at_ms,
             ],
         )
@@ -529,8 +581,8 @@ pub(crate) fn reset_ranking_state(
             pending_request_id, pending_authorize_url,
             pending_started_at_ms, pending_expires_at_ms,
             last_sync_at_ms, last_error_code, last_error_message, last_error_at_ms,
-            config_revision, updated_at_ms
-        ) VALUES (1, ?1, 0, ?2, NULL, NULL, '', '', '', '', '', '', '', NULL, NULL, NULL, '', '', NULL, 1, ?3)
+            sync_interval_seconds, config_revision, updated_at_ms
+        ) VALUES (1, ?1, 0, ?2, NULL, NULL, '', '', '', '', '', '', '', NULL, NULL, NULL, '', '', NULL, ?3, 1, ?4)
         ON CONFLICT(id) DO UPDATE SET
             service_url = excluded.service_url,
             reporting_enabled = 0,
@@ -550,10 +602,16 @@ pub(crate) fn reset_ranking_state(
             last_error_code = '',
             last_error_message = '',
             last_error_at_ms = NULL,
+            sync_interval_seconds = excluded.sync_interval_seconds,
             config_revision = usage_ranking_config.config_revision + 1,
             updated_at_ms = excluded.updated_at_ms
         "#,
-        params![normalized_url, RANKING_STATE_NOT_JOINED, now_ms],
+        params![
+            normalized_url,
+            RANKING_STATE_NOT_JOINED,
+            DEFAULT_RANKING_SYNC_INTERVAL_SECS,
+            now_ms
+        ],
     )
     .map_err(|error| format!("Failed to reset usage ranking config: {error}"))?;
     let rev: i64 = tx

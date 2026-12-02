@@ -105,6 +105,7 @@ pub(crate) async fn update_ranking_settings(
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
     target_revision: Option<u32>,
     reporting_enabled: Option<bool>,
+    sync_interval_seconds: Option<i64>,
     config_revision: Option<i64>,
 ) -> Result<RankingStatusDto, String> {
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
@@ -112,7 +113,7 @@ pub(crate) async fn update_ranking_settings(
         .map_err(|err| err.to_rpc_string())?;
     ranking
         .engine
-        .update_settings(&ctx, reporting_enabled, config_revision)
+        .update_settings(&ctx, reporting_enabled, sync_interval_seconds, config_revision)
         .await
         .map_err(|err| err.to_rpc_string())
 }

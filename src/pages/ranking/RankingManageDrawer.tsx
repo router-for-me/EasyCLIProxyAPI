@@ -25,17 +25,19 @@ import {
   withdrawRanking,
 } from '../../services/ranking';
 import {
+  describeRankingSyncInterval,
   formatCompactServerId,
   formatLocalMonthDayTime,
   formatRankingCount,
+  normalizeRankingSyncIntervalSeconds,
   parseRankingRpcError,
   rankingDayTone,
   rankingParticipationTone,
-  rankingSyncIntervalMinutes,
   type RankingDaySyncStatus,
   type RankingStatus,
 } from '../../types/ranking';
 import { RankingAvatar } from './RankingAvatar';
+import { RankingIntervalEditor } from './RankingIntervalEditor';
 import { GithubMark } from './RankingMark';
 import { RankingPreviewModal } from './RankingPreviewModal';
 
@@ -44,6 +46,7 @@ export interface RankingManageDrawerProps {
   status: RankingStatus;
   togglingReporting: boolean;
   onToggleReporting: (enabled: boolean) => Promise<void> | void;
+  onUpdateSyncInterval: (syncIntervalSeconds: number) => Promise<void> | void;
   onClose: () => void;
   onStatusUpdated: (next: RankingStatus) => void;
   onLeaderboardDirty: () => void;
@@ -55,6 +58,7 @@ export function RankingManageDrawer({
   status,
   togglingReporting,
   onToggleReporting,
+  onUpdateSyncInterval,
   onClose,
   onStatusUpdated,
   onLeaderboardDirty,
@@ -69,13 +73,16 @@ export function RankingManageDrawer({
   const [withdrawing, setWithdrawing] = useState(false);
   const [resetting, setResetting] = useState(false);
 
+  const savedIntervalSeconds = normalizeRankingSyncIntervalSeconds(status.sync_interval_seconds);
+
   useEffect(() => {
     if (!open) setIsPreviewOpen(false);
   }, [open]);
 
   if (!open) return null;
 
-  const syncIntervalMinutes = rankingSyncIntervalMinutes(status.sync_interval_seconds);
+  const savedIntervalDesc = describeRankingSyncInterval(savedIntervalSeconds);
+  const savedIntervalText = t(savedIntervalDesc.key as MessageKey, savedIntervalDesc.params);
   const canResetBinding = status.has_credential || status.participation_state === 'service_url_mismatch';
   const canToggleReporting = status.participation_state === 'active' || status.participation_state === 'paused';
   const canWithdraw = status.has_credential && status.participation_state !== 'withdrawn';
@@ -355,35 +362,47 @@ export function RankingManageDrawer({
                 data-active={status.reporting_enabled ? 'true' : undefined}
                 data-testid="ranking-schedule-card"
               >
-                <span className="ranking-schedule-card-icon" aria-hidden="true">
-                  <Clock size={16} />
-                </span>
-                <div className="ranking-schedule-card-copy">
-                  <div className="ranking-schedule-card-head">
-                    <label htmlFor={scheduleSwitchId} className="ranking-schedule-card-title">
-                      {t('ranking.drawer.reporting_switch')}
-                    </label>
-                    <Badge tone={status.reporting_enabled ? 'success' : 'neutral'} size="sm">
-                      {status.reporting_enabled
-                        ? t('ranking.schedule.interval_badge', { minutes: String(syncIntervalMinutes) })
-                        : t('ranking.schedule.off_badge')}
-                    </Badge>
+                <div className="ranking-schedule-card-main">
+                  <span className="ranking-schedule-card-icon" aria-hidden="true">
+                    <Clock size={16} />
+                  </span>
+                  <div className="ranking-schedule-card-copy">
+                    <div className="ranking-schedule-card-head">
+                      <label htmlFor={scheduleSwitchId} className="ranking-schedule-card-title">
+                        {t('ranking.drawer.reporting_switch')}
+                      </label>
+                      <Badge
+                        tone={status.reporting_enabled ? 'success' : 'neutral'}
+                        size="sm"
+                        data-testid="ranking-schedule-card-badge"
+                      >
+                        {status.reporting_enabled
+                          ? t('ranking.schedule.interval_badge', { interval: savedIntervalText })
+                          : t('ranking.schedule.off_badge')}
+                      </Badge>
+                    </div>
+                    <p id={scheduleDescId} className="ranking-schedule-card-desc">
+                      {t(
+                        status.reporting_enabled ? 'ranking.schedule.desc_on' : 'ranking.schedule.desc_off',
+                        { interval: savedIntervalText },
+                      )}
+                    </p>
                   </div>
-                  <p id={scheduleDescId} className="ranking-schedule-card-desc">
-                    {t(
-                      status.reporting_enabled ? 'ranking.schedule.desc_on' : 'ranking.schedule.desc_off',
-                      { minutes: String(syncIntervalMinutes) },
-                    )}
-                  </p>
+                  <Switch
+                    id={scheduleSwitchId}
+                    checked={status.reporting_enabled}
+                    disabled={togglingReporting || (!status.usage_ingest_active && !status.reporting_enabled)}
+                    onChange={(event) => void onToggleReporting(event.currentTarget.checked)}
+                    aria-label={t('ranking.drawer.reporting_switch')}
+                    aria-describedby={scheduleDescId}
+                    data-testid="ranking-reporting-switch"
+                  />
                 </div>
-                <Switch
-                  id={scheduleSwitchId}
-                  checked={status.reporting_enabled}
-                  disabled={togglingReporting || (!status.usage_ingest_active && !status.reporting_enabled)}
-                  onChange={(event) => void onToggleReporting(event.currentTarget.checked)}
-                  aria-label={t('ranking.drawer.reporting_switch')}
-                  aria-describedby={scheduleDescId}
-                  data-testid="ranking-reporting-switch"
+
+                <RankingIntervalEditor
+                  savedSeconds={savedIntervalSeconds}
+                  disabled={togglingReporting}
+                  onApply={onUpdateSyncInterval}
                 />
               </div>
             ) : null}

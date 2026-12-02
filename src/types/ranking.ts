@@ -564,12 +564,103 @@ export function formatCompactServerId(serverId: string): string {
 }
 
 export const DEFAULT_RANKING_SYNC_INTERVAL_SECONDS = 120;
+export const MIN_RANKING_SYNC_INTERVAL_SECONDS = 30;
+export const MAX_RANKING_SYNC_INTERVAL_SECONDS = 86_400;
+export const RANKING_INTERVAL_SLIDER_MAX = 1000;
 
-export function rankingSyncIntervalMinutes(seconds?: number | null): number {
-  const value = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
-    ? seconds
-    : DEFAULT_RANKING_SYNC_INTERVAL_SECONDS;
-  return Math.max(1, Math.round(value / 60));
+export type RankingSyncIntervalUnit = 'seconds' | 'minutes' | 'hours';
+
+export const RANKING_INTERVAL_UNITS: readonly RankingSyncIntervalUnit[] = ['seconds', 'minutes', 'hours'];
+
+export const RANKING_INTERVAL_UNIT_MULTIPLIER: Readonly<Record<RankingSyncIntervalUnit, number>> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 3600,
+};
+
+export const RANKING_INTERVAL_UNIT_BOUNDS: Readonly<
+  Record<RankingSyncIntervalUnit, { min: number; max: number; step: number }>
+> = {
+  seconds: { min: 30, max: 86_400, step: 5 },
+  minutes: { min: 1, max: 1440, step: 1 },
+  hours: { min: 1, max: 24, step: 1 },
+};
+
+export function normalizeRankingSyncIntervalSeconds(seconds?: number | null): number {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return DEFAULT_RANKING_SYNC_INTERVAL_SECONDS;
+  }
+  return Math.min(
+    MAX_RANKING_SYNC_INTERVAL_SECONDS,
+    Math.max(MIN_RANKING_SYNC_INTERVAL_SECONDS, Math.round(seconds)),
+  );
+}
+
+export function splitRankingSyncInterval(
+  seconds?: number | null,
+): { value: number; unit: RankingSyncIntervalUnit } {
+  const secs = normalizeRankingSyncIntervalSeconds(seconds);
+  if (secs >= 3600 && secs % 3600 === 0) {
+    return { value: secs / 3600, unit: 'hours' };
+  }
+  if (secs >= 60 && secs % 60 === 0) {
+    return { value: secs / 60, unit: 'minutes' };
+  }
+  return { value: secs, unit: 'seconds' };
+}
+
+export function rankingIntervalToSliderPos(seconds?: number | null): number {
+  const secs = normalizeRankingSyncIntervalSeconds(seconds);
+  const ratio = Math.log(secs / MIN_RANKING_SYNC_INTERVAL_SECONDS)
+    / Math.log(MAX_RANKING_SYNC_INTERVAL_SECONDS / MIN_RANKING_SYNC_INTERVAL_SECONDS);
+  return Math.max(0, Math.min(RANKING_INTERVAL_SLIDER_MAX, Math.round(ratio * RANKING_INTERVAL_SLIDER_MAX)));
+}
+
+export function sliderPosToRankingInterval(pos: number): number {
+  const clamped = Math.max(0, Math.min(RANKING_INTERVAL_SLIDER_MAX, pos));
+  const ratio = clamped / RANKING_INTERVAL_SLIDER_MAX;
+  const raw = MIN_RANKING_SYNC_INTERVAL_SECONDS
+    * Math.pow(MAX_RANKING_SYNC_INTERVAL_SECONDS / MIN_RANKING_SYNC_INTERVAL_SECONDS, ratio);
+  let snapped: number;
+  if (raw < 60) {
+    snapped = Math.round(raw / 5) * 5;
+  } else if (raw < 600) {
+    snapped = Math.round(raw / 60) * 60;
+  } else if (raw < 3600) {
+    snapped = Math.round(raw / 300) * 300;
+  } else {
+    snapped = Math.round(raw / 3600) * 3600;
+  }
+  return normalizeRankingSyncIntervalSeconds(snapped);
+}
+
+export type RankingSyncIntervalLabel =
+  | { key: 'ranking.schedule.duration_seconds'; params: { s: number } }
+  | { key: 'ranking.schedule.duration_minutes'; params: { m: number } }
+  | { key: 'ranking.schedule.duration_minutes_seconds'; params: { m: number; s: number } }
+  | { key: 'ranking.schedule.duration_hours'; params: { h: number } }
+  | { key: 'ranking.schedule.duration_hours_minutes'; params: { h: number; m: number } };
+
+export function describeRankingSyncInterval(seconds?: number | null): RankingSyncIntervalLabel {
+  const secs = normalizeRankingSyncIntervalSeconds(seconds);
+  if (secs < 60) {
+    return { key: 'ranking.schedule.duration_seconds', params: { s: secs } };
+  }
+  if (secs < 3600) {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    if (s === 0) {
+      return { key: 'ranking.schedule.duration_minutes', params: { m } };
+    }
+    return { key: 'ranking.schedule.duration_minutes_seconds', params: { m, s } };
+  }
+  const totalMinutes = Math.round(secs / 60);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (m === 0) {
+    return { key: 'ranking.schedule.duration_hours', params: { h } };
+  }
+  return { key: 'ranking.schedule.duration_hours_minutes', params: { h, m } };
 }
 
 export function formatLocalMonthDayTime(ms: number): string {

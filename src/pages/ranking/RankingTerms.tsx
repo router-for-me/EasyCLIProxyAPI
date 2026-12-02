@@ -40,7 +40,7 @@ function hostOf(serviceURL: string): string {
 export interface RankingTermsProps {
   serviceURL: string;
   isDefaultService: boolean;
-  syncIntervalMinutes: number;
+  syncIntervalText: string;
   isAgreed: boolean;
   onAgreedChange: (isAgreed: boolean) => void;
   isPreviewExpanded: boolean;
@@ -51,7 +51,7 @@ export interface RankingTermsProps {
 export function RankingTerms({
   serviceURL,
   isDefaultService,
-  syncIntervalMinutes,
+  syncIntervalText,
   isAgreed,
   onAgreedChange,
   isPreviewExpanded,
@@ -138,7 +138,7 @@ export function RankingTerms({
 
       <div className="ranking-terms-sync-note" data-testid="ranking-terms-default-off-note">
         <Clock size={15} aria-hidden="true" />
-        <span>{t('ranking.terms.default_off_note', { minutes: String(syncIntervalMinutes) })}</span>
+        <span>{t('ranking.terms.default_off_note', { interval: syncIntervalText })}</span>
       </div>
 
       <Checkbox
