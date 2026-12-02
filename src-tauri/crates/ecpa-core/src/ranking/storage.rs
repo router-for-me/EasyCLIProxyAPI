@@ -155,6 +155,7 @@ impl RankingDayState {
 #[derive(Clone, Debug)]
 pub(crate) struct RankingModelAggregate {
     pub(crate) model: String,
+    pub(crate) response_model: String,
     pub(crate) total_tokens: i64,
     pub(crate) input_tokens: i64,
     pub(crate) output_tokens: i64,
@@ -860,6 +861,7 @@ pub(crate) fn read_ranking_daily_snapshot(
             r#"
             SELECT
                 model,
+                COALESCE(response_model, '') AS response_model,
                 COALESCE(SUM(MAX(total_tokens, 0)), 0) AS total_tokens,
                 COALESCE(SUM(MAX(input_tokens, 0)), 0) AS input_tokens,
                 COALESCE(SUM(MAX(output_tokens, 0)), 0) AS output_tokens,
@@ -884,8 +886,8 @@ pub(crate) fn read_ranking_daily_snapshot(
                   OR cache_creation_tokens > 0
                   OR reasoning_tokens > 0
               )
-            GROUP BY model
-            ORDER BY total_tokens DESC, request_count DESC, model ASC
+            GROUP BY model, COALESCE(response_model, '')
+            ORDER BY total_tokens DESC, request_count DESC, model ASC, response_model ASC
             "#,
         )
         .map_err(|error| format!("Failed to prepare ranking daily snapshot query: {error}"))?;
@@ -894,18 +896,19 @@ pub(crate) fn read_ranking_daily_snapshot(
         .query_map(params![day_start_ms, day_end_ms], |row| {
             Ok(RankingModelAggregate {
                 model: row.get(0)?,
-                total_tokens: row.get(1)?,
-                input_tokens: row.get(2)?,
-                output_tokens: row.get(3)?,
-                cache_read_tokens: row.get(4)?,
-                cache_write_tokens: row.get(5)?,
-                reasoning_tokens: row.get(6)?,
-                request_count: row.get(7)?,
-                success_count: row.get(8)?,
-                ttft_sum_ms: row.get(9)?,
-                ttft_samples: row.get(10)?,
-                latency_sum_ms: row.get(11)?,
-                latency_samples: row.get(12)?,
+                response_model: row.get(1)?,
+                total_tokens: row.get(2)?,
+                input_tokens: row.get(3)?,
+                output_tokens: row.get(4)?,
+                cache_read_tokens: row.get(5)?,
+                cache_write_tokens: row.get(6)?,
+                reasoning_tokens: row.get(7)?,
+                request_count: row.get(8)?,
+                success_count: row.get(9)?,
+                ttft_sum_ms: row.get(10)?,
+                ttft_samples: row.get(11)?,
+                latency_sum_ms: row.get(12)?,
+                latency_samples: row.get(13)?,
             })
         })
         .map_err(|error| format!("Failed to query ranking daily snapshot: {error}"))?;

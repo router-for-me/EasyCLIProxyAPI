@@ -44,9 +44,10 @@ describe('ranking helpers', () => {
     expect(formatRankingCount('1000', 'en')).toBe('1.00 K');
     expect(formatRankingCount('1250000', 'en')).toBe('1.25 M');
     expect(formatRankingCount('999999', 'en')).toBe('1.00 M');
-    expect(formatRankingCount('12500000', 'zh-CN')).toBe('1250.00 万');
-    expect(formatRankingCount('125000000', 'zh-CN')).toBe('1.25 亿');
-    expect(formatRankingCount('125000000', 'zh-TW')).toBe('1.25 億');
+    expect(formatRankingCount('12500000', 'zh-CN')).toBe('12.50 M');
+    expect(formatRankingCount('125000000', 'zh-CN')).toBe('125.00 M');
+    expect(formatRankingCount('3912000000', 'zh-CN')).toBe('3.91 B');
+    expect(formatRankingCount('125000000', 'zh-TW')).toBe('125.00 M');
     // Beyond 2^53 - 1 (9_007_199_254_740_991)
     expect(formatRankingCount('12345678901234567', 'en')).toBe('12345.68 T');
     expect(formatRankingExactCount('9007199254740993')).toBe('9,007,199,254,740,993');

@@ -8,14 +8,17 @@ use super::{
         BOARD_OVERALL, PERIOD_TODAY, REPORTING_CLIENT,
     },
     service::{normalize_server_id, RankingEngine, RankingRuntimeContext, SyncOptions},
-    snapshot::{build_daily_report, normalize_pre_catalog_model, summarize_ranking_models},
+    snapshot::{
+        build_daily_report, normalize_pre_catalog_model, resolve_snapshot_model,
+        summarize_ranking_models,
+    },
     storage::{
         get_ranking_config, get_ranking_day_state, read_ranking_daily_snapshot,
         save_ranking_config, RankingModelAggregate, DEFAULT_RANKING_SERVICE_URL,
         RANKING_CONFIG_CONFLICT_ERR, RANKING_DAY_CONFLICT, RANKING_DAY_REGRESSION_HOLD,
         RANKING_DAY_SYNCED, RANKING_STATE_ACTIVE, RANKING_STATE_AUTH_INVALID,
-        RANKING_STATE_NOT_JOINED, RANKING_STATE_PAUSED, RANKING_STATE_PENDING_OAUTH,
-        RANKING_STATE_WITHDRAWN,
+        RANKING_STATE_DISABLED, RANKING_STATE_NOT_JOINED, RANKING_STATE_PAUSED,
+        RANKING_STATE_PENDING_OAUTH, RANKING_STATE_WITHDRAWN,
     },
     url::{validate_and_normalize_service_url, validate_authorize_url},
 };
@@ -121,12 +124,33 @@ fn snapshot_builder_normalizes_merges_and_produces_stable_digest() {
         normalize_pre_catalog_model("gemini-4-carbon-high").as_deref(),
         Some("gemini-4-carbon-high")
     );
+    assert_eq!(
+        normalize_pre_catalog_model(" x/ A ").as_deref(),
+        Some("A")
+    );
     assert_eq!(normalize_pre_catalog_model("unknown"), None);
     assert_eq!(normalize_pre_catalog_model("   "), None);
+    assert_eq!(
+        resolve_snapshot_model("unknown", "group/claude-sonnet-4-5").as_deref(),
+        Some("claude-sonnet-4-5")
+    );
+    assert_eq!(
+        resolve_snapshot_model("", " gpt-5 ").as_deref(),
+        Some("gpt-5")
+    );
+    assert_eq!(
+        resolve_snapshot_model("provider/unknown", "gemini-2.5-pro").as_deref(),
+        Some("gemini-2.5-pro")
+    );
+    assert_eq!(
+        resolve_snapshot_model("gpt-5", "gpt-5-2025").as_deref(),
+        Some("gpt-5")
+    );
 
     let aggs = vec![
         RankingModelAggregate {
             model: "openai/GPT-5".to_string(),
+            response_model: String::new(),
             total_tokens: 100, // intentionally lower than input+output to test invariant clamping
             input_tokens: 50,
             output_tokens: 80,
@@ -142,6 +166,7 @@ fn snapshot_builder_normalizes_merges_and_produces_stable_digest() {
         },
         RankingModelAggregate {
             model: "gpt-5".to_string(),
+            response_model: String::new(),
             total_tokens: 500,
             input_tokens: 300,
             output_tokens: 200,
@@ -316,8 +341,11 @@ struct MockRankingServerState {
     register_complete_calls: AtomicUsize,
     leaderboard_calls: AtomicUsize,
     report_calls: AtomicUsize,
+    leaderboard_delay_ms: Mutex<u64>,
     force_conflict_rev: Mutex<Option<i64>>,
     force_unauthorized: Mutex<bool>,
+    force_disabled: Mutex<bool>,
+    force_rate_limit_secs: Mutex<Option<i64>>,
     last_report_body: Mutex<String>,
     last_bearer: Mutex<String>,
 }
@@ -417,6 +445,10 @@ async fn handle_mock_req(
         }
         (Method::GET, "/v1/leaderboards/overall/today") => {
             state.leaderboard_calls.fetch_add(1, Ordering::SeqCst);
+            let delay_ms = *state.leaderboard_delay_ms.lock().unwrap();
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
             if headers
                 .get("if-none-match")
                 .and_then(|v| v.to_str().ok())
@@ -472,6 +504,28 @@ async fn handle_mock_req(
                     })
                     .to_string(),
                 ));
+            }
+            if *state.force_disabled.lock().unwrap() {
+                return Ok(json_resp(
+                    StatusCode::FORBIDDEN,
+                    serde_json::json!({
+                        "error": { "code": "client_disabled", "message": "seat disabled" }
+                    })
+                    .to_string(),
+                ));
+            }
+            if let Some(retry_after) = *state.force_rate_limit_secs.lock().unwrap() {
+                return Ok(Response::builder()
+                    .status(StatusCode::TOO_MANY_REQUESTS)
+                    .header("Content-Type", "application/json")
+                    .header("Retry-After", retry_after.to_string())
+                    .body(Full::new(Bytes::from(
+                        serde_json::json!({
+                            "error": { "code": "report_rate_limited", "message": "slow down" }
+                        })
+                        .to_string(),
+                    )))
+                    .unwrap());
             }
             if let Some(conflict_rev) = state.force_conflict_rev.lock().unwrap().take() {
                 return Ok(json_resp(
@@ -816,4 +870,304 @@ fn ensure_ranking_tables_migrates_legacy_config_without_sync_interval() {
     crate::ranking::storage::ensure_ranking_tables(&conn).unwrap();
     let cfg = get_ranking_config(&conn).unwrap();
     assert_eq!(cfg.sync_interval_seconds, 120);
+}
+
+#[tokio::test]
+async fn get_status_with_refresh_bypasses_day_summary_cache() {
+    let dir = temp_test_dir("status-refresh");
+    let db_root = dir.join("usage-records");
+    let key_path = dir.join("ranking.key");
+    let server_id = "550e8400-e29b-41d4-a716-446655440000".to_string();
+    let fixed_now = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+
+    let engine = RankingEngine::with_test_hooks(
+        None,
+        Some(Arc::new(move || fixed_now)),
+        Some(Arc::new({
+            let sid = server_id.clone();
+            move || Ok(sid.clone())
+        })),
+    );
+    let ctx = RankingRuntimeContext {
+        db_root: db_root.clone(),
+        key_path,
+        service_url: DEFAULT_RANKING_SERVICE_URL.to_string(),
+        proxy_url: None,
+        ingest_active: true,
+        target: None,
+        local_config: None,
+    };
+
+    crate::usage::initialize_usage_storage_at(&db_root).unwrap();
+    {
+        let conn = crate::usage::open_usage_database_at(&db_root).unwrap();
+        let mut cfg = get_ranking_config(&conn).unwrap();
+        cfg.participation_state = RANKING_STATE_ACTIVE.to_string();
+        cfg.reporting_enabled = true;
+        cfg.client_id = "27".to_string();
+        cfg.bound_server_id = server_id.clone();
+        save_ranking_config(&conn, cfg, 0, fixed_now.timestamp_millis()).unwrap();
+
+        conn.execute(
+            r#"
+            INSERT INTO usage_events (
+                event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms,
+                failed, canceled, model, generate, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, created_at
+            ) VALUES ('ev-1', '2026-12-02T11:00:00Z', ?1, '2026-12-02T11', 1000, 250, 0, 0, 'claude-sonnet-4-5', 1, 1000, 500, 400, 0, 0, 1500, '2026-12-02T11:00:00Z')
+            "#,
+            params![fixed_now.timestamp_millis() - 3_600_000],
+        )
+        .unwrap();
+    }
+
+    let first = engine.get_status_with_refresh(&ctx, false).await.unwrap();
+    assert_eq!(first.today.local_tokens, 1500);
+
+    // Insert additional tokens at the same timestamp (within the 15s summary cache TTL).
+    {
+        let conn = crate::usage::open_usage_database_at(&db_root).unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO usage_events (
+                event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms,
+                failed, canceled, model, generate, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, created_at
+            ) VALUES ('ev-2', '2026-12-02T11:30:00Z', ?1, '2026-12-02T11', 800, 200, 0, 0, 'claude-sonnet-4-5', 1, 2000, 1000, 500, 0, 0, 3000, '2026-12-02T11:30:00Z')
+            "#,
+            params![fixed_now.timestamp_millis() - 1_800_000],
+        )
+        .unwrap();
+    }
+
+    let cached = engine.get_status_with_refresh(&ctx, false).await.unwrap();
+    assert_eq!(cached.today.local_tokens, 1500);
+
+    let refreshed = engine.get_status_with_refresh(&ctx, true).await.unwrap();
+    assert_eq!(refreshed.today.local_tokens, 4500);
+
+    // Subsequent cached reads should observe the refreshed cache entry.
+    let after = engine.get_status_with_refresh(&ctx, false).await.unwrap();
+    assert_eq!(after.today.local_tokens, 4500);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn snapshot_query_falls_back_to_response_model_when_model_missing_or_unknown() {
+    let dir = temp_test_dir("snapshot-response-model");
+    crate::usage::initialize_usage_storage_at(&dir).unwrap();
+    let conn = crate::usage::open_usage_database_at(&dir).unwrap();
+
+    let day_ts = Utc
+        .with_ymd_and_hms(2026, 12, 2, 10, 0, 0)
+        .unwrap()
+        .timestamp_millis();
+
+    let insert = |key: &str, model: &str, response_model: &str, total: i64| {
+        conn.execute(
+            r#"
+            INSERT INTO usage_events (
+                event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms,
+                failed, canceled, model, response_model, generate, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, created_at
+            ) VALUES (?1, '2026-12-02T10:00:00Z', ?2, '2026-12-02T10', 800, 200, 0, 0, ?3, ?4, 1, ?5, 0, 0, 0, 0, ?5, '2026-12-02T10:00:00Z')
+            "#,
+            params![key, day_ts, model, response_model, total],
+        )
+        .unwrap();
+    };
+
+    insert("ev-unknown", "unknown", "provider/claude-sonnet-4-5", 1200);
+    insert("ev-empty", "", " claude-sonnet-4-5 ", 800);
+    insert("ev-explicit", "claude-sonnet-4-5", "ignored-response-model", 500);
+    insert("ev-both-unknown", "unknown", "unknown", 999);
+
+    let snap = read_ranking_daily_snapshot(&conn, "2026-12-02").unwrap();
+    let (requests, tokens, models) = summarize_ranking_models(&snap.models);
+    assert_eq!(models, 1);
+    assert_eq!(requests, 3);
+    assert_eq!(tokens, 2500);
+
+    let built = build_daily_report(&snap.models, 1).unwrap();
+    assert_eq!(built.payload.items.len(), 1);
+    assert_eq!(built.payload.items[0].model, "claude-sonnet-4-5");
+    assert_eq!(built.payload.items[0].total_tokens, "2500");
+    assert_eq!(built.payload.items[0].request_count, "3");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn leaderboard_coalesces_concurrent_fetches_and_debounces_repeated_force_refresh() {
+    let server_state = Arc::new(MockRankingServerState::default());
+    *server_state.leaderboard_delay_ms.lock().unwrap() = 50;
+    let (base_url, server_handle) = start_mock_ranking_server(Arc::clone(&server_state)).await;
+
+    let dir = temp_test_dir("coalesce");
+    let db_root = dir.join("usage-records");
+    let key_path = dir.join("ranking.key");
+    let clock = Arc::new(Mutex::new(Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()));
+    let clock_for_hook = Arc::clone(&clock);
+
+    let engine = Arc::new(RankingEngine::with_test_hooks(
+        None,
+        Some(Arc::new(move || *clock_for_hook.lock().unwrap())),
+        Some(Arc::new(|| Ok("550e8400-e29b-41d4-a716-446655440000".to_string()))),
+    ));
+    let ctx = RankingRuntimeContext {
+        db_root,
+        key_path,
+        service_url: base_url,
+        proxy_url: None,
+        ingest_active: true,
+        target: None,
+        local_config: None,
+    };
+
+    // Five concurrent cold fetches should coalesce into a single upstream request.
+    let (r1, r2, r3, r4, r5) = tokio::join!(
+        engine.get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), false),
+        engine.get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), false),
+        engine.get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), false),
+        engine.get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), false),
+        engine.get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), false),
+    );
+    assert_eq!(r1.unwrap().entries.len(), 1);
+    assert_eq!(r2.unwrap().entries.len(), 1);
+    assert_eq!(r3.unwrap().entries.len(), 1);
+    assert_eq!(r4.unwrap().entries.len(), 1);
+    assert_eq!(r5.unwrap().entries.len(), 1);
+    assert_eq!(server_state.leaderboard_calls.load(Ordering::SeqCst), 1);
+
+    // First forced refresh revalidates immediately via If-None-Match (304).
+    engine
+        .get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), true)
+        .await
+        .unwrap();
+    assert_eq!(server_state.leaderboard_calls.load(Ordering::SeqCst), 2);
+
+    // Immediate repeated forced refresh within cooldown is debounced.
+    engine
+        .get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), true)
+        .await
+        .unwrap();
+    assert_eq!(server_state.leaderboard_calls.load(Ordering::SeqCst), 2);
+
+    // Once cooldown passes, forced refresh contacts upstream again.
+    *clock.lock().unwrap() += chrono::Duration::seconds(4);
+    engine
+        .get_leaderboard(&ctx, Some(BOARD_OVERALL), Some(PERIOD_TODAY), true)
+        .await
+        .unwrap();
+    assert_eq!(server_state.leaderboard_calls.load(Ordering::SeqCst), 3);
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn disabled_seat_recovers_on_manual_sync_and_rate_limit_gates_round() {
+    let server_state = Arc::new(MockRankingServerState::default());
+    let (base_url, server_handle) = start_mock_ranking_server(Arc::clone(&server_state)).await;
+
+    let dir = temp_test_dir("disabled-rate-limit");
+    let db_root = dir.join("usage-records");
+    let key_path = dir.join("ranking.key");
+    let server_id = "550e8400-e29b-41d4-a716-446655440000".to_string();
+    let clock = Arc::new(Mutex::new(Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap()));
+    let clock_for_hook = Arc::clone(&clock);
+
+    let engine = RankingEngine::with_test_hooks(
+        None,
+        Some(Arc::new(move || *clock_for_hook.lock().unwrap())),
+        Some(Arc::new({
+            let sid = server_id.clone();
+            move || Ok(sid.clone())
+        })),
+    );
+    let ctx = RankingRuntimeContext {
+        db_root: db_root.clone(),
+        key_path,
+        service_url: base_url,
+        proxy_url: None,
+        ingest_active: true,
+        target: None,
+        local_config: None,
+    };
+
+    // Seed events on both UTC yesterday (2026-12-01) and UTC today (2026-12-02).
+    crate::usage::initialize_usage_storage_at(&db_root).unwrap();
+    {
+        let conn = crate::usage::open_usage_database_at(&db_root).unwrap();
+        let y_ts = Utc.with_ymd_and_hms(2026, 12, 1, 15, 0, 0).unwrap().timestamp_millis();
+        let t_ts = Utc.with_ymd_and_hms(2026, 12, 2, 10, 0, 0).unwrap().timestamp_millis();
+        for (key, stamp, ts) in [
+            ("ev-y", "2026-12-01T15:00:00Z", y_ts),
+            ("ev-t", "2026-12-02T10:00:00Z", t_ts),
+        ] {
+            conn.execute(
+                r#"
+                INSERT INTO usage_events (
+                    event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms,
+                    failed, canceled, model, generate, input_tokens, output_tokens,
+                    cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, created_at
+                ) VALUES (?1, ?2, ?3, '2026-12-02T10', 900, 200, 0, 0, 'claude-sonnet-4-5', 1, 1000, 500, 200, 0, 0, 1500, ?2)
+                "#,
+                params![key, stamp, ts],
+            )
+            .unwrap();
+        }
+    }
+
+    // Complete registration and enable auto-upload.
+    engine.start_registration(&ctx).await.unwrap();
+    engine.complete_registration(&ctx).await.unwrap(); // 202 pending
+    let joined = engine.complete_registration(&ctx).await.unwrap();
+    engine
+        .update_settings(&ctx, Some(true), None, Some(joined.status.config_revision))
+        .await
+        .unwrap();
+
+    // 1. 429 with Retry-After halts the current round after yesterday (does not also hammer today).
+    *server_state.force_rate_limit_secs.lock().unwrap() = Some(60);
+    let rl_res = engine.sync_now(&ctx, SyncOptions::default()).await.unwrap();
+    assert_eq!(rl_res.failed_days, vec!["2026-12-01"]);
+    assert_eq!(server_state.report_calls.load(Ordering::SeqCst), 1);
+    assert!(engine.remaining_retry_after(&db_root).is_some());
+
+    // Subsequent auto-sync before Retry-After elapses skips without calling upstream.
+    let gated = engine.sync_now(&ctx, SyncOptions::default()).await.unwrap();
+    assert!(gated.synced_days.is_empty());
+    assert!(gated.failed_days.is_empty());
+    assert_eq!(server_state.report_calls.load(Ordering::SeqCst), 1);
+
+    // 2. After Retry-After passes, 403 client_disabled marks the seat disabled.
+    *clock.lock().unwrap() += chrono::Duration::seconds(65);
+    *server_state.force_rate_limit_secs.lock().unwrap() = None;
+    *server_state.force_disabled.lock().unwrap() = true;
+    let dis = engine.sync_now(&ctx, SyncOptions::default()).await.unwrap();
+    assert_eq!(dis.status.participation_state, RANKING_STATE_DISABLED);
+    assert!(!dis.status.reporting_enabled);
+
+    // 3. Once restriction is lifted, manual sync probes upstream and restores seat to paused.
+    *server_state.force_disabled.lock().unwrap() = false;
+    let recovered = engine
+        .sync_now(
+            &ctx,
+            SyncOptions {
+                manual: true,
+                force_conflict_override: false,
+                target_day: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered.status.participation_state, RANKING_STATE_PAUSED);
+    assert!(recovered.status.last_error_code.is_empty());
+    assert_eq!(recovered.status.today.status, RANKING_DAY_SYNCED);
+    assert_eq!(recovered.status.yesterday.status, RANKING_DAY_SYNCED);
+
+    server_handle.abort();
+    let _ = std::fs::remove_dir_all(&dir);
 }

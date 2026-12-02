@@ -89,7 +89,11 @@ export function RankingManageDrawer({
   const canSync = status.has_credential
     && Boolean(status.client_id)
     && status.usage_ingest_active
-    && (status.participation_state === 'active' || status.participation_state === 'paused');
+    && (
+      status.participation_state === 'active'
+      || status.participation_state === 'paused'
+      || status.participation_state === 'disabled'
+    );
   const canSyncProfile = status.has_credential && status.participation_state !== 'disabled';
   const fullServerId = status.cpa_server_id || status.bound_server_id || '';
 
@@ -417,6 +421,7 @@ export function RankingManageDrawer({
               {renderDay(t('ranking.drawer.today_label'), status.today)}
               {renderDay(t('ranking.drawer.yesterday_label'), status.yesterday)}
             </div>
+            <p className="ranking-days-footnote">{t('ranking.drawer.scope_note')}</p>
           </section>
 
           {canResetBinding ? (
