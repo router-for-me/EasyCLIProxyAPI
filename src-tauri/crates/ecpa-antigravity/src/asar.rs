@@ -4,6 +4,7 @@
 //! standard Chromium-Pickle-framed `.asar` archives compatible with Electron.
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -32,8 +33,7 @@ fn validate_entry_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads the JSON header and byte offset of the payload data section from an ASAR file.
-pub(crate) fn read_asar_header(asar_path: &Path) -> Result<(Value, u64), String> {
+fn read_asar_header_bytes(asar_path: &Path) -> Result<(Vec<u8>, u64), String> {
     let mut file =
         File::open(asar_path).map_err(|e| format!("Failed to open ASAR '{}': {e}", asar_path.display()))?;
     let size_pickle_len = read_u32_le(&mut file)?;
@@ -54,10 +54,23 @@ pub(crate) fn read_asar_header(asar_path: &Path) -> Result<(Value, u64), String>
     let mut json_bytes = vec![0u8; json_len];
     file.read_exact(&mut json_bytes)
         .map_err(|e| format!("Failed to read ASAR header JSON: {e}"))?;
+    let data_offset = 8u64 + u64::from(header_size);
+    Ok((json_bytes, data_offset))
+}
+
+/// Reads the JSON header and byte offset of the payload data section from an ASAR file.
+pub(crate) fn read_asar_header(asar_path: &Path) -> Result<(Value, u64), String> {
+    let (json_bytes, data_offset) = read_asar_header_bytes(asar_path)?;
     let header: Value = serde_json::from_slice(&json_bytes)
         .map_err(|e| format!("Failed to parse ASAR header JSON: {e}"))?;
-    let data_offset = 8u64 + u64::from(header_size);
     Ok((header, data_offset))
+}
+
+/// Returns the SHA-256 of the raw header JSON, which is the value Electron records for an
+/// archive under `ElectronAsarIntegrity` in the bundle `Info.plist`.
+pub(crate) fn header_sha256(asar_path: &Path) -> Result<String, String> {
+    let (json_bytes, _) = read_asar_header_bytes(asar_path)?;
+    Ok(format!("{:x}", Sha256::digest(&json_bytes)))
 }
 
 /// Reads a single file entry from an ASAR archive by POSIX relative path (e.g. `"package.json"`).
@@ -399,6 +412,35 @@ mod tests {
                 .unwrap(),
             "#!/usr/bin/env node\n"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn asar_header_sha256_hashes_only_the_header_json() {
+        let root = ecpa_core::unique_test_temp_path("cpa-asar-header-hash");
+        let src = root.join("src");
+        let out_asar = root.join("out/app.asar");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("package.json"),
+            r#"{"name":"antigravity","version":"2.36.0"}"#,
+        )
+        .unwrap();
+        pack_asar(&src, &out_asar, None).unwrap();
+
+        let (header, _) = read_asar_header(&out_asar).unwrap();
+        let expected = format!("{:x}", Sha256::digest(serde_json::to_vec(&header).unwrap()));
+        assert_eq!(header_sha256(&out_asar).unwrap(), expected);
+
+        let corrupt_asar = root.join("out/corrupt.asar");
+        let mut corrupt = Vec::new();
+        corrupt.extend_from_slice(&4u32.to_le_bytes());
+        corrupt.extend_from_slice(&16u32.to_le_bytes());
+        corrupt.extend_from_slice(&12u32.to_le_bytes());
+        corrupt.extend_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(&corrupt_asar, corrupt).unwrap();
+        assert!(header_sha256(&corrupt_asar).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
