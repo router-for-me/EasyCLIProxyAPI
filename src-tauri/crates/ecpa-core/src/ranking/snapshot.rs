@@ -31,7 +31,7 @@ pub(crate) struct BuiltReport {
 pub(crate) fn normalize_pre_catalog_model(raw: &str) -> Option<String> {
     let mut name = raw.trim();
     if let Some(pos) = name.rfind('/') {
-        name = &name[pos + 1..];
+        name = name[pos + 1..].trim();
     }
     if name.is_empty() || name.eq_ignore_ascii_case("unknown") {
         return None;
@@ -40,6 +40,13 @@ pub(crate) fn normalize_pre_catalog_model(raw: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// Resolves the model name for daily ranking aggregation, falling back to
+/// `response_model` when the request-level `model` is missing, `"unknown"`, or
+/// otherwise unusable.
+pub(crate) fn resolve_snapshot_model(model: &str, response_model: &str) -> Option<String> {
+    normalize_pre_catalog_model(model).or_else(|| normalize_pre_catalog_model(response_model))
 }
 
 #[derive(Default)]
@@ -61,7 +68,7 @@ pub(crate) fn summarize_ranking_models(aggregates: &[RankingModelAggregate]) -> 
         if agg.request_count <= 0 {
             continue;
         }
-        let Some(name) = normalize_pre_catalog_model(&agg.model) else {
+        let Some(name) = resolve_snapshot_model(&agg.model, &agg.response_model) else {
             continue;
         };
         let key = name.to_ascii_lowercase();
@@ -128,7 +135,7 @@ pub(crate) fn build_daily_report(
         if agg.request_count <= 0 {
             continue;
         }
-        let Some(name) = normalize_pre_catalog_model(&agg.model) else {
+        let Some(name) = resolve_snapshot_model(&agg.model, &agg.response_model) else {
             continue;
         };
         let key = name.to_ascii_lowercase();

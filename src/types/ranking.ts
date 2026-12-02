@@ -301,27 +301,13 @@ export function describeRankingRollover(period: RankingPeriod, nowMS: number): R
  */
 export function formatRankingCount(
   raw: string | null | undefined,
-  locale = 'en',
+  _locale = 'en',
 ): string {
   if (raw === null || raw === undefined || raw === '') return '—';
   if (!/^\d+$/.test(raw)) return raw;
   const count = BigInt(raw);
 
   if (count < 1_000n) return count.toString();
-  const isZh = locale === 'zh-CN' || locale === 'zh-TW';
-  if (isZh && count >= 10_000n) {
-    const units: readonly { base: bigint; suffix: string }[] = [
-      { base: 10_000n, suffix: locale === 'zh-TW' ? '萬' : '万' },
-      { base: 100_000_000n, suffix: locale === 'zh-TW' ? '億' : '亿' },
-    ];
-    let index = count >= units[1].base ? 1 : 0;
-    let scaled = (count * 100n + units[index].base / 2n) / units[index].base;
-    if (scaled >= 1_000_000n && index === 0) {
-      index = 1;
-      scaled = (count * 100n + units[index].base / 2n) / units[index].base;
-    }
-    return `${scaled / 100n}.${String(scaled % 100n).padStart(2, '0')} ${units[index].suffix}`;
-  }
 
   const units: readonly { base: bigint; suffix: string }[] = [
     { base: 1_000n, suffix: 'K' },

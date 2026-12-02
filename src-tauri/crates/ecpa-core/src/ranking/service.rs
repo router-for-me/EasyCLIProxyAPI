@@ -34,7 +34,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, RwLock, Weak,
     },
     time::Duration as StdDuration,
 };
@@ -46,6 +46,7 @@ const DEFAULT_SYNC_INTERVAL: StdDuration =
     StdDuration::from_secs(DEFAULT_RANKING_SYNC_INTERVAL_SECS as u64);
 const DEFAULT_STARTUP_SYNC_DELAY: StdDuration = StdDuration::from_secs(15);
 const DEFAULT_LEADERBOARD_TTL_MS: i64 = 30_000;
+const DEFAULT_LEADERBOARD_FORCE_COOLDOWN_MS: i64 = 3_000;
 const DEFAULT_AVATAR_CATALOG_TTL_MS: i64 = 15 * 60 * 1000;
 const DEFAULT_SERVER_ID_CACHE_TTL_MS: i64 = 120_000;
 const DEFAULT_DAY_SUMMARY_TTL_MS: i64 = 15_000;
@@ -53,9 +54,27 @@ const REGISTRATION_REQUEST_TTL_MS: i64 = 10 * 60 * 1000;
 const MAX_SYNC_BACKOFF_SECS: i64 = 30 * 60;
 const BASE_SYNC_BACKOFF_SECS: i64 = 30;
 const FUTURE_DAY_RETRY_DELAY_SECS: i64 = 30;
+const MAX_SYNC_LOOP_JITTER_SECS: u64 = 15;
 const MANUAL_SYNC_MIN_COOLDOWN_MS: i64 = 5_000;
 const SERVER_ID_HEADER: &str = "X-CPA-SERVER-ID";
 const RANKING_SERVICE_URL_ENV: &str = "ECPA_RANKING_SERVICE_URL";
+const RANKING_STATUS_UPDATED_EVENT: &str = "ranking-status-updated";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RankingStatusUpdatedEvent {
+    pub synced_days: Vec<String>,
+    pub failed_days: Vec<String>,
+    pub leaderboard_dirty: bool,
+}
+
+pub(crate) fn emit_ranking_status_updated(
+    app: &crate::runtime::AppHandle,
+    event: RankingStatusUpdatedEvent,
+) {
+    if app.host().is_ui_active() {
+        let _ = app.emit_to("main", RANKING_STATUS_UPDATED_EVENT, event);
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PendingOAuthStatusDto {
@@ -228,6 +247,7 @@ pub(crate) struct SyncOptions {
 struct CachedLeaderboard {
     data: LeaderboardResponse,
     fetched_at: DateTime<Utc>,
+    last_forced_at: Option<DateTime<Utc>>,
     seq: u64,
 }
 
@@ -274,11 +294,20 @@ pub(crate) struct RankingRuntimeContext {
     pub(crate) local_config: Option<crate::GuiConfigFile>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DaySyncControl {
+    Continue,
+    HaltRound,
+    HaltSeat,
+}
+
 pub(crate) struct RankingEngine {
     pub(crate) client: RankingHttpClient,
     op_mu: AsyncMutex<()>,
     unsaved_conflict_holds: Mutex<HashMap<String, RankingDayState>>,
     cache: RwLock<RankingCache>,
+    in_flight: Mutex<HashMap<String, Weak<AsyncMutex<()>>>>,
+    retry_after_until: Mutex<HashMap<PathBuf, DateTime<Utc>>>,
     leaderboard_seq: AtomicU64,
     server_ids: Mutex<HashMap<PathBuf, CachedServerId>>,
     initialized_roots: Mutex<HashSet<PathBuf>>,
@@ -294,6 +323,8 @@ impl Default for RankingEngine {
             op_mu: AsyncMutex::new(()),
             unsaved_conflict_holds: Mutex::new(HashMap::new()),
             cache: RwLock::new(RankingCache::default()),
+            in_flight: Mutex::new(HashMap::new()),
+            retry_after_until: Mutex::new(HashMap::new()),
             leaderboard_seq: AtomicU64::new(0),
             server_ids: Mutex::new(HashMap::new()),
             initialized_roots: Mutex::new(HashSet::new()),
@@ -474,6 +505,61 @@ impl RankingEngine {
         }
     }
 
+    fn acquire_in_flight_lock(&self, key: &str) -> Arc<AsyncMutex<()>> {
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if map.len() > 128 {
+            map.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        map.insert(key.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(crate) fn remaining_retry_after(&self, db_root: &Path) -> Option<StdDuration> {
+        let now = self.now();
+        let mut map = self
+            .retry_after_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let until = *map.get(db_root)?;
+        let remaining_ms = (until - now).num_milliseconds();
+        if remaining_ms > 0 {
+            Some(StdDuration::from_millis(remaining_ms as u64))
+        } else {
+            map.remove(db_root);
+            None
+        }
+    }
+
+    fn record_retry_after(&self, db_root: &Path, retry_after_secs: i64) {
+        if retry_after_secs <= 0 {
+            return;
+        }
+        let capped = retry_after_secs.min(MAX_SYNC_BACKOFF_SECS);
+        let until = self.now() + Duration::seconds(capped);
+        let mut map = self
+            .retry_after_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match map.get_mut(db_root) {
+            Some(existing) if *existing < until => *existing = until,
+            Some(_) => {}
+            None => {
+                map.insert(db_root.to_path_buf(), until);
+            }
+        }
+    }
+
+    fn clear_retry_after(&self, db_root: &Path) {
+        self.retry_after_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(db_root);
+    }
+
     fn open_db(&self, root: &Path) -> Result<rusqlite::Connection, RankingError> {
         let needs_init = {
             let set = self
@@ -586,9 +672,18 @@ impl RankingEngine {
         Ok(live_id)
     }
 
+    #[cfg(test)]
     pub(crate) async fn get_status(
         &self,
         ctx: &RankingRuntimeContext,
+    ) -> Result<RankingStatusDto, RankingError> {
+        self.get_status_with_refresh(ctx, false).await
+    }
+
+    pub(crate) async fn get_status_with_refresh(
+        &self,
+        ctx: &RankingRuntimeContext,
+        force_refresh: bool,
     ) -> Result<RankingStatusDto, RankingError> {
         let cfg = {
             let conn = self.open_db(&ctx.db_root)?;
@@ -596,7 +691,7 @@ impl RankingEngine {
         };
         let (cpa_server_id, checked) = self.live_server_id(ctx, false).await;
         let conn = self.open_db(&ctx.db_root)?;
-        self.build_status(&conn, ctx, &cfg, &cpa_server_id, checked)
+        self.build_status_with_options(&conn, ctx, &cfg, &cpa_server_id, checked, force_refresh)
     }
 
     pub(crate) fn preview_day(
@@ -652,24 +747,44 @@ impl RankingEngine {
             self.read_config(&conn, &ctx.service_url)?
         };
         let cache_key = format!("{}|{}|{}", cfg.service_url, board, period);
+
+        let check_cached = |now: DateTime<Utc>| -> Option<LeaderboardResponse> {
+            let day_start = utc_day_start(now);
+            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+            let cached = guard.leaderboards.get(&cache_key)?;
+            if cached.fetched_at < day_start {
+                return None;
+            }
+            if force_refresh {
+                let within_cooldown = cached.last_forced_at.is_some_and(|forced_at| {
+                    (now - forced_at).num_milliseconds() < DEFAULT_LEADERBOARD_FORCE_COOLDOWN_MS
+                });
+                if within_cooldown {
+                    return Some(cached.data.clone());
+                }
+            } else if (now - cached.fetched_at).num_milliseconds() < DEFAULT_LEADERBOARD_TTL_MS {
+                return Some(cached.data.clone());
+            }
+            None
+        };
+
+        if let Some(hit) = check_cached(self.now()) {
+            return Ok(project_leaderboard_dto(&hit, &cfg.client_id));
+        }
+
+        // Coalesce concurrent fetches for the same board/period key.
+        let flight_lock = self.acquire_in_flight_lock(&format!("lb|{cache_key}"));
+        let _flight_guard = flight_lock.lock().await;
+
         let now = self.now();
-        let day_start = utc_day_start(now);
+        if let Some(hit) = check_cached(now) {
+            return Ok(project_leaderboard_dto(&hit, &cfg.client_id));
+        }
 
         let (cached_opt, seq) = {
             let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(cached) = guard.leaderboards.get(&cache_key) {
-                let is_fresh = (now - cached.fetched_at).num_milliseconds()
-                    < DEFAULT_LEADERBOARD_TTL_MS
-                    && cached.fetched_at >= day_start;
-                if !force_refresh && is_fresh {
-                    return Ok(project_leaderboard_dto(&cached.data, &cfg.client_id));
-                }
-                let seq = self.leaderboard_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                (Some(cached.clone()), seq)
-            } else {
-                let seq = self.leaderboard_seq.fetch_add(1, Ordering::AcqRel) + 1;
-                (None, seq)
-            }
+            let seq = self.leaderboard_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            (guard.leaderboards.get(&cache_key).cloned(), seq)
         };
 
         let if_none_match = cached_opt
@@ -687,6 +802,7 @@ impl RankingEngine {
             )
             .await?;
 
+        let done_at = self.now();
         if resp.not_modified {
             let Some(cached) = cached_opt else {
                 return Err(RankingError::protocol(
@@ -695,8 +811,13 @@ impl RankingEngine {
             };
             let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
             if let Some(current) = guard.leaderboards.get_mut(&cache_key) {
-                if current.seq == cached.seq && now > current.fetched_at {
-                    current.fetched_at = now;
+                if current.seq == cached.seq {
+                    if done_at > current.fetched_at {
+                        current.fetched_at = done_at;
+                    }
+                    if force_refresh {
+                        current.last_forced_at = Some(done_at);
+                    }
                 }
                 return Ok(project_leaderboard_dto(&current.data, &cfg.client_id));
             }
@@ -714,7 +835,8 @@ impl RankingEngine {
                 cache_key,
                 CachedLeaderboard {
                     data: resp.clone(),
-                    fetched_at: now,
+                    fetched_at: done_at,
+                    last_forced_at: if force_refresh { Some(done_at) } else { None },
                     seq,
                 },
             );
@@ -750,8 +872,19 @@ impl RankingEngine {
         ctx: &RankingRuntimeContext,
         force_refresh: bool,
     ) -> Result<AvatarCatalog, RankingError> {
-        let now = self.now();
         if !force_refresh {
+            let now = self.now();
+            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.catalogs.get(&ctx.service_url) {
+                if (now - cached.fetched_at).num_milliseconds() < DEFAULT_AVATAR_CATALOG_TTL_MS {
+                    return Ok(cached.catalog.clone());
+                }
+            }
+        }
+        let flight_lock = self.acquire_in_flight_lock(&format!("catalog|{}", ctx.service_url));
+        let _flight_guard = flight_lock.lock().await;
+        if !force_refresh {
+            let now = self.now();
             let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = guard.catalogs.get(&ctx.service_url) {
                 if (now - cached.fetched_at).num_milliseconds() < DEFAULT_AVATAR_CATALOG_TTL_MS {
@@ -763,12 +896,13 @@ impl RankingEngine {
             .client
             .get_avatar_catalog(&ctx.service_url, ctx.proxy_url.as_deref())
             .await?;
+        let fetched_at = self.now();
         let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
         guard.catalogs.insert(
             ctx.service_url.clone(),
             CachedCatalog {
                 catalog: catalog.clone(),
-                fetched_at: now,
+                fetched_at,
             },
         );
         Ok(catalog)
@@ -795,6 +929,14 @@ impl RankingEngine {
                 return Ok(img.clone());
             }
         }
+        let flight_lock = self.acquire_in_flight_lock(&format!("avatar|{key}"));
+        let _flight_guard = flight_lock.lock().await;
+        {
+            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(img) = guard.avatar_images.get(&key) {
+                return Ok(img.clone());
+            }
+        }
         let img = self
             .client
             .get_avatar_image(&ctx.service_url, &rel_path, ctx.proxy_url.as_deref())
@@ -814,6 +956,14 @@ impl RankingEngine {
     ) -> Result<AvatarImage, RankingError> {
         let key = format!("github|{}", avatar_ref.canonical_url());
         let is_immutable = !avatar_ref.version.is_empty();
+        if is_immutable {
+            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(img) = guard.avatar_images.get(&key) {
+                return Ok(img.clone());
+            }
+        }
+        let flight_lock = self.acquire_in_flight_lock(&format!("avatar|{key}"));
+        let _flight_guard = flight_lock.lock().await;
         if is_immutable {
             let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if let Some(img) = guard.avatar_images.get(&key) {
@@ -1298,6 +1448,7 @@ impl RankingEngine {
                 .map_err(|err| RankingError::new("ranking_internal_error", err))?;
             cfg.config_revision = new_rev;
         }
+        self.clear_retry_after(&ctx.db_root);
         self.invalidate_leaderboard_cache();
         let (cpa_server_id, checked) = self.live_server_id(ctx, false).await;
         let conn = self.open_db(&ctx.db_root)?;
@@ -1330,6 +1481,7 @@ impl RankingEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        self.clear_retry_after(&ctx.db_root);
         self.invalidate_all_caches();
         let (cpa_server_id, checked) = self.live_server_id(ctx, false).await;
         let conn = self.open_db(&ctx.db_root)?;
@@ -1377,7 +1529,7 @@ impl RankingEngine {
             if opts.manual {
                 if !matches!(
                     cfg.participation_state.as_str(),
-                    RANKING_STATE_ACTIVE | RANKING_STATE_PAUSED
+                    RANKING_STATE_ACTIVE | RANKING_STATE_PAUSED | RANKING_STATE_DISABLED
                 ) {
                     return Err(RankingError::new(
                         "not_joined",
@@ -1400,6 +1552,15 @@ impl RankingEngine {
                         "usage ingestion is disabled; enable usage collection before reporting to ranking",
                     ));
                 }
+                let status = self.build_status(&conn, ctx, &cfg, "", false)?;
+                return Ok(RankingSyncResultDto {
+                    synced_days: Vec::new(),
+                    skipped_days: Vec::new(),
+                    failed_days: Vec::new(),
+                    status,
+                });
+            }
+            if !opts.manual && self.remaining_retry_after(&ctx.db_root).is_some() {
                 let status = self.build_status(&conn, ctx, &cfg, "", false)?;
                 return Ok(RankingSyncResultDto {
                     synced_days: Vec::new(),
@@ -1473,11 +1634,11 @@ impl RankingEngine {
         let mut synced_days = Vec::new();
         let mut skipped_days = Vec::new();
         let mut failed_days = Vec::new();
-        let mut stop_loop = false;
+        let mut seat_halted = false;
         let mut manual_err: Option<RankingError> = None;
 
         for utc_day in &days {
-            let (outcome, halt_seat, sync_err) = self
+            let (outcome, control, sync_err) = self
                 .sync_one_day_locked(ctx, &mut cfg, &secret, utc_day, &opts)
                 .await;
             match outcome {
@@ -1488,13 +1649,17 @@ impl RankingEngine {
             if sync_err.is_some() && opts.manual && days.len() == 1 {
                 manual_err = sync_err;
             }
-            if halt_seat {
-                stop_loop = true;
-                break;
+            match control {
+                DaySyncControl::Continue => {}
+                DaySyncControl::HaltRound => break,
+                DaySyncControl::HaltSeat => {
+                    seat_halted = true;
+                    break;
+                }
             }
         }
 
-        if stop_loop || !synced_days.is_empty() {
+        if seat_halted || !synced_days.is_empty() {
             self.invalidate_leaderboard_cache();
         } else {
             self.invalidate_day_summary_cache();
@@ -1520,7 +1685,7 @@ impl RankingEngine {
         secret: &str,
         utc_day: &str,
         opts: &SyncOptions,
-    ) -> (&'static str, bool, Option<RankingError>) {
+    ) -> (&'static str, DaySyncControl, Option<RankingError>) {
         let now = self.now();
         let now_ms = now.timestamp_millis();
         let hold_key = format!(
@@ -1633,6 +1798,7 @@ impl RankingEngine {
             if day_state.committed_revision > 0
                 && built.content_digest == day_state.committed_digest
                 && day_state.last_status == RANKING_DAY_SYNCED
+                && cfg.participation_state != RANKING_STATE_DISABLED
                 && !opts.force_conflict_override
             {
                 return DayPrep::Skip;
@@ -1675,8 +1841,8 @@ impl RankingEngine {
         })();
 
         match prep {
-            DayPrep::Skip => ("skipped", false, None),
-            DayPrep::Fail(err) => ("failed", false, Some(err)),
+            DayPrep::Skip => ("skipped", DaySyncControl::Continue, None),
+            DayPrep::Fail(err) => ("failed", DaySyncControl::Continue, Some(err)),
             DayPrep::Send(mut day_state) => {
                 self.send_persisted_day_locked(ctx, cfg, secret, &mut day_state, now, &hold_key)
                     .await
@@ -1692,7 +1858,7 @@ impl RankingEngine {
         day_state: &mut RankingDayState,
         now: DateTime<Utc>,
         hold_key: &str,
-    ) -> (&'static str, bool, Option<RankingError>) {
+    ) -> (&'static str, DaySyncControl, Option<RankingError>) {
         let now_ms = now.timestamp_millis();
         let expected_rev = day_state.pending_revision.unwrap_or(1);
 
@@ -1710,7 +1876,7 @@ impl RankingEngine {
 
         let conn = match self.open_db(&ctx.db_root) {
             Ok(c) => c,
-            Err(err) => return ("failed", false, Some(err)),
+            Err(err) => return ("failed", DaySyncControl::Continue, Some(err)),
         };
 
         match put_result {
@@ -1737,17 +1903,29 @@ impl RankingEngine {
                 if let Err(err) = upsert_ranking_day_state(&conn, day_state, now) {
                     return (
                         "failed",
-                        false,
+                        DaySyncControl::Continue,
                         Some(RankingError::new("ranking_internal_error", err)),
                     );
                 }
+                self.clear_retry_after(&ctx.db_root);
                 cfg.last_sync_at_ms = Some(now_ms);
                 cfg.last_error_code.clear();
                 cfg.last_error_message.clear();
                 cfg.last_error_at_ms = None;
                 cfg.updated_at_ms = now_ms;
-                let _ = record_ranking_sync_outcome(&conn, cfg, now_ms);
-                ("synced", false, None)
+                if cfg.participation_state == RANKING_STATE_DISABLED {
+                    cfg.participation_state = if cfg.reporting_enabled {
+                        RANKING_STATE_ACTIVE.to_string()
+                    } else {
+                        RANKING_STATE_PAUSED.to_string()
+                    };
+                    if let Ok(new_rev) = upsert_ranking_config(&conn, cfg.clone(), now_ms) {
+                        cfg.config_revision = new_rev;
+                    }
+                } else {
+                    let _ = record_ranking_sync_outcome(&conn, cfg, now_ms);
+                }
+                ("synced", DaySyncControl::Continue, None)
             }
             Err(err) if err.is_upstream => match (err.status_code, err.code.as_str()) {
                 (Some(409), "revision_conflict") => {
@@ -1770,12 +1948,12 @@ impl RankingEngine {
                         self.record_config_error_locked(&conn, cfg, &err);
                         return (
                             "failed",
-                            false,
+                            DaySyncControl::Continue,
                             Some(RankingError::new("ranking_internal_error", save_err)),
                         );
                     }
                     self.record_config_error_locked(&conn, cfg, &err);
-                    ("failed", false, Some(err))
+                    ("failed", DaySyncControl::Continue, Some(err))
                 }
                 (Some(410), "expired_day") => {
                     day_state.pending_revision = None;
@@ -1789,7 +1967,7 @@ impl RankingEngine {
                     day_state.consecutive_failures = 0;
                     day_state.updated_at_ms = now_ms;
                     let _ = upsert_ranking_day_state(&conn, day_state, now);
-                    ("skipped", false, None)
+                    ("skipped", DaySyncControl::Continue, None)
                 }
                 (Some(422), "future_day") => {
                     let retry_at = (now + Duration::seconds(FUTURE_DAY_RETRY_DELAY_SECS))
@@ -1802,25 +1980,28 @@ impl RankingEngine {
                     day_state.consecutive_failures += 1;
                     day_state.updated_at_ms = now_ms;
                     let _ = upsert_ranking_day_state(&conn, day_state, now);
-                    ("failed", false, Some(err))
+                    ("failed", DaySyncControl::Continue, Some(err))
                 }
                 (Some(403), "client_withdrawn") => {
                     cfg.participation_state = RANKING_STATE_WITHDRAWN.to_string();
                     cfg.reporting_enabled = false;
+                    self.clear_retry_after(&ctx.db_root);
                     self.halt_seat_on_error_locked(&conn, cfg, day_state, &err, now);
-                    ("failed", true, Some(err))
+                    ("failed", DaySyncControl::HaltSeat, Some(err))
                 }
                 (Some(403), "client_disabled") => {
                     cfg.participation_state = RANKING_STATE_DISABLED.to_string();
                     cfg.reporting_enabled = false;
+                    self.clear_retry_after(&ctx.db_root);
                     self.halt_seat_on_error_locked(&conn, cfg, day_state, &err, now);
-                    ("failed", true, Some(err))
+                    ("failed", DaySyncControl::HaltSeat, Some(err))
                 }
                 (Some(401), _) => {
                     cfg.participation_state = RANKING_STATE_AUTH_INVALID.to_string();
                     cfg.reporting_enabled = false;
+                    self.clear_retry_after(&ctx.db_root);
                     self.halt_seat_on_error_locked(&conn, cfg, day_state, &err, now);
-                    ("failed", true, Some(err))
+                    ("failed", DaySyncControl::HaltSeat, Some(err))
                 }
                 (Some(400 | 413 | 415 | 422), _) => {
                     day_state.pending_revision = None;
@@ -1838,7 +2019,7 @@ impl RankingEngine {
                     day_state.updated_at_ms = now_ms;
                     let _ = upsert_ranking_day_state(&conn, day_state, now);
                     self.record_config_error_locked(&conn, cfg, &err);
-                    ("failed", false, Some(err))
+                    ("failed", DaySyncControl::Continue, Some(err))
                 }
                 _ => {
                     day_state.consecutive_failures += 1;
@@ -1853,7 +2034,15 @@ impl RankingEngine {
                     day_state.updated_at_ms = now_ms;
                     let _ = upsert_ranking_day_state(&conn, day_state, now);
                     self.record_config_error_locked(&conn, cfg, &err);
-                    ("failed", false, Some(err))
+                    let control =
+                        if matches!(err.status_code, Some(429 | 503)) && err.retry_after_seconds > 0
+                        {
+                            self.record_retry_after(&ctx.db_root, err.retry_after_seconds);
+                            DaySyncControl::HaltRound
+                        } else {
+                            DaySyncControl::Continue
+                        };
+                    ("failed", control, Some(err))
                 }
             },
             Err(err) => {
@@ -1868,7 +2057,7 @@ impl RankingEngine {
                 day_state.updated_at_ms = now_ms;
                 let _ = upsert_ranking_day_state(&conn, day_state, now);
                 self.record_config_error_locked(&conn, cfg, &err);
-                ("failed", false, Some(err))
+                ("failed", DaySyncControl::Continue, Some(err))
             }
         }
     }
@@ -1928,6 +2117,18 @@ impl RankingEngine {
         cpa_server_id: &str,
         checked: bool,
     ) -> Result<RankingStatusDto, RankingError> {
+        self.build_status_with_options(conn, ctx, cfg, cpa_server_id, checked, false)
+    }
+
+    fn build_status_with_options(
+        &self,
+        conn: &rusqlite::Connection,
+        ctx: &RankingRuntimeContext,
+        cfg: &RankingConfig,
+        cpa_server_id: &str,
+        checked: bool,
+        bypass_summary_cache: bool,
+    ) -> Result<RankingStatusDto, RankingError> {
         let now = self.now();
         let today_str = now.format("%Y-%m-%d").to_string();
         let yesterday_str = (now - Duration::days(1)).format("%Y-%m-%d").to_string();
@@ -1940,6 +2141,7 @@ impl RankingEngine {
             cfg,
             &today_str,
             day_states.get(&today_str),
+            bypass_summary_cache,
         );
         let yesterday = self.build_day_status(
             conn,
@@ -1947,6 +2149,7 @@ impl RankingEngine {
             cfg,
             &yesterday_str,
             day_states.get(&yesterday_str),
+            bypass_summary_cache,
         );
 
         let pending_oauth = if !cfg.pending_request_id.trim().is_empty()
@@ -2007,6 +2210,7 @@ impl RankingEngine {
         cfg: &RankingConfig,
         utc_day: &str,
         persisted: Option<&RankingDayState>,
+        bypass_summary_cache: bool,
     ) -> DaySyncStatusDto {
         let mut out = DaySyncStatusDto {
             utc_day: utc_day.to_string(),
@@ -2062,7 +2266,7 @@ impl RankingEngine {
 
         let now = self.now();
         let summary_key = format!("{}|{}", ctx.db_root.display(), utc_day);
-        {
+        if !bypass_summary_cache {
             let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = guard.day_summaries.get(&summary_key) {
                 if (now - cached.fetched_at).num_milliseconds() < DEFAULT_DAY_SUMMARY_TTL_MS {
@@ -2234,6 +2438,16 @@ fn compute_backoff_secs(failures: i64, retry_after_seconds: i64) -> i64 {
     delay
 }
 
+fn compute_sync_loop_jitter(base: StdDuration) -> StdDuration {
+    let max_jitter = (base.as_secs() / 10).min(MAX_SYNC_LOOP_JITTER_SECS);
+    if max_jitter == 0 {
+        return StdDuration::ZERO;
+    }
+    let mut byte = [0u8; 1];
+    let _ = crate::ranking::crypto::fill_random_bytes(&mut byte);
+    StdDuration::from_secs(u64::from(byte[0]) % (max_jitter + 1))
+}
+
 /// Starts the independent background UTC daily reporting loop for the active CPA instance.
 pub fn start_ranking_sync(app: crate::runtime::AppHandle) {
     let Some(state) = app.try_state::<RankingState>() else {
@@ -2266,8 +2480,49 @@ pub fn start_ranking_sync(app: crate::runtime::AppHandle) {
                 app.try_state::<crate::GuiConfigState>(),
             ) {
                 if let Ok(ctx) = resolve_runtime_context(remote.inner(), gui.inner(), None).await {
-                    let _ = engine.sync_now(&ctx, SyncOptions::default()).await;
+                    match engine.sync_now(&ctx, SyncOptions::default()).await {
+                        Ok(result) => {
+                            let held = matches!(
+                                result.status.today.status.as_str(),
+                                RANKING_DAY_REGRESSION_HOLD | RANKING_DAY_CONFLICT
+                            ) || matches!(
+                                result.status.yesterday.status.as_str(),
+                                RANKING_DAY_REGRESSION_HOLD | RANKING_DAY_CONFLICT
+                            );
+                            if !result.synced_days.is_empty()
+                                || !result.failed_days.is_empty()
+                                || held
+                            {
+                                let leaderboard_dirty = !result.synced_days.is_empty();
+                                emit_ranking_status_updated(
+                                    &app,
+                                    RankingStatusUpdatedEvent {
+                                        synced_days: result.synced_days,
+                                        failed_days: result.failed_days,
+                                        leaderboard_dirty,
+                                    },
+                                );
+                            }
+                        }
+                        Err(err) if err.code == "server_id_mismatch" => {
+                            emit_ranking_status_updated(
+                                &app,
+                                RankingStatusUpdatedEvent {
+                                    synced_days: Vec::new(),
+                                    failed_days: Vec::new(),
+                                    leaderboard_dirty: false,
+                                },
+                            );
+                        }
+                        Err(_) => {}
+                    }
                     next_delay = engine.sync_interval_for(&ctx);
+                    if let Some(wait) = engine.remaining_retry_after(&ctx.db_root) {
+                        if wait > next_delay {
+                            next_delay = wait;
+                        }
+                    }
+                    next_delay = next_delay.saturating_add(compute_sync_loop_jitter(next_delay));
                 }
             }
             tokio::select! {

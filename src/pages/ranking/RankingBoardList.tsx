@@ -14,6 +14,7 @@ import {
   type RankingLeaderboardEntry,
 } from '../../types/ranking';
 import { RankingAvatar } from './RankingAvatar';
+import { RankingClientList } from './RankingClients';
 
 export const BOARD_LABEL_KEYS: Record<RankingBoard, MessageKey> = {
   overall: 'ranking.boards.overall',
@@ -110,6 +111,7 @@ function RankingRowCells({ entry, context }: { entry: RankingLeaderboardEntry; c
         <span className="ranking-who-text">
           <span className="ranking-who-line">
             <span className="ranking-who-name" title={entry.display_name}>{entry.display_name}</span>
+            <RankingClientList slugs={entry.reporting_clients} className="ranking-who-clients" />
             {isSelf ? <Badge tone="info" size="sm">{t('ranking.table.you_tag')}</Badge> : null}
           </span>
           {details ? (

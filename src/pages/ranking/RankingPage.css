@@ -880,6 +880,7 @@
       display: flex;
     }
 
+    .ranking-who-clients,
     .ranking-meta-desktop-only {
       display: none;
     }
@@ -920,6 +921,22 @@
     height: 14px;
     border-radius: var(--radius-sm);
     object-fit: cover;
+  }
+
+  .ranking-client-omc-ink {
+    fill: #1e1e20;
+  }
+
+  .ranking-client-omc-accent {
+    fill: #1c6ba3;
+  }
+
+  :root[data-theme='dark'] .ranking-client-omc-ink {
+    fill: #e3e3e4;
+  }
+
+  :root[data-theme='dark'] .ranking-client-omc-accent {
+    fill: #00a2fb;
   }
 
   /* ── Avatar (soft palette tints for fallback initials) ───────────────────── */
@@ -2004,6 +2021,13 @@
 
   .ranking-day-note {
     padding: 4px 12px 10px;
+  }
+
+  .ranking-days-footnote {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
   }
 
   .ranking-danger-actions {

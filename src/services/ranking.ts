@@ -13,8 +13,8 @@ import type {
 const invokeRanking = <T,>(command: string, args?: Record<string, unknown>) =>
   nativeInvoke<T>(command, { ...args, targetRevision: selectedTargetRevision() });
 
-export function getRankingStatus(): Promise<RankingStatus> {
-  return invokeRanking<RankingStatus>('get_ranking_status');
+export function getRankingStatus(refresh = false): Promise<RankingStatus> {
+  return invokeRanking<RankingStatus>('get_ranking_status', { refresh });
 }
 
 export function getRankingLeaderboard(
