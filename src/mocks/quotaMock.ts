@@ -39,6 +39,18 @@ export function createQuotaMockFiles(): RecordValue[] {
 export function createQuotaMock() {
   const spent = new Map<string, number>();
   const redeemed = new Set<string>();
+  const codexCredits = new Map<string, Array<{ id: string; expires_at: string }>>();
+  const creditsFor = (auth: string) => {
+    let list = codexCredits.get(auth);
+    if (!list) {
+      list = [
+        { id: 'mock-credit-later', expires_at: future(48) },
+        { id: 'mock-credit-earlier', expires_at: future(24) },
+      ];
+      codexCredits.set(auth, list);
+    }
+    return list;
+  };
   return (body: RecordValue) => {
     const url = new URL(String(body.url));
     const path = url.pathname.toLowerCase();
@@ -47,24 +59,39 @@ export function createQuotaMock() {
     const remaining = Math.max(0, 2 - used);
     const success = (payload: unknown) => ({ status_code: 200, header: { Date: new Date().toUTCString() }, body: payload });
     if (auth.endsWith('-expired')) return { status_code: 401, body: { error: { message: 'Mock OAuth token expired' } } };
-    const consume = () => {
+    const consume = (isCodex = false) => {
       const data = JSON.parse(String(body.data || '{}')) as RecordValue;
       const id = String(data.redeem_request_id ?? data.request_id ?? '');
       const key = `${auth}:${id}`;
       if (id && redeemed.has(key)) return true;
-      if (!remaining) return false;
+      if (isCodex) {
+        const list = creditsFor(auth);
+        if (!list.length) return false;
+        const requestedCreditId = typeof data.credit_id === 'string' ? data.credit_id.trim() : '';
+        const targetIndex = requestedCreditId
+          ? list.findIndex((credit) => credit.id === requestedCreditId)
+          : 0;
+        if (targetIndex < 0) return false;
+        list.splice(targetIndex, 1);
+      } else if (!remaining) {
+        return false;
+      }
       spent.set(auth, used + 1);
       if (id) redeemed.add(key);
       return true;
     };
     if (path.endsWith('/rate-limit-reset-credits/consume')) {
       if (body.method !== 'POST') throw new Error('Browser Mock: credit consumption requires POST');
-      return consume() ? success({ status: 'ok' }) : { status_code: 409, body: { error: 'No reset credits remaining' } };
+      return consume(true) ? success({ status: 'ok' }) : { status_code: 409, body: { error: 'No reset credits remaining' } };
     }
-    if (path.endsWith('/rate-limit-reset-credits')) return success({
-      available_count: remaining, applicable_available_count: remaining,
-      credits: Array.from({ length: remaining }, (_, index) => ({ id: `mock-credit-${index + used}`, reset_type: 'codex_rate_limits', status: 'available', expires_at: future(24 * (index + 1)) })),
-    });
+    if (path.endsWith('/rate-limit-reset-credits')) {
+      const list = creditsFor(auth);
+      return success({
+        available_count: list.length,
+        applicable_available_count: list.length,
+        credits: list.map((credit) => ({ ...credit, reset_type: 'codex_rate_limits', status: 'available' })),
+      });
+    }
     if (path.endsWith('/accounts/check/v4-2023-04-27')) return success({
       accounts: {
         default: {

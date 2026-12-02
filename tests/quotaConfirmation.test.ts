@@ -55,7 +55,8 @@ describe('quota action confirmation with fully mocked IPC', () => {
     decide(true);
     expect(await resetting).toBe('success');
     expect(upstreamCalls.filter((request) => request.url.endsWith('/consume'))).toHaveLength(1);
-    expect(upstreamCalls[0].method).toBe('POST');
+    expect(upstreamCalls[0].url.endsWith('/rate-limit-reset-credits')).toBe(true);
+    expect(upstreamCalls[1].method).toBe('POST');
     expect(getQuotaCacheSnapshot()[key]).toMatchObject({ status: 'success', resetCredits: 1, actionResult: { action: 'reset', status: 'success' } });
   });
 
@@ -143,8 +144,10 @@ describe('quota action confirmation with fully mocked IPC', () => {
       rows: previous.rows, actionResult: { action: 'reset', status: 'error', error: 'HTTP 409: reset denied' },
     });
     expect(canResetCodexQuota(file, getQuotaCacheSnapshot()[key])).toBe(true);
+    const callsBeforeCancel = upstreamCalls.length;
     expect(await resetCodexQuotaWithConfirmation(file, async () => false)).toBe('cancelled');
-    expect(upstreamCalls).toHaveLength(1);
+    expect(upstreamCalls).toHaveLength(callsBeforeCancel);
+    expect(upstreamCalls.filter((request) => request.url.endsWith('/consume'))).toHaveLength(1);
     consumeError = false;
     expect(await resetCodexQuotaWithConfirmation(file, async () => true)).toBe('success');
     expect(upstreamCalls.filter((request) => request.url.endsWith('/consume'))).toHaveLength(2);
