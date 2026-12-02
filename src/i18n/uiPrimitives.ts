@@ -1503,6 +1503,14 @@ const messages = {
     '取得額度',
     'Buscar cota',
   ],
+  'credQuota.updatedAt': [
+    '额度更新于',
+    'Quota updated',
+    'クォータ更新：',
+    'Квота обновлена',
+    '額度更新於',
+    'Cota atualizada',
+  ],
   'credQuota.inspectWindowQuota': [
     '查看窗口额度详情',
     'Inspect window usage details',

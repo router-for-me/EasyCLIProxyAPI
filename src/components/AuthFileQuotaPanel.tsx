@@ -12,10 +12,28 @@ import {
   type QuotaWindowUsageEntry,
 } from '../services/credentialWindowUsage';
 import { canResetQuota, hasPendingClaudeReset } from '../services/quotaActions';
-import { formatQuotaTimestamp, quotaResetExpiries, type AuthFile, type QuotaState } from '../services/quotaService';
+import { formatQuotaTimestamp, quotaProviderForFile, quotaResetExpiries, type AuthFile, type QuotaState } from '../services/quotaService';
 import { formatQuotaReset, useQuotaClock } from '../services/quotaTime';
 import { ResetCreditExpiries } from './ResetCreditExpiries';
 import './AuthFileQuotaPanel.css';
+
+export function CodexQuotaUpdatedAt({ file, quota }: { file: AuthFile; quota: QuotaState }) {
+  const { locale, t } = useI18n();
+  if (quota.status !== 'success' || quotaProviderForFile(file) !== 'codex' || typeof quota.fetchedAt !== 'number') return null;
+  const date = new Date(quota.fetchedAt);
+  if (!Number.isFinite(date.getTime())) return null;
+  return (
+    <div className="credential-quota-updated">
+      {t('ui.credQuota.updatedAt')}{' '}
+      <time dateTime={date.toISOString()}>
+        {new Intl.DateTimeFormat(locale, {
+          year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+        }).format(date)}
+      </time>
+    </div>
+  );
+}
 
 export function AuthFileQuotaPanel({
   quota,
@@ -329,6 +347,7 @@ export function AuthFileQuotaPanel({
           ) : (
             <p className="credential-quota-empty">{t('authFiles.quota.empty')}</p>
           )}
+          <CodexQuotaUpdatedAt file={file} quota={quota} />
           {!dense ? (
             <div className="credential-quota-footnotes">
               {quota.subscriptionActiveUntil ? (

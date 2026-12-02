@@ -4,7 +4,8 @@ import { mockIPC } from '@tauri-apps/api/mocks';
 import { I18nProvider } from '../../src/i18n';
 import { AuthFileManagementPage } from '../../src/pages/AuthFileManagementPage';
 import { QuotaPage } from '../../src/pages/QuotaPage';
-import { updateQuotaCache } from '../../src/services/quotaCache';
+import { getQuotaCacheSnapshot, updateQuotaCache } from '../../src/services/quotaCache';
+import { initializeWindowActivity } from '../../src/services/windowActivity';
 import '../../src/styles/index.css';
 
 const params = new URLSearchParams(location.search);
@@ -13,6 +14,16 @@ document.documentElement.dataset.theme = params.get('theme') || 'light';
 
 let refreshCount = 0;
 let resetCount = 0;
+const traffic = {
+  snapshot: { observed_at: '2026-01-01T01:02:03Z', signals: {
+    'X-Codex-Primary-Used-Percent': '25', 'X-Codex-Primary-Window-Minutes': '300',
+    'X-Codex-Secondary-Used-Percent': '80', 'X-Codex-Secondary-Window-Minutes': '10080',
+  } as Record<string, string> },
+  get reads() { return refreshCount; },
+  upstreamCalls: 0,
+  cache: getQuotaCacheSnapshot,
+};
+if (params.has('traffic')) Object.assign(window, { quotaFixture: traffic });
 const metadata: Record<string, Record<string, unknown>> = {};
 const settingsFor = (name: string) => metadata[name] ??= {
   prefix: 'team', proxy_url: '', priority: 3, weight: 2, disable_cooling: false,
@@ -37,6 +48,7 @@ const buckets = Array.from({ length: 20 }, (_, index) => ({
 
 mockIPC(async (cmd, args) => {
   if (cmd === 'set_app_locale') return null;
+  if (cmd === 'main_window_active') return true;
   if (cmd === 'management_request') {
     const request = args?.request as { path: string; method: string; query?: Record<string, string>; body?: Record<string, unknown> };
     if (request.path === '/credentials/download') {
@@ -65,6 +77,7 @@ mockIPC(async (cmd, args) => {
       return { status: 'ok' };
     }
     if (request.path === '/requests/api-call') {
+      traffic.upstreamCalls += 1;
       await new Promise((resolve) => setTimeout(resolve, 800));
       if (params.has('quotaError')) throw new Error('Fixture quota unavailable');
       if (String(request.body?.url).endsWith('/consume')) {
@@ -79,6 +92,11 @@ mockIPC(async (cmd, args) => {
     }
     if (request.path === '/credentials' && request.method === 'GET') {
       refreshCount += 1;
+      if (params.has('traffic')) return { observed_at: new Date().toISOString(), files: [
+        { ...cardFiles[0], quota: traffic.snapshot },
+        { ...cardFiles[1], quota: traffic.snapshot }, // Same headers, wrong provider.
+        cardFiles[3], // Another Codex credential without a snapshot.
+      ] };
       if (params.has('cards')) return { files: cardFiles.map((file) => ({ source: 'file', size: 2048, updated_at: '2026-09-20T01:20:00Z', success: 1200, failed: 28, recent_requests: buckets, ...file, ...settingsFor(file.name) })) };
       if (params.has('health')) {
         const now = Date.now();
@@ -129,7 +147,9 @@ mockIPC(async (cmd, args) => {
     }
   }
   throw new Error(`Unhandled fixture command: ${cmd}`);
-});
+}, { shouldMockEvents: params.has('traffic') });
+
+if (params.has('traffic')) void initializeWindowActivity();
 
 createRoot(document.getElementById('root')!).render(
   <I18nProvider>

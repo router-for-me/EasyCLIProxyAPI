@@ -44,6 +44,8 @@ export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' 
 export type QuotaStatus = 'idle' | 'loading' | 'success' | 'error';
 export type QuotaRow = {
   kind?: 'cloud-credits';
+  /** Identifies the account-level Codex window, excluding additional limits. */
+  codexWindow?: 'primary' | 'secondary';
   label: string;
   remainingPercent: number | null;
   quotaAvailable?: boolean;
@@ -374,6 +376,7 @@ const codexWindowRows = (value: Record<string, unknown>): QuotaRow[] => {
     const reached = source.limit_reached === true || source.limitReached === true || source.allowed === false;
     const resetAtMs = quotaResetFor(raw, ['reset_at', 'resetAt'], ['reset_after_seconds', 'resetAfterSeconds']);
     return {
+      ...(prefix === '' ? { codexWindow: kind } : {}),
       label: codexWindowLabel(duration, prefix, kind),
       remainingPercent: remainingFromUsedPercent(raw.used_percent ?? raw.usedPercent)
         ?? (reached && resetAtMs !== undefined ? 0 : null),

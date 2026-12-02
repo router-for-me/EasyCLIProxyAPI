@@ -67,6 +67,7 @@ type AuthFileDetailDrawerProps = {
   providerLabel: string;
   iconNode: ReactNode;
   quota: QuotaState;
+  quotaTimestamp?: ReactNode;
   initialTab?: AuthFileDetailTab;
   initialHistory?: CredentialHistoryUsageSummary | null;
   initialWindows?: ReadonlyMap<number, QuotaWindowUsageEntry>;
@@ -297,6 +298,7 @@ export function AuthFileDetailDrawer({
   providerLabel,
   iconNode,
   quota,
+  quotaTimestamp,
   initialTab,
   initialHistory,
   initialWindows,
@@ -576,6 +578,7 @@ export function AuthFileDetailDrawer({
               </div>
             ) : (
               <>
+                {quotaTimestamp}
                 {standardWindows.length > 0 ? (
                   <section className="auth-drawer-section">
                     <div className="auth-drawer-section-head">

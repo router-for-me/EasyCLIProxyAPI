@@ -62,6 +62,14 @@
   gap: 2px 10px;
 }
 
+.credential-quota-updated {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .credential-quota-idle-row {
   display: flex;
   align-items: center;

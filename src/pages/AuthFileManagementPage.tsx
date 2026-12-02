@@ -11,7 +11,9 @@ import { commitFetchedQuota } from '../services/quotaEnrichment';
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { QuotaActionFeedback } from '../components/QuotaActionFeedback';
-import { AuthFileQuotaPanel } from '../components/AuthFileQuotaPanel';
+import { AuthFileQuotaPanel, CodexQuotaUpdatedAt } from '../components/AuthFileQuotaPanel';
+import { applyCodexObservations, mergeCodexObservations, type CodexObservedQuota } from '../services/codexObservedQuota';
+import { useCredentialTrafficRefresh } from '../services/useCredentialTrafficRefresh';
 import { AuthFileDetailDrawer, type AuthFileDetailTab } from '../components/AuthFileDetailDrawer';
 import { AuthFileSettingsDialog } from '../components/AuthFileSettingsDialog';
 import { useCredentialQuotaUsage } from '../services/credentialWindowUsage';
@@ -57,6 +59,7 @@ import metaIcon from '../assets/icons/meta.svg';
 import vertexIcon from '../assets/icons/vertex.svg';
 import {
   formatDate,
+  isRecord,
   managementApi,
   readBoolean,
   readNumber,
@@ -220,7 +223,39 @@ export function AuthFileManagementPage({
   const [oauthModelLoading, setOauthModelLoading] = useState(false);
   const [oauthModelSaving, setOauthModelSaving] = useState(false);
   const [oauthModelError, setOauthModelError] = useState('');
-  const quotas = useQuotaCache();
+  const queriedQuotas = useQuotaCache();
+  // Passive observations belong to this page/connection, not the shared manual quota cache.
+  const [observations, setObservations] = useState<Map<string, CodexObservedQuota>>(() => new Map());
+  const ingestObservations = useCallback((snapshotFiles: AuthFile[], pruneMissing = false) => {
+    setObservations((previous) => {
+      const next = pruneMissing ? new Map<string, CodexObservedQuota>() : new Map(previous);
+      let changed = false;
+      for (const file of snapshotFiles) {
+        if (quotaProviderForFile(file) !== 'codex') continue;
+        const key = quotaKey(file);
+        const prior = previous.get(key);
+        const observation = mergeCodexObservations(prior, file);
+        if (observation) next.set(key, observation);
+        if (observation !== prior) changed = true;
+      }
+      return changed || next.size !== previous.size ? next : previous;
+    });
+  }, []);
+  const quotas = useMemo(() => {
+    const display = { ...queriedQuotas };
+    for (const file of files) {
+      if (quotaProviderForFile(file) !== 'codex') continue;
+      const key = quotaKey(file);
+      const queried = queriedQuotas[key] ?? idleQuota();
+      const result = applyCodexObservations(queried, observations.get(key));
+      // A passive percentage says nothing about the subscription. Preserve the
+      // file metadata until an explicit query has supplied the account details.
+      display[key] = queried.status !== 'success' && result.status === 'success'
+        ? { ...result, subscriptionActiveUntil: resolveCodexMetadata(file).subscriptionActiveUntil }
+        : result;
+    }
+    return display;
+  }, [files, observations, queriedQuotas]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const fileRequestRef = useRef(0);
@@ -243,6 +278,7 @@ export function AuthFileManagementPage({
       if (!mountedRef.current || requestId !== fileRequestRef.current) return;
       const nextFiles = sortAuthFilesByPriority(mergeCredentialTags(dedupeAuthFiles(responseList(payload, 'files'))));
       observeCredentialSignIn(nextFiles);
+      ingestObservations(nextFiles, true);
       setFileSnapshot({ files: nextFiles, receivedAtMs: Date.now(), observedAt: readString(payload, 'observed_at') });
       const validQuotaKeys = new Set(nextFiles.map(quotaKey));
       pruneQuotaCache(validQuotaKeys);
@@ -259,7 +295,18 @@ export function AuthFileManagementPage({
     } finally {
       if (mountedRef.current && requestId === fileRequestRef.current) setLoading(false);
     }
-  }, []);
+  }, [ingestObservations]);
+
+  const hasCodex = files.some((file) => quotaProviderForFile(file) === 'codex');
+  useCredentialTrafficRefresh(hasCodex, async () => {
+    // Read only the core's snapshot. Reloading the full page here would prune the
+    // shared cache and could cancel an in-flight manual quota query or reset.
+    const listRevision = fileRequestRef.current;
+    const payload = await managementApi.get('/credentials');
+    if (mountedRef.current && listRevision === fileRequestRef.current && isRecord(payload) && Array.isArray(payload.files)) {
+      ingestObservations(dedupeAuthFiles(responseList(payload, 'files')));
+    }
+  });
 
   const resetCooldown = async (file: AuthFile) => {
     const authIndex = authFileCooldownResetIndex(file);
@@ -418,8 +465,8 @@ export function AuthFileManagementPage({
   const tagIdentities = files.flatMap(authFileIdentities);
 
   const signInRequiredKeys = useMemo(
-    () => new Set(credentialsNeedingSignIn(files, quotas).map(quotaKey)),
-    [files, quotas],
+    () => new Set(credentialsNeedingSignIn(files, queriedQuotas).map(quotaKey)),
+    [files, queriedQuotas],
   );
 
   const visibleFiles = useMemo(() => {
@@ -931,6 +978,7 @@ export function AuthFileManagementPage({
                     <div className="auth-card-identity">
                       <strong title={identity || displayName}>{identity || displayName}</strong>
                       {glance ? <span className="auth-card-glance-line">{plan ? <span className="auth-card-glance-plan" title={plan}>{plan}</span> : null}{lowest ? <span title={`${lowest.label} · ${t('authFiles.settings.quotaRemaining')}`}>{lowest.label} {Math.round(Math.max(0, Math.min(100, lowest.remainingPercent ?? 0)))}%</span> : null}</span> : null}
+                      {glance ? <CodexQuotaUpdatedAt file={file} quota={quota} /> : null}
                       <span className="auth-card-filename" title={displayName}>{identity ? displayName : providerName(file)}</span>
                       {normalizeAuthFileTags(file.tags).length > 0 ? <div className="auth-card-tags-container">
                         <div className="auth-file-tags" role="group" aria-label={t("authFiles.tags.label")}>
@@ -982,7 +1030,7 @@ export function AuthFileManagementPage({
                         windowUsage={windowsByKey[key]}
                         onInspectWindow={() => openDetails(key, 'quota')}
                         onRefresh={() => void refreshQuota(file)}
-                        onReset={quotaProvider === 'codex' || quotaProvider === 'claude' ? () => void resetQuota(file, quota) : undefined}
+                        onReset={quotaProvider === 'codex' || quotaProvider === 'claude' ? () => void resetQuota(file, queriedQuotas[key] ?? idleQuota()) : undefined}
                       />
                     ) : <span className="auth-list-muted">{t('authFiles.list.noQuota')}</span>}
                     <QuotaActionFeedback quota={quota} name={displayName} />
@@ -1079,6 +1127,7 @@ export function AuthFileManagementPage({
                 />
               : <PluginLogo src={targetIcon.kind === 'plugin' ? targetIcon.src : ''} size={36} />}
             quota={targetQuota}
+            quotaTimestamp={<CodexQuotaUpdatedAt file={targetFile} quota={targetQuota} />}
             initialTab={detailTarget.tab}
             initialHistory={historyByKey[targetKey]}
             initialWindows={windowsByKey[targetKey]}
@@ -1092,7 +1141,7 @@ export function AuthFileManagementPage({
             resettingCooldown={targetResettingCooldown}
             onClose={() => setDetailTarget(null)}
             onRefreshQuota={() => void refreshQuota(targetFile)}
-            onResetQuota={targetQuotaProvider === 'codex' || targetQuotaProvider === 'claude' ? () => void resetQuota(targetFile, targetQuota) : undefined}
+            onResetQuota={targetQuotaProvider === 'codex' || targetQuotaProvider === 'claude' ? () => void resetQuota(targetFile, queriedQuotas[targetKey] ?? idleQuota()) : undefined}
             onRefreshToken={() => void refreshToken(targetFile)}
             onResetCooldown={targetCooldownIndex ? () => void resetCooldown(targetFile) : undefined}
             onSignIn={() => void signInAgain(targetFile)}
