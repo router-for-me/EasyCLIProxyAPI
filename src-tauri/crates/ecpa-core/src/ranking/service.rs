@@ -11,15 +11,17 @@ use crate::ranking::{
     snapshot::{build_daily_report, summarize_ranking_models},
     storage::{
         ensure_ranking_tables, get_ranking_config, get_ranking_day_state, list_ranking_day_states,
-        parse_ranking_utc_day, read_ranking_daily_snapshot, record_ranking_sync_outcome,
-        reset_ranking_state, save_ranking_config, upsert_ranking_config, upsert_ranking_day_state,
-        RankingConfig, RankingDayState, DEFAULT_RANKING_SERVICE_URL, RANKING_CONFIG_CONFLICT_ERR,
-        RANKING_DAY_CONFLICT, RANKING_DAY_ERROR, RANKING_DAY_EXPIRED, RANKING_DAY_IDLE,
-        RANKING_DAY_PENDING, RANKING_DAY_REGRESSION_HOLD, RANKING_DAY_RETRYING, RANKING_DAY_SYNCED,
-        RANKING_STATE_ACTIVE, RANKING_STATE_AUTH_INVALID, RANKING_STATE_DISABLED,
-        RANKING_STATE_NOT_JOINED, RANKING_STATE_PAUSED, RANKING_STATE_PENDING_OAUTH,
-        RANKING_STATE_SERVER_ID_MISMATCH, RANKING_STATE_SERVICE_URL_MISMATCH,
-        RANKING_STATE_WITHDRAWN,
+        normalize_sync_interval_secs, parse_ranking_utc_day, read_ranking_daily_snapshot,
+        record_ranking_sync_outcome, reset_ranking_state, save_ranking_config,
+        upsert_ranking_config, upsert_ranking_day_state, RankingConfig, RankingDayState,
+        DEFAULT_RANKING_SERVICE_URL, DEFAULT_RANKING_SYNC_INTERVAL_SECS,
+        MAX_RANKING_SYNC_INTERVAL_SECS, MIN_RANKING_SYNC_INTERVAL_SECS,
+        RANKING_CONFIG_CONFLICT_ERR, RANKING_DAY_CONFLICT, RANKING_DAY_ERROR, RANKING_DAY_EXPIRED,
+        RANKING_DAY_IDLE, RANKING_DAY_PENDING, RANKING_DAY_REGRESSION_HOLD, RANKING_DAY_RETRYING,
+        RANKING_DAY_SYNCED, RANKING_STATE_ACTIVE, RANKING_STATE_AUTH_INVALID,
+        RANKING_STATE_DISABLED, RANKING_STATE_NOT_JOINED, RANKING_STATE_PAUSED,
+        RANKING_STATE_PENDING_OAUTH, RANKING_STATE_SERVER_ID_MISMATCH,
+        RANKING_STATE_SERVICE_URL_MISMATCH, RANKING_STATE_WITHDRAWN,
     },
     url::validate_and_normalize_service_url,
 };
@@ -40,7 +42,8 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-const DEFAULT_SYNC_INTERVAL: StdDuration = StdDuration::from_secs(120);
+const DEFAULT_SYNC_INTERVAL: StdDuration =
+    StdDuration::from_secs(DEFAULT_RANKING_SYNC_INTERVAL_SECS as u64);
 const DEFAULT_STARTUP_SYNC_DELAY: StdDuration = StdDuration::from_secs(15);
 const DEFAULT_LEADERBOARD_TTL_MS: i64 = 30_000;
 const DEFAULT_AVATAR_CATALOG_TTL_MS: i64 = 15 * 60 * 1000;
@@ -835,6 +838,7 @@ impl RankingEngine {
         &self,
         ctx: &RankingRuntimeContext,
         reporting_enabled: Option<bool>,
+        sync_interval_seconds: Option<i64>,
         config_revision: Option<i64>,
     ) -> Result<RankingStatusDto, RankingError> {
         let _guard = self.op_mu.lock().await;
@@ -851,6 +855,20 @@ impl RankingEngine {
             }
 
             let mut should_wake = false;
+            let mut interval_changed = false;
+            if let Some(interval_secs) = sync_interval_seconds {
+                if !(MIN_RANKING_SYNC_INTERVAL_SECS..=MAX_RANKING_SYNC_INTERVAL_SECS)
+                    .contains(&interval_secs)
+                {
+                    return Err(RankingError::invalid_parameter(format!(
+                        "sync interval must be between {MIN_RANKING_SYNC_INTERVAL_SECS} and {MAX_RANKING_SYNC_INTERVAL_SECS} seconds"
+                    )));
+                }
+                if cfg.sync_interval_seconds != interval_secs {
+                    cfg.sync_interval_seconds = interval_secs;
+                    interval_changed = true;
+                }
+            }
             if let Some(want) = reporting_enabled {
                 if want {
                     if !cfg.has_credential || cfg.client_id.is_empty() {
@@ -892,6 +910,12 @@ impl RankingEngine {
                         cfg.participation_state = RANKING_STATE_PAUSED.to_string();
                     }
                 }
+            }
+            if interval_changed
+                && cfg.reporting_enabled
+                && cfg.participation_state == RANKING_STATE_ACTIVE
+            {
+                should_wake = true;
             }
 
             let now_ms = self.now().timestamp_millis();
@@ -1971,7 +1995,7 @@ impl RankingEngine {
             last_error_at_ms: cfg.last_error_at_ms,
             today,
             yesterday,
-            sync_interval_seconds: DEFAULT_SYNC_INTERVAL.as_secs() as i64,
+            sync_interval_seconds: normalize_sync_interval_secs(cfg.sync_interval_seconds),
             config_revision: cfg.config_revision,
         })
     }
@@ -2111,6 +2135,16 @@ impl RankingEngine {
         ])
     }
 
+    pub(crate) fn sync_interval_for(&self, ctx: &RankingRuntimeContext) -> StdDuration {
+        let Ok(conn) = self.open_db(&ctx.db_root) else {
+            return DEFAULT_SYNC_INTERVAL;
+        };
+        let Ok(cfg) = self.read_config(&conn, &ctx.service_url) else {
+            return DEFAULT_SYNC_INTERVAL;
+        };
+        StdDuration::from_secs(normalize_sync_interval_secs(cfg.sync_interval_seconds) as u64)
+    }
+
     fn invalidate_day_summary_cache(&self) {
         let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
         guard.day_summaries.clear();
@@ -2222,27 +2256,24 @@ pub fn start_ranking_sync(app: crate::runtime::AppHandle) {
             _ = tokio::time::sleep(DEFAULT_STARTUP_SYNC_DELAY) => {}
         }
 
-        let mut interval = tokio::time::interval(DEFAULT_SYNC_INTERVAL);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        interval.tick().await;
         loop {
             if token.is_cancelled() {
                 break;
             }
+            let mut next_delay = DEFAULT_SYNC_INTERVAL;
             if let (Some(remote), Some(gui)) = (
                 app.try_state::<crate::remote_cpa::RemoteCpaState>(),
                 app.try_state::<crate::GuiConfigState>(),
             ) {
                 if let Ok(ctx) = resolve_runtime_context(remote.inner(), gui.inner(), None).await {
                     let _ = engine.sync_now(&ctx, SyncOptions::default()).await;
+                    next_delay = engine.sync_interval_for(&ctx);
                 }
             }
             tokio::select! {
                 _ = token.cancelled() => break,
-                _ = wake.notified() => {
-                    interval.reset();
-                }
-                _ = interval.tick() => {}
+                _ = wake.notified() => {}
+                _ = tokio::time::sleep(next_delay) => {}
             }
         }
     });

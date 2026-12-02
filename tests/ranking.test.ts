@@ -7,6 +7,7 @@ import {
   computePreviewModelShares,
   computeRankingMetricRatio,
   describeRankingRollover,
+  describeRankingSyncInterval,
   describeRankingWindow,
   filterRankingEntries,
   formatCompactServerId,
@@ -17,10 +18,13 @@ import {
   formatRankingMetric,
   isRankingBoard,
   isRankingPeriod,
+  normalizeRankingSyncIntervalSeconds,
   parseRankingRpcError,
   rankingDayTone,
+  rankingIntervalToSliderPos,
   rankingParticipationTone,
-  rankingSyncIntervalMinutes,
+  sliderPosToRankingInterval,
+  splitRankingSyncInterval,
   type RankingCompleteOutcome,
   type RankingLeaderboardEntry,
   type RankingLeaderboardResponse,
@@ -204,10 +208,37 @@ describe('ranking helpers', () => {
     expect(rankingDayTone('conflict')).toBe('warning');
     expect(rankingDayTone('error')).toBe('danger');
     expect(formatCompactServerId('1234567890abcdef12345678')).toBe('12345678…12345678');
-    expect(rankingSyncIntervalMinutes(undefined)).toBe(2);
-    expect(rankingSyncIntervalMinutes(120)).toBe(2);
-    expect(rankingSyncIntervalMinutes(300)).toBe(5);
-    expect(rankingSyncIntervalMinutes(20)).toBe(1);
+    expect(normalizeRankingSyncIntervalSeconds(undefined)).toBe(120);
+    expect(normalizeRankingSyncIntervalSeconds(10)).toBe(30);
+    expect(normalizeRankingSyncIntervalSeconds(45)).toBe(45);
+    expect(normalizeRankingSyncIntervalSeconds(100_000)).toBe(86_400);
+    expect(splitRankingSyncInterval(45)).toEqual({ value: 45, unit: 'seconds' });
+    expect(splitRankingSyncInterval(90)).toEqual({ value: 90, unit: 'seconds' });
+    expect(splitRankingSyncInterval(120)).toEqual({ value: 2, unit: 'minutes' });
+    expect(splitRankingSyncInterval(3600)).toEqual({ value: 1, unit: 'hours' });
+    expect(sliderPosToRankingInterval(0)).toBe(30);
+    expect(sliderPosToRankingInterval(1000)).toBe(86_400);
+    expect(sliderPosToRankingInterval(rankingIntervalToSliderPos(900))).toBe(900);
+    expect(describeRankingSyncInterval(45)).toEqual({
+      key: 'ranking.schedule.duration_seconds',
+      params: { s: 45 },
+    });
+    expect(describeRankingSyncInterval(90)).toEqual({
+      key: 'ranking.schedule.duration_minutes_seconds',
+      params: { m: 1, s: 30 },
+    });
+    expect(describeRankingSyncInterval(120)).toEqual({
+      key: 'ranking.schedule.duration_minutes',
+      params: { m: 2 },
+    });
+    expect(describeRankingSyncInterval(3600)).toEqual({
+      key: 'ranking.schedule.duration_hours',
+      params: { h: 1 },
+    });
+    expect(describeRankingSyncInterval(5400)).toEqual({
+      key: 'ranking.schedule.duration_hours_minutes',
+      params: { h: 1, m: 30 },
+    });
     expect(resolveRankingClient('easy-cliproxyapi')?.name).toBe('EasyCLIProxyAPI');
     expect(resolveRankingClient('oh-my-cpa')?.name).toBe('Oh-My-CPA');
     expect(resolveRankingClient('keeper')?.name).toBe('Keeper');
@@ -237,7 +268,8 @@ describe('ranking helpers', () => {
           d: 2,
           h: 3,
           m: 15,
-          minutes: '2',
+          s: 30,
+          interval: '2 min',
         });
         expect(value).not.toBe(key);
         expect(value.trim().length).toBeGreaterThan(0);
@@ -300,12 +332,27 @@ describe('ranking helpers', () => {
     expect(manualSynced.status.participation_state).toBe('paused');
     expect(manualSynced.status.today.status).toBe('synced');
 
+    const fastInterval = await runtime.invoke('update_ranking_settings', {
+      syncIntervalSeconds: 45,
+      configRevision: completed.status.config_revision,
+    }) as RankingStatus;
+    expect(fastInterval.sync_interval_seconds).toBe(45);
+    expect(fastInterval.participation_state).toBe('paused');
+
+    const customInterval = await runtime.invoke('update_ranking_settings', {
+      syncIntervalSeconds: 900,
+      configRevision: fastInterval.config_revision,
+    }) as RankingStatus;
+    expect(customInterval.sync_interval_seconds).toBe(900);
+    expect(customInterval.participation_state).toBe('paused');
+
     const enabled = await runtime.invoke('update_ranking_settings', {
       reportingEnabled: true,
-      configRevision: completed.status.config_revision,
+      configRevision: customInterval.config_revision,
     }) as RankingStatus;
     expect(enabled.participation_state).toBe('active');
     expect(enabled.reporting_enabled).toBe(true);
+    expect(enabled.sync_interval_seconds).toBe(900);
 
     const paused = await runtime.invoke('update_ranking_settings', {
       reportingEnabled: false,

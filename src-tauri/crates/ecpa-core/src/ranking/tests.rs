@@ -617,13 +617,39 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
         .unwrap()
         .contains(REPORTING_CLIENT));
 
-    // User opts in to scheduled upload -> transitions to active.
+    // Custom sync interval can be configured even before enabling scheduled upload; invalid bounds are rejected.
+    let too_low = engine
+        .update_settings(&ctx, None, Some(15), Some(sync1.status.config_revision))
+        .await;
+    assert_eq!(too_low.unwrap_err().code, "invalid_parameter");
+    let too_high = engine
+        .update_settings(&ctx, None, Some(100_000), Some(sync1.status.config_revision))
+        .await;
+    assert_eq!(too_high.unwrap_err().code, "invalid_parameter");
+
+    let fast_interval = engine
+        .update_settings(&ctx, None, Some(45), Some(sync1.status.config_revision))
+        .await
+        .unwrap();
+    assert_eq!(fast_interval.sync_interval_seconds, 45);
+    assert_eq!(engine.sync_interval_for(&ctx).as_secs(), 45);
+
+    let custom_interval = engine
+        .update_settings(&ctx, None, Some(900), Some(fast_interval.config_revision))
+        .await
+        .unwrap();
+    assert_eq!(custom_interval.sync_interval_seconds, 900);
+    assert_eq!(custom_interval.participation_state, RANKING_STATE_PAUSED);
+    assert_eq!(engine.sync_interval_for(&ctx).as_secs(), 900);
+
+    // User opts in to scheduled upload -> transitions to active and keeps custom interval.
     let enabled = engine
-        .update_settings(&ctx, Some(true), Some(sync1.status.config_revision))
+        .update_settings(&ctx, Some(true), None, Some(custom_interval.config_revision))
         .await
         .unwrap();
     assert_eq!(enabled.participation_state, RANKING_STATE_ACTIVE);
     assert!(enabled.reporting_enabled);
+    assert_eq!(enabled.sync_interval_seconds, 900);
 
     let sync2 = engine
         .sync_now(
@@ -712,15 +738,16 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
         "ranking_reset_while_active"
     );
     let paused = engine
-        .update_settings(&ctx, Some(false), Some(reg.status.config_revision))
+        .update_settings(&ctx, Some(false), None, Some(reg.status.config_revision))
         .await
         .unwrap();
     assert_eq!(paused.participation_state, RANKING_STATE_PAUSED);
     let resumed = engine
-        .update_settings(&ctx, Some(true), Some(paused.config_revision))
+        .update_settings(&ctx, Some(true), Some(1800), Some(paused.config_revision))
         .await
         .unwrap();
     assert_eq!(resumed.participation_state, RANKING_STATE_ACTIVE);
+    assert_eq!(resumed.sync_interval_seconds, 1800);
 
     // 9. Unauthorized on PUT halts seat to auth_invalid; withdraw & reset clean up.
     *server_state.force_unauthorized.lock().unwrap() = true;
@@ -748,7 +775,45 @@ async fn end_to_end_ranking_registration_sync_conflict_regression_and_withdraw()
     let reset = engine.reset_local(&ctx).await.unwrap();
     assert_eq!(reset.participation_state, RANKING_STATE_NOT_JOINED);
     assert!(!reset.has_credential);
+    assert_eq!(reset.sync_interval_seconds, 120);
 
     server_handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ensure_ranking_tables_migrates_legacy_config_without_sync_interval() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE usage_ranking_config (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            service_url TEXT NOT NULL DEFAULT 'https://ranking.router-for.ai',
+            reporting_enabled INTEGER NOT NULL DEFAULT 0,
+            participation_state TEXT NOT NULL DEFAULT 'paused',
+            credential_ciphertext BLOB,
+            credential_nonce BLOB,
+            bound_server_id TEXT NOT NULL DEFAULT '',
+            client_id TEXT NOT NULL DEFAULT '1',
+            display_name TEXT NOT NULL DEFAULT 'legacy',
+            avatar_id TEXT NOT NULL DEFAULT '1',
+            avatar_url TEXT NOT NULL DEFAULT '',
+            pending_request_id TEXT NOT NULL DEFAULT '',
+            pending_authorize_url TEXT NOT NULL DEFAULT '',
+            pending_started_at_ms INTEGER,
+            pending_expires_at_ms INTEGER,
+            last_sync_at_ms INTEGER,
+            last_error_code TEXT NOT NULL DEFAULT '',
+            last_error_message TEXT NOT NULL DEFAULT '',
+            last_error_at_ms INTEGER,
+            config_revision INTEGER NOT NULL DEFAULT 1,
+            updated_at_ms INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT INTO usage_ranking_config (id, updated_at_ms) VALUES (1, 1);
+        "#,
+    )
+    .unwrap();
+    crate::ranking::storage::ensure_ranking_tables(&conn).unwrap();
+    let cfg = get_ranking_config(&conn).unwrap();
+    assert_eq!(cfg.sync_interval_seconds, 120);
 }
