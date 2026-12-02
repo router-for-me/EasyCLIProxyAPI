@@ -35,6 +35,7 @@ export function getRankingPreview(day: 'today' | 'yesterday' = 'today'): Promise
 
 export function updateRankingSettings(payload: {
   reportingEnabled?: boolean;
+  syncIntervalSeconds?: number;
   configRevision?: number;
 }): Promise<RankingStatus> {
   return invokeRanking<RankingStatus>('update_ranking_settings', payload);

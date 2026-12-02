@@ -6,6 +6,7 @@ import { Button } from '../../components/Button';
 import { Dialog } from '../../components/Dialog';
 import { Notice } from '../../components/Notice';
 import { useI18n } from '../../i18n';
+import type { MessageKey } from '../../i18n/resources';
 import { openExternalUrl } from '../../services/appSettings';
 import {
   cancelRankingPendingRegistration,
@@ -16,8 +17,8 @@ import {
 } from '../../services/ranking';
 import {
   computePreviewModelShares,
+  describeRankingSyncInterval,
   parseRankingRpcError,
-  rankingSyncIntervalMinutes,
   type RankingCompleteOutcome,
   type RankingPreviewSnapshot,
   type RankingStatus,
@@ -372,7 +373,10 @@ export function RankingJoinModal({
           <RankingTerms
             serviceURL={status.service_url}
             isDefaultService={status.is_default_service}
-            syncIntervalMinutes={rankingSyncIntervalMinutes(status.sync_interval_seconds)}
+            syncIntervalText={(() => {
+              const desc = describeRankingSyncInterval(status.sync_interval_seconds);
+              return t(desc.key as MessageKey, desc.params);
+            })()}
             isAgreed={isAgreed}
             onAgreedChange={setIsAgreed}
             isPreviewExpanded={isPreviewExpanded}

@@ -1437,6 +1437,7 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
                 last_error_code TEXT NOT NULL DEFAULT '',
                 last_error_message TEXT NOT NULL DEFAULT '',
                 last_error_at_ms INTEGER,
+                sync_interval_seconds INTEGER NOT NULL DEFAULT 120,
                 config_revision INTEGER NOT NULL DEFAULT 1,
                 updated_at_ms INTEGER NOT NULL
             );
@@ -1471,6 +1472,7 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
         .map_err(|error| format!("Failed to initialize SQLite usage records schema: {error}"))?;
     ensure_usage_failure_columns(connection)?;
     ensure_usage_response_model_column(connection)?;
+    crate::ranking::storage::ensure_ranking_config_columns(connection)?;
     connection
         .execute(
             "CREATE INDEX IF NOT EXISTS idx_usage_events_canceled_timestamp ON usage_events(canceled, timestamp_ms DESC)",

@@ -2331,7 +2331,10 @@ export function createBrowserMockRuntime(
       case 'get_ranking_preview':
         return rankingMock.getPreview(readString(payload.day) === 'yesterday' ? 'yesterday' : 'today');
       case 'update_ranking_settings':
-        return rankingMock.updateSettings(typeof payload.reportingEnabled === 'boolean' ? payload.reportingEnabled : undefined);
+        return rankingMock.updateSettings(
+          typeof payload.reportingEnabled === 'boolean' ? payload.reportingEnabled : undefined,
+          typeof payload.syncIntervalSeconds === 'number' ? payload.syncIntervalSeconds : undefined,
+        );
       case 'start_ranking_registration': return rankingMock.startRegistration();
       case 'complete_ranking_registration': return rankingMock.completeRegistration();
       case 'cancel_ranking_pending_registration': return rankingMock.cancelPending();

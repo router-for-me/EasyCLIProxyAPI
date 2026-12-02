@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Clock, ExternalLink, Info, RefreshCw, Settings } from 'lucide-react';
+import { ChevronDown, Clock, ExternalLink, Info, RefreshCw, Settings, Upload } from 'lucide-react';
 import { publishGlobalNotice } from '../../appNotice';
 import { Badge } from '../../components/Badge';
 import { Button, IconButton } from '../../components/Button';
 import { Notice } from '../../components/Notice';
 import { PageHeader } from '../../components/PageHeader';
+import { Popover } from '../../components/Popover';
 import { SearchInput } from '../../components/SearchInput';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { Switch } from '../../components/Switch';
-import { Tabs } from '../../components/Tabs';
 import { Tooltip } from '../../components/Tooltip';
 import { useI18n } from '../../i18n';
 import type { MessageKey } from '../../i18n/resources';
@@ -16,12 +16,14 @@ import { openExternalUrl } from '../../services/appSettings';
 import {
   getRankingLeaderboard,
   getRankingStatus,
+  syncRankingNow,
   updateRankingSettings,
 } from '../../services/ranking';
 import {
   RANKING_BOARDS,
   RANKING_PERIODS,
   describeRankingRollover,
+  describeRankingSyncInterval,
   describeRankingWindow,
   filterRankingEntries,
   formatLocalHourMinute,
@@ -30,9 +32,9 @@ import {
   formatRankingCount,
   formatRankingExactCount,
   formatUtcMonthDayTime,
+  normalizeRankingSyncIntervalSeconds,
   parseRankingRpcError,
   rankingParticipationTone,
-  rankingSyncIntervalMinutes,
   type RankingBoard,
   type RankingLeaderboardResponse,
   type RankingPeriod,
@@ -40,10 +42,10 @@ import {
 } from '../../types/ranking';
 import { RankingAvatar } from './RankingAvatar';
 import { BOARD_FORMULA_KEYS, BOARD_LABEL_KEYS, RankingBoardList } from './RankingBoardList';
+import { RankingIntervalEditor } from './RankingIntervalEditor';
 import { RankingJoinModal } from './RankingJoinModal';
 import { RankingManageDrawer } from './RankingManageDrawer';
 import { GithubMark, RankingAttribution } from './RankingMark';
-import { RankingPodium } from './RankingPodium';
 import './RankingPage.css';
 
 type JoinMode = 'join' | 'rejoin' | 'sync';
@@ -105,8 +107,11 @@ export function RankingPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshSeq, setRefreshSeq] = useState(0);
   const [togglingReporting, setTogglingReporting] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [schedulePopoverOpen, setSchedulePopoverOpen] = useState(false);
 
   const scheduleSwitchId = useId();
+  const schedulePillRef = useRef<HTMLDivElement | null>(null);
   const statusReqRef = useRef(0);
   const statusUpdatedAtRef = useRef(0);
   const boardReqRef = useRef(0);
@@ -148,7 +153,6 @@ export function RankingPage() {
     const reqId = ++boardReqRef.current;
     setBoardLoading(true);
     setBoardError(null);
-    // Never render a previous board's metrics under another board while switching boards.
     setLeaderboard((prev) => (prev && prev.board === targetBoard ? prev : null));
     try {
       const next = await getRankingLeaderboard(targetBoard, targetPeriod, forceRefresh);
@@ -187,8 +191,13 @@ export function RankingPage() {
     setRefreshSeq((v) => v + 1);
   }, []);
 
-  const handleToggleReporting = useCallback(async (enabled: boolean) => {
-    if (!status || togglingReporting) return;
+  const formatIntervalText = useCallback((seconds?: number | null) => {
+    const desc = describeRankingSyncInterval(seconds);
+    return t(desc.key as MessageKey, desc.params);
+  }, [t]);
+
+  const handleToggleReporting = useCallback(async (enabled: boolean): Promise<boolean> => {
+    if (!status || togglingReporting) return false;
     clearPostEnableRefreshTimer();
     setTogglingReporting(true);
     try {
@@ -197,9 +206,9 @@ export function RankingPage() {
         configRevision: status.config_revision,
       });
       handleStatusUpdated(next);
-      const minutes = String(rankingSyncIntervalMinutes(next.sync_interval_seconds));
+      const interval = formatIntervalText(next.sync_interval_seconds);
       publishGlobalNotice(
-        t(enabled ? 'ranking.toast.resumed' : 'ranking.toast.paused', { minutes }),
+        t(enabled ? 'ranking.toast.resumed' : 'ranking.toast.paused', { interval }),
         'success',
       );
       if (enabled) {
@@ -222,12 +231,61 @@ export function RankingPage() {
             });
         }, 2500);
       }
+      return true;
+    } catch (err) {
+      publishGlobalNotice(parseRankingRpcError(err).message, 'error');
+      return false;
+    } finally {
+      setTogglingReporting(false);
+    }
+  }, [clearPostEnableRefreshTimer, formatIntervalText, handleStatusUpdated, status, t, togglingReporting]);
+
+  const handleHeaderToggleReporting = useCallback(async (enabled: boolean) => {
+    const ok = await handleToggleReporting(enabled);
+    if (!ok) return;
+    setSchedulePopoverOpen(enabled);
+  }, [handleToggleReporting]);
+
+  const handleManualUpload = useCallback(async () => {
+    if (!status || syncingNow) return;
+    setSyncingNow(true);
+    try {
+      const res = await syncRankingNow({});
+      handleStatusUpdated(res.status);
+      handleLeaderboardDirty();
+      if (res.failed_days.length > 0) {
+        publishGlobalNotice(res.status.last_error_message || t('ranking.day_status.error'), 'error');
+      } else if (res.synced_days.length > 0) {
+        publishGlobalNotice(t('ranking.toast.synced'), 'success');
+      } else {
+        publishGlobalNotice(t('ranking.toast.synced_noop'), 'info');
+      }
+    } catch (err) {
+      publishGlobalNotice(parseRankingRpcError(err).message, 'error');
+    } finally {
+      setSyncingNow(false);
+    }
+  }, [handleLeaderboardDirty, handleStatusUpdated, status, syncingNow, t]);
+
+  const handleUpdateSyncInterval = useCallback(async (syncIntervalSeconds: number) => {
+    if (!status || togglingReporting) return;
+    setTogglingReporting(true);
+    try {
+      const next = await updateRankingSettings({
+        syncIntervalSeconds,
+        configRevision: status.config_revision,
+      });
+      handleStatusUpdated(next);
+      publishGlobalNotice(
+        t('ranking.toast.interval_updated', { interval: formatIntervalText(next.sync_interval_seconds) }),
+        'success',
+      );
     } catch (err) {
       publishGlobalNotice(parseRankingRpcError(err).message, 'error');
     } finally {
       setTogglingReporting(false);
     }
-  }, [clearPostEnableRefreshTimer, handleStatusUpdated, status, t, togglingReporting]);
+  }, [formatIntervalText, handleStatusUpdated, status, t, togglingReporting]);
 
   const handleRefreshAll = useCallback(async () => {
     setRefreshing(true);
@@ -347,7 +405,7 @@ export function RankingPage() {
     );
   }, [status, t]);
 
-  const syncIntervalMinutes = rankingSyncIntervalMinutes(status?.sync_interval_seconds);
+  const syncIntervalText = formatIntervalText(status?.sync_interval_seconds);
   const canToggleReporting = Boolean(
     status && (status.participation_state === 'active' || status.participation_state === 'paused'),
   );
@@ -370,7 +428,7 @@ export function RankingPage() {
         <>
           <span className="ranking-seat-sep" aria-hidden="true">·</span>
           <span className="ranking-seat-meta-item" data-testid="ranking-schedule-cadence">
-            {t('ranking.schedule.interval_badge', { minutes: String(syncIntervalMinutes) })}
+            {t('ranking.schedule.interval_badge', { interval: syncIntervalText })}
           </span>
         </>
       ) : null}
@@ -451,34 +509,95 @@ export function RankingPage() {
       ? t('ranking.strip.ingest_disabled_notice')
       : t(
         status.reporting_enabled ? 'ranking.schedule.header_tip_on' : 'ranking.schedule.header_tip_off',
-        { minutes: String(syncIntervalMinutes) },
+        { interval: syncIntervalText },
       )
     : undefined;
 
-  const scheduleAction = status && canToggleReporting ? (
-    <Tooltip content={scheduleTooltip} placement="bottom">
-      <label
-        htmlFor={scheduleSwitchId}
-        className="ranking-schedule-pill"
-        data-active={status.reporting_enabled ? 'true' : undefined}
-        data-disabled={scheduleSwitchDisabled ? 'true' : undefined}
-        data-testid="ranking-header-schedule-pill"
+  const canManualUpload = Boolean(
+    status
+    && status.has_credential
+    && status.client_id
+    && (status.participation_state === 'active' || status.participation_state === 'paused'),
+  );
+  const manualUploadDisabled = !status || syncingNow || !status.usage_ingest_active;
+
+  useEffect(() => {
+    if (isManageOpen || !canToggleReporting) {
+      setSchedulePopoverOpen(false);
+    }
+  }, [canToggleReporting, isManageOpen]);
+
+  const manualUploadAction = status && canManualUpload ? (
+    <Tooltip
+      content={
+        !status.usage_ingest_active
+          ? t('ranking.strip.ingest_disabled_notice')
+          : t('ranking.schedule.manual_upload_tip')
+      }
+      placement="bottom"
+    >
+      <Button
+        className="ranking-manual-upload-btn"
+        size="sm"
+        variant="secondary"
+        loading={syncingNow}
+        disabled={manualUploadDisabled}
+        icon={<Upload size={14} aria-hidden="true" />}
+        onClick={() => void handleManualUpload()}
+        data-testid="ranking-header-manual-upload"
       >
-        <Clock size={14} className="ranking-schedule-pill-icon" aria-hidden="true" />
-        <span className="ranking-schedule-pill-label">
-          {t('ranking.drawer.reporting_switch')}
-        </span>
-        <Switch
-          id={scheduleSwitchId}
-          size="sm"
-          checked={status.reporting_enabled}
-          disabled={scheduleSwitchDisabled}
-          onChange={(event) => void handleToggleReporting(event.currentTarget.checked)}
-          aria-label={t('ranking.drawer.reporting_switch')}
-          data-testid="ranking-header-schedule-switch"
-        />
-      </label>
+        {t('ranking.action.manual_upload')}
+      </Button>
     </Tooltip>
+  ) : null;
+
+  const scheduleAction = status && canToggleReporting ? (
+    <div
+      ref={schedulePillRef}
+      className="ranking-schedule-pill"
+      data-active={status.reporting_enabled ? 'true' : undefined}
+      data-open={schedulePopoverOpen ? 'true' : undefined}
+      data-disabled={scheduleSwitchDisabled ? 'true' : undefined}
+      data-testid="ranking-header-schedule-pill"
+    >
+      <Tooltip content={scheduleTooltip} placement="bottom" disabled={schedulePopoverOpen}>
+        <button
+          type="button"
+          className="ranking-schedule-pill-trigger"
+          aria-expanded={schedulePopoverOpen}
+          aria-haspopup="dialog"
+          aria-label={t('ranking.schedule.expand_interval')}
+          onClick={() => setSchedulePopoverOpen((open) => !open)}
+          data-testid="ranking-header-schedule-trigger"
+        >
+          <Clock size={14} className="ranking-schedule-pill-icon" aria-hidden="true" />
+          <span className="ranking-schedule-pill-label">
+            {t('ranking.drawer.reporting_switch')}
+          </span>
+          {status.reporting_enabled ? (
+            <span className="ranking-schedule-pill-interval" data-testid="ranking-header-schedule-interval">
+              {t('ranking.schedule.interval_badge', { interval: syncIntervalText })}
+            </span>
+          ) : null}
+          <ChevronDown
+            size={13}
+            className="ranking-schedule-pill-chevron"
+            data-open={schedulePopoverOpen ? 'true' : undefined}
+            aria-hidden="true"
+          />
+        </button>
+      </Tooltip>
+      <span className="ranking-schedule-pill-sep" aria-hidden="true" />
+      <Switch
+        id={scheduleSwitchId}
+        size="sm"
+        checked={status.reporting_enabled}
+        disabled={scheduleSwitchDisabled}
+        onChange={(event) => void handleHeaderToggleReporting(event.currentTarget.checked)}
+        aria-label={t('ranking.drawer.reporting_switch')}
+        data-testid="ranking-header-schedule-switch"
+      />
+    </div>
   ) : null;
 
   const manageAction = status ? (hasSeat ? (
@@ -544,15 +663,6 @@ export function RankingPage() {
       : boardError.message
     : undefined;
 
-  const boardTabItems = useMemo(
-    () => RANKING_BOARDS.map((item) => ({
-      value: item,
-      id: `ranking-board-tab-${item}`,
-      label: t(BOARD_LABEL_KEYS[item]),
-    })),
-    [t],
-  );
-
   const periodItems = useMemo(
     () => RANKING_PERIODS.map((item) => ({
       value: item,
@@ -594,6 +704,7 @@ export function RankingPage() {
                 aria-hidden="true"
               />
             </IconButton>
+            {manualUploadAction}
             {scheduleAction}
             {manageAction}
             {primaryAction}
@@ -618,21 +729,28 @@ export function RankingPage() {
       ) : null}
 
       <section className="ranking-board-panel" aria-label={t('ranking.title')}>
-        <header className="ranking-board-panel-head">
-          <div className="ranking-board-title">
-            <Tabs<RankingBoard>
-              variant="underline"
-              items={boardTabItems}
-              value={board}
-              onChange={(next) => {
-                setBoard(next);
-                setSearchText('');
-              }}
-              className="secondary-page-tabs ranking-board-tabs"
-              buttonClassName="ranking-board-tab"
-              aria-label={t('ranking.title')}
-              data-testid="ranking-board-tabs"
-            />
+        <header className="ranking-board-toolbar">
+          <div className="ranking-board-pills" role="tablist" aria-label={t('ranking.title')} data-testid="ranking-board-tabs">
+            {RANKING_BOARDS.map((item) => {
+              const active = board === item;
+              return (
+                <button
+                  key={item}
+                  id={`ranking-board-tab-${item}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="ranking-board-pill"
+                  data-active={active ? 'true' : undefined}
+                  onClick={() => {
+                    setBoard(item);
+                    setSearchText('');
+                  }}
+                >
+                  {t(BOARD_LABEL_KEYS[item])}
+                </button>
+              );
+            })}
             <Tooltip
               content={t(BOARD_FORMULA_KEYS[board])}
               meta={t(BOARD_LABEL_KEYS[board])}
@@ -672,7 +790,7 @@ export function RankingPage() {
             </Notice>
           ) : !leaderboard ? (
             <div className="ranking-board-skeleton" aria-busy="true" aria-label={t('common.loading')}>
-              <div className="ranking-loading-placeholder" />
+              <div className="ranking-loading-placeholder is-head" />
               <div className="ranking-loading-placeholder is-tall" />
             </div>
           ) : (
@@ -691,73 +809,66 @@ export function RankingPage() {
                 </Notice>
               ) : null}
 
-              {!isSearching ? (
-                <RankingPodium
-                  board={board}
-                  entries={allEntries}
-                  myClientId={myClientId}
-                />
-              ) : null}
-
-              <div className="ranking-board-bar">
-                <div className="ranking-meta-line ranking-board-meta">
-                  <span>
-                    {leaderboard.total_entries === 1
-                      ? t('ranking.table.participants_one')
-                      : t('ranking.table.participants_count', { count: String(leaderboard.total_entries) })}
-                  </span>
-                  {boardWindow ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="ranking-meta-desktop-only">
-                        {t(boardWindow.key as MessageKey, boardWindow.params)}
-                      </span>
-                    </>
-                  ) : null}
-                  {rollover ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <Tooltip content={rolloverTooltipContent} placement="bottom">
-                        <span
-                          className="ranking-board-rollover"
-                          tabIndex={0}
-                          data-testid="ranking-rollover"
-                        >
-                          {t(rollover.phraseKey as MessageKey, {
-                            countdown: t(rollover.countdown.key as MessageKey, rollover.countdown.params),
-                          })}
-                        </span>
-                      </Tooltip>
-                    </>
-                  ) : null}
-                  {updatedTime ? (
-                    <>
-                      <span className="ranking-meta-desktop-only" aria-hidden="true">·</span>
-                      <span className="ranking-meta-desktop-only">
-                        {t('ranking.table.updated_at', { time: updatedTime })}
-                      </span>
-                    </>
-                  ) : null}
+              <div className="ranking-board-heading-bar">
+                <div className="ranking-board-heading-left">
+                  <h2 className="ranking-board-heading">
+                    <span>{t(PERIOD_LABEL_KEYS[period])}</span>
+                    <span className="ranking-board-heading-dot" aria-hidden="true">•</span>
+                    <span>{t(BOARD_LABEL_KEYS[board])}</span>
+                  </h2>
+                  <div className="ranking-meta-line ranking-board-meta">
+                    {boardWindow ? (
+                      <span>{t(boardWindow.key as MessageKey, boardWindow.params)}</span>
+                    ) : null}
+                    {boardWindow ? <span aria-hidden="true">·</span> : null}
+                    <span>
+                      {leaderboard.total_entries === 1
+                        ? t('ranking.table.participants_one')
+                        : t('ranking.table.participants_count', { count: String(leaderboard.total_entries) })}
+                    </span>
+                    {rollover ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <Tooltip content={rolloverTooltipContent} placement="bottom">
+                          <span
+                            className="ranking-board-rollover"
+                            tabIndex={0}
+                            data-testid="ranking-rollover"
+                          >
+                            {t(rollover.phraseKey as MessageKey, {
+                              countdown: t(rollover.countdown.key as MessageKey, rollover.countdown.params),
+                            })}
+                          </span>
+                        </Tooltip>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
 
-                {(allEntries.length > SEARCH_THRESHOLD || isSearching) ? (
-                  <SearchInput
-                    size="compact"
-                    value={searchText}
-                    onChange={setSearchText}
-                    placeholder={t('ranking.table.search_placeholder')}
-                    aria-label={t('ranking.table.search_placeholder')}
-                    containerClassName="ranking-board-search"
-                    data-testid="ranking-search-input"
-                  />
-                ) : null}
+                <div className="ranking-board-heading-right">
+                  {updatedTime ? (
+                    <span className="ranking-meta-line ranking-meta-desktop-only">
+                      {t('ranking.table.updated_at', { time: updatedTime })}
+                    </span>
+                  ) : null}
+                  {(allEntries.length > SEARCH_THRESHOLD || isSearching) ? (
+                    <SearchInput
+                      size="compact"
+                      value={searchText}
+                      onChange={setSearchText}
+                      placeholder={t('ranking.table.search_placeholder')}
+                      aria-label={t('ranking.table.search_placeholder')}
+                      containerClassName="ranking-board-search"
+                      data-testid="ranking-search-input"
+                    />
+                  ) : null}
+                </div>
               </div>
 
               <RankingBoardList
                 board={board}
                 entries={filteredEntries}
                 isSelfListed={isSelfListed}
-                leaderMetric={allEntries[0]?.metric}
                 myClientId={myClientId}
                 myEntry={myEntry}
                 emptyText={isSearching ? t('ranking.table.filter_empty_title') : t('ranking.table.empty_title')}
@@ -771,6 +882,56 @@ export function RankingPage() {
 
       {status ? (
         <>
+          <Popover
+            open={schedulePopoverOpen && canToggleReporting}
+            onClose={() => setSchedulePopoverOpen(false)}
+            anchor={schedulePillRef}
+            align="end"
+            gap={8}
+            width={384}
+            className="ranking-schedule-popover"
+            ariaLabel={t('ranking.drawer.reporting_switch')}
+          >
+            <div
+              className="ranking-schedule-popover-body"
+              data-active={status.reporting_enabled ? 'true' : undefined}
+              data-testid="ranking-schedule-popover"
+            >
+              <div className="ranking-schedule-popover-head">
+                <span className="ranking-schedule-popover-icon" aria-hidden="true">
+                  <Clock size={15} />
+                </span>
+                <div className="ranking-schedule-popover-copy">
+                  <div className="ranking-schedule-popover-title-line">
+                    <span className="ranking-schedule-popover-title">
+                      {t('ranking.drawer.reporting_switch')}
+                    </span>
+                    <Badge
+                      tone={status.reporting_enabled ? 'success' : 'neutral'}
+                      size="sm"
+                      data-testid="ranking-popover-schedule-badge"
+                    >
+                      {status.reporting_enabled
+                        ? t('ranking.schedule.interval_badge', { interval: syncIntervalText })
+                        : t('ranking.schedule.off_badge')}
+                    </Badge>
+                  </div>
+                  <p className="ranking-schedule-popover-desc">
+                    {t(
+                      status.reporting_enabled ? 'ranking.schedule.desc_on' : 'ranking.schedule.desc_off',
+                      { interval: syncIntervalText },
+                    )}
+                  </p>
+                </div>
+              </div>
+              <RankingIntervalEditor
+                savedSeconds={normalizeRankingSyncIntervalSeconds(status.sync_interval_seconds)}
+                disabled={togglingReporting}
+                testIdPrefix="ranking-popover-interval"
+                onApply={handleUpdateSyncInterval}
+              />
+            </div>
+          </Popover>
           <RankingJoinModal
             open={joinModalMode !== null}
             mode={joinModalMode ?? 'join'}
@@ -783,7 +944,10 @@ export function RankingPage() {
             open={isManageOpen}
             status={status}
             togglingReporting={togglingReporting}
-            onToggleReporting={handleToggleReporting}
+            onToggleReporting={async (enabled) => {
+              await handleToggleReporting(enabled);
+            }}
+            onUpdateSyncInterval={handleUpdateSyncInterval}
             onClose={() => setIsManageOpen(false)}
             onStatusUpdated={handleStatusUpdated}
             onLeaderboardDirty={handleLeaderboardDirty}

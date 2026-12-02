@@ -1,12 +1,15 @@
-import type {
-  RankingBoard,
-  RankingCompleteOutcome,
-  RankingLeaderboardEntry,
-  RankingLeaderboardResponse,
-  RankingPeriod,
-  RankingPreviewSnapshot,
-  RankingStatus,
-  RankingSyncResult,
+import {
+  DEFAULT_RANKING_SYNC_INTERVAL_SECONDS,
+  MAX_RANKING_SYNC_INTERVAL_SECONDS,
+  MIN_RANKING_SYNC_INTERVAL_SECONDS,
+  type RankingBoard,
+  type RankingCompleteOutcome,
+  type RankingLeaderboardEntry,
+  type RankingLeaderboardResponse,
+  type RankingPeriod,
+  type RankingPreviewSnapshot,
+  type RankingStatus,
+  type RankingSyncResult,
 } from '../types/ranking';
 import type { BrowserMockScenario } from './browserMockRuntime';
 
@@ -462,14 +465,31 @@ export function createRankingMock(scenario: BrowserMockScenario) {
         },
       ],
     }),
-    updateSettings: (reportingEnabled?: boolean): RankingStatus => {
+    updateSettings: (reportingEnabled?: boolean, syncIntervalSeconds?: number): RankingStatus => {
+      let next = { ...status };
+      let changed = false;
+      if (typeof syncIntervalSeconds === 'number') {
+        if (
+          !Number.isInteger(syncIntervalSeconds)
+          || syncIntervalSeconds < MIN_RANKING_SYNC_INTERVAL_SECONDS
+          || syncIntervalSeconds > MAX_RANKING_SYNC_INTERVAL_SECONDS
+        ) {
+          throw new Error(JSON.stringify({
+            code: 'invalid_parameter',
+            message: `sync interval must be between ${MIN_RANKING_SYNC_INTERVAL_SECONDS} and ${MAX_RANKING_SYNC_INTERVAL_SECONDS} seconds`,
+          }));
+        }
+        next.sync_interval_seconds = syncIntervalSeconds;
+        changed = true;
+      }
       if (typeof reportingEnabled === 'boolean') {
-        status = {
-          ...status,
-          reporting_enabled: reportingEnabled,
-          participation_state: reportingEnabled ? 'active' : 'paused',
-          config_revision: status.config_revision + 1,
-        };
+        next.reporting_enabled = reportingEnabled;
+        next.participation_state = reportingEnabled ? 'active' : 'paused';
+        changed = true;
+      }
+      if (changed) {
+        next.config_revision = status.config_revision + 1;
+        status = next;
       }
       return structuredClone(status);
     },
@@ -565,6 +585,7 @@ export function createRankingMock(scenario: BrowserMockScenario) {
         bound_server_id: '',
         pending_oauth: null,
         last_sync_at_ms: null,
+        sync_interval_seconds: DEFAULT_RANKING_SYNC_INTERVAL_SECONDS,
         config_revision: status.config_revision + 1,
       };
       return structuredClone(status);

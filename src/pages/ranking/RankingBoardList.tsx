@@ -4,7 +4,6 @@ import { useI18n } from '../../i18n';
 import type { MessageKey } from '../../i18n/resources';
 import {
   BOARD_METRIC_KIND,
-  computeRankingMetricRatio,
   formatRankingCount,
   formatRankingDuration,
   formatRankingExactCount,
@@ -43,7 +42,6 @@ export const BOARD_METRIC_KEYS: Record<RankingBoard, MessageKey> = {
 
 interface RowContext {
   board: RankingBoard;
-  leaderMetric?: string;
   myClientId?: string;
 }
 
@@ -51,30 +49,65 @@ function podiumOf(entry: RankingLeaderboardEntry): number | undefined {
   return entry.rank <= 3 ? entry.rank : undefined;
 }
 
+/** Splits a formatted metric like "94.29 pts", "1.97 B", or "99.80%" into value + muted unit. */
+function splitMetricUnit(formatted: string): { value: string; unit: string } {
+  if (!formatted || formatted === '—') return { value: formatted || '—', unit: '' };
+  if (formatted.endsWith('%')) {
+    return { value: formatted.slice(0, -1), unit: '%' };
+  }
+  const spaceIdx = formatted.indexOf(' ');
+  if (spaceIdx > 0) {
+    return {
+      value: formatted.slice(0, spaceIdx),
+      unit: formatted.slice(spaceIdx + 1),
+    };
+  }
+  return { value: formatted, unit: '' };
+}
+
+function MetricReading({
+  formatted,
+  title,
+  primary = false,
+}: {
+  formatted: string;
+  title?: string;
+  primary?: boolean;
+}) {
+  const { value, unit } = splitMetricUnit(formatted);
+  return (
+    <span className={primary ? 'ranking-reading is-primary' : 'ranking-reading'} title={title}>
+      <span className="ranking-reading-val">{value}</span>
+      {unit ? <span className="ranking-reading-unit">{unit}</span> : null}
+    </span>
+  );
+}
+
 function RankingRowCells({ entry, context }: { entry: RankingLeaderboardEntry; context: RowContext }) {
   const { t, locale } = useI18n();
-  const { board, leaderMetric, myClientId } = context;
+  const { board, myClientId } = context;
   const kind = BOARD_METRIC_KIND[board];
   const pointsUnit = t('ranking.boards.points_unit');
   const formatted = formatRankingMetric(entry.metric, kind, { locale, pointsUnit });
   const exact = formatRankingExactMetric(entry.metric, kind, pointsUnit);
-  const ratio = computeRankingMetricRatio(entry.metric, board, leaderMetric);
   const isSelf = Boolean(myClientId && entry.client_id === myClientId);
   const details = board === 'overall' ? entry.details : null;
 
   const renderCount = (raw: string | undefined) => {
     const shown = formatRankingCount(raw, locale);
     const full = formatRankingExactCount(raw);
-    return <span title={full !== shown ? full : undefined}>{shown}</span>;
+    return <MetricReading formatted={shown} title={full !== shown ? full : undefined} />;
   };
 
   return (
     <>
-      <span role="cell" className="ranking-cell-rank" data-medal={entry.rank <= 3 ? entry.rank : undefined}>
-        {entry.rank}
+      <span role="cell" className="ranking-cell-rank">
+        <span className="ranking-rank-badge" data-place={entry.rank <= 3 ? entry.rank : undefined}>
+          {entry.rank}
+        </span>
       </span>
       <span role="cell" className="ranking-cell-who">
-        <RankingAvatar avatarUrl={entry.avatar_url} avatarId={entry.avatar_id} name={entry.display_name} size={24} />
+        <RankingAvatar avatarUrl={entry.avatar_url} avatarId={entry.avatar_id} name={entry.display_name} size={34} />
         <span className="ranking-who-text">
           <span className="ranking-who-line">
             <span className="ranking-who-name" title={entry.display_name}>{entry.display_name}</span>
@@ -91,19 +124,28 @@ function RankingRowCells({ entry, context }: { entry: RankingLeaderboardEntry; c
         </span>
       </span>
       <span role="cell" className="ranking-cell-metric">
-        <span className="ranking-metric-bar" aria-hidden="true">
-          <span style={{ transform: `scaleX(${ratio})` }} />
-        </span>
-        <span className="ranking-metric-value" title={exact !== formatted ? exact : undefined}>{formatted}</span>
+        <MetricReading
+          formatted={formatted}
+          title={exact !== formatted ? exact : undefined}
+          primary
+        />
       </span>
       {board === 'overall' ? (
         <>
           <span role="cell" className="ranking-cell-num" data-col="tokens">{renderCount(details?.total_tokens)}</span>
           <span role="cell" className="ranking-cell-num" data-col="requests">{renderCount(details?.request_count)}</span>
-          <span role="cell" className="ranking-cell-num" data-col="success">{formatRankingPercent(details?.success_rate)}</span>
-          <span role="cell" className="ranking-cell-num" data-col="cache">{formatRankingPercent(details?.cache_read_rate)}</span>
-          <span role="cell" className="ranking-cell-num" data-col="ttft">{formatRankingDuration(details?.ttft_mean_ms)}</span>
-          <span role="cell" className="ranking-cell-num" data-col="latency">{formatRankingDuration(details?.latency_mean_ms)}</span>
+          <span role="cell" className="ranking-cell-num" data-col="success">
+            <MetricReading formatted={formatRankingPercent(details?.success_rate)} />
+          </span>
+          <span role="cell" className="ranking-cell-num" data-col="cache">
+            <MetricReading formatted={formatRankingPercent(details?.cache_read_rate)} />
+          </span>
+          <span role="cell" className="ranking-cell-num" data-col="ttft">
+            <MetricReading formatted={formatRankingDuration(details?.ttft_mean_ms)} />
+          </span>
+          <span role="cell" className="ranking-cell-num" data-col="latency">
+            <MetricReading formatted={formatRankingDuration(details?.latency_mean_ms)} />
+          </span>
         </>
       ) : null}
     </>
@@ -114,7 +156,6 @@ export interface RankingBoardListProps {
   board: RankingBoard;
   entries: readonly RankingLeaderboardEntry[];
   isSelfListed: boolean;
-  leaderMetric?: string;
   myClientId?: string;
   myEntry: RankingLeaderboardEntry | null;
   emptyText: string;
@@ -124,13 +165,12 @@ export function RankingBoardList({
   board,
   entries,
   isSelfListed,
-  leaderMetric,
   myClientId,
   myEntry,
   emptyText,
 }: RankingBoardListProps) {
   const { t } = useI18n();
-  const context = useMemo<RowContext>(() => ({ board, leaderMetric, myClientId }), [board, leaderMetric, myClientId]);
+  const context = useMemo<RowContext>(() => ({ board, myClientId }), [board, myClientId]);
   const metricLabel = t(BOARD_METRIC_KEYS[board]);
 
   return (
