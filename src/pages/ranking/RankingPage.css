@@ -905,22 +905,20 @@
 
   .ranking-client-mark {
     display: inline-flex;
+    flex: none;
     align-items: center;
     justify-content: center;
     width: 20px;
     height: 20px;
-    border-radius: var(--radius-sm);
+    box-sizing: border-box;
+    border-radius: 6px;
     background: var(--color-surface);
     border: 1px solid var(--color-border-default);
     overflow: hidden;
   }
 
-  .ranking-client-logo-img {
+  .ranking-client-mark > svg {
     display: block;
-    width: 14px;
-    height: 14px;
-    border-radius: var(--radius-sm);
-    object-fit: cover;
   }
 
   .ranking-client-omc-ink {

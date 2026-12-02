@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { supportedLocales, translate } from '../src/i18n';
 import { rankingEn } from '../src/i18n/ranking';
 import { createBrowserMockRuntime } from '../src/mocks/browserMockRuntime';
@@ -33,7 +35,7 @@ import {
   type RankingStatus,
   type RankingSyncResult,
 } from '../src/types/ranking';
-import { resolveRankingClient } from '../src/pages/ranking/RankingClients';
+import { resolveRankingClient, resolveRankingClients } from '../src/pages/ranking/RankingClients';
 
 describe('ranking helpers', () => {
   test('formatRankingCount preserves BigInt precision beyond MAX_SAFE_INTEGER', () => {
@@ -240,10 +242,26 @@ describe('ranking helpers', () => {
       key: 'ranking.schedule.duration_hours_minutes',
       params: { h: 1, m: 30 },
     });
-    expect(resolveRankingClient('easy-cliproxyapi')?.name).toBe('EasyCLIProxyAPI');
+    const ecpaClient = resolveRankingClient('easy-cliproxyapi');
+    expect(ecpaClient?.name).toBe('EasyCLIProxyAPI');
+    expect(resolveRankingClient('ecpa')).toBe(ecpaClient);
     expect(resolveRankingClient('oh-my-cpa')?.name).toBe('Oh-My-CPA');
     expect(resolveRankingClient('keeper')?.name).toBe('Keeper');
     expect(resolveRankingClient('__proto__')).toBeUndefined();
+    expect(resolveRankingClient('toString')).toBeUndefined();
+
+    const deduped = resolveRankingClients(['easy-cliproxyapi', 'ecpa', 'oh-my-cpa', 'keeper', 'unknown', 'toString']);
+    expect(deduped.map((item) => item.name)).toEqual(['EasyCLIProxyAPI', 'Oh-My-CPA', 'Keeper']);
+
+    const EcpaMark = ecpaClient!.Mark;
+    const svgPair = renderToStaticMarkup(
+      createElement('div', null, createElement(EcpaMark, { size: 14 }), createElement(EcpaMark, { size: 14 })),
+    );
+    expect(svgPair).toContain('<svg');
+    expect(svgPair).not.toContain('<img');
+    const gradientIds = Array.from(svgPair.matchAll(/<linearGradient id="([^"]+)"/g), (match) => match[1]);
+    expect(gradientIds).toHaveLength(2);
+    expect(new Set(gradientIds).size).toBe(2);
   });
 
   test('all ranking i18n keys exist and are non-empty across all 6 locales', () => {
