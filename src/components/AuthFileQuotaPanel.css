@@ -241,13 +241,6 @@
   margin-bottom: 8px;
 }
 
-@container credential-quota (max-width: 310px) {
-  .credential-quota-compact .credential-quota-rows,
-  .credential-quota-dense .credential-quota-rows {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 .credential-quota.credential-quota-dense {
   gap: 6px;
   line-height: 1.35;
@@ -259,7 +252,14 @@
   gap: 10px 16px;
 }
 
-.credential-quota-dense .credential-quota-row:only-child {
+@container credential-quota (max-width: 310px) {
+  .credential-quota-compact .credential-quota-rows,
+  .credential-quota-dense .credential-quota-rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.credential-quota-dense > .credential-quota-rows > .credential-quota-row:only-child {
   grid-column: 1 / -1;
 }
 
