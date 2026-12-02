@@ -2,6 +2,7 @@ import { expect, it } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AuthFileQuotaPanel } from '../src/components/AuthFileQuotaPanel';
 import { I18nProvider } from '../src/i18n';
+import { parsePluginCredentialQuota } from '../src/services/pluginCredentialQuota';
 import type { AuthFile, QuotaState } from '../src/services/quotaService';
 
 const renderDense = (quota: QuotaState, file: AuthFile = { name: 'test.json', provider: 'codex' }, busy = false) =>
@@ -18,10 +19,38 @@ it('keeps window percentages, reset times and additional windows available in de
   expect(html).toContain('aria-valuenow="100"');
   expect(html).not.toContain('140%');
   expect(html).toContain('credential-quota-row unknown');
+  expect(html).toContain('Remaining quota unknown');
+  expect(html.match(/class="credential-quota-track"/g)).toHaveLength(2);
   expect(html).toContain('title="10:30">10:30</small>');
   expect(html).toContain('Window detail');
   expect(html).toContain('<details class="credential-quota-more">');
   expect(html).toContain('extra');
+});
+
+it('keeps both Antigravity windows compact when the weekly detail is long', () => {
+  const weeklyDetail = 'You have used some of your weekly limit, it will fully refresh in 6 days, 13 hours.';
+  const html = renderDense({ status: 'success', rows: [
+    { label: 'Gemini models · 5-hour limit', remainingPercent: 100, quotaAvailable: true, detail: 'Gemini models' },
+    { label: 'Gemini models · Weekly limit', remainingPercent: 67, detail: weeklyDetail },
+  ] }, { name: 'antigravity.json', provider: 'antigravity' });
+  expect(html).not.toContain('is-wide-row');
+  expect(html).toContain(`title="${weeklyDetail}"`);
+  expect(html.match(/role="progressbar"/g)).toHaveLength(2);
+});
+
+it('keeps plugin summary values compact without empty quota tracks', () => {
+  const html = renderDense(parsePluginCredentialQuota({ summary: [
+    { label: 'Platform cash balance', value: 99.87, format: 'currency', currency: 'CNY' },
+    { label: 'Total spending', value: 3.13, format: 'currency', currency: 'CNY' },
+    { label: 'Plus expires on 2026-12-26 19:53', value: 100, unit: '%' },
+  ] }));
+  expect(html).toContain('99.87');
+  expect(html).toContain('3.13');
+  expect(html).toContain('Plus expires on 2026-12-26 19:53');
+  expect(html).toContain('100 %');
+  expect(html).not.toContain('is-wide-row');
+  expect(html).not.toContain('credential-quota-track');
+  expect(html).not.toContain('<strong>—');
 });
 
 it('shows reset credits beside the button while preserving applicability and expiry', () => {

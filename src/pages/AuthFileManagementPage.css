@@ -442,7 +442,6 @@
 .credential-quota-row.unknown strong { color: var(--text-tertiary); }
 .credential-quota-track { height: 6px; border-radius: var(--radius-sm); overflow: hidden; background: var(--border-color); }
 .credential-quota-track i { display: block; height: 100%; border-radius: inherit; background: var(--quota-color, var(--primary-color)); transition: width .25s ease; }
-.credential-quota-row.unknown .credential-quota-track { background: repeating-linear-gradient(115deg, var(--border-color) 0 4px, transparent 4px 8px); }
 .credential-quota small, .credential-quota-empty, .credential-quota-loading { font-size: var(--font-size-caption); line-height: 1.6; color: var(--text-tertiary); overflow-wrap: anywhere; }
 .credential-quota-empty { margin: 0; }
 .auth-files-page .auth-list-quota:has(.credential-quota-empty) {
@@ -517,20 +516,8 @@
 .auth-files-page .credential-quota-dense .credential-quota-row {
   min-width: 0;
 }
-.auth-files-page .credential-quota-dense .credential-quota-row small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .auth-files-page .credential-quota-dense .credential-quota-row.is-wide-row {
   grid-column: 1 / -1;
-}
-.auth-files-page .credential-quota-dense .credential-quota-row-detail {
-  display: -webkit-box;
-  overflow: hidden;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
 }
 .auth-files-page .credential-quota-dense .credential-quota-row-detail.is-redundant-ratio {
   display: none;
