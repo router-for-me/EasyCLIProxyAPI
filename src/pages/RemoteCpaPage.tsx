@@ -218,10 +218,10 @@ export function CpaWorkspaceTarget({ connection, openConnection, onChange, child
     : !coreStatus
       ? t(statusError ? 'common.detectionFailed' : 'common.detecting')
       : coreStatus.running
-        ? `${t('kernel.status.running')}${localPort ? ` :${localPort}` : ''}`
+        ? `${t('kernel.status.running')}${localPort ? ` ${localPort}` : ''}`
         : t(coreStatus.installed ? 'kernel.status.stopped' : 'kernel.status.notInstalled');
   const runtimeBadge = !connection.remoteActive && coreStatus?.running && localPort
-    ? `:${localPort}`
+    ? String(localPort)
     : undefined;
 
   const openRuntime = () => requestAppNavigation(() => {
