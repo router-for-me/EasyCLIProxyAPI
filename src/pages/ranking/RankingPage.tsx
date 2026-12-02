@@ -13,12 +13,15 @@ import { Tooltip } from '../../components/Tooltip';
 import { useI18n } from '../../i18n';
 import type { MessageKey } from '../../i18n/resources';
 import { openExternalUrl } from '../../services/appSettings';
+import { onRankingStatusUpdated, onUsageRecordsUpdated } from '../../services/events';
 import {
   getRankingLeaderboard,
   getRankingStatus,
   syncRankingNow,
   updateRankingSettings,
 } from '../../services/ranking';
+import { createRefreshScheduler } from '../../services/refreshScheduler';
+import { pollWhileActive, windowActivity } from '../../services/windowActivity';
 import {
   RANKING_BOARDS,
   RANKING_PERIODS,
@@ -61,6 +64,9 @@ const PERIOD_LABEL_KEYS: Record<RankingPeriod, MessageKey> = {
 
 const SEARCH_THRESHOLD = 12;
 const VISIBLE_TICK_MS = 30_000;
+const STATUS_POLL_MS = 30_000;
+const STATUS_EVENT_COALESCE_MS = 3_000;
+const SELF_UPDATE_DEDUP_MS = 1_500;
 
 function useVisibleNowMs(): number {
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -114,9 +120,14 @@ export function RankingPage() {
   const schedulePillRef = useRef<HTMLDivElement | null>(null);
   const statusReqRef = useRef(0);
   const statusUpdatedAtRef = useRef(0);
+  const lastLocalMutationAtRef = useRef(0);
   const boardReqRef = useRef(0);
   const lastRefreshSeqRef = useRef(0);
   const postEnableRefreshTimerRef = useRef<number | null>(null);
+  const statusSchedulerRef = useRef<ReturnType<typeof createRefreshScheduler> | null>(null);
+  if (!statusSchedulerRef.current) {
+    statusSchedulerRef.current = createRefreshScheduler(STATUS_EVENT_COALESCE_MS);
+  }
 
   const clearPostEnableRefreshTimer = useCallback(() => {
     if (postEnableRefreshTimerRef.current !== null) {
@@ -127,23 +138,30 @@ export function RankingPage() {
 
   useEffect(() => clearPostEnableRefreshTimer, [clearPostEnableRefreshTimer]);
 
-  const loadStatus = useCallback(async () => {
+  const loadStatus = useCallback(async (options?: { quiet?: boolean; refresh?: boolean }) => {
+    const quiet = Boolean(options?.quiet);
+    const refresh = Boolean(options?.refresh);
     const reqId = ++statusReqRef.current;
     const startedAt = Date.now();
-    setStatusLoading(true);
-    setStatusError(null);
+    if (!quiet) {
+      setStatusLoading(true);
+      setStatusError(null);
+    }
     try {
-      const next = await getRankingStatus();
+      const next = await getRankingStatus(refresh);
       if (reqId !== statusReqRef.current) return;
       if (statusUpdatedAtRef.current <= startedAt) {
         statusUpdatedAtRef.current = Date.now();
         setStatus(next);
+        setStatusError(null);
       }
     } catch (err) {
       if (reqId !== statusReqRef.current) return;
-      setStatusError(parseRankingRpcError(err).message);
+      if (!quiet) {
+        setStatusError(parseRankingRpcError(err).message);
+      }
     } finally {
-      if (reqId === statusReqRef.current) {
+      if (!quiet && reqId === statusReqRef.current) {
         setStatusLoading(false);
       }
     }
@@ -170,7 +188,62 @@ export function RankingPage() {
   }, []);
 
   useEffect(() => {
-    void loadStatus();
+    void loadStatus({ refresh: true });
+  }, [loadStatus]);
+
+  useEffect(() => {
+    let disposed = false;
+    const mountedAt = Date.now();
+    let stopUsage: (() => void) | null = null;
+    let stopRanking: (() => void) | null = null;
+
+    const scheduleQuietStatus = (immediate = false) => {
+      if (disposed || !windowActivity.active()) return;
+      void statusSchedulerRef.current?.schedule(
+        () => loadStatus({ quiet: true, refresh: true }),
+        immediate,
+      );
+    };
+
+    onUsageRecordsUpdated(() => {
+      scheduleQuietStatus(false);
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else stopUsage = stop;
+      })
+      .catch(() => {});
+
+    onRankingStatusUpdated(({ payload }) => {
+      if (disposed || !windowActivity.active()) return;
+      if (Date.now() - lastLocalMutationAtRef.current < SELF_UPDATE_DEDUP_MS) return;
+      scheduleQuietStatus(true);
+      if (payload?.leaderboard_dirty) {
+        setRefreshSeq((v) => v + 1);
+      }
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else stopRanking = stop;
+      })
+      .catch(() => {});
+
+    const stopPolling = pollWhileActive(
+      () => {
+        if (Date.now() - mountedAt < 1_000) return;
+        scheduleQuietStatus(true);
+      },
+      STATUS_POLL_MS,
+      () => statusSchedulerRef.current?.cancelPending(),
+    );
+
+    return () => {
+      disposed = true;
+      stopUsage?.();
+      stopRanking?.();
+      stopPolling();
+      statusSchedulerRef.current?.cancelPending();
+    };
   }, [loadStatus]);
 
   useEffect(() => {
@@ -181,15 +254,24 @@ export function RankingPage() {
 
   const handleStatusUpdated = useCallback((next: RankingStatus) => {
     statusReqRef.current += 1;
-    statusUpdatedAtRef.current = Date.now();
+    const now = Date.now();
+    statusUpdatedAtRef.current = now;
+    lastLocalMutationAtRef.current = now;
+    statusSchedulerRef.current?.cancelPending();
     setStatus(next);
     setStatusError(null);
     setStatusLoading(false);
   }, []);
 
   const handleLeaderboardDirty = useCallback(() => {
+    lastLocalMutationAtRef.current = Date.now();
     setRefreshSeq((v) => v + 1);
   }, []);
+
+  const handleOpenManage = useCallback(() => {
+    setIsManageOpen(true);
+    void loadStatus({ quiet: true, refresh: true });
+  }, [loadStatus]);
 
   const formatIntervalText = useCallback((seconds?: number | null) => {
     const desc = describeRankingSyncInterval(seconds);
@@ -217,7 +299,7 @@ export function RankingPage() {
           postEnableRefreshTimerRef.current = null;
           const startedAt = Date.now();
           const reqId = ++statusReqRef.current;
-          void getRankingStatus()
+          void getRankingStatus(true)
             .then((refreshed) => {
               if (reqId !== statusReqRef.current || statusUpdatedAtRef.current > startedAt) return;
               statusUpdatedAtRef.current = Date.now();
@@ -295,20 +377,28 @@ export function RankingPage() {
     setBoardLoading(true);
     setBoardError(null);
     try {
-      const [nextStatus, nextBoard] = await Promise.all([
-        getRankingStatus(),
+      const [statusResult, boardResult] = await Promise.allSettled([
+        getRankingStatus(true),
         getRankingLeaderboard(board, period, true),
       ]);
-      if (statusReq === statusReqRef.current && statusUpdatedAtRef.current <= startedAt) {
-        statusUpdatedAtRef.current = Date.now();
-        setStatus(nextStatus);
-        setStatusError(null);
+      if (statusResult.status === 'fulfilled') {
+        if (statusReq === statusReqRef.current && statusUpdatedAtRef.current <= startedAt) {
+          statusUpdatedAtRef.current = Date.now();
+          setStatus(statusResult.value);
+          setStatusError(null);
+        }
+      } else {
+        publishGlobalNotice(parseRankingRpcError(statusResult.reason).message, 'error');
       }
-      if (boardReq === boardReqRef.current) {
-        setLeaderboard(nextBoard);
+      if (boardResult.status === 'fulfilled') {
+        if (boardReq === boardReqRef.current) {
+          setLeaderboard(boardResult.value);
+          setBoardError(null);
+        }
+      } else if (boardReq === boardReqRef.current) {
+        const parsed = parseRankingRpcError(boardResult.reason);
+        setBoardError({ code: parsed.code, message: parsed.message });
       }
-    } catch (err) {
-      publishGlobalNotice(parseRankingRpcError(err).message, 'error');
     } finally {
       setRefreshing(false);
       if (boardReq === boardReqRef.current) {
@@ -330,8 +420,9 @@ export function RankingPage() {
     passedRolloverRef.current = { period, atMS: rolloverAtMs };
     if (prev.period === period && prev.atMS !== undefined && rolloverAtMs !== undefined && rolloverAtMs > prev.atMS) {
       setRefreshSeq((v) => v + 1);
+      void loadStatus({ quiet: true, refresh: true });
     }
-  }, [period, rolloverAtMs]);
+  }, [loadStatus, period, rolloverAtMs]);
 
   const myClientId = leaderboard?.my_client_id || status?.client_id;
   const myEntry = leaderboard?.my_entry ?? null;
@@ -517,7 +608,11 @@ export function RankingPage() {
     status
     && status.has_credential
     && status.client_id
-    && (status.participation_state === 'active' || status.participation_state === 'paused'),
+    && (
+      status.participation_state === 'active'
+      || status.participation_state === 'paused'
+      || status.participation_state === 'disabled'
+    ),
   );
   const manualUploadDisabled = !status || syncingNow || !status.usage_ingest_active;
 
@@ -603,7 +698,7 @@ export function RankingPage() {
   const manageAction = status ? (hasSeat ? (
     <Button
       className="ranking-seat-button"
-      onClick={() => setIsManageOpen(true)}
+      onClick={handleOpenManage}
       aria-label={t('ranking.action.seat_label', { name: status.display_name ?? '' })}
       aria-haspopup="dialog"
       data-testid="ranking-manage-btn"
@@ -625,7 +720,7 @@ export function RankingPage() {
       variant="ghost"
       aria-label={t('ranking.action.manage')}
       title={t('ranking.action.manage')}
-      onClick={() => setIsManageOpen(true)}
+      onClick={handleOpenManage}
       data-testid="ranking-manage-btn"
     >
       <Settings size={16} aria-hidden="true" />
@@ -657,8 +752,10 @@ export function RankingPage() {
     );
   }, [rollover, t]);
 
+  const isBoardUnavailable = boardError?.code === 'leaderboard_unavailable'
+    || boardError?.code === 'ranking_unavailable';
   const boardErrorDetail = boardError
-    ? boardError.code === 'ranking_unavailable'
+    ? isBoardUnavailable
       ? t('ranking.table.load_error_unavailable')
       : boardError.message
     : undefined;
@@ -719,7 +816,7 @@ export function RankingPage() {
           tone="error"
           title={t('ranking.table.load_error_title')}
           action={
-            <Button size="sm" onClick={() => void loadStatus()}>
+            <Button size="sm" onClick={() => void loadStatus({ refresh: true })}>
               {t('ranking.action.refresh')}
             </Button>
           }
@@ -778,7 +875,7 @@ export function RankingPage() {
         <div className="ranking-board-panel-body">
           {boardError && !leaderboard ? (
             <Notice
-              tone="error"
+              tone={isBoardUnavailable ? 'info' : 'error'}
               title={t('ranking.table.load_error_title')}
               action={
                 <Button size="sm" onClick={() => void loadLeaderboard(board, period, true)}>

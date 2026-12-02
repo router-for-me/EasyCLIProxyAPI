@@ -11,11 +11,11 @@ mod tests;
 pub use service::{
     start_ranking_sync, stop_ranking_sync, RankingAvatarDto, RankingCompleteOutcomeDto,
     RankingLeaderboardEntryDto, RankingLeaderboardResponseDto, RankingPreviewSnapshotDto,
-    RankingState, RankingStatusDto, RankingSyncResultDto,
+    RankingState, RankingStatusDto, RankingStatusUpdatedEvent, RankingSyncResultDto,
 };
 pub(crate) use service::wake_ranking_sync;
 
-use service::{resolve_runtime_context, SyncOptions};
+use service::{emit_ranking_status_updated, resolve_runtime_context, SyncOptions};
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn get_ranking_status(
@@ -23,13 +23,14 @@ pub(crate) async fn get_ranking_status(
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
     target_revision: Option<u32>,
+    refresh: Option<bool>,
 ) -> Result<RankingStatusDto, String> {
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
         .await
         .map_err(|err| err.to_rpc_string())?;
     ranking
         .engine
-        .get_status(&ctx)
+        .get_status_with_refresh(&ctx, refresh.unwrap_or(false))
         .await
         .map_err(|err| err.to_rpc_string())
 }
@@ -100,6 +101,7 @@ pub(crate) async fn get_ranking_preview(
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn update_ranking_settings(
+    app: crate::runtime::AppHandle,
     ranking: crate::runtime::State<'_, RankingState>,
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
@@ -111,11 +113,20 @@ pub(crate) async fn update_ranking_settings(
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
         .await
         .map_err(|err| err.to_rpc_string())?;
-    ranking
+    let status = ranking
         .engine
         .update_settings(&ctx, reporting_enabled, sync_interval_seconds, config_revision)
         .await
-        .map_err(|err| err.to_rpc_string())
+        .map_err(|err| err.to_rpc_string())?;
+    emit_ranking_status_updated(
+        &app,
+        RankingStatusUpdatedEvent {
+            synced_days: Vec::new(),
+            failed_days: Vec::new(),
+            leaderboard_dirty: false,
+        },
+    );
+    Ok(status)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -137,6 +148,7 @@ pub(crate) async fn start_ranking_registration(
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn complete_ranking_registration(
+    app: crate::runtime::AppHandle,
     ranking: crate::runtime::State<'_, RankingState>,
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
@@ -145,11 +157,22 @@ pub(crate) async fn complete_ranking_registration(
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
         .await
         .map_err(|err| err.to_rpc_string())?;
-    ranking
+    let outcome = ranking
         .engine
         .complete_registration(&ctx)
         .await
-        .map_err(|err| err.to_rpc_string())
+        .map_err(|err| err.to_rpc_string())?;
+    if outcome.outcome == "completed" {
+        emit_ranking_status_updated(
+            &app,
+            RankingStatusUpdatedEvent {
+                synced_days: Vec::new(),
+                failed_days: Vec::new(),
+                leaderboard_dirty: true,
+            },
+        );
+    }
+    Ok(outcome)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -171,6 +194,7 @@ pub(crate) async fn cancel_ranking_pending_registration(
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn sync_ranking_now(
+    app: crate::runtime::AppHandle,
     ranking: crate::runtime::State<'_, RankingState>,
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
@@ -181,7 +205,7 @@ pub(crate) async fn sync_ranking_now(
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
         .await
         .map_err(|err| err.to_rpc_string())?;
-    ranking
+    let result = ranking
         .engine
         .sync_now(
             &ctx,
@@ -192,11 +216,21 @@ pub(crate) async fn sync_ranking_now(
             },
         )
         .await
-        .map_err(|err| err.to_rpc_string())
+        .map_err(|err| err.to_rpc_string())?;
+    emit_ranking_status_updated(
+        &app,
+        RankingStatusUpdatedEvent {
+            synced_days: result.synced_days.clone(),
+            failed_days: result.failed_days.clone(),
+            leaderboard_dirty: !result.synced_days.is_empty(),
+        },
+    );
+    Ok(result)
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn withdraw_ranking(
+    app: crate::runtime::AppHandle,
     ranking: crate::runtime::State<'_, RankingState>,
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
@@ -205,15 +239,25 @@ pub(crate) async fn withdraw_ranking(
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
         .await
         .map_err(|err| err.to_rpc_string())?;
-    ranking
+    let status = ranking
         .engine
         .withdraw(&ctx)
         .await
-        .map_err(|err| err.to_rpc_string())
+        .map_err(|err| err.to_rpc_string())?;
+    emit_ranking_status_updated(
+        &app,
+        RankingStatusUpdatedEvent {
+            synced_days: Vec::new(),
+            failed_days: Vec::new(),
+            leaderboard_dirty: true,
+        },
+    );
+    Ok(status)
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn reset_ranking_local(
+    app: crate::runtime::AppHandle,
     ranking: crate::runtime::State<'_, RankingState>,
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>,
     gui_config: crate::runtime::State<'_, crate::GuiConfigState>,
@@ -222,9 +266,18 @@ pub(crate) async fn reset_ranking_local(
     let ctx = resolve_runtime_context(remote.inner(), gui_config.inner(), target_revision)
         .await
         .map_err(|err| err.to_rpc_string())?;
-    ranking
+    let status = ranking
         .engine
         .reset_local(&ctx)
         .await
-        .map_err(|err| err.to_rpc_string())
+        .map_err(|err| err.to_rpc_string())?;
+    emit_ranking_status_updated(
+        &app,
+        RankingStatusUpdatedEvent {
+            synced_days: Vec::new(),
+            failed_days: Vec::new(),
+            leaderboard_dirty: true,
+        },
+    );
+    Ok(status)
 }

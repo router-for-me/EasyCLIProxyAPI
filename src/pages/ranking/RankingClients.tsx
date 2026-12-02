@@ -24,10 +24,17 @@ const EcpaMark: FC<ClientMarkProps> = ({ size }) => (
 );
 
 const OmcMark: FC<ClientMarkProps> = ({ size }) => (
-  <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" focusable="false">
-    <rect x="2" y="2" width="20" height="20" rx="5" fill="#111827" />
-    <path d="M7.5 12a4.5 4.5 0 1 1 9 0 4.5 4.5 0 0 1-9 0Z" stroke="#f97316" strokeWidth="2.4" fill="none" />
-    <circle cx="12" cy="12" r="1.6" fill="#ffffff" />
+  <svg viewBox="2 2 60 60" width={size} height={size} aria-hidden="true" focusable="false">
+    <path
+      className="ranking-client-omc-ink"
+      fill="#1e1e20"
+      d="M 13 2 H 51 A 11 11 0 0 1 62 13 V 30 H 47 V 19 A 2 2 0 0 0 45 17 H 19 A 2 2 0 0 0 17 19 V 45 A 2 2 0 0 0 19 47 H 26 V 62 H 13 A 11 11 0 0 1 2 51 V 13 A 11 11 0 0 1 13 2 Z"
+    />
+    <path
+      className="ranking-client-omc-accent"
+      fill="#1c6ba3"
+      d="M 47 36 H 62 V 51 A 11 11 0 0 1 51 62 H 32 V 47 H 45 A 2 2 0 0 0 47 45 Z"
+    />
   </svg>
 );
 
