@@ -111,7 +111,10 @@ pub(crate) struct BuiltCopyStatus {
 }
 
 pub(crate) fn platform_supported() -> bool {
-    cfg!(any(target_os = "windows", target_os = "macos"))
+    cfg!(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))
 }
 
 pub(crate) fn default_source_path() -> PathBuf {
@@ -672,6 +675,9 @@ pub(crate) fn build_isolated_windows_copy(
         );
     }
 
+    if is_isolated_copy_running(&executable_path_for(args.output_dir)) {
+        return Err("Please close Antigravity CPA before rebuilding its copy.".to_string());
+    }
     verify_electron_archive(args.electron_archive, args.electron_checksums)?;
 
     let verified_version = if args.skip_strict_source_hashes {
@@ -787,6 +793,9 @@ pub(crate) fn build_isolated_windows_copy(
         )
         .map_err(|e| format!("Failed to write build metadata: {e}"))?;
 
+        if is_isolated_copy_running(&executable_path_for(args.output_dir)) {
+            return Err("Please close Antigravity CPA before rebuilding its copy.".to_string());
+        }
         if args.output_dir.exists() {
             fs::remove_dir_all(args.output_dir).map_err(|e| {
                 format!(
@@ -804,7 +813,7 @@ pub(crate) fn build_isolated_windows_copy(
     result
 }
 
-/// Copies a directory tree without following or rewriting entries, preserving file permissions.
+/// Copies a directory tree without following symlinks, preserving file permissions and Unix symlinks.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
     fs::create_dir_all(destination).map_err(|e| {
@@ -826,6 +835,16 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
         } else if file_type.is_file() {
             fs::copy(entry.path(), &target)
                 .map_err(|e| format!("Failed to copy '{}': {e}", entry.path().display()))?;
+        } else {
+            #[cfg(unix)]
+            if file_type.is_symlink() {
+                let link_target = fs::read_link(entry.path()).map_err(|e| {
+                    format!("Failed to read symlink '{}': {e}", entry.path().display())
+                })?;
+                symlink(&link_target, &target).map_err(|e| {
+                    format!("Failed to create symlink '{}': {e}", target.display())
+                })?;
+            }
         }
     }
     Ok(())
@@ -965,10 +984,20 @@ pub(crate) fn build_isolated_macos_copy(
         );
     }
 
+    if is_isolated_copy_running(&executable_path_for(args.output_dir)) {
+        return Err("Please close Antigravity CPA before rebuilding its copy.".to_string());
+    }
     verify_electron_archive(args.electron_archive, args.electron_checksums)?;
 
     let verified_version = read_package_version_from_asar(&original_asar)?
         .ok_or_else(|| "app.asar package.json is missing version".to_string())?;
+    if !args.skip_binary_patch
+        && !binary_patch::SUPPORTED_VERSIONS.contains(&verified_version.as_str())
+    {
+        return Err(format!(
+            "Unsupported macOS ARM64 language server version: {verified_version}"
+        ));
+    }
 
     let parent = args
         .output_dir
@@ -1083,6 +1112,9 @@ pub(crate) fn build_isolated_macos_copy(
             sign_macos_copy(&bundle, &staged_server)?;
         }
 
+        if is_isolated_copy_running(&executable_path_for(args.output_dir)) {
+            return Err("Please close Antigravity CPA before rebuilding its copy.".to_string());
+        }
         if args.output_dir.exists() {
             fs::remove_dir_all(args.output_dir).map_err(|e| {
                 format!(
@@ -1166,7 +1198,6 @@ pub(crate) fn launch_isolated_copy(output_dir: &Path) -> Result<(), String> {
     if !status.built {
         return Err("Isolated Antigravity CPA copy is not built yet.".to_string());
     }
-    let exe = PathBuf::from(&status.executable_path);
     #[cfg(target_os = "macos")]
     {
         Command::new("open")
@@ -1180,6 +1211,7 @@ pub(crate) fn launch_isolated_copy(output_dir: &Path) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let exe = PathBuf::from(&status.executable_path);
         let mut cmd = Command::new(&exe);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1615,5 +1647,67 @@ mod tests {
             output_dir.as_os_str(),
         ])
         .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_tree_preserves_files_and_symlinks() {
+        let root = ecpa_core::unique_test_temp_path("cpa-agy-copy-tree");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("nested/file.bin"), b"DATA").unwrap();
+        symlink("nested/file.bin", src.join("link.bin")).unwrap();
+
+        copy_tree(&src, &dst).unwrap();
+
+        assert_eq!(fs::read(dst.join("nested/file.bin")).unwrap(), b"DATA");
+        let link = dst.join("link.bin");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("nested/file.bin"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn macos_builder_rejects_unsupported_version_before_extracting_electron() {
+        let root = ecpa_core::unique_test_temp_path("cpa-agy-macos-unsupported-ver");
+        let source = root.join("Antigravity.app");
+        let cache = root.join("cache");
+        let output = root.join("dist/Antigravity CPA.app");
+        let app_src = root.join("app-src");
+        js_patch::tests::write_synthetic_app_tree(&app_src, "9.99.0");
+        let source_resources = source.join("Contents/Resources");
+        fs::create_dir_all(source_resources.join("bin")).unwrap();
+        asar::pack_asar(&app_src, &source_resources.join("app.asar"), None).unwrap();
+        fs::write(source_resources.join("bin/language_server"), b"MOCK_LS").unwrap();
+
+        fs::create_dir_all(&cache).unwrap();
+        let archive_path = cache.join(ELECTRON_ARCHIVE_NAME);
+        fs::write(&archive_path, b"NOT_A_ZIP").unwrap();
+        let archive_hash = sha256_file(&archive_path).unwrap();
+        let checksums_path = cache.join(ELECTRON_CHECKSUMS_FILE);
+        fs::write(
+            &checksums_path,
+            format!("{archive_hash} *{ELECTRON_ARCHIVE_NAME}\n"),
+        )
+        .unwrap();
+
+        let err = build_isolated_macos_copy(&BuildIsolatedCopyArgs {
+            source_dir: &source,
+            electron_archive: &archive_path,
+            electron_checksums: &checksums_path,
+            output_dir: &output,
+            bridge_config_path: &root.join("bridge-config.json"),
+            diagnostics_dir: &root.join("diagnostics"),
+            profile_dir: &root.join("profile"),
+            skip_strict_source_hashes: false,
+            skip_binary_patch: false,
+            skip_codesign: true,
+        })
+        .unwrap_err();
+        assert!(err.contains("Unsupported macOS ARM64 language server version: 9.99.0"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
