@@ -896,6 +896,9 @@ pub(crate) async fn antigravity_bridge_build_copy(
 
         let source_path = effective_source_path(&config);
         let output_dir = effective_output_dir(&root, &config);
+        if builder::inspect_built_copy(&output_dir).running {
+            return Err("Please close Antigravity CPA before rebuilding its copy.".to_string());
+        }
         let cache_dir = cache_dir_path(&root);
         let electron_override = effective_electron_override(&config);
         let mirror = mirror_prefix_for_gui(&gui);
@@ -944,10 +947,27 @@ pub(crate) async fn antigravity_bridge_build_copy(
                 profile_dir: &profile_dir,
                 skip_strict_source_hashes: false,
                 skip_binary_patch: false,
+                skip_codesign: false,
             })?;
             Ok::<(), String>(())
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            builder::build_isolated_macos_copy(&builder::BuildIsolatedCopyArgs {
+                source_dir: &source_path,
+                electron_archive: &electron_archive,
+                electron_checksums: &electron_checksums,
+                output_dir: &output_dir,
+                bridge_config_path: &bridge_cfg,
+                diagnostics_dir: &diag_dir,
+                profile_dir: &profile_dir,
+                skip_strict_source_hashes: false,
+                skip_binary_patch: false,
+                skip_codesign: false,
+            })?;
+            Ok::<(), String>(())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = (
                 source_path,
@@ -958,7 +978,7 @@ pub(crate) async fn antigravity_bridge_build_copy(
                 diag_dir,
                 profile_dir,
             );
-            Err("macOS one-click bundle build is not yet available in this build.".to_string())
+            Err("Antigravity CPA copy building is only supported on Windows x64 and macOS Apple Silicon.".to_string())
         }
     })
     .await
@@ -1005,6 +1025,19 @@ pub(crate) fn antigravity_bridge_launch_copy(
     build_status_snapshot(&root, &config, &gui)
 }
 
+#[cfg(target_os = "macos")]
+fn reveal_in_macos_finder(path: &Path) -> Result<(), String> {
+    std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to reveal '{}' in Finder: {e}", path.display()))
+}
+
 #[ecpa_macros::ecpa_command]
 pub(crate) fn antigravity_bridge_open_directory(target: String) -> Result<(), String> {
     let root = bridge_root_dir()?;
@@ -1016,6 +1049,17 @@ pub(crate) fn antigravity_bridge_open_directory(target: String) -> Result<(), St
         "profile" => profile_dir_path(&root),
         _ => root,
     };
+    #[cfg(target_os = "macos")]
+    if target == "copy" {
+        if path.exists() {
+            return reveal_in_macos_finder(&path);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to prepare directory '{}': {e}", parent.display()))?;
+            return open_directory_in_file_manager(parent);
+        }
+    }
     fs::create_dir_all(&path)
         .map_err(|e| format!("Failed to prepare directory '{}': {e}", path.display()))?;
     open_directory_in_file_manager(&path)

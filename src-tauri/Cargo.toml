@@ -50,6 +50,7 @@ libc = "0.2"
 mime_guess = "2"
 notify = "7"
 pbkdf2 = "0.12"
+plist = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "multipart", "rustls-tls", "rustls-tls-native-roots", "socks", "stream"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }

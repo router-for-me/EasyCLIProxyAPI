@@ -1124,6 +1124,7 @@ export function AntigravityManagePage() {
                   Boolean(busyAction)
                   || !status.platformSupported
                   || !status.source.hashVerified
+                  || status.copy.running
                 }
                 onClick={() => void handleBuildCopy()}
               >
