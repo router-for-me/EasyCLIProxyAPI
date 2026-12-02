@@ -23,6 +23,9 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="License">
   </a>
+  <a href="https://qm.qq.com/q/3queDaIG">
+    <img src="https://img.shields.io/badge/QQ%E7%BE%A4-876054016-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群">
+  </a>
 </p>
 
 ## 它能帮你做什么？
@@ -153,6 +156,11 @@ cd EasyCLIProxyAPI-web-v*-Linux-amd64
 - [自定义主题制作指南](docs/themes/custom-theme-guide.md)
 - [自动更新说明](docs/automatic-updates.md)
 - [语义自动路由插件说明](plugins/semantic-router/README.zh-CN.md)
+
+## 社区与反馈
+
+- **QQ 交流群**：`876054016`（[点击加群](https://qm.qq.com/q/3queDaIG)）
+- **问题与建议**：[GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues)
 
 ## 相关项目与开源协议
 
