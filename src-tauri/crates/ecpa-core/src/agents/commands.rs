@@ -1345,30 +1345,31 @@ pub(crate) async fn fetch_prepared_agent_models(
             copilot::enrich_vscode_context_windows(&mut models, &runtime_models)?;
         }
         if agent_uses_cpa_runtime_context_windows(client) {
-            let runtime_models = fetch_codex_runtime_models(config.port, api_key).await?;
-            codex_catalog::merge_runtime_context_windows(&mut models, &runtime_models);
-            codex_catalog::merge_runtime_reasoning_levels(&mut models, &runtime_models);
-            // Models the Codex client catalog does not know inherit its default
-            // template, so custom providers report a placeholder context window.
-            // Import authoritative capabilities only when that actually happens.
-            if models.iter().any(|model| {
-                model
-                    .context_window
-                    .is_none_or(|context_window| {
-                        context_window == codex_catalog::CPA_RUNTIME_CONTEXT_PLACEHOLDER
-                    })
-            }) {
-                let _ = crate::usage::ensure_model_capabilities_catalog().await;
-                codex_catalog::merge_external_model_capabilities(&mut models);
-            }
-        }
-        if client == AgentClient::OpenCode {
-            match fetch_codex_runtime_models(config.port, api_key).await {
-                Ok(runtime_models) => {
-                    codex_catalog::merge_runtime_reasoning_levels(&mut models, &runtime_models);
+            let runtime_models = match fetch_codex_runtime_models(config.port, api_key).await {
+                Ok(runtime_models) => Some(runtime_models),
+                Err(error) if client == AgentClient::OpenCode => {
+                    eprintln!(
+                        "OpenCode runtime model metadata unavailable, using model defaults: {error}"
+                    );
+                    None
                 }
-                Err(error) => {
-                    eprintln!("OpenCode reasoning metadata unavailable, using model defaults: {error}");
+                Err(error) => return Err(error),
+            };
+            if let Some(runtime_models) = runtime_models.as_deref() {
+                codex_catalog::merge_runtime_context_windows(&mut models, runtime_models);
+                codex_catalog::merge_runtime_reasoning_levels(&mut models, runtime_models);
+                // Models the Codex client catalog does not know inherit its default
+                // template, so custom providers report a placeholder context window.
+                // Import authoritative capabilities only when that actually happens.
+                if models.iter().any(|model| {
+                    model
+                        .context_window
+                        .is_none_or(|context_window| {
+                            context_window == codex_catalog::CPA_RUNTIME_CONTEXT_PLACEHOLDER
+                        })
+                }) {
+                    let _ = crate::usage::ensure_model_capabilities_catalog().await;
+                    codex_catalog::merge_external_model_capabilities(&mut models);
                 }
             }
         }
@@ -1464,7 +1465,11 @@ fn sync_prepared_codex_model_catalog(
 pub(crate) fn agent_uses_cpa_runtime_context_windows(client: AgentClient) -> bool {
     matches!(
         client,
-        AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::KimiCode | AgentClient::GrokBuild
+        AgentClient::OpenCode
+            | AgentClient::ZCode
+            | AgentClient::WorkBuddy
+            | AgentClient::KimiCode
+            | AgentClient::GrokBuild
     )
 }
 

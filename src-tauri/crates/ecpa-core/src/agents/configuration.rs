@@ -3841,6 +3841,9 @@ pub(crate) fn validate_codex_catalog(catalog: &str, model: &str) -> Result<(), S
     Ok(())
 }
 
+const OPENCODE_FALLBACK_CONTEXT_WINDOW: u64 = 200_000;
+const OPENCODE_FALLBACK_OUTPUT_TOKENS: u64 = 16_384;
+
 pub(crate) fn opencode_model_entry(
     model: &AgentModelOption,
     existing: Option<&serde_json::Value>,
@@ -3909,6 +3912,32 @@ pub(crate) fn opencode_model_entry(
                 "input": ["text"],
                 "output": ["text"]
             }),
+        );
+    }
+
+    // OpenCode requires explicit `limit.context` / `limit.output` on custom provider models.
+    // AgentModelOption does not currently track max output tokens, so use a conservative
+    // fallback for `output` while preserving any existing positive user-specified values.
+    let context_limit = model
+        .context_window
+        .filter(|value| *value > 0)
+        .unwrap_or(OPENCODE_FALLBACK_CONTEXT_WINDOW);
+    let limit = ensure_json_object_entry(&mut entry, "limit");
+    if !limit
+        .get("context")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|value| value > 0)
+    {
+        limit.insert("context".to_string(), serde_json::json!(context_limit));
+    }
+    if !limit
+        .get("output")
+        .and_then(serde_json::Value::as_u64)
+        .is_some_and(|value| value > 0)
+    {
+        limit.insert(
+            "output".to_string(),
+            serde_json::json!(OPENCODE_FALLBACK_OUTPUT_TOKENS),
         );
     }
 
