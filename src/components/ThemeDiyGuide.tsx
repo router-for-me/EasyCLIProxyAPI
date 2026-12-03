@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useI18n } from '../i18n';
+import { copyTextToClipboard } from '../services/clipboard';
 import example from '../../docs/themes/custom-theme.example.json';
 import { themeSchemaJson } from '../themes/themeSchema';
 import { builtinThemes } from '../themes/registry';
@@ -31,7 +32,7 @@ export function ThemeDiyGuide({ onClose }: { onClose: () => void }) {
     <div className="theme-diy-content">
       <p>{t('app.theme.diy.intro')}</p>
       <button type="button" className="primary-button" onClick={async () => {
-        try { await navigator.clipboard.writeText(prompt); setCopyState('copied'); }
+        try { await copyTextToClipboard(prompt); setCopyState('copied'); }
         catch { setCopyState('failed'); }
       }}>{t('app.theme.diy.copy')}</button>
       {copyState !== 'idle' ? <Notice variant="text" tone={copyState === 'failed' ? 'error' : 'success'}>

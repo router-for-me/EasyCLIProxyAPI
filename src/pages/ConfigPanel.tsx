@@ -1,4 +1,5 @@
 import { Notice } from '../components/Notice';
+import { copyTextToClipboard } from '../services/clipboard';
 import { EmptyState } from '../components/EmptyState';
 import { SearchInput } from '../components/SearchInput';
 import { Switch } from '../components/Switch';
@@ -894,34 +895,6 @@ export function ConfigPanelPage() {
   const saveOutboundProxy = async (event: FormEvent) => {
     event.preventDefault();
     await performSaveOutboundProxy();
-  };
-
-  const copyTextToClipboard = async (text: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return;
-      } catch {
-        // Fall back to textarea copy on non-HTTPS LAN / restricted webview contexts
-      }
-    }
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    textarea.style.pointerEvents = 'none';
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    try {
-      const copied = document.execCommand('copy');
-      if (!copied) {
-        throw new Error('Copy command returned false');
-      }
-    } finally {
-      document.body.removeChild(textarea);
-    }
   };
 
   const regenerateLegacyApiKey = async (entry: CoreApiKey) => {

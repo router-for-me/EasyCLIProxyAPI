@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { copyTextToClipboard } from '../../services/clipboard';
 import {
   AlertTriangle,
   Check,
@@ -397,9 +398,10 @@ export function AddAccountDialog({
                       type="button"
                       className="secondary-button"
                       onClick={() => {
-                        void navigator.clipboard.writeText(oauthSession.userCode ?? '');
-                        setCopiedCode(true);
-                        window.setTimeout(() => setCopiedCode(false), 1800);
+                        void copyTextToClipboard(oauthSession.userCode ?? '').then(() => {
+                          setCopiedCode(true);
+                          window.setTimeout(() => setCopiedCode(false), 1800);
+                        }).catch(() => undefined);
                       }}
                     >
                       {copiedCode ? <Check size={14} /> : <Copy size={14} />}
@@ -1445,7 +1447,7 @@ export function ExportJsonDialog({
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(jsonContent);
+      await copyTextToClipboard(jsonContent);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {

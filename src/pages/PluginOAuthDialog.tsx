@@ -1,4 +1,5 @@
 import { Notice } from '../components/Notice';
+import { copyTextToClipboard } from '../services/clipboard';
 import { getOAuthStatus, startOAuthLogin, openOAuthUrl, submitOAuthCallback } from '../services/oauth';
 import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, Copy, ExternalLink, LoaderCircle, LogIn, RefreshCw, X } from 'lucide-react';
@@ -144,7 +145,7 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
   const activeSession = () => Boolean(session && phaseRef.current === 'waiting' && Date.now() < session.expires);
   const copy = async (value: string) => {
     const current = generation.current;
-    try { await navigator.clipboard.writeText(value); }
+    try { await copyTextToClipboard(value); }
     catch (reason) { if (generation.current === current) setError(message(reason)); }
   };
   const open = async () => {
