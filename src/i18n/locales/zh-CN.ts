@@ -653,7 +653,7 @@ export const zhCN: Record<string, string> = {
   'quota.queryableCredentials.other': '{count} 个可查询凭据',
   'quota.credentials.one': '{count} 个凭据',
   'quota.credentials.other': '{count} 个凭据',
-  'quota.filter.label': '按类别筛选',
+  'quota.filter.label': '按提供商筛选',
   'quota.search.placeholder': '搜索凭证',
   'quota.search.clear': '清除搜索',
   'quota.search.empty': '没有匹配的凭证',

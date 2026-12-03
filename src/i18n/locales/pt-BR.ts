@@ -668,7 +668,7 @@ export const ptBR: Record<MessageKey, string> = {
   'quota.queryableCredentials.other': '{count} credenciais com cota consultável',
   'quota.credentials.one': '{count} credencial',
   'quota.credentials.other': '{count} credenciais',
-  'quota.filter.label': 'Filtrar por categoria',
+  'quota.filter.label': 'Filtrar por provedor',
   'quota.search.placeholder': 'Pesquisar credenciais',
   'quota.search.clear': 'Limpar pesquisa',
   'quota.search.empty': 'Nenhuma credencial encontrada',
