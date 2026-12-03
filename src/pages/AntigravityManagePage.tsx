@@ -743,13 +743,20 @@ export function AntigravityManagePage() {
                   <strong>
                     {status.source.hashVerified
                       ? t('setupReadyTitle')
-                      : t('setupNeedSourceTitle')}
+                      : status.source.exists
+                        ? t('setupSourceIncompatibleTitle')
+                        : t('setupNeedSourceTitle')}
                   </strong>
                 </div>
                 <p className="agy-hint-line">
                   {status.source.hashVerified
                     ? t('setupReadyDesc', { version: status.electron.expectedVersion })
-                    : t('setupNeedSourceDesc', {
+                    : status.source.exists
+                      ? t('setupSourceIncompatibleDesc', {
+                          version: status.source.version ?? '?',
+                          versions: status.supportedVersions.join(' / '),
+                        })
+                      : t('setupNeedSourceDesc', {
                         versions: status.supportedVersions.join(' / '),
                       })}
                 </p>
@@ -767,7 +774,12 @@ export function AntigravityManagePage() {
                   >
                     {status.source.hashVerified
                       ? t('setupCheckSourceOk', { version: status.source.version ?? '' })
-                      : t('sourceStatusMissing', {
+                      : status.source.exists
+                        ? t('sourceStatusFoundUnverified', {
+                            version: status.source.version ?? '?',
+                            msg: status.source.message ?? '',
+                          })
+                        : t('sourceStatusMissing', {
                           versions: status.supportedVersions.join(' / '),
                         })}
                   </Badge>

@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 const PROVIDER: &str = "ecpa-antigravity-acp";
 pub(super) const MAX_BODY: usize = 1024 * 1024;
 const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
+#[cfg(test)]
+static COMPACTION_DETECTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 pub(super) const IMAGE_UNSUPPORTED: &str = "The connected ACP CLI does not advertise image input; remove the image or use an image-capable CLI";
 pub(super) fn has_images(prompt: &[PromptBlock]) -> bool {
     prompt
@@ -605,7 +608,20 @@ async fn serve(
             _ = stop.cancelled() => break,
             accepted = listener.accept() => accepted,
         };
-        let Ok((socket, _)) = accepted else { break };
+        let (socket, _) = match accepted {
+            Ok(connection) => connection,
+            Err(error) => {
+                // Resource exhaustion (for example macOS's open-file limit) is
+                // transient. Keep the listener alive so a later request can
+                // succeed once sessions release descriptors.
+                eprintln!("ACP bridge accept failed; retrying: {error}");
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {},
+                }
+                continue;
+            }
+        };
         let app = app.clone();
         let key = key.clone();
         let stop = stop.clone();
@@ -648,6 +664,48 @@ pub(super) struct Completion {
     pub tools: Vec<Value>,
     pub messages: Vec<Value>,
     pub results: Vec<Value>,
+}
+
+// Claude Code sends a distinctive text-only compaction instruction, sometimes
+// followed by a separate system-reminder user message. Only inspect the
+// current user turn, never earlier conversation history.
+fn is_claude_text_only_compaction(messages: &[Value]) -> bool {
+    fn text(message: &Value) -> Option<String> {
+        match message.get("content")? {
+            Value::String(value) => Some(value.clone()),
+            Value::Array(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    if part["type"] == "text" {
+                        out.push_str(part["text"].as_str()?);
+                    }
+                }
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+    let mut recent = messages.iter().rev();
+    let Some(last) = recent.next().filter(|message| message["role"] == "user") else {
+        return false;
+    };
+    let Some(last_text) = text(last) else {
+        return false;
+    };
+    let is_instruction = |value: &str| {
+        value.contains("CRITICAL: Respond with TEXT ONLY")
+            && value.contains("Do NOT call any tools")
+            && value.contains("Your task is to create a detailed summary of the conversation so far")
+            && value.contains("Please provide your summary based on the conversation so far")
+    };
+    if is_instruction(&last_text) {
+        return true;
+    }
+    if !last_text.trim_start().starts_with("<system-reminder>") {
+        return false;
+    }
+    recent.next().filter(|message| message["role"] == "user")
+        .and_then(text).is_some_and(|value| is_instruction(&value))
 }
 
 pub(super) struct Output {
@@ -868,6 +926,11 @@ impl RunError {
                         StatusCode::FORBIDDEN,
                         "permission_denied",
                         "The upstream ACP service denied permission",
+                    ),
+                    AccountRestricted => (
+                        StatusCode::FORBIDDEN,
+                        "account_restricted",
+                        "Antigravity access is restricted for this account. Check the official CLI notice for the appeal process.",
                     ),
                     Quota => (
                         StatusCode::TOO_MANY_REQUESTS,
@@ -1265,6 +1328,15 @@ fn parse_with_profile(
     models: &[AcpModel],
     policy: PromptProfile,
 ) -> Result<Completion, String> {
+    parse_with_profile_mode(value, models, policy, true)
+}
+
+fn parse_with_profile_mode(
+    value: &Value,
+    models: &[AcpModel],
+    policy: PromptProfile,
+    allow_compaction: bool,
+) -> Result<Completion, String> {
     let object = value.as_object().ok_or("Request body must be an object")?;
     for key in object.keys() {
         if key == "service_tier" {
@@ -1418,7 +1490,21 @@ fn parse_with_profile(
     let messages = value["messages"]
         .as_array()
         .ok_or("messages must be an array")?;
-    let (prompt, system) = plan_prompt(messages, &mut ignored_parameters, policy)?;
+    let (prompt, mut system) = plan_prompt(messages, &mut ignored_parameters, policy)?;
+    let compaction = allow_compaction
+        && choice.is_none_or(|choice| choice == "auto" || choice == "none")
+        && is_claude_text_only_compaction(messages);
+    if compaction {
+        #[cfg(test)]
+        COMPACTION_DETECTIONS.fetch_add(1, Ordering::Relaxed);
+        tools = &[];
+        system.push_str("\n\nFor this context-compaction request, provide the requested text summary. Do not call tools.");
+        if prompt.iter().fold(system.len(), |size, block| size.saturating_add(block.body_len()))
+            > MAX_REQUEST_BODY
+        {
+            return Err("ACP prompt and system instructions exceed 16 MiB".into());
+        }
+    }
     let results: Vec<_> = messages
         .iter()
         .rev()
@@ -1550,6 +1636,9 @@ fn complete<F: FnMut(&str)>(
     if result["stopReason"] != "end_turn" {
         return Err(format!("ACP turn did not complete: {}", result["stopReason"]).into());
     }
+    if text.trim().is_empty() {
+        return Err("ACP session/prompt returned end_turn without assistant text".to_owned().into());
+    }
     Ok(text)
 }
 
@@ -1566,40 +1655,36 @@ fn record_attempt_failure(
     account_id: &str,
     model: &str,
     error: &RunError,
+    pool_active: bool,
 ) -> bool {
+    use rpc::Rejection::*;
     match error {
-        RunError::InvalidRequest(_) => false,
-        RunError::Rejected(kind) => match kind {
-            rpc::Rejection::InvalidRequest => false,
-            rpc::Rejection::Authentication | rpc::Rejection::Permission => {
-                let message = match kind {
-                    rpc::Rejection::Authentication => "The upstream ACP account needs authentication",
-                    _ => "The upstream ACP service denied permission",
-                };
-                state.record_account_auth_required(account_id, message.to_string());
-                state
-                    .request_pool
-                    .record_failure(account_id, Some(model), *kind);
-                true
+        RunError::Rejected(kind @ (Permission | AccountRestricted)) => {
+            let (_, _, message) = RunError::Rejected(*kind).parts();
+            state.record_account_auth_required(account_id, message);
+            state.agents.abandon_account(account_id);
+            if pool_active {
+                state.request_pool.record_failure(account_id, Some(model), *kind);
             }
-            rpc::Rejection::Quota
-            | rpc::Rejection::Overloaded
-            | rpc::Rejection::Timeout
-            | rpc::Rejection::Unknown => {
-                state
-                    .request_pool
-                    .record_failure(account_id, Some(model), *kind);
-                true
-            }
-        },
-        RunError::Upstream(message) => {
-            if is_non_retryable_upstream(message) {
-                false
-            } else {
-                state.request_pool.record_spawn_failure(account_id);
-                true
-            }
+            false
         }
+        _ if !pool_active => false,
+        RunError::Rejected(kind @ Authentication) => {
+            let (_, _, message) = RunError::Rejected(*kind).parts();
+            state.record_account_auth_required(account_id, message);
+            state.request_pool.record_failure(account_id, Some(model), *kind);
+            true
+        }
+        RunError::Rejected(kind @ (Quota | Overloaded | Timeout | Unknown)) => {
+            state.request_pool.record_failure(account_id, Some(model), *kind);
+            !matches!(kind, Unknown)
+        }
+        RunError::Upstream(message) if !is_non_retryable_upstream(message) => {
+            // No output does not prove that the CLI never submitted the prompt.
+            state.request_pool.record_spawn_failure(account_id);
+            false
+        }
+        _ => false,
     }
 }
 
@@ -2034,14 +2119,13 @@ async fn handle_inner(
                         }
                     }
                     Err(error) if events.started => {
-                        if pool_active {
-                            record_attempt_failure(
-                                worker_app.state::<AcpState>().inner(),
-                                &worker_account_id,
-                                &worker_model,
-                                &error,
-                            );
-                        }
+                        record_attempt_failure(
+                            worker_app.state::<AcpState>().inner(),
+                            &worker_account_id,
+                            &worker_model,
+                            &error,
+                            pool_active,
+                        );
                         if native {
                             let (status, code, message) = error.parts();
                             let _ = events.event(
@@ -2064,22 +2148,19 @@ async fn handle_inner(
 
         if stream {
             // Do not commit HTTP 200 until the upstream produces its first event.
-            // Pre-output failures can safely fail over to another healthy account.
+            // Only selected pre-output failures may fail over to another account.
             let first = match receiver.recv().await {
                 Some(Ok(frame)) => frame,
                 Some(Err(run_error)) => {
                     drop(cancel);
                     let _ = worker.await;
-                    let retryable = if pool_active {
-                        record_attempt_failure(
-                            state.inner(),
-                            &account_id,
-                            &parsed_request.model,
-                            &run_error,
-                        )
-                    } else {
-                        false
-                    };
+                    let retryable = record_attempt_failure(
+                        state.inner(),
+                        &account_id,
+                        &parsed_request.model,
+                        &run_error,
+                        pool_active,
+                    );
                     if can_failover && retryable && attempt + 1 < max_attempts {
                         last_error = Some(run_error);
                         continue;
@@ -2090,16 +2171,13 @@ async fn handle_inner(
                     drop(cancel);
                     let _ = worker.await;
                     let run_error = RunError::Upstream("ACP worker exited unexpectedly".into());
-                    let retryable = if pool_active {
-                        record_attempt_failure(
-                            state.inner(),
-                            &account_id,
-                            &parsed_request.model,
-                            &run_error,
-                        )
-                    } else {
-                        false
-                    };
+                    let retryable = record_attempt_failure(
+                        state.inner(),
+                        &account_id,
+                        &parsed_request.model,
+                        &run_error,
+                        pool_active,
+                    );
                     if can_failover && retryable && attempt + 1 < max_attempts {
                         last_error = Some(run_error);
                         continue;
@@ -2167,16 +2245,13 @@ async fn handle_inner(
                     return compatibility_headers(reply, &ignored_parameters);
                 }
                 Ok(Some(Err(run_error))) => {
-                    let retryable = if pool_active {
-                        record_attempt_failure(
-                            state.inner(),
-                            &account_id,
-                            &parsed_request.model,
-                            &run_error,
-                        )
-                    } else {
-                        false
-                    };
+                    let retryable = record_attempt_failure(
+                        state.inner(),
+                        &account_id,
+                        &parsed_request.model,
+                        &run_error,
+                        pool_active,
+                    );
                     if can_failover && retryable && attempt + 1 < max_attempts {
                         last_error = Some(run_error);
                         continue;
@@ -2185,16 +2260,13 @@ async fn handle_inner(
                 }
                 _ => {
                     let run_error = RunError::Upstream("ACP worker exited unexpectedly".into());
-                    let retryable = if pool_active {
-                        record_attempt_failure(
-                            state.inner(),
-                            &account_id,
-                            &parsed_request.model,
-                            &run_error,
-                        )
-                    } else {
-                        false
-                    };
+                    let retryable = record_attempt_failure(
+                        state.inner(),
+                        &account_id,
+                        &parsed_request.model,
+                        &run_error,
+                        pool_active,
+                    );
                     if can_failover && retryable && attempt + 1 < max_attempts {
                         last_error = Some(run_error);
                         continue;
