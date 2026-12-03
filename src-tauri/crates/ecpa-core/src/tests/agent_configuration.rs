@@ -1313,9 +1313,15 @@ fn opencode_model_entry_heuristics_and_modality_resolution() {
 
 #[test]
 fn opencode_agent_config_populates_model_limits_and_preserves_user_overrides() {
-    let mut models = test_agent_models(&["gpt-test", "large-context", "missing-context"]);
+    let mut models = test_agent_models(&[
+        "gpt-test",
+        "large-context",
+        "missing-context",
+        "small-context",
+    ]);
     models[1].context_window = Some(1_000_000);
     models[2].context_window = None;
+    models[3].context_window = Some(32_000);
 
     let rendered = build_opencode_agent_config(
         None,
@@ -1329,20 +1335,22 @@ fn opencode_agent_config_populates_model_limits_and_preserves_user_overrides() {
     let provider_models = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
 
     assert_eq!(provider_models["gpt-test"]["limit"]["context"], 200_000);
-    assert_eq!(provider_models["gpt-test"]["limit"]["output"], 16_384);
+    assert_eq!(provider_models["gpt-test"]["limit"]["output"], 128_000);
     assert_eq!(
         provider_models["large-context"]["limit"]["context"],
         1_000_000
     );
-    assert_eq!(provider_models["large-context"]["limit"]["output"], 16_384);
+    assert_eq!(provider_models["large-context"]["limit"]["output"], 128_000);
     assert_eq!(
         provider_models["missing-context"]["limit"]["context"],
-        200_000
+        500_000
     );
     assert_eq!(
         provider_models["missing-context"]["limit"]["output"],
-        16_384
+        128_000
     );
+    assert_eq!(provider_models["small-context"]["limit"]["context"], 32_000);
+    assert_eq!(provider_models["small-context"]["limit"]["output"], 32_000);
 
     let existing = serde_json::json!({
         "provider": {
@@ -1363,6 +1371,11 @@ fn opencode_agent_config_populates_model_limits_and_preserves_user_overrides() {
                     "missing-context": {
                         "limit": {
                             "context": 128_000
+                        }
+                    },
+                    "small-context": {
+                        "limit": {
+                            "context": 64_000
                         }
                     }
                 }
@@ -1395,8 +1408,10 @@ fn opencode_agent_config_populates_model_limits_and_preserves_user_overrides() {
     );
     assert_eq!(
         provider_models["missing-context"]["limit"]["output"],
-        16_384
+        128_000
     );
+    assert_eq!(provider_models["small-context"]["limit"]["context"], 64_000);
+    assert_eq!(provider_models["small-context"]["limit"]["output"], 64_000);
 }
 
 #[test]
