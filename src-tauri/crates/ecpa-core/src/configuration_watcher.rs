@@ -103,6 +103,7 @@ fn tracked_configuration_paths(app: &crate::runtime::AppHandle) -> Result<Vec<Pa
         AgentClient::DeepSeekHarness,
         AgentClient::ZCode,
         AgentClient::WorkBuddy,
+        AgentClient::StepCode,
         AgentClient::AntigravityCli,
         AgentClient::KimiCode,
         AgentClient::GrokBuild,

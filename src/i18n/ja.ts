@@ -1598,6 +1598,8 @@ export const jaOverrides = {
   "agents.copilotSetup.timeout": "2 分以内に完了を確認できませんでした。残った「Extension Development Host」を閉じ、既定プロファイルと Copilot の有効化を確認して再試行してください。通常のエディターは閉じる必要はありません。",
   'agents.description.antigravityCli': 'CPA の Gemini 互換 API で Antigravity CLI を設定',
   'agents.modify.antigravityCliHint': '設定適用後はこのページの起動ボタンを使用してください。CPA が CLI プロセスに接続先とキーを渡します。agy を直接実行する場合は環境変数の設定が必要です。',
+  'agents.description.stepcode': 'CPA の OpenAI 互換 API で StepCode の既定モデルを設定',
+  'agents.modify.stepcodeRestart': '設定を適用したら StepCode を再起動し、新しいセッションで CPA モデルを使用してください。',
   'agents.description.workbuddy': 'CPA の OpenAI Chat Completions API で WorkBuddy のカスタムモデルを設定',
   'agents.modify.workbuddyHint': '適用後、WorkBuddy で「CPA:モデル名」を選択してください。表示されない場合は App を再起動してください。既存の会話のモデルは自動で切り替わりません。',
   'agents.description.zcode': 'CPA の Anthropic Messages API と動的モデルカタログを使用',

@@ -79,6 +79,7 @@ pub(crate) fn inspect_agent_config_statuses_with_overrides(
         AgentStatusDetectionTarget::Client(AgentClient::DeepSeekHarness),
         AgentStatusDetectionTarget::Client(AgentClient::ZCode),
         AgentStatusDetectionTarget::Client(AgentClient::WorkBuddy),
+        AgentStatusDetectionTarget::Client(AgentClient::StepCode),
         AgentStatusDetectionTarget::Client(AgentClient::AntigravityCli),
         AgentStatusDetectionTarget::Client(AgentClient::CopilotCli),
         AgentStatusDetectionTarget::Client(AgentClient::VscodeCopilot),

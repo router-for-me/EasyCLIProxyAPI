@@ -2068,7 +2068,7 @@ fn sync_configured_agent_origin(
                 }
             }
         }
-        AgentClient::Codex => {}
+        AgentClient::Codex | AgentClient::StepCode => {}
     }
 
     if !any_changed {

@@ -36,6 +36,7 @@ fn linux_config_suffix(client: &str) -> Result<&'static str, String> {
         "omp" => Ok(".omp/agent"),
         "zcode" => Ok(".zcode/v2"),
         "workbuddy" => Ok(".workbuddy-ai"),
+        "stepcode" => Ok(".stepcode"),
         "antigravity-cli" => Ok(".gemini/antigravity-cli"),
         "copilot-cli" => Ok(".copilot"),
         "vscode-copilot" => Ok(".config/Code/User"),

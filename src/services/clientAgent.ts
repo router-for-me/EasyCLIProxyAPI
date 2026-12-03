@@ -12,6 +12,7 @@ const CLIENTS = {
   'deepseek-harness': { name: 'DeepSeek Harness', icon: 'deepseek' },
   zcode: { name: 'ZCode', icon: 'zcode' },
   workbuddy: { name: 'WorkBuddy', icon: 'workbuddy' },
+  stepcode: { name: 'StepCode', icon: 'stepcode' },
   'antigravity-cli': { name: 'Antigravity CLI', icon: 'antigravity' },
   'copilot-cli': { name: 'Copilot CLI', icon: 'copilot' },
   'vscode-copilot': { name: 'VSCode Copilot', icon: 'copilot' },
