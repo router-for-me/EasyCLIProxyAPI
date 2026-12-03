@@ -10,6 +10,7 @@ const readStyle = (file: string) => postcss.parse(readFileSync(resolve(import.me
 const refinements = readStyle('styles/ui-refinements.css');
 const home = readStyle('pages/HomeDashboard.css');
 const quota = readStyle('pages/QuotaPage.css');
+const pills = readStyle('components/ProviderPillStrip.css');
 const clients = readStyle('pages/AgentClientList.css');
 const responsiveUsage = readStyle('styles/responsive-shell-usage.css');
 const declarations = (sheet: postcss.Root, selector: string, property: string, reducedMotion = false) => {
@@ -87,7 +88,7 @@ describe('shared UI refinements', () => {
   it('uses smooth state transitions and disables them for reduced motion', () => {
     for (const [sheet, selector] of [
       [home, '.home-dashboard button'],
-      [quota, '.quota-page .quota-category-filter button'],
+      [pills, '.provider-pill'],
       [clients, '.agents-page .agent-client-list .agent-list-items button'],
     ] as const) {
       const transitions = declarations(sheet, selector, 'transition');

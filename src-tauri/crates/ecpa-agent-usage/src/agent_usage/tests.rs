@@ -35,6 +35,48 @@ fn delta_total(delta: &FileDelta) -> UsageCounter {
     total
 }
 
+#[test]
+fn stepcode_collects_assistant_usage_and_deduplicates_forked_rows() {
+    let home = test_directory("stepcode");
+    let sessions = home.join(".stepcode/agent/sessions/workspace");
+    fs::create_dir_all(&sessions).unwrap();
+    let first = sessions.join("first.jsonl");
+    let fork = sessions.join("fork.jsonl");
+    let timestamp = local_ms(2026, 12, 2, 9);
+    let assistant = json!({
+        "type": "message", "id": "1f01ca1e", "message": {
+            "role": "assistant", "model": "step-5", "timestamp": timestamp,
+            "usage": {"input": 100, "output": 20, "reasoning": 6, "cacheRead": 40,
+                      "cacheWrite": 10, "totalTokens": 170, "cost": {"total": 0.005}},
+        }
+    });
+    let user = json!({"type": "message", "message": {
+        "role": "user", "timestamp": timestamp, "usage": {"input": 999}
+    }});
+    fs::write(&first, format!("{{\"type\":\"session\"}}\n{assistant}\n{user}\n{{")).unwrap();
+    fs::write(&fork, format!("{assistant}\n")).unwrap();
+
+    let mut context = SourceSyncContext::default();
+    let mut first_delta = FileDelta::default();
+    read_usage_file_with_context(&first, "stepcode", &mut context, &mut first_delta).unwrap();
+    let same_day = first_delta.daily.get(&("2026-12-02".into(), "step-5".into())).unwrap();
+    assert_eq!(same_day.input_tokens, 100);
+    assert_eq!(same_day.output_tokens, 20);
+    assert_eq!(same_day.reasoning_tokens, 6);
+    assert_eq!(same_day.cache_read_tokens, 40);
+    assert_eq!(same_day.cache_creation_tokens, 10);
+    assert_eq!(same_day.total_tokens, 170);
+    assert_eq!(same_day.reported_cost_usd, 0.005);
+    assert_eq!(same_day.samples, 1);
+    assert_eq!(first_delta.hourly.keys().next().unwrap().1, 9);
+
+    let mut fork_delta = FileDelta::default();
+    read_usage_file_with_context(&fork, "stepcode", &mut context, &mut fork_delta).unwrap();
+    assert!(fork_delta.daily.is_empty());
+    assert!(source_uses_cross_file_dedup("stepcode"));
+    assert!(SOURCE_NAMES.contains(&"stepcode"));
+}
+
 fn zstd_frame(bytes: &[u8]) -> Vec<u8> {
     zstd::stream::encode_all(bytes, 1).unwrap()
 }

@@ -11,182 +11,158 @@
 <h1 align="center">EasyCLIProxyAPI</h1>
 
 <p align="center">
-  CLIProxyAPI 的便携桌面控制台。<br>
+  一站式 AI 账号聚合、本地多协议反代与 AI 编程工具管理控制台。<br>
   我们的目标是实现 token free（free 在这里的意思是自由）。
 </p>
 
-## 项目简介
+<p align="center">
+  <a href="https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest">
+    <img src="https://img.shields.io/github/v/release/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="Latest Release">
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square" alt="Platforms">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="License">
+  </a>
+  <a href="https://qm.qq.com/q/3queDaIG">
+    <img src="https://img.shields.io/badge/QQ%E7%BE%A4-876054016-12B7F5?style=flat-square&logo=tencentqq&logoColor=white" alt="QQ 交流群">
+  </a>
+</p>
 
-EasyCLIProxyAPI 是基于 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-构建的图形化桌面管理工具。它将内核生命周期管理、OAuth 授权、API Provider 聚合、协议转换、
-凭证管理、配额查询、使用记录、模型别名和智能体客户端配置集中到一个界面中。
+## 它能帮你做什么？
 
-软件基于 Tauri、React 和 Rust 构建，并可携带匹配版本的 CLIProxyAPI 内核压缩包，
-让首次安装和离线安装更加方便。
+**EasyCLIProxyAPI (ECPA)** 是基于 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) 打造的跨平台桌面端与 WebUI 管理工具。
 
-## 功能导览
+如果你同时拥有多个 AI 订阅账号、中转/官方 API，以及多款 AI 编程工具，EasyCLIProxyAPI 可以帮你把它们全部整合到一个界面里轻松使用：
 
-### 首页与本地 API 地址
+- **把多平台订阅和 API 变成一个统一本地接口** — 聚合多种账号与 API Key，自动完成 OpenAI / Claude / Gemini 协议互通，支持多号轮询与限流自动切换。
+- **一键接入 16+ 主流 AI 编程工具** — 自动识别本机安装的 Claude Code、Codex、OpenCode、OpenClaw 等工具，可视化切换模型和配置，告别手改 JSON / TOML / YAML。
+- **额度、用量与成本一目了然** — 实时查看各账号剩余额度、Token 消耗、缓存命中率、响应速度与预估费用。
+- **桌面端 & 无头服务器全支持** — 支持 Windows / macOS / Linux 便携桌面版，也提供零桌面依赖的无头 **WebUI (`ecpa-web`)**，轻松部署到 Linux 服务器、VPS、NAS 或 Docker。
+
+---
+
+## 核心功能
+
+### 统一本地反代与智能路由
 
 ![首页与本地 API 地址](docs/screenshots/zh-CN/1.png)
 
-首页集中展示本地代理服务的运行情况，并提供常用的本地 API 地址：
+- **开箱即用的本地地址**：一键启停代理服务，直接复制 **OpenAI**、**Claude**、**Gemini** 三种兼容格式的本地 API 地址，接入任意支持自定义 API 的客户端。
+- **跨协议自动转换**：让只支持 OpenAI 格式的工具也能用上 Claude，或把 OpenAI、Gemini、DeepSeek 等模型无缝接入 Claude 系工具。
+- **多账号池化与自动容灾**：支持多账号/多 Key 分层路由、负载均衡和自动故障转移，单号限流自动切到可用账号。
+- **实时路由拓扑图**：直观查看当前请求从客户端到模型、再到具体上游账号的实时走向。
 
-- 启动、关闭、重启和刷新 CLIProxyAPI 内核状态。
-- 查看安装状态、运行状态、进程 PID、内核版本和软件版本。
-- 复制可直接使用的 OpenAI、Claude 和 Gemini 兼容 API 地址。
-- 查看本地连接状态。
-
-首页“运行概览”中的 **刷新模型目录** 可立即同步内核的远程模型目录和能力定义，无需重启。刷新成功后会重新加载可用模型，并提示发生变更的 Provider；此操作需要支持该接口的 v8 内核。
-
-内核安装、版本对比和离线安装功能位于 **版本管理** 页面；可在此切换 GitHub 官方源、GitCode 国内源或 GitHub 镜像代理，也可以添加自定义 HTTPS 镜像前缀。软件与内核更新会优先使用所选渠道，并在失败时自动回退。
-
-每次启动软件时，软件和内核会各自在后台自动检查一次更新；之后每次进入 **版本管理** 页面时，也会自动检查软件和内核更新。也可随时通过各自的 **检查更新** 按钮手动检查。页面重新渲染不会再次触发检查；修改下载源也不会自动检查更新，重新进入页面仍会保留已保存的下载源。检查不会自动下载或安装更新。
-
-**版本管理** 页面会展示当前界面语言的软件更新说明。稳定版更新清单会携带可用的历史说明；跨过多个稳定版本升级时，页面会按从新到旧的顺序显示已跳过、且版本高于当前安装版本并低于目标版本的最近 9 个稳定版说明，连同目标版本最多显示 10 条。序列化后的历史记录最多占用 128 KiB UTF-8 字节，不包含目标版本说明。升级后仍会显示目标版本说明。预览版和不含历史记录的旧版清单仍只显示目标版本说明。尚未升级到支持历史记录版本的旧客户端只显示目标版本说明。说明只按当前界面语言显示；该语言的翻译缺失时会直接提示，不回退到其他语言。发布者仍在 [`docs/release-notes/`](docs/release-notes/README.md) 中按版本分别编辑简体中文、繁体中文、英文和日文 Markdown；CI 生成的 GitHub Release 正文仅按英文、简体中文的顺序展示，应用更新清单保留已编写的可用语言正文。
-
-### 管理外部 CPA
-
-[连接已运行的 CPA 实例](docs/remote-cpa.md)，支持本机其他目录、局域网或云服务器。验证后 ECPA 自动切换工作区，可直接管理远端的 API 接入、凭证文件、路由和客户端密钥，不需要打开 WebUI。
-
-**配置面板**支持通过表单或原始 YAML 编辑当前选中的 v8 实例。保存前可审查差异；如果服务器配置已变化，草稿会保留，需读取当前版本并重新审查。内置内核的监听地址、端口或 TLS 变更需单独重启。API 密钥备注按实例保存在桌面端，不写入 YAML。
-
-**快捷配置**按场景提供鉴权与管理密钥、监听与出站代理（支持跟随系统、自定义 HTTP/HTTPS/SOCKS 代理或留空直连）、TLS、对外访问、模型别名、路由与重试冷却、请求与上游扩展、敏感词、日志诊断开关及应用偏好的快捷操作。需要审查完整配置或编辑原始 YAML 时，使用「配置面板」。
-
-### OAuth 账号授权
+### 多平台 OAuth 账号登录
 
 ![OAuth 账号授权](docs/screenshots/zh-CN/2.png)
 
-OAuth 页面集中管理支持的浏览器授权登录：
+- 直接在浏览器中登录现有 AI 订阅账号，每个平台均支持添加多个账号，轻松汇总额度。
+- 内置支持 **Codex (ChatGPT)**、**Claude**、**Antigravity**、**Kimi**、**xAI (Grok)**、**Devin**、**GitHub Copilot**、**Muse (Meta)** **等**主流平台，并支持通过插件持续扩展更多平台。
+- 支持手动粘贴回调链接，在远程服务器或无法自动跳转的环境下也能顺利完成授权。
 
-- Codex OAuth
-- Claude OAuth
-- Antigravity OAuth
-- Kimi OAuth
-- xAI OAuth
-
-EasyCLIProxyAPI 会自动打开浏览器授权页面；当浏览器无法自动跳转回来时，也支持手动完成回调流程。
-
-### API 接入与 Provider 聚合
+### 多厂商 API 聚合接入
 
 ![API 接入与 Provider 聚合](docs/screenshots/zh-CN/3.png)
 
-API 接入页面按照协议或 Provider 管理上游 API 凭证和服务地址：
+- 集中管理 **OpenAI 兼容渠道**、**Claude**、**Codex**、**Gemini**、**Gemini Interactions**、**Vertex AI**、**DeepSeek**、**z.ai Coding Plan**、**xAI**、**Meta** **等**上游 API。
+- 支持一键拉取模型列表、渠道健康检测、自定义**模型别名与思考等级映射**，以及敏感词处理规则。
 
-- Codex
-- OpenAI 兼容 Provider
-- DeepSeek
-- Claude
-- Gemini
-
-你可以添加多个接入配置、搜索已有配置、刷新 Provider 状态并执行健康检测，
-然后通过统一的本地 CLIProxyAPI 地址调用它们。请求和响应可以在 OpenAI、Claude、Gemini
-及其他兼容协议之间转换。
-
-### 插件管理
-
-可选的[语义自动路由插件](plugins/semantic-router/README.zh-CN.md)支持按问题内容在已有模型间选择；通过本地安装入口安装，默认不启用，仅拦截显式配置的自动路由别名。
-
-**插件**页面支持已安装插件的启停、卸载和按字段类型编辑配置。可在插件商店安装、更新或指定
-发布版本，配置附加商店来源与基于环境变量的认证规则，打开插件页面并完成插件提供的 OAuth 账号授权。已启用插件提供的页面会作为侧边栏“插件”（位于“版本管理”下方）的子菜单显示，空间充足时自动展开，也可手动折叠。插件页面在应用内铺满内容区的原生 WebView 中打开，右下角提供后退、重新加载和在浏览器打开的小按钮（拖动手柄可移动，双击手柄复位）；新窗口链接会在系统浏览器中打开。
-第三方插件安装前需核对来源并输入确认内容；不支持插件的内核会显示说明，需重启的安装或卸载
-会提供重启入口。
-在**本地插件**点击刷新会检查已安装插件的更新，并在插件卡片上提供更新入口。
-公开 GitHub 发布版本会直接查询，优先使用已配置的 GitHub 令牌，未配置时使用应用的 `GITHUB_TOKEN` 环境变量；需要认证的条目继续使用内核的认证流程。
-**插件商店**的刷新只重新获取插件列表。安装时会查询最新版本，除非手动指定版本。
-
-### 使用记录与 Token 统计
-
-![使用记录与 Token 统计](docs/screenshots/zh-CN/4.png)
-
-使用记录页面帮助你了解本地请求活动和 Token 消耗情况：
-
-- 查看请求总数、Token 总量、成功率、TPS、缓存命中率和预估成本。
-- 按时间、模型、Provider、来源、密钥和结果筛选数据。
-- 查看请求与 Token 趋势，以及输入、输出、思考和缓存用量构成。
-- 浏览请求明细、分析视图和价格统计。
-- 通过 CPA 实时订阅和本地持久化 inbox 采集记录，订阅不可用时自动降级到 HTTP。
-- 启动时一次性迁移旧版使用记录数据库，并在 `usage-records/backups` 下保留迁移前备份。
-
-### 智能体客户端配置
+### AI 编程工具一键接入
 
 ![智能体客户端配置](docs/screenshots/zh-CN/5.png)
 
-智能体页面会检测本机已安装的桌面端和命令行客户端，并帮助它们连接本地代理。支持的客户端包括：
+- 自动扫描本机已安装的命令行和桌面端 AI 编程工具（Windows 下同时支持 WSL 环境）。
+- 一键同步可用模型目录、设置默认模型与子代理模型、管理 System Prompt，并支持浏览与管理 Codex 历史会话。
+- 修改前自动备份原始配置，随时可一键还原，不用担心弄乱原有环境。
 
-- Claude Code
-- Claude Desktop
-- Codex
-- OpenCode
-- OpenClaw
-- Hermes Agent
-- Pi（通过 CLIProxyAPI provider 插件）
-- ZCode
-- WorkBuddy / WorkBuddy AI
-- Antigravity CLI
-- Kimi Code
-- Grok Build
-- Oh My Pi
+### 额度监控、用量统计与社区排行
 
-对于受支持的客户端，软件可以同步可用模型目录、选择默认模型、在应用托管配置前备份原始配置，
-以及恢复之前的配置。
+![使用记录与 Token 统计](docs/screenshots/zh-CN/4.png)
 
-在 **智能体 → 管理 → 配置目录** 中，可输入或浏览选择配置文件所在目录，例如 `.claude` 或
-`.codex`（而非家目录）。Windows 下支持 `\\wsl$\Ubuntu\home\user\.claude` 和
-`\\wsl.localhost\Ubuntu\home\user\.codex` 等 WSL UNC 路径。每个客户端独立保存目录，清除后恢复默认。
-此设置仅更改配置文件的访问位置，不更改可执行文件的启动方式。
+- **额度总览**：集中查看各平台账号的剩余额度、额度窗口与重置时间，支持部分平台的额度重置操作。
+- **用量与成本分析**：按时间、模型、渠道等维度统计请求量、输入/输出/思考/缓存 Token、成功率、TPS、平均延迟和预估费用，同时支持查看代理流量与本机 Agent 使用记录。
+- **社区排行榜**：可选加入用量、缓存复用、稳定性和首字响应等社区榜单。
 
-WorkBuddy 接入沿用模型选择、更新配置、关闭配置修改、手动备份/恢复和桌面启动/重启流程。
-支持 WorkBuddy 与 WorkBuddy AI 的 `models.json` 对象及数组格式，并保留已有自定义模型。
-应用后需在 WorkBuddy 内选择 `CPA:模型名`；已有会话不会自动切换模型，未显示时可重启 App。
+### 更多实用功能
 
-Antigravity CLI 通过 CPA 的 Gemini 兼容接口连接。CLI 请从 CPA 启动，以便为该进程注入接口地址和密钥；直接运行 `agy` 时需自行设置环境变量。
+- **MCP 与 Skills 管理**：统一增删改查、启停和导入导出 MCP 服务器（支持 `stdio` / `HTTP` / `SSE`），并集中浏览本地 Agent Skills。
+- **新手模式**：内置分步引导向导，几分钟即可完成账号登录与第一个 AI 工具的接入。
+- **插件生态**：内置插件商店，一键安装语义自动路由、第三方 OAuth / 渠道**等**各类扩展插件，按需持续扩展能力。
+- **Antigravity 独立副本管理**：通过独立副本接入本地代理和模型，不改动原版安装，并支持按需与原版同步对话记录。
+- **远程管理与无头 WebUI**：桌面端可直接连接管理运行在局域网或云服务器上的外部 CPA 实例；也可通过无头 **WebUI (`ecpa-web`)** 在 Linux / VPS / Docker 中独立运行。
+- **多语言、主题定制与自动更新**：内置 6 种界面语言（简体中文、繁體中文、English、日本語、Русский、Português）、多套内置与自定义主题、系统托盘/菜单栏后台常驻、多镜像源加速下载以及应用内自动更新。
 
-Codex 的 **会话管理 → 编辑上下文（实验性）** 仅在点击某个会话后读取该会话的消息。
-列表和翻页只查询 SQLite / 会话索引与目录元数据，不打开 rollout 文件，也不预读消息。
-未入库的会话按标准 rollout 文件名发现；工作目录与 provider 等缺失信息在打开编辑器后读取。
-元数据默认折叠，消息分类筛选保留。保存前请关闭目标会话；保存会修改真实本地历史并自动备份。
-未入库且文件名不含会话 ID 的手动改名文件不会通过扫描正文发现。
+---
 
-## 其他功能
+## 支持生态
 
-- 管理内核配置、API Key、远程管理凭证和路由策略。
-- 创建客户端可见的模型别名，并映射到 Provider 模型和推理等级。
-- 上传、下载、检查和管理认证文件。
-- 查看 Provider 配额和账号可用状态。
-- 通过 macOS 菜单栏或 Windows 系统托盘保持软件在后台运行。
+### 支持的账号与 API 渠道
+
+| 接入方式 | 支持平台 |
+| --- | --- |
+| **OAuth 账号登录** | Codex (ChatGPT)、Claude、Antigravity、Kimi、xAI (Grok)、Devin、GitHub Copilot、Muse (Meta) **等**（支持插件扩展更多平台） |
+| **API Key 接入** | OpenAI 兼容（任意官方或中转站）、Claude、Codex、Gemini、Gemini Interactions、Vertex AI、DeepSeek、z.ai Coding Plan、xAI、Meta **等** |
+
+### 支持的 AI 编程工具与客户端
+
+| 类别 | 支持客户端 |
+| --- | --- |
+| **CLI / 终端工具** | Claude Code、Codex、OpenCode、OpenClaw、DeepSeek Harness、Hermes Agent、Pi、Oh My Pi、Grok Build、Copilot CLI、Antigravity CLI、Kimi Code **等** |
+| **桌面端 / IDE 客户端** | Claude Desktop、VSCode Copilot、WorkBuddy / WorkBuddy AI、ZCode **等** |
+
+---
 
 ## 快速开始
 
-1. 前往 [GitHub Releases](https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest)
-   下载对应操作系统的发行包。
-2. 解压 Windows 或 Linux 压缩包，macOS 用户打开 DMG。
-3. 启动 EasyCLIProxyAPI。
-4. 打开 **版本管理** 页面，安装内置版本或最新版本的 CLIProxyAPI 内核。
-5. 返回 **首页** 启动内核，然后复制所需的本地 API 地址，或配置 OAuth/API Provider。
+### 桌面端（推荐）
 
-## 升级
+1. 前往 [GitHub Releases](https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest) 下载对应系统的发行包。
+2. 解压 ZIP / TAR.GZ（Windows / Linux）或打开 DMG（macOS），直接运行 **EasyCLIProxyAPI**。
+3. 跟着 **新手模式**（或前往 **版本管理 → 首页**）启动代理、登录 OAuth 账号或添加 API，再一键配置你的 AI 编程工具即可开用。
 
-每个 Windows 版本都会同时发布完整 ZIP 和兼容旧客户端的 `update` ZIP。这样尚未及时迁移的旧客户端仍可使用应用内更新；新版客户端则使用完整包，同时更新内置 core。
+### 无头 WebUI / 服务器部署（`ecpa-web`）
 
-**版本管理**的软件升级确认框默认勾选“同时重启内核”。Windows 和 macOS 可取消勾选并选择“仅更新 ECPA”，使当前内核和直接连接内核的 Agent 保持运行。新版附带内核暂不启用，后续启动也不会自动替换，可稍后在版本管理中手动更新。由 ECPA 承载的代理连接和托管的 DeepSeek Harness 仍会随界面重启而停止。Linux 暂需重启内核，该选项显示为禁用。
+适合无桌面的 Linux 服务器、VPS、NAS 或 Docker 环境：
 
-当前 Windows、Linux 和 macOS 发行包都支持应用内自动升级。Linux 会替换便携版程序文件并保留运行数据；macOS 会整体替换已签名的应用包。各平台都会等待新版完成启动确认，启动失败时自动回滚。安装目录必须允许当前用户写入。
+```bash
+tar -xzf EasyCLIProxyAPI-web-v*-Linux-amd64.tar.gz
+cd EasyCLIProxyAPI-web-v*-Linux-amd64
+./EasyCLIProxyAPI-web
+```
 
-现有 Linux 和 macOS 安装需要先手动升级一次，安装带有跨平台自动更新标识的版本；成功启动该版本后，后续即可使用应用内自动升级。
+也可通过 Docker Compose（`deploy/`）一键部署。完整部署方式、systemd、Nginx/Caddy 反向代理及参数说明请查看 [无头 WebUI 部署指南](docs/headless-webui.md)。
 
-如果当前版本是 v0.2.5 或更早版本，请执行一次手动迁移：退出 EasyCLIProxyAPI，下载最新版对应架构的完整 Windows ZIP，将 ZIP 顶层目录内的内容复制到现有安装目录并覆盖同名文件。不要先删除现有安装目录；`config.toml`、`oauth` 和 `cpa-core/config.yaml` 等用户数据会被保留。启动新版后，后续版本即可继续使用应用内自动升级。
+---
 
-## 支持的平台
+## 支持的平台与发行包
 
-GitHub Actions 会构建以下发行包：
+| 版本形态 | 操作系统 | 架构 | 格式 |
+| --- | --- | --- | --- |
+| **桌面端** | Windows | `amd64`、`aarch64` | ZIP |
+| **桌面端** | macOS | `amd64`、`aarch64` | DMG |
+| **桌面端** | Linux | `amd64`、`aarch64` | TAR.GZ |
+| **无头 WebUI (`ecpa-web`)** | Linux / macOS | `amd64`、`aarch64` | TAR.GZ |
+| **无头 WebUI (`ecpa-web`)** | Windows | `amd64`、`aarch64` | ZIP |
+| **Docker** | Linux | `amd64`、`aarch64` | [`deploy/`](deploy/) |
 
-| 操作系统 | 架构 | 格式 |
-| --- | --- | --- |
-| Windows | amd64、aarch64 | ZIP |
-| macOS | amd64、aarch64 | DMG |
-| Linux | amd64、aarch64 | TAR.GZ |
+软件内置 **版本管理** 页面，支持在 GitHub 官方源、GitCode 国内源及自定义镜像之间切换，并支持应用内自动更新。
 
-## 相关项目
+---
 
-- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — 本软件负责管理的代理内核。
+## 进阶文档
+
+- [无头 WebUI 与 Docker 部署指南（`ecpa-web`）](docs/headless-webui.md)
+- [连接与管理外部 / 远程 CPA 实例](docs/remote-cpa.md)
+- [自定义主题制作指南](docs/themes/custom-theme-guide.md)
+- [自动更新说明](docs/automatic-updates.md)
+- [语义自动路由插件说明](plugins/semantic-router/README.zh-CN.md)
+
+## 社区与反馈
+
+- **QQ 交流群**：`876054016`（[点击加群](https://qm.qq.com/q/3queDaIG)）
+- **问题与建议**：[GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues)
+
+## 相关项目与开源协议
+
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — EasyCLIProxyAPI 所驱动的代理内核。
+- 本项目基于 [MIT License](LICENSE) 开源。

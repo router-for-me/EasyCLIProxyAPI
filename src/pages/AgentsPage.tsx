@@ -85,6 +85,7 @@ import openclawIcon from '../assets/icons/openclaw.svg';
 import opencodeIcon from '../assets/icons/opencode.svg';
 import piIcon from '../assets/icons/pi-logo-on-light.svg';
 import zcodeIcon from '../assets/icons/zcode.png';
+import stepcodeIcon from '../assets/icons/stepcode.png';
 import workbuddyIcon from '../assets/icons/workbuddy.png';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import {
@@ -235,7 +236,7 @@ type AgentDefinition = {
   icon?: string;
   monochromeIcon?: boolean;
   Icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
-  descriptionKey: 'agents.description.copilotCli' | 'agents.description.vscodeCopilot' | 'agents.description.claudeCode' | 'agents.description.claudeDesktop' | 'agents.description.codex' | 'agents.description.opencode' | 'agents.description.openclaw' | 'agents.description.hermes' | 'agents.description.deepseekHarness' | 'agents.description.zcode' | 'agents.description.workbuddy' | 'agents.description.antigravityCli' | 'agents.description.kimiCode' | 'agents.description.grokBuild' | 'agents.description.omp' | 'agents.description.pi';
+  descriptionKey: 'agents.description.copilotCli' | 'agents.description.vscodeCopilot' | 'agents.description.claudeCode' | 'agents.description.claudeDesktop' | 'agents.description.codex' | 'agents.description.opencode' | 'agents.description.openclaw' | 'agents.description.hermes' | 'agents.description.deepseekHarness' | 'agents.description.zcode' | 'agents.description.workbuddy' | 'agents.description.stepcode' | 'agents.description.antigravityCli' | 'agents.description.kimiCode' | 'agents.description.grokBuild' | 'agents.description.omp' | 'agents.description.pi';
 };
 
 type AgentSubpageId = 'core' | 'management' | 'sessions';
@@ -300,6 +301,7 @@ export const agentDefinitions: AgentDefinition[] = [
   },
   { id: 'copilot-cli', name: 'Copilot CLI', Icon: Bot, descriptionKey: 'agents.description.copilotCli' },
   { id: 'vscode-copilot', name: 'VSCode Copilot', icon: copilotIcon, monochromeIcon: true, descriptionKey: 'agents.description.vscodeCopilot' },
+  { id: 'stepcode', name: 'StepCode', icon: stepcodeIcon, descriptionKey: 'agents.description.stepcode' },
   { id: 'antigravity-cli', name: 'Antigravity CLI', icon: antigravityIcon, descriptionKey: 'agents.description.antigravityCli' },
   {
     id: 'workbuddy',
@@ -352,6 +354,7 @@ const agentSubpages: AgentSubpageDefinition[] = [
       'deepseek-harness',
       'zcode',
       'workbuddy',
+      'stepcode',
       'antigravity-cli',
       'copilot-cli',
       'vscode-copilot',
@@ -587,7 +590,7 @@ type AgentsPageProps = {
 };
 
 export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsPageProps = {}) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const capabilities = useRuntimeCapabilities();
   const scope = selectedRemoteEndpoint() ?? '';
   const drafts = agentDrafts(scope);
@@ -1164,6 +1167,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
     : selected === 'copilot-cli' ? t('agents.modify.copilotCliHint')
     : selected === 'vscode-copilot' ? t('agents.modify.vscodeCopilotHint')
     : selected === 'antigravity-cli' ? t('agents.modify.antigravityCliHint')
+    : selected === 'stepcode' ? t('agents.modify.stepcodeRestart')
     : selected === 'workbuddy'
       ? t('agents.modify.workbuddyHint')
     : selected === 'zcode'
@@ -1770,7 +1774,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
   };
 
   const restartDesktopApp = async () => {
-    if (!['codex', 'opencode', 'deepseek-harness', 'claude-desktop', 'zcode', 'workbuddy'].includes(selected)) return;
+    if (!['codex', 'opencode', 'deepseek-harness', 'claude-desktop', 'zcode', 'workbuddy', 'stepcode'].includes(selected)) return;
     setBusyAction('restart-app');
     setLaunchError('');
     try {
@@ -1953,7 +1957,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
     </button>
   ) : null;
 
-  const systemPromptSetting = selected !== 'codex' ? (
+  const systemPromptSetting = selected !== 'codex' && selected !== 'stepcode' ? (
     <section className="agent-system-prompt-setting surface-section" aria-labelledby="agent-system-prompt-setting-title">
       <div className="agent-system-prompt-lead">
         <span className="agent-system-prompt-icon" aria-hidden="true">
@@ -2614,23 +2618,15 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
             onDismiss={() => { setConfigurationError(''); setModelSelectionError(''); setModelError(''); }} />
           <MessageNotice tone="success" message={!configurationErrorMessage ? configurationNotice || clearNotice : null}
             onDismiss={() => { setConfigurationNotice(''); setClearNotice(''); }} />
-          {activeSubpage === 'core' ? (
-            capabilities.canLaunchDesktopApps || isDeepSeekHarnessClient ? (
-              <AgentRunControls name={activeDefinition.name} dualTargets={hasIndependentCliAndApp}
-                desktop={capabilities.canLaunchDesktopApps && (hasIndependentCliAndApp || selected === 'claude-desktop' || selected === 'zcode' || selected === 'workbuddy')}
-                cliService={selected === 'codex'} cliServiceRestarting={selected === 'codex' && cliServiceRestarting}
-                targets={activeLaunchTargets} enabled={launchEnabled} busyAction={busyAction}
-                harness={isDeepSeekHarnessClient ? deepSeekHarnessProcessStatus : null}
-                onLaunch={(target) => void launchAgent(target)} onRestart={() => void restartDesktopApp()}
-                onRestartCli={() => void restartCodexCliService()}
-                onStop={() => void stopDeepSeekHarness()} onRestartWeb={() => void restartDeepSeekHarness()} error={launchError} onErrorDismiss={() => setLaunchError('')} />
-            ) : (
-              <Notice tone="info">
-                {locale.startsWith('zh')
-                  ? '无头 WebUI 模式下已同步服务端 CLI 配置文件；请在服务器终端或 SSH 会话中直接运行该 CLI 工具。'
-                  : 'Server CLI configuration is synced automatically. Run this CLI agent directly from your server shell or SSH session in headless WebUI mode.'}
-              </Notice>
-            )
+          {activeSubpage === 'core' && (capabilities.canLaunchDesktopApps || isDeepSeekHarnessClient) ? (
+            <AgentRunControls name={activeDefinition.name} dualTargets={hasIndependentCliAndApp}
+              desktop={capabilities.canLaunchDesktopApps && (hasIndependentCliAndApp || selected === 'claude-desktop' || selected === 'zcode' || selected === 'workbuddy' || selected === 'stepcode')}
+              cliService={selected === 'codex'} cliServiceRestarting={selected === 'codex' && cliServiceRestarting}
+              targets={activeLaunchTargets} enabled={launchEnabled} busyAction={busyAction}
+              harness={isDeepSeekHarnessClient ? deepSeekHarnessProcessStatus : null}
+              onLaunch={(target) => void launchAgent(target)} onRestart={() => void restartDesktopApp()}
+              onRestartCli={() => void restartCodexCliService()}
+              onStop={() => void stopDeepSeekHarness()} onRestartWeb={() => void restartDeepSeekHarness()} error={launchError} onErrorDismiss={() => setLaunchError('')} />
           ) : null}
           </div>
         </section>

@@ -369,6 +369,7 @@ function createAgentStatuses() {
     ['deepseek-harness', 'DeepSeek Harness'],
     ['zcode', 'ZCode'],
     ['workbuddy', 'WorkBuddy'],
+    ['stepcode', 'StepCode'],
     ['antigravity-cli', 'Antigravity CLI'],
     ['copilot-cli', 'Copilot CLI'],
     ['vscode-copilot', 'VSCode Copilot'],
@@ -405,10 +406,10 @@ function createAgentStatuses() {
           { id: 'app', label: 'Desktop App', detail: 'Browser Mock desktop entry point' },
           { id: 'cli', label: 'CLI', detail: 'Browser Mock command-line entry point' },
         ]
-      : [{ id: id === 'claude-desktop' || id === 'vscode-copilot' ? 'app' : 'cli', label: 'Launch', detail: 'Browser Mock launch target' }],
+      : [{ id: ['claude-desktop', 'vscode-copilot', 'stepcode'].includes(id) ? 'app' : 'cli', label: 'Launch', detail: 'Browser Mock launch target' }],
     version: `1.${index + 4}.0`,
-    cliVersion: id === 'claude-desktop' ? null : `1.${index + 4}.0`,
-    appVersion: id === 'claude-desktop' ? '0.12.8' : null,
+    cliVersion: id === 'claude-desktop' || id === 'stepcode' ? null : `1.${index + 4}.0`,
+    appVersion: id === 'claude-desktop' ? '0.12.8' : id === 'stepcode' ? '1.0.1' : null,
     pluginVersion: id === 'pi' ? '0.4.2' : null,
     configExists: true,
     configValid: true,
@@ -1171,7 +1172,7 @@ const ERROR_SCENARIO_COMMANDS = new Set([
 ]);
 
 
-const MOCK_AGENT_SOURCES = ['claude', 'codex', 'mcode', 'opencode', 'omp', 'pi', 'copilot', 'gemini', 'antigravity', 'kimi', 'workbuddy', 'codebuddy', 'dsh', 'grokbuild', 'zcode'];
+const MOCK_AGENT_SOURCES = ['claude', 'codex', 'mcode', 'opencode', 'omp', 'pi', 'copilot', 'gemini', 'antigravity', 'kimi', 'workbuddy', 'codebuddy', 'dsh', 'grokbuild', 'zcode', 'stepcode'];
 
 type MockAgentCounter = {
   inputTokens: number;
@@ -1279,6 +1280,7 @@ function mockAgentUsageReport(range: string, selected: string[], groupBy: string
     { source: 'claude', models: ['claude-opus-4-1', 'claude-sonnet-4-5'], base: 260_000, rate: 0.0000062, status: 'ok', idle: [2, 9] },
     { source: 'codex', models: ['gpt-5.2-codex', 'gpt-5'], base: 150_000, rate: 0.0000042, status: 'ok', idle: [3, 4, 11] },
     { source: 'pi', models: ['deepseek-v4.1-flash'], base: 52_000, rate: 0, status: 'archived', idle: [0, 1, 5] },
+    { source: 'stepcode', models: ['step-5'], base: 42_000, rate: 0, status: 'ok', idle: [1, 5] },
   ];
   const included = (source: string) => selected.length === 0 || selected.includes(source);
   const calendar = new Map<string, MockAgentCounter>();

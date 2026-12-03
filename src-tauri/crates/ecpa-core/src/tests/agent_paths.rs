@@ -406,7 +406,7 @@ fn zcode_windows_version_discovery_does_not_launch_the_application() {
         ),
     )
     .unwrap();
-    assert_eq!(read_zcode_app_version(&executable), None);
+    assert_eq!(read_desktop_executable_version(&executable), None);
     assert!(
         !marker.exists(),
         "version discovery launched the application"
