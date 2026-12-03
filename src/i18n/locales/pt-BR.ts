@@ -1400,7 +1400,7 @@ export const ptBR: Record<MessageKey, string> = {
   'config.diagnostics.error.nonNegativeInteger': 'O tamanho dos logs e a quantidade de logs de erro a manter devem ser números inteiros não negativos',
   'config.diagnostics.error.redisRetention': 'A retenção da fila de uso deve ser um número inteiro de 1 a 3600',
   'config.diagnostics.error.openLogs': 'Não foi possível abrir a pasta de logs: {{error}}',
-'config.webuiKey.title': 'Chave de gerenciamento do núcleo',
+  'config.webuiKey.title': 'Chave de gerenciamento do núcleo',
   'config.webuiKey.heading': 'Credencial de gerenciamento do núcleo',
   'config.webuiKey.description': 'Usada para acessar o console interno de gerenciamento do CPA e chamar a API de gerenciamento do núcleo. Ela é diferente das chaves de autenticação da API listadas acima.',
   'config.webuiKey.securityHint': 'A chave atual fica oculta por padrão e pode ser revelada, copiada ou redefinida a qualquer momento.',

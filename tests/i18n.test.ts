@@ -238,6 +238,7 @@ describe('i18n', () => {
       'apiAccess.provider.gemini',
       'apiAccess.field.baseUrl',
       'usage.unit.tokens',
+      'usage.agentUsage.metric.tokens',
       'app.theme.anime.name',
       'app.theme.custom.diagnostics',
       'app.nav.oauth',
