@@ -16,7 +16,27 @@ export default defineConfig({
         target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
         changeOrigin: false,
       },
+      '/v1': {
+        target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
+        changeOrigin: false,
+      },
+      '/v1beta': {
+        target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
+        changeOrigin: false,
+      },
       '/v8': {
+        target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
+        changeOrigin: false,
+      },
+      '/openai/v1': {
+        target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
+        changeOrigin: false,
+      },
+      '/backend-api/codex': {
+        target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
+        changeOrigin: false,
+      },
+      '/healthz': {
         target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317',
         changeOrigin: false,
       },

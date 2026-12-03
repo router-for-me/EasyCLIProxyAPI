@@ -7,14 +7,55 @@ use ecpa_core::AppHandle as CoreAppHandle;
 use std::{sync::LazyLock, time::Duration};
 
 const MAX_PROXY_REQUEST_BODY: usize = 64 * 1024 * 1024;
-const PLUGIN_BOOTSTRAP_SCRIPT: &str = r#"<script>(function(){try{var a=JSON.parse(localStorage.getItem('cli-proxy-auth')||'{}');if(!a||typeof a!=='object'||Array.isArray(a))a={};if(!a.state||typeof a.state!=='object'||Array.isArray(a.state))a.state={};if(!a.state.managementKey)a.state.managementKey='webui-session';localStorage.setItem('cli-proxy-auth',JSON.stringify(a));}catch(e){}})();</script>"#;
+const PLUGIN_BOOTSTRAP_SCRIPT: &str = concat!(
+    r#"<script>(function(){"#,
+    r#"try{"#,
+    r#"var a;"#,
+    r#"try{a=JSON.parse(localStorage.getItem('cli-proxy-auth'));}catch(e){}"#,
+    r#"if(!a||typeof a!=='object'||Array.isArray(a))a={};"#,
+    r#"if(!a.state||typeof a.state!=='object'||Array.isArray(a.state))a.state={};"#,
+    r#"a.state.apiBase=location.origin;"#,
+    r#"a.state.managementKey='webui-session';"#,
+    r#"localStorage.setItem('cli-proxy-auth',JSON.stringify(a));"#,
+    r#"}catch(e){}"#,
+    r#"try{"#,
+    r#"if(typeof window.fetch==='function'){"#,
+    r#"var f=window.fetch.bind(window);"#,
+    r#"window.fetch=function(input,init){"#,
+    r#"try{"#,
+    r#"var u=typeof input==='string'?input:(input instanceof URL?input.href:(input&&typeof input.url==='string'?input.url:''));"#,
+    r#"if(u&&new URL(u,location.href).origin===location.origin){"#,
+    r#"var reqOmit=typeof Request==='function'&&input instanceof Request&&input.credentials==='omit';"#,
+    r#"var initOmit=init&&init.credentials==='omit';"#,
+    r#"if(initOmit||(reqOmit&&(!init||init.credentials===undefined))){"#,
+    r#"return f(input,init?Object.assign({},init,{credentials:'same-origin'}):{credentials:'same-origin'});"#,
+    r#"}"#,
+    r#"}"#,
+    r#"}catch(e){}"#,
+    r#"return f(input,init);"#,
+    r#"};"#,
+    r#"}"#,
+    r#"}catch(e){}"#,
+    r#"})();</script>"#,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoreProxyMode {
+    /// Plugin UI/static resources under `/v0/resource/plugins/*`.
+    PluginResource,
+    /// CPA management APIs under `/v0/management/*` and `/v8/management/*`.
+    ManagementApi,
+    /// CPA inference/model APIs under `/v1/*`, `/v1beta/*`, `/openai/v1/*`,
+    /// `/backend-api/codex/*`, and `/healthz`.
+    CoreApi,
+}
 
 static CORE_PROXY_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
     reqwest::Client::builder()
         .no_proxy()
+        .no_gzip()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60))
         .danger_accept_invalid_certs(true)
         .build()
         .map_err(|error| format!("Failed to initialize local core proxy client: {error}"))
@@ -37,7 +78,7 @@ pub fn is_hop_by_hop_header(name: &str) -> bool {
 pub async fn proxy_to_local_core(
     core_app: &CoreAppHandle,
     req: Request<Body>,
-    inject_plugin_html_bootstrap: bool,
+    mode: CoreProxyMode,
 ) -> Response<Body> {
     let (origin, auth_header, _tls) = match ecpa_core::local_core_proxy_target(core_app) {
         Ok(target) => target,
@@ -82,18 +123,22 @@ pub async fn proxy_to_local_core(
     };
     let mut upstream_req = client.request(reqwest_method, &target_url);
 
+    let strip_authorization = !matches!(mode, CoreProxyMode::CoreApi);
+    let connection_tokens = connection_header_tokens(&parts.headers);
     for (name, value) in &parts.headers {
         let lower = name.as_str().to_ascii_lowercase();
         if is_hop_by_hop_header(&lower)
+            || connection_tokens.iter().any(|token| token == &lower)
             || matches!(
                 lower.as_str(),
                 "host"
                     | "cookie"
-                    | "authorization"
                     | "x-ecpa-client"
+                    | "x-management-key"
                     | "accept-encoding"
                     | "content-length"
             )
+            || (strip_authorization && lower == "authorization")
         {
             continue;
         }
@@ -105,8 +150,10 @@ pub async fn proxy_to_local_core(
         }
     }
 
-    if let Some(auth) = auth_header {
-        upstream_req = upstream_req.header(reqwest::header::AUTHORIZATION, auth);
+    if matches!(mode, CoreProxyMode::ManagementApi) {
+        if let Some(auth) = auth_header {
+            upstream_req = upstream_req.header(reqwest::header::AUTHORIZATION, auth);
+        }
     }
 
     if !body_bytes.is_empty() {
@@ -127,15 +174,24 @@ pub async fn proxy_to_local_core(
     let status = StatusCode::from_u16(upstream_resp.status().as_u16())
         .unwrap_or(StatusCode::BAD_GATEWAY);
     let upstream_headers = upstream_resp.headers().clone();
-    let is_html = upstream_headers
+    let content_type = upstream_headers
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+        .map(|ct| ct.to_ascii_lowercase());
+    let is_html = content_type
+        .as_deref()
+        .is_some_and(|ct| ct.contains("text/html"));
+    let is_event_stream = content_type
+        .as_deref()
+        .is_some_and(|ct| ct.contains("text/event-stream"));
+    let inject_plugin_html_bootstrap = matches!(mode, CoreProxyMode::PluginResource);
 
     let mut resp_builder = Response::builder().status(status);
+    let resp_connection_tokens = upstream_connection_header_tokens(&upstream_headers);
     for (name, value) in &upstream_headers {
         let lower = name.as_str().to_ascii_lowercase();
         if is_hop_by_hop_header(&lower)
+            || resp_connection_tokens.iter().any(|token| token == &lower)
             || matches!(
                 lower.as_str(),
                 "content-length" | "content-encoding" | "x-frame-options" | "set-cookie"
@@ -146,6 +202,19 @@ pub async fn proxy_to_local_core(
         // Allow same-origin iframe embedding for plugin pages.
         if lower == "content-security-policy" && inject_plugin_html_bootstrap {
             continue;
+        }
+        if lower == "cache-control" && inject_plugin_html_bootstrap && is_html {
+            continue;
+        }
+        if lower == "location" {
+            if let Ok(raw_location) = value.to_str() {
+                if let Some(rewritten) = rewrite_location_header(raw_location, &origin) {
+                    if let Ok(h_val) = HeaderValue::from_str(&rewritten) {
+                        resp_builder = resp_builder.header(header::LOCATION, h_val);
+                        continue;
+                    }
+                }
+            }
         }
         if let (Ok(h_name), Ok(h_val)) = (
             HeaderName::from_bytes(name.as_str().as_bytes()),
@@ -172,24 +241,59 @@ pub async fn proxy_to_local_core(
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
-    let bytes = match upstream_resp.bytes().await {
-        Ok(b) => b,
-        Err(error) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                format!("Failed to read local CPA core response: {error}"),
-            )
-                .into_response();
+    if is_event_stream {
+        if !upstream_headers.contains_key(reqwest::header::CACHE_CONTROL) {
+            resp_builder = resp_builder.header(header::CACHE_CONTROL, "no-cache, no-transform");
         }
-    };
-    if !inject_plugin_html_bootstrap
+        if !upstream_headers.contains_key("x-accel-buffering") {
+            resp_builder = resp_builder.header(
+                HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            );
+        }
+    } else if !inject_plugin_html_bootstrap
         && !upstream_headers.contains_key(reqwest::header::CACHE_CONTROL)
     {
         resp_builder = resp_builder.header(header::CACHE_CONTROL, "no-store");
     }
+
     resp_builder
-        .body(Body::from(bytes))
+        .body(Body::from_stream(upstream_resp.bytes_stream()))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn connection_header_tokens(headers: &axum::http::HeaderMap) -> Vec<String> {
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn upstream_connection_header_tokens(headers: &reqwest::header::HeaderMap) -> Vec<String> {
+    headers
+        .get_all(reqwest::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn rewrite_location_header(location: &str, core_origin: &str) -> Option<String> {
+    let origin = core_origin.trim_end_matches('/');
+    let rest = location.strip_prefix(origin)?;
+    if rest.is_empty() {
+        Some("/".to_string())
+    } else if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+        Some(rest.to_string())
+    } else {
+        None
+    }
 }
 
 fn percent_decode_path(raw: &str) -> String {
@@ -245,17 +349,34 @@ pub fn is_blocked_management_proxy_path(path: &str) -> bool {
     false
 }
 
-pub fn inject_bootstrap_into_html(html: &str) -> String {
+fn find_head_tag_end(html: &str) -> Option<usize> {
     let lower = html.to_ascii_lowercase();
-    if let Some(head_idx) = lower.find("<head") {
-        if let Some(close_rel) = lower[head_idx..].find('>') {
-            let insert_at = head_idx + close_rel + 1;
-            let mut out = String::with_capacity(html.len() + PLUGIN_BOOTSTRAP_SCRIPT.len());
-            out.push_str(&html[..insert_at]);
-            out.push_str(PLUGIN_BOOTSTRAP_SCRIPT);
-            out.push_str(&html[insert_at..]);
-            return out;
+    let bytes = lower.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find("<head") {
+        let start = search_from + rel;
+        let after = start + "<head".len();
+        if bytes
+            .get(after)
+            .is_some_and(|b| matches!(b, b'>' | b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            if let Some(close_rel) = lower[after..].find('>') {
+                return Some(after + close_rel + 1);
+            }
+            return None;
         }
+        search_from = after;
+    }
+    None
+}
+
+pub fn inject_bootstrap_into_html(html: &str) -> String {
+    if let Some(insert_at) = find_head_tag_end(html) {
+        let mut out = String::with_capacity(html.len() + PLUGIN_BOOTSTRAP_SCRIPT.len());
+        out.push_str(&html[..insert_at]);
+        out.push_str(PLUGIN_BOOTSTRAP_SCRIPT);
+        out.push_str(&html[insert_at..]);
+        return out;
     }
     format!("{PLUGIN_BOOTSTRAP_SCRIPT}{html}")
 }
@@ -270,7 +391,46 @@ mod tests {
         let output = inject_bootstrap_into_html(input);
         assert!(output.contains("<HEAD lang=\"en\"><script>"));
         assert!(output.contains("cli-proxy-auth"));
+        assert!(output.contains("apiBase=location.origin"));
+        assert!(output.contains("credentials:'same-origin'"));
         assert!(!output.contains("Bearer"));
+    }
+
+    #[test]
+    fn injects_plugin_bootstrap_ignores_header_tag_when_no_head_present() {
+        let input = "<html><body><header>Title</header><main>Body</main></body></html>";
+        let output = inject_bootstrap_into_html(input);
+        assert!(output.starts_with("<script>"));
+        assert!(!output.contains("<header><script>"));
+    }
+
+    #[test]
+    fn rewrites_local_core_location_redirects_only_for_exact_origin() {
+        assert_eq!(
+            rewrite_location_header(
+                "http://127.0.0.1:8317/v0/resource/plugins/demo/",
+                "http://127.0.0.1:8317"
+            )
+            .as_deref(),
+            Some("/v0/resource/plugins/demo/")
+        );
+        assert_eq!(
+            rewrite_location_header("http://127.0.0.1:8317", "http://127.0.0.1:8317").as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            rewrite_location_header("http://127.0.0.1:8317?foo=1", "http://127.0.0.1:8317")
+                .as_deref(),
+            Some("?foo=1")
+        );
+        assert_eq!(
+            rewrite_location_header("http://127.0.0.1:83170/other", "http://127.0.0.1:8317"),
+            None
+        );
+        assert_eq!(
+            rewrite_location_header("https://example.com/other", "http://127.0.0.1:8317"),
+            None
+        );
     }
 
     #[test]
