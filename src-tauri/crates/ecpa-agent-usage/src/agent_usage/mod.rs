@@ -10,6 +10,7 @@ mod kimi;
 mod mcode;
 mod opencode;
 mod pi;
+mod stepcode;
 mod workbuddy;
 mod zcode;
 mod zstd_frames;
@@ -57,6 +58,7 @@ pub(crate) const SOURCE_NAMES: &[&str] = &[
     "dsh",
     "grokbuild",
     "zcode",
+    "stepcode",
 ];
 
 #[derive(Debug, Default, Clone)]
@@ -263,6 +265,7 @@ pub(crate) fn source_files(home: &Path, source: &str) -> Vec<PathBuf> {
         "dsh" => dsh::discover_files(home),
         "grokbuild" => grokbuild::discover_files(home),
         "zcode" => zcode::discover_files(home),
+        "stepcode" => stepcode::discover_files(home),
         _ => Vec::new(),
     };
     files.truncate(MAX_SCAN_FILES);
@@ -270,7 +273,7 @@ pub(crate) fn source_files(home: &Path, source: &str) -> Vec<PathBuf> {
 }
 
 pub(crate) fn source_uses_cross_file_dedup(source: &str) -> bool {
-    matches!(source, "claude" | "kimi" | "dsh")
+    matches!(source, "claude" | "kimi" | "dsh" | "stepcode")
 }
 
 fn normalized_path_key(path: &Path) -> String {
@@ -340,6 +343,7 @@ pub(crate) fn read_usage_file_with_context(
         "dsh" => dsh::read_file(path, ctx, delta),
         "grokbuild" => grokbuild::read_file(path, delta),
         "zcode" => zcode::read_file(path, delta),
+        "stepcode" => stepcode::read_file(path, ctx, delta),
         _ => Ok(()),
     }
 }

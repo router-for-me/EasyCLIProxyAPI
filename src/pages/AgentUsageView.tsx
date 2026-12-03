@@ -62,6 +62,7 @@ const sourceLabels: Record<string, string> = {
   dsh: 'DeepSeek Harness',
   grokbuild: 'Grok Build',
   zcode: 'ZCode',
+  stepcode: 'StepCode',
 };
 
 const MODEL_PREVIEW_COUNT = 8;

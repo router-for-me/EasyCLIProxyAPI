@@ -146,7 +146,7 @@ pub(super) fn build_pi_known_files(files: &[PathBuf]) -> HashSet<PathBuf> {
     known
 }
 
-fn counter_from_usage_map(usage: &Map<String, Value>) -> Option<UsageCounter> {
+pub(super) fn counter_from_usage_map(usage: &Map<String, Value>) -> Option<UsageCounter> {
     let input = first_counter(usage, &["input", "input_tokens", "inputTokens"]).unwrap_or(0);
     let output = first_counter(usage, &["output", "output_tokens", "outputTokens"]).unwrap_or(0);
     let cache_read =
