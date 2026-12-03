@@ -158,7 +158,7 @@ fn read_workbuddy_bundle_executable(info_plist: &Path) -> Option<String> {
 
 pub(crate) fn read_workbuddy_app_version(executable: &Path) -> Option<String> {
     // Use file metadata, never run an Electron application with --version during detection.
-    read_zcode_app_version(executable)
+    read_desktop_executable_version(executable)
 }
 
 pub(crate) fn parse_workbuddy_config(content: Option<&str>) -> Result<Value, String> {

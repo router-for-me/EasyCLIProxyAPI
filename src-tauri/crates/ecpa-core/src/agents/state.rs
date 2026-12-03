@@ -730,6 +730,7 @@ pub(crate) fn fresh_agent_contents_with_oauth(
         ]),
         AgentClient::CopilotCli | AgentClient::VscodeCopilot => Err("Copilot template requires user directory information".into()),
         AgentClient::AntigravityCli => Err("Antigravity template requires installation and user directory information".into()),
+        AgentClient::StepCode => build_stepcode_template(&openai_base, api_key, model, models),
         AgentClient::WorkBuddy => Ok(vec![build_workbuddy_agent_config(
             None, &openai_base, api_key, model, models,
         )?]),
