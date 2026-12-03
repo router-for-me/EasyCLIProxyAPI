@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 const PROVIDER: &str = "ecpa-antigravity-acp";
 pub(super) const MAX_BODY: usize = 1024 * 1024;
+const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 pub(super) const IMAGE_UNSUPPORTED: &str = "The connected ACP CLI does not advertise image input; remove the image or use an image-capable CLI";
 pub(super) fn has_images(prompt: &[PromptBlock]) -> bool {
     prompt
@@ -1248,8 +1249,8 @@ fn plan_prompt(
     let size = prompt.iter().fold(system.len(), |size, block| {
         size.saturating_add(block.body_len())
     });
-    if size > MAX_BODY {
-        return Err("ACP prompt and system instructions exceed 1 MiB".into());
+    if size > MAX_REQUEST_BODY {
+        return Err("ACP prompt and system instructions exceed 16 MiB".into());
     }
     Ok((prompt, system))
 }
@@ -1479,6 +1480,17 @@ fn context_text(system: &str) -> &str {
 }
 
 impl Completion {
+    fn check_prompt_size(&self) -> Result<(), String> {
+        let size = self
+            .prompt
+            .iter()
+            .fold(self.system.len(), |n, b| n.saturating_add(b.body_len()));
+        if size > MAX_REQUEST_BODY {
+            return Err("ACP prompt and system instructions exceed 16 MiB".into());
+        }
+        Ok(())
+    }
+
     // Called only for a new ACP session. Stored identity and continuation deltas
     // always retain the canonical, unframed request.
     fn frame_opening(&mut self) -> Result<(), String> {
@@ -1490,9 +1502,9 @@ impl Completion {
             .prompt
             .iter()
             .fold(context.len(), |n, b| n.saturating_add(b.body_len()))
-            > MAX_BODY
+            > MAX_REQUEST_BODY
         {
-            return Err("ACP framed prompt exceeds 1 MiB".into());
+            return Err("ACP framed prompt exceeds 16 MiB".into());
         }
         self.prompt.insert(0, PromptBlock::Text { text: context });
         self.system.clear();
@@ -1667,17 +1679,18 @@ async fn handle_inner(
     };
     let bytes = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        Limited::new(request.into_body(), MAX_BODY).collect(),
+        Limited::new(request.into_body(), MAX_REQUEST_BODY).collect(),
     )
     .await
     {
         Ok(Ok(body)) => body.to_bytes(),
-        Ok(Err(_)) => {
+        Ok(Err(body_error)) if body_error.is::<http_body_util::LengthLimitError>() => {
             return error(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "ACP request exceeds 1 MiB or could not be read",
+                "ACP request exceeds the 16 MiB limit",
             )
         }
+        Ok(Err(_)) => return error(StatusCode::BAD_REQUEST, "ACP request body could not be read"),
         Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "ACP request body timed out"),
     };
     let value: Value = match serde_json::from_slice(&bytes) {
@@ -1935,6 +1948,17 @@ async fn handle_inner(
                     // history matching rejects changed attachments on continuation.
                     Some(session) => session,
                     None => {
+                        let (system, rewritten_matches) =
+                            super::prompt::sanitize_system_prompt(&request.system);
+                        request.system = system;
+                        if rewritten_matches > 0 {
+                            eprintln!(
+                                "ACP prompt rules matched {rewritten_matches} location(s) in system instructions"
+                            );
+                        }
+                        request
+                            .check_prompt_size()
+                            .map_err(RunError::InvalidRequest)?;
                         request.frame_opening().map_err(RunError::InvalidRequest)?;
                         let mut client = spawn(&worker_executable, &profile, &proxy)?;
                         client.initialize(&_guard.cancel)?;
