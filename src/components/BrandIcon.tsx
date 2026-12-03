@@ -8,6 +8,7 @@ import kimi from '../assets/icons/kimi-light.svg';
 import antigravity from '../assets/icons/antigravity.svg';
 import copilot from '../assets/icons/copilot.svg';
 import zcode from '../assets/icons/zcode.png';
+import stepcode from '../assets/icons/stepcode.png';
 import opencode from '../assets/icons/opencode.svg';
 import pi from '../assets/icons/pi-logo-on-light.svg';
 import vertex from '../assets/icons/vertex.svg';
@@ -30,6 +31,7 @@ const brands: [RegExp, string, boolean][] = [
 ];
 
 export function BrandIcon({ name, size = 18 }: { name: string; size?: number }) {
+  if (name.toLowerCase() === 'stepcode') return <img src={stepcode} width={size} height={size} alt="" aria-hidden="true" />;
   const match = brands.find(([pattern]) => pattern.test(name));
   return match
     ? <img src={match[1]} width={size} height={size} alt="" aria-hidden="true" data-monochrome={match[2] ? 'true' : undefined} />
