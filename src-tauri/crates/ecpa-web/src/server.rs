@@ -1,7 +1,7 @@
 use crate::{
     auth::{AuthManager, WebServerRuntimeInfo},
     config::WebServerConfig,
-    proxy::{is_blocked_management_proxy_path, proxy_to_local_core},
+    proxy::{is_blocked_management_proxy_path, proxy_to_local_core, CoreProxyMode},
     upload::stage_multipart_upload,
 };
 use axum::{
@@ -142,8 +142,15 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v0/resource/plugins", any(handle_plugin_proxy))
         .route("/v0/resource/plugins/{*rest}", any(handle_plugin_proxy))
+        .route("/v0/management", any(handle_management_proxy))
         .route("/v0/management/{*rest}", any(handle_management_proxy))
+        .route("/v8/management", any(handle_management_proxy))
         .route("/v8/management/{*rest}", any(handle_management_proxy))
+        .route("/v1/{*rest}", any(handle_core_api_proxy))
+        .route("/v1beta/{*rest}", any(handle_core_api_proxy))
+        .route("/openai/v1/{*rest}", any(handle_core_api_proxy))
+        .route("/backend-api/codex/{*rest}", any(handle_core_api_proxy))
+        .route("/healthz", any(handle_core_api_proxy))
         .fallback(get(handle_static_asset))
         .with_state(state)
 }
@@ -582,7 +589,7 @@ async fn handle_plugin_proxy(State(state): State<AppState>, req: Request) -> Res
             );
         }
     }
-    proxy_to_local_core(&state.core_app, req, true).await
+    proxy_to_local_core(&state.core_app, req, CoreProxyMode::PluginResource).await
 }
 
 async fn handle_management_proxy(State(state): State<AppState>, req: Request) -> Response {
@@ -613,16 +620,52 @@ async fn handle_management_proxy(State(state): State<AppState>, req: Request) ->
             );
         }
     }
-    proxy_to_local_core(&state.core_app, req, false).await
+    proxy_to_local_core(&state.core_app, req, CoreProxyMode::ManagementApi).await
+}
+
+async fn handle_core_api_proxy(State(state): State<AppState>, req: Request) -> Response {
+    if !state.auth.is_authenticated(req.headers()) {
+        return unauthorized_response();
+    }
+    let peer_ip = extract_peer_ip(req.extensions());
+    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        if let Err(reason) = state.auth.check_same_origin(peer_ip, req.headers()) {
+            return with_api_headers(
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({ "ok": false, "error": reason })),
+                )
+                    .into_response(),
+            );
+        }
+    }
+    proxy_to_local_core(&state.core_app, req, CoreProxyMode::CoreApi).await
+}
+
+fn is_reserved_backend_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api"
+            | "/v0"
+            | "/v1"
+            | "/v1beta"
+            | "/v8"
+            | "/openai/v1"
+            | "/backend-api"
+            | "/backend-api/codex"
+            | "/healthz"
+    ) || path.starts_with("/api/")
+        || path.starts_with("/v0/")
+        || path.starts_with("/v1/")
+        || path.starts_with("/v1beta/")
+        || path.starts_with("/v8/")
+        || path.starts_with("/openai/v1/")
+        || path.starts_with("/backend-api/")
 }
 
 async fn handle_static_asset(State(state): State<AppState>, req: Request) -> Response {
     let raw_path = req.uri().path();
-    if raw_path.starts_with("/api/")
-        || raw_path == "/api"
-        || raw_path.starts_with("/v0/")
-        || raw_path.starts_with("/v8/")
-    {
+    if is_reserved_backend_path(raw_path) {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     }
 
@@ -878,10 +921,11 @@ mod tests {
         .clone()
     }
 
-    fn test_state_with_host(
+    fn test_state_with_host_and_gui(
         host_addr: &str,
         no_auth: bool,
         file_config: WebUiFileConfig,
+        gui_config: ecpa_core::GuiConfigFile,
     ) -> (AppState, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "ecpa-web-server-test-{}",
@@ -919,9 +963,7 @@ mod tests {
             CancellationToken::new(),
         ));
         let core_app = CoreAppHandle::new(host);
-        core_app.manage(ecpa_core::GuiConfigState::new(
-            ecpa_core::GuiConfigFile::default(),
-        ));
+        core_app.manage(ecpa_core::GuiConfigState::new(gui_config));
         let bootstrap = AuthManager::initialize(&cfg).unwrap();
         let runtime = WebServerRuntimeInfo::from(&cfg);
         let state = AppState {
@@ -934,6 +976,19 @@ mod tests {
             shutdown: CancellationToken::new(),
         };
         (state, dir)
+    }
+
+    fn test_state_with_host(
+        host_addr: &str,
+        no_auth: bool,
+        file_config: WebUiFileConfig,
+    ) -> (AppState, PathBuf) {
+        test_state_with_host_and_gui(
+            host_addr,
+            no_auth,
+            file_config,
+            ecpa_core::GuiConfigFile::default(),
+        )
     }
 
     fn test_state_with(no_auth: bool, file_config: WebUiFileConfig) -> (AppState, PathBuf) {
@@ -1471,6 +1526,404 @@ mod tests {
             .unwrap();
         assert_eq!(login_resp.status(), StatusCode::OK);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn plugin_management_and_core_api_proxy_routes_forward_auth_and_stream_correctly() {
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_origin = format!("http://127.0.0.1:{mock_port}");
+        let redirect_target = format!("{mock_origin}/v0/resource/plugins/demo/ui");
+
+        let mock_router = Router::new()
+            .route(
+                "/v1/models",
+                get(|headers: HeaderMap| async move {
+                    Json(json!({
+                        "object": "list",
+                        "data": [{ "id": "gpt-test" }],
+                        "auth": headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()),
+                        "xApiKey": headers.get("x-api-key").and_then(|v| v.to_str().ok()),
+                        "hasCookie": headers.contains_key(header::COOKIE),
+                        "hasMgmtKey": headers.contains_key("x-management-key"),
+                    }))
+                }),
+            )
+            .route(
+                "/v1/responses",
+                post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+                    Json(json!({
+                        "ok": true,
+                        "auth": headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()),
+                        "body": String::from_utf8_lossy(&body),
+                    }))
+                }),
+            )
+            .route(
+                "/v1beta/models",
+                get(|req: Request| async move {
+                    Json(json!({
+                        "models": [{ "name": "models/gemini-test" }],
+                        "query": req.uri().query(),
+                        "googKey": req.headers().get("x-goog-api-key").and_then(|v| v.to_str().ok()),
+                    }))
+                }),
+            )
+            .route(
+                "/openai/v1/videos/vid_1",
+                get(|| async { Json(json!({ "id": "vid_1" })) }),
+            )
+            .route(
+                "/backend-api/codex/responses",
+                post(|| async { Json(json!({ "codex": true })) }),
+            )
+            .route("/healthz", get(|| async { Json(json!({ "status": "ok" })) }))
+            .route(
+                "/v0/management/plugins/demo/state",
+                get(|headers: HeaderMap| async move {
+                    Json(json!({
+                        "auth": headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()),
+                        "hasCookie": headers.contains_key(header::COOKIE),
+                        "hasMgmtKey": headers.contains_key("x-management-key"),
+                    }))
+                }),
+            )
+            .route(
+                "/v0/management/plugins/demo/events",
+                get(|| async move {
+                    let stream = futures_util::stream::iter(vec![
+                        Ok::<_, Infallible>(axum::body::Bytes::from_static(b"data: one\n\n")),
+                        Ok::<_, Infallible>(axum::body::Bytes::from_static(b"data: two\n\n")),
+                    ]);
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/v0/resource/plugins/demo/ui",
+                get(|headers: HeaderMap| async move {
+                    assert!(!headers.contains_key(header::COOKIE));
+                    assert!(!headers.contains_key(header::AUTHORIZATION));
+                    assert!(!headers.contains_key("x-management-key"));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .header(header::CACHE_CONTROL, "public, max-age=60")
+                        .header("x-frame-options", "DENY")
+                        .header("content-security-policy", "frame-ancestors 'none'")
+                        .body(Body::from("<!doctype html><html><head><title>Demo</title></head><body>ok</body></html>"))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/v0/resource/plugins/demo/redirect",
+                get(move || {
+                    let location = redirect_target.clone();
+                    async move {
+                        Response::builder()
+                            .status(StatusCode::FOUND)
+                            .header(header::LOCATION, location)
+                            .body(Body::empty())
+                            .unwrap()
+                    }
+                }),
+            );
+
+        let mock_server = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_router).await;
+        });
+
+        let gui_cfg: ecpa_core::GuiConfigFile = toml::from_str(&format!(
+            "host = \"127.0.0.1\"\nport = {mock_port}\nmanagement-secret-key = \"real-core-mgmt-key\"\n"
+        ))
+        .unwrap();
+        let (state, dir) =
+            test_state_with_host_and_gui(DEFAULT_WEB_HOST, false, WebUiFileConfig::default(), gui_cfg);
+        let router = build_router(state);
+
+        // Unauthenticated /v1/models must be rejected with 401 (never SPA index.html)
+        let unauth_models = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_models.status(), StatusCode::UNAUTHORIZED);
+
+        // Login to obtain a WebUI session cookie
+        let login = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/auth/login")
+                    .header("x-ecpa-client", "webui")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"password":"test-pass-1234"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK);
+        let cookie_pair = login
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // /v1/models proxies to local CPA and preserves client API-key headers (not management key)
+        let models_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1/models")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::AUTHORIZATION, "Bearer client-api-key-123")
+                    .header("x-api-key", "custom-api-key")
+                    .header("x-management-key", "leaked-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(models_resp.status(), StatusCode::OK);
+        let models_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(models_resp.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(models_json["data"][0]["id"], "gpt-test");
+        assert_eq!(models_json["auth"], "Bearer client-api-key-123");
+        assert_eq!(models_json["xApiKey"], "custom-api-key");
+        assert_eq!(models_json["hasCookie"], false);
+        assert_eq!(models_json["hasMgmtKey"], false);
+
+        // Cross-origin POST to /v1/responses is rejected
+        let cross_origin_api = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/responses")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::HOST, "127.0.0.1:9317")
+                    .header(header::ORIGIN, "http://evil.example:9317")
+                    .body(Body::from(r#"{"model":"gpt-test"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_origin_api.status(), StatusCode::FORBIDDEN);
+
+        // Same-origin POST to /v1/responses succeeds
+        let responses_ok = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/responses")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::HOST, "127.0.0.1:9317")
+                    .header(header::ORIGIN, "http://127.0.0.1:9317")
+                    .header(header::AUTHORIZATION, "Bearer client-api-key-123")
+                    .body(Body::from(r#"{"model":"gpt-test"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(responses_ok.status(), StatusCode::OK);
+        let responses_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(responses_ok.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(responses_json["auth"], "Bearer client-api-key-123");
+        assert_eq!(responses_json["body"], r#"{"model":"gpt-test"}"#);
+
+        // Additional CPA API prefixes (/v1beta, /openai/v1, /backend-api/codex, /healthz)
+        let v1beta_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v1beta/models?key=gem-key")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header("x-goog-api-key", "goog-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(v1beta_resp.status(), StatusCode::OK);
+        let v1beta_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(v1beta_resp.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v1beta_json["query"], "key=gem-key");
+        assert_eq!(v1beta_json["googKey"], "goog-key");
+
+        for (method, uri) in [
+            (Method::GET, "/openai/v1/videos/vid_1"),
+            (Method::POST, "/backend-api/codex/responses"),
+            (Method::GET, "/healthz"),
+        ] {
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(header::COOKIE, &cookie_pair)
+                        .header(header::HOST, "127.0.0.1:9317")
+                        .header(header::ORIGIN, "http://127.0.0.1:9317")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+        }
+
+        // Management proxy replaces caller auth with local CPA management key and strips X-Management-Key
+        let mgmt_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v0/management/plugins/demo/state")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::AUTHORIZATION, "Bearer webui-session")
+                    .header("x-management-key", "webui-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mgmt_resp.status(), StatusCode::OK);
+        let mgmt_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(mgmt_resp.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mgmt_json["auth"], "Bearer real-core-mgmt-key");
+        assert_eq!(mgmt_json["hasCookie"], false);
+        assert_eq!(mgmt_json["hasMgmtKey"], false);
+
+        // SSE responses from plugins stream with no-buffering headers
+        let sse_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v0/management/plugins/demo/events")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sse_resp.status(), StatusCode::OK);
+        assert_eq!(sse_resp.headers().get("x-accel-buffering").unwrap(), "no");
+        assert_eq!(
+            sse_resp.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache, no-transform"
+        );
+        let sse_body = axum::body::to_bytes(sse_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        assert_eq!(sse_body.as_ref(), b"data: one\n\ndata: two\n\n");
+
+        // Plugin HTML resource strips framing headers, avoids duplicate Cache-Control, and injects bootstrap
+        let ui_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v0/resource/plugins/demo/ui")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::AUTHORIZATION, "Bearer webui-session")
+                    .header("x-management-key", "webui-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ui_resp.status(), StatusCode::OK);
+        assert!(ui_resp.headers().get("x-frame-options").is_none());
+        assert!(ui_resp.headers().get("content-security-policy").is_none());
+        let cc_values: Vec<_> = ui_resp
+            .headers()
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .collect();
+        assert_eq!(cc_values, vec![&HeaderValue::from_static("no-store")]);
+        let ui_html = String::from_utf8(
+            axum::body::to_bytes(ui_resp.into_body(), 1024 * 64)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(ui_html.contains("<head><script>"));
+        assert!(ui_html.contains("apiBase=location.origin"));
+        assert!(ui_html.contains("credentials:'same-origin'"));
+
+        // Redirects pointing to local CPA origin are rewritten to relative paths
+        let redirect_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/v0/resource/plugins/demo/redirect")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(redirect_resp.status(), StatusCode::FOUND);
+        assert_eq!(
+            redirect_resp.headers().get(header::LOCATION).unwrap(),
+            "/v0/resource/plugins/demo/ui"
+        );
+
+        // Bare reserved backend prefixes must return 404, never SPA index.html
+        for bare in ["/v1", "/v1beta", "/openai/v1", "/backend-api"] {
+            let not_found = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::GET)
+                        .uri(bare)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(not_found.status(), StatusCode::NOT_FOUND, "uri={bare}");
+        }
+
+        mock_server.abort();
         let _ = fs::remove_dir_all(&dir);
     }
 }
