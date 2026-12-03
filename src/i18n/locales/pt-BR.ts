@@ -1602,6 +1602,8 @@ export const ptBR: Record<MessageKey, string> = {
   "agents.copilotSetup.timeout": "O assistente não confirmou em dois minutos. Feche eventuais janelas Extension Development Host ainda abertas, verifique o perfil padrão e se o Copilot está ativado e tente novamente. Mantenha abertas as janelas normais do editor.",
   'agents.description.antigravityCli': 'Configura o Antigravity CLI com a API do CPA compatível com o Gemini',
   'agents.modify.antigravityCliHint': 'Após aplicar a configuração, use o botão Iniciar nesta página. O CPA passa o endpoint e a chave ao processo de linha de comando. Para executar agy diretamente, defina as variáveis de ambiente manualmente.',
+  'agents.description.stepcode': 'Define o modelo padrão do StepCode pela API do CPA compatível com OpenAI',
+  'agents.modify.stepcodeRestart': 'Após aplicar a configuração, reinicie o StepCode e inicie uma nova sessão para usar o modelo do CPA.',
   'agents.description.workbuddy': 'Configura um modelo personalizado no WorkBuddy com a API OpenAI Chat Completions do CPA',
   'agents.modify.workbuddyHint': 'Após aplicar, selecione “CPA:nome do modelo” no WorkBuddy. Se ele não aparecer, reinicie o aplicativo. As conversas existentes mantêm o modelo selecionado.',
   'agents.description.zcode': 'Usa a API Anthropic Messages e o catálogo dinâmico de modelos do CPA',

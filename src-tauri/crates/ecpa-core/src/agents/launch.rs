@@ -237,6 +237,12 @@ pub(crate) async fn launch_agent(
             let directory = resolve_launch_directory(working_directory.as_deref(), &home)?;
             launch_vscode_directory(&executable, &directory)
         }
+        (AgentClient::StepCode, "app") => {
+            let executable = manual_desktop_path(executable_override).map(Path::to_path_buf)
+                .or_else(|| find_stepcode_desktop_executable(&home))
+                .ok_or_else(|| "StepCode application not found".to_string())?;
+            launch_desktop_agent(&executable, client.name())
+        }
         (AgentClient::WorkBuddy, "app") => {
             let executable = manual_desktop_path(executable_override).map(Path::to_path_buf)
                 .or_else(|| find_workbuddy_desktop_executable(&home))
@@ -259,7 +265,7 @@ pub(crate) async fn launch_agent(
                 .ok_or_else(|| "DeepSeek Harness Desktop application not found".to_string())?;
             launch_desktop_agent(&executable, "DeepSeek Harness Desktop")
         }
-        (AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy, "cli") => {
+        (AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::StepCode, "cli") => {
             Err(format!("{} does not support CLI launch mode", client.name()))
         }
         (AgentClient::Codex, "cli") => {
@@ -850,6 +856,7 @@ pub(crate) async fn restart_agent_app(
             | AgentClient::ClaudeDesktop
             | AgentClient::ZCode
             | AgentClient::WorkBuddy
+            | AgentClient::StepCode
     ) {
         return Err(format!("{} does not support restarting the desktop application", client.name()));
     }
@@ -1035,6 +1042,7 @@ fn find_desktop_restart_target(
         AgentClient::ZCode => {
             find_zcode_desktop_executable(home).map(DesktopAppTarget::Application)
         }
+        AgentClient::StepCode => find_stepcode_desktop_executable(home).map(DesktopAppTarget::Application),
         AgentClient::WorkBuddy => {
             find_workbuddy_desktop_executable(home).map(DesktopAppTarget::Application)
         }

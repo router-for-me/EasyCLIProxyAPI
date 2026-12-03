@@ -1763,6 +1763,8 @@ export const ru: Record<MessageKey, string> = {
   'agents.copilotSetup.timeout': 'Помощник не подтвердил результат за две минуты. Закройте оставшееся окно Extension Development Host, проверьте профиль по умолчанию и включенный Copilot и повторите. Обычные окна редактора оставьте открытыми.',
   'agents.description.antigravityCli': 'Настройте Antigravity CLI с Gemini-совместимым API CPA',
   'agents.modify.antigravityCliHint': 'После применения конфигурации используйте «Запустить» на этой странице. CPA передает этой CLI-процессу эндпоинт и ключ. При запуске agy напрямую переменные окружения нужно задать самостоятельно.',
+  'agents.description.stepcode': 'Настраивает модель StepCode по умолчанию через OpenAI-совместимый API CPA',
+  'agents.modify.stepcodeRestart': 'После применения настроек перезапустите StepCode и начните новый сеанс, чтобы использовать модель CPA.',
   'agents.description.workbuddy': 'Configures a WorkBuddy custom Модель using the CPA OpenAI Chat Completions API',
   'agents.modify.workbuddyHint': 'После применения выберите «CPA:имя модели» в WorkBuddy. Если пункта нет, перезапустите приложение; существующие диалоги сохраняют выбранную модель.',
   'agents.description.zcode': 'Использует Anthropic Messages API CPA и динамический каталог моделей',
