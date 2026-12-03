@@ -681,7 +681,7 @@ export const jaOverrides = {
   'quota.queryableCredentials.other': '照会可能な認証情報 {count} 件',
   'quota.credentials.one': '認証情報 {count} 件',
   'quota.credentials.other': '認証情報 {count} 件',
-  'quota.filter.label': 'カテゴリで絞り込む',
+  'quota.filter.label': 'プロバイダーで絞り込む',
   'quota.search.placeholder': '認証情報を検索',
   'quota.search.clear': '検索をクリア',
   'quota.search.empty': '一致する認証情報がありません',

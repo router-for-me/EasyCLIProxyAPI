@@ -988,7 +988,7 @@ export const ru: Record<MessageKey, string> = {
   'quota.queryableCredentials.other': 'Учетных данных с квотой: {count}',
   'quota.credentials.one': 'Учетных данных: {count}',
   'quota.credentials.other': 'Учетных данных: {count}',
-  'quota.filter.label': 'Фильтр по категории',
+  'quota.filter.label': 'Фильтр по провайдеру',
   'quota.search.placeholder': 'Поиск учётных данных',
   'quota.search.clear': 'Очистить поиск',
   'quota.search.empty': 'Нет подходящих учётных данных',
