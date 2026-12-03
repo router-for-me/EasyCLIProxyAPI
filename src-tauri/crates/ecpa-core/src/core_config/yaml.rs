@@ -467,6 +467,67 @@ pub(crate) fn read_core_sensitive_words_settings() -> Result<CoreSensitiveWordsS
     core_sensitive_words_settings_from_value(&document)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CoreAntigravityPromptRules {
+    pub sensitive_words: Vec<String>,
+    pub replacements: std::collections::BTreeMap<String, String>,
+    pub patterns: Vec<(String, String)>,
+}
+
+pub fn read_core_antigravity_prompt_rules() -> Result<CoreAntigravityPromptRules, String> {
+    let _config_guard = lock_core_config_file()?;
+    let (_, document) = read_core_config_document()?;
+    core_antigravity_prompt_rules_from_value(&document)
+}
+
+pub(crate) fn core_antigravity_prompt_rules_from_value(
+    document: &serde_norway::Value,
+) -> Result<CoreAntigravityPromptRules, String> {
+    let settings = core_sensitive_words_settings_from_value(document)?;
+    let root = document
+        .as_mapping()
+        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    let value = nested_yaml_value(
+        root,
+        &[
+            "oauth",
+            "providers",
+            "antigravity",
+            "sensitive-patterns-replace",
+        ],
+    )
+    .or_else(|| nested_yaml_value(root, &["antigravity", "sensitive-patterns-replace"]));
+    let mut patterns = Vec::new();
+    if let Some(value) = value.filter(|value| !value.is_null()) {
+        let sequence = value.as_sequence().ok_or_else(|| {
+            "antigravity.sensitive-patterns-replace must be a list of rules".to_string()
+        })?;
+        for rule in sequence {
+            let mapping = rule.as_mapping().ok_or_else(|| {
+                "Each antigravity sensitive pattern rule must be a mapping".to_string()
+            })?;
+            let pattern = yaml_mapping_value(mapping, "pattern")
+                .and_then(serde_norway::Value::as_str)
+                .filter(|pattern| !pattern.trim().is_empty())
+                .ok_or_else(|| {
+                    "Each antigravity sensitive pattern rule needs a pattern".to_string()
+                })?;
+            let replacement = match yaml_mapping_value(mapping, "replacement") {
+                Some(value) => value.as_str().ok_or_else(|| {
+                    "Antigravity sensitive pattern replacement must be a string".to_string()
+                })?,
+                None => "",
+            };
+            patterns.push((pattern.to_string(), replacement.to_string()));
+        }
+    }
+    Ok(CoreAntigravityPromptRules {
+        sensitive_words: settings.antigravity_sensitive_words,
+        replacements: settings.antigravity_sensitive_words_replace,
+        patterns,
+    })
+}
+
 pub(crate) fn patch_core_sensitive_words_yaml(
     content: &str,
     settings: &CoreSensitiveWordsSettings,

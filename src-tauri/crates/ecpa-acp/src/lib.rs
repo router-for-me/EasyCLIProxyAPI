@@ -4,6 +4,7 @@ mod bridge;
 #[cfg(test)]
 mod lifecycle_tests;
 pub mod manual_auth;
+mod prompt;
 mod request_pool;
 mod rpc;
 mod tool_transport;

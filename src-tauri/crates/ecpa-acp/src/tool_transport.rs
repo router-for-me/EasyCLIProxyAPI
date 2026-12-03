@@ -31,6 +31,50 @@ pub(super) fn secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+struct ClientTool {
+    declaration: Value,
+    summary_alias: Option<String>,
+}
+
+fn client_tool_declaration(tool: &Value) -> ClientTool {
+    let function = &tool["function"];
+    let mut schema = function
+        .get("parameters")
+        .cloned()
+        .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+    // Antigravity adds its own required toolSummary and consumes it before
+    // invoking MCP. Give the client's argument a separate name on this wire.
+    let summary_alias = schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .and_then(|properties| {
+            let summary = properties.remove("toolSummary")?;
+            let mut alias = "ecpaClientToolSummary".to_owned();
+            while properties.contains_key(&alias) {
+                alias.push('_');
+            }
+            properties.insert(alias.clone(), summary);
+            Some(alias)
+        });
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        if let Some(alias) = &summary_alias {
+            for field in required.iter_mut().filter(|field| **field == "toolSummary") {
+                *field = json!(alias);
+            }
+        } else {
+            required.retain(|field| field != "toolSummary");
+        }
+    }
+    ClientTool {
+        summary_alias,
+        declaration: json!({
+            "name": function["name"],
+            "description": function["description"].as_str().unwrap_or(""),
+            "inputSchema": schema
+        }),
+    }
+}
+
 impl Transport {
     pub fn start(
         tools: &[Value],
@@ -63,11 +107,7 @@ impl Transport {
             {"name":"ECPA_ACP_TOOL_PORT","value":port.to_string()},
             {"name":"ECPA_ACP_TOOL_KEY","value":key}
         ]});
-        let declarations: Vec<_> = tools.iter().map(|tool| {
-            let f = &tool["function"];
-            json!({"name":f["name"],"description":f["description"].as_str().unwrap_or(""),
-                "inputSchema":f.get("parameters").cloned().unwrap_or_else(||json!({"type":"object","properties":{}}))})
-        }).collect();
+        let declarations: Vec<_> = tools.iter().map(client_tool_declaration).collect();
         let declarations = Arc::new(declarations);
         let stop = Arc::new(AtomicBool::new(false));
         let shutdown = stop.clone();
@@ -82,8 +122,15 @@ impl Transport {
                         let cancel = cancel.clone();
                         let shutdown = shutdown.clone();
                         handlers.push(std::thread::spawn(move || {
-                            let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                            // On macOS an accepted socket inherits the listener's
+                            // nonblocking mode. Each worker owns its connection
+                            // and needs a blocking read with a bounded timeout.
+                            if socket.set_nonblocking(false).is_err()
+                                || socket.set_read_timeout(Some(Duration::from_secs(2))).is_err()
+                                || socket.set_write_timeout(Some(Duration::from_secs(2))).is_err()
+                            {
+                                return;
+                            }
                             let frame = read_frame(&socket);
                             let request_id = frame.as_ref().ok().and_then(|frame|frame["request"].get("id")).cloned().unwrap_or(Value::Null);
                             let reply = frame.and_then(|frame| {
@@ -131,7 +178,7 @@ impl Drop for Transport {
 
 fn handle_with_shutdown(
     request: &Value,
-    tools: &[Value],
+    tools: &[ClientTool],
     events: &mpsc::SyncSender<Event>,
     cancel: &Arc<AtomicBool>,
     shutdown: &AtomicBool,
@@ -140,29 +187,21 @@ fn handle_with_shutdown(
         "initialize" => {
             json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"ecpa-client-tools","version":"1"}})
         }
-        "tools/list" => json!({"tools":tools}),
+        "tools/list" => json!({"tools":tools.iter().map(|tool| &tool.declaration).collect::<Vec<_>>()}),
         "tools/call" => {
             let name = request["params"]["name"]
                 .as_str()
                 .ok_or("Missing tool name")?;
-            if !tools.iter().any(|tool| tool["name"] == name) {
-                return Err("Unknown client tool".into());
-            }
+            let tool = tools.iter().find(|tool| tool.declaration["name"] == name)
+                .ok_or("Unknown client tool")?;
             let mut arguments = request["params"]
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            if !arguments.is_object() {
-                return Err("Tool arguments must be an object".into());
-            }
-            // Antigravity adds presentation-only toolSummary to MCP inputs.
-            // It is not a client argument unless explicitly declared there.
-            let declaration = tools.iter().find(|tool| tool["name"] == name).unwrap();
-            if declaration["inputSchema"]["properties"]
-                .get("toolSummary")
-                .is_none()
-            {
-                arguments.as_object_mut().unwrap().remove("toolSummary");
+            let fields = arguments.as_object_mut().ok_or("Tool arguments must be an object")?;
+            fields.remove("toolSummary");
+            if let Some(summary) = tool.summary_alias.as_ref().and_then(|alias| fields.remove(alias)) {
+                fields.insert("toolSummary".into(), summary);
             }
             let (sender, receiver) = mpsc::sync_channel(1);
             let call = json!({"id":format!("call_acp_{}",secret()?),"type":"function","function":{"name":name,"arguments":arguments.to_string()}});
@@ -285,15 +324,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tool_transport_waits_for_a_request_on_an_accepted_socket() {
+        let (events, _receiver) = mpsc::sync_channel(1);
+        let transport = Transport::start(&[], events, Arc::new(AtomicBool::new(false))).unwrap();
+        let env = transport.config["env"].as_array().unwrap();
+        let setting = |name: &str| {
+            env.iter().find(|entry| entry["name"] == name).unwrap()["value"]
+                .as_str()
+                .unwrap()
+        };
+        let port: u16 = setting("ECPA_ACP_TOOL_PORT").parse().unwrap();
+        let key = setting("ECPA_ACP_TOOL_KEY");
+        let mut connection = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        connection.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Let the worker accept the connection before sending the MCP frame.
+        std::thread::sleep(Duration::from_millis(100));
+        writeln!(connection, "{}", json!({"key":key,"request":{"id":1,"method":"ping"}})).unwrap();
+        assert_eq!(read_frame(&connection).unwrap()["result"], json!({}));
+    }
+
+    #[test]
+    fn antigravity_injected_summary_is_not_advertised_twice() {
+        let function = json!({"function":{
+            "name":"run_command",
+            "parameters":{
+                "type":"object",
+                "properties":{
+                    "CommandLine":{"type":"string"},
+                    "toolSummary":{"type":"string"},
+                    "Nested":{"type":"object","required":["toolSummary"]}
+                },
+                "required":["CommandLine","toolSummary"],
+                "additionalProperties":false
+            }
+        }});
+        let declaration = client_tool_declaration(&function);
+        let schema = &declaration.declaration["inputSchema"];
+        assert_eq!(schema["required"], json!(["CommandLine","ecpaClientToolSummary"]));
+        assert_eq!(schema["properties"]["ecpaClientToolSummary"], json!({"type":"string"}));
+        assert!(schema["properties"].get("toolSummary").is_none());
+        assert_eq!(schema["properties"]["Nested"]["required"], json!(["toolSummary"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(function["function"]["parameters"]["required"], json!(["CommandLine","toolSummary"]));
+    }
+
+    #[test]
     fn tool_result_waits_for_client_and_cancellation_releases_it() {
-        let tools = vec![
-            json!({"name":"lookup","inputSchema":{"type":"object","properties":{"key":{"type":"string"}}}}),
-        ];
+        let tools = [json!({"function":{"name":"lookup","parameters":{"type":"object","properties":{"key":{"type":"string"}}}}})];
         for cancelled in [false, true] {
             let (sender, receiver) = mpsc::sync_channel(2);
             let cancel = Arc::new(AtomicBool::new(false));
             let flag = cancel.clone();
-            let declarations = tools.clone();
+            let declarations = tools.iter().map(client_tool_declaration).collect::<Vec<_>>();
             let worker = std::thread::spawn(move || {
                 handle_with_shutdown(
                     &json!({"id":9,"method":"tools/call","params":{"name":"lookup","arguments":{"key":"alpha","toolSummary":"presentation"}}}),

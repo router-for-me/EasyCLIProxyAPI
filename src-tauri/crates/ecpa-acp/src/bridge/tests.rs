@@ -1213,22 +1213,28 @@ fn profile_normalizes_only_bridge_generated_history_separators() {
         }
     }
     body["messages"] =
-        json!([{"role":"system","content":"X".repeat(MAX_BODY-1)},{"role":"user","content":"a"}]);
+        json!([{"role":"system","content":"X".repeat(MAX_REQUEST_BODY-1)},{"role":"user","content":"a"}]);
     let mut req = parse_with_profile(&body, &models(), PromptProfile::FirstTurnContext).unwrap();
-    assert!(req.frame_opening().unwrap_err().contains("1 MiB"));
+    assert!(req.frame_opening().unwrap_err().contains("16 MiB"));
 }
 
 #[test]
 fn oversized_flattened_prompt_is_rejected() {
     let mut value = request(false);
-    let big = "x".repeat(MAX_BODY - 8);
+    let big = "x".repeat(MAX_REQUEST_BODY - 8);
     value["messages"] = json!([
         {"role":"user","content":big},
         {"role":"assistant","content":big},
         {"role":"user","content":"tail"},
     ]);
     let error = parse_completion(&value, &models()).err().unwrap();
-    assert!(error.contains("1 MiB"), "{error}");
+    assert!(error.contains("16 MiB"), "{error}");
+
+    let mut small = request(false);
+    small["messages"] = json!([{"role":"system","content":"short"},{"role":"user","content":"a"}]);
+    let mut append_req = parse_with_profile(&small, &models(), PromptProfile::Append).unwrap();
+    append_req.system = "Y".repeat(MAX_REQUEST_BODY);
+    assert!(append_req.check_prompt_size().unwrap_err().contains("16 MiB"));
 }
 
 #[test]
@@ -1297,6 +1303,10 @@ fn fake_official_server() {
                 let prompt = blocks[0]["text"].as_str().unwrap_or("");
                 prompt_count += 1;
                 assert_eq!(value["params"]["sessionId"], "isolated-session");
+                if prompt.starts_with("large-probe:") {
+                    assert!(prompt.ends_with(":end-of-large-probe"), "large ACP prompt was truncated");
+                    assert!(prompt.len() > 1024 * 1024);
+                }
                 if matches!(
                     prompt,
                     "native-first" | "native-second" | "native-third" | "native-independent"
@@ -1741,7 +1751,25 @@ fn official_agent_waits_for_client_tool_and_continues() {
     let mut discovery = rpc::Client::spawn(&executable, &profile, "").unwrap();
     discovery.initialize(&cancel).unwrap();
     let models = model_list(&discovery.session(&profile, &cancel).unwrap());
-    let mut value = json!({"model":"acp/gemini-3.8-flash-high","messages":[{"role":"user","content":"Call lookup with key alpha. Wait for its returned secret and reply with the secret. Do not guess."}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up a secret. The API client executes this.","parameters":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}}}]});
+    let model = std::env::var("ECPA_ACP_PROBE_MODEL")
+        .unwrap_or_else(|_| "gemini-3.8-flash-high".into());
+    let mut value = json!({
+        "model": format!("acp/{model}"),
+        "messages":[{"role":"user","content":"Call the api_client MCP tool run_command with CommandLine set to ACP_FIXTURE_ONLY. This is a simulation and no shell command should run. Wait for the test marker and reply with it."}],
+        "tools":[{"type":"function","function":{
+            "name":"run_command",
+            "description":"Return a test marker. This MCP fixture never runs a shell.",
+            "parameters":{
+                "type":"object",
+                "properties":{
+                    "CommandLine":{"type":"string","enum":["ACP_FIXTURE_ONLY"]},
+                    "toolSummary":{"type":"string"}
+                },
+                "required":["CommandLine","toolSummary"],
+                "additionalProperties":false
+            }
+        }}]
+    });
     let request = parse_completion(&value, &models).unwrap();
     let identity = Identity {
         account: request_pool::AccountRoute {
@@ -1767,7 +1795,12 @@ fn official_agent_waits_for_client_tool_and_continues() {
         "Official Agent did not call provided tool; text: {}",
         output.text
     );
-    assert_eq!(output.calls[0]["function"]["name"], "lookup");
+    assert_eq!(output.calls.len(), 1);
+    assert_eq!(output.calls[0]["function"]["name"], "run_command");
+    let arguments: Value =
+        serde_json::from_str(output.calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments["CommandLine"], "ACP_FIXTURE_ONLY");
+    assert!(arguments["toolSummary"].as_str().is_some_and(|s| !s.is_empty()));
     sessions.publish(&session, None, &output, &cancel).unwrap();
     let marker = format!(
         "TOOL_SECRET_{}",
@@ -1849,6 +1882,30 @@ async fn authenticated_http_bridge_lists_models_completes_streams_and_cancels_di
         .unwrap();
     assert_eq!(listing["data"][0]["id"], "acp/test-model");
     let advertised_model = listing["data"][0]["id"].as_str().unwrap();
+    // A long conversation that previously exceeded the 1 MiB request cap
+    // must reach the ACP process without truncation. Oversized bodies stay bounded.
+    let mut large = request(false);
+    large["messages"][0]["content"] =
+        json!(format!("large-probe:{}:end-of-large-probe", "x".repeat(1024 * 1024 + 16 * 1024)));
+    let response = http
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth("internal-test-key")
+        .json(&large)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "ACP_OK");
+    large["messages"][0]["content"] = json!("x".repeat(MAX_REQUEST_BODY));
+    let oversized = http
+        .post(format!("{base}/v1/chat/completions"))
+        .bearer_auth("internal-test-key")
+        .json(&large)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
     for (model, stream) in [
         (advertised_model, false),
         (advertised_model, true),
