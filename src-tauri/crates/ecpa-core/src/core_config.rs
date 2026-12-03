@@ -26,6 +26,6 @@ pub use settings::{
 pub(crate) use settings::*;
 pub use yaml::{
     core_config_uses_v8, lock_core_config_file, patch_core_yaml_document,
-    set_core_yaml_path_value,
+    set_core_yaml_path_value, CoreAntigravityPromptRules, read_core_antigravity_prompt_rules,
 };
 pub(crate) use yaml::*;
