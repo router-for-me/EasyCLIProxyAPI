@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Check, ChevronDown, Copy, Download, ExternalLink, KeyRound, Puzzle, RefreshCw, Search, TriangleAlert, X } from 'lucide-react';
 import { EmptyState } from '../components/EmptyState';
+import { copyTextToClipboard } from '../services/clipboard';
 import { Button } from '../components/Button';
 import { Notice } from '../components/Notice';
 import { Popover } from '../components/Popover';
@@ -611,9 +612,7 @@ export function EcpaPluginsPage() {
 
   const handleCopyPluginId = async (pluginId: string) => {
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(pluginId);
-      }
+      await copyTextToClipboard(pluginId);
     } catch {
       // Ignore clipboard write failure in non-secure or headless contexts.
     }

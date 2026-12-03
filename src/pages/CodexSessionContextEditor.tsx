@@ -2,6 +2,7 @@ import { Notice } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
 import { Switch } from '../components/Switch';
 import { getCodexSessionContext, saveCodexSessionContext, openCodexSessionRollout } from '../services/codexSessions';
+import { copyTextToClipboard } from '../services/clipboard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -109,7 +110,7 @@ export function CodexSessionContextEditor({ sessionId, onBack, onSessionUpdated 
 
   const copyToClipboard = useCallback(async (text: string, key: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       if (!mountedRef.current) return;
       setCopiedKey(key);
       setTimeout(() => {

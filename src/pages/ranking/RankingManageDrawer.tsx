@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useState } from 'react';
+import { copyTextToClipboard } from '../../services/clipboard';
 import {
   Ban,
   Clock,
@@ -98,9 +99,13 @@ export function RankingManageDrawer({
   const fullServerId = status.cpa_server_id || status.bound_server_id || '';
 
   const copyText = (text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      publishGlobalNotice(t('ranking.toast.copied'), 'info');
-    });
+    void copyTextToClipboard(text)
+      .then(() => {
+        publishGlobalNotice(t('ranking.toast.copied'), 'info');
+      })
+      .catch(() => {
+        publishGlobalNotice(t('common.copyFailed'), 'error');
+      });
   };
 
   const handleSync = async (payload?: { forceConflictOverride?: boolean; targetDay?: string }) => {

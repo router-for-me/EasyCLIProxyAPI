@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyTextToClipboard } from '../services/clipboard';
 import {
   ArrowDown,
   ArrowRight,
@@ -595,7 +596,7 @@ export function AccountSwitchPage({
     async (account: AccountSummary) => {
       const value = account.email || account.label;
       try {
-        await navigator.clipboard.writeText(value);
+        await copyTextToClipboard(value);
       } catch {
         /* ignore clipboard rejection */
       }

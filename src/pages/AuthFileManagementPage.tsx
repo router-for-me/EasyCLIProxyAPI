@@ -1,6 +1,7 @@
 import { AuthFileBatchDialog } from '../components/AuthFileBatchDialog';
 import { CredentialTagManager } from '../components/CredentialTagManager';
 import { refreshCredential } from '../services/authFileOperations';
+import { copyTextToClipboard } from '../services/clipboard';
 import { mergeCredentialTags } from '../services/credentialTags';
 import { EmptyState } from '../components/EmptyState';
 import { SearchInput } from '../components/SearchInput';
@@ -474,7 +475,7 @@ export function AuthFileManagementPage({
 
   const copyModelId = async (modelId: string) => {
     try {
-      await navigator.clipboard.writeText(modelId);
+      await copyTextToClipboard(modelId);
       setCopiedModelId(modelId);
       window.setTimeout(() => setCopiedModelId((current) => (current === modelId ? '' : current)), 1500);
     } catch {
@@ -608,7 +609,7 @@ export function AuthFileManagementPage({
 
   const copyName = async (name: string) => {
     try {
-      await navigator.clipboard.writeText(name);
+      await copyTextToClipboard(name);
       setCopied(name);
       window.setTimeout(() => setCopied((current) => (current === name ? '' : current)), 1500);
     } catch {
@@ -974,7 +975,7 @@ export function AuthFileManagementPage({
                           {signingIn && reauth.openFailure?.name === name ? (
                             <button type="button" className="secondary-button small-button" onClick={() => {
                               const url = reauth.openFailure?.url ?? '';
-                              void navigator.clipboard.writeText(url).then(() => showNotice({ key: 'oauth.linkCopied' }, 'success'), () => setError(t('common.copyFailed')));
+                              void copyTextToClipboard(url).then(() => showNotice({ key: 'oauth.linkCopied' }, 'success'), () => setError(t('common.copyFailed')));
                             }}>{t('authFiles.signIn.copyLink')}</button>
                           ) : null}
                           {signingIn ? (
