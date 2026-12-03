@@ -1312,6 +1312,109 @@ fn opencode_model_entry_heuristics_and_modality_resolution() {
 }
 
 #[test]
+fn opencode_agent_config_populates_model_limits_and_preserves_user_overrides() {
+    let mut models = test_agent_models(&[
+        "gpt-test",
+        "large-context",
+        "missing-context",
+        "small-context",
+    ]);
+    models[1].context_window = Some(1_000_000);
+    models[2].context_window = None;
+    models[3].context_window = Some(32_000);
+
+    let rendered = build_opencode_agent_config(
+        None,
+        "http://127.0.0.1:8317/v1",
+        DEFAULT_API_KEY,
+        "gpt-test",
+        &models,
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    let provider_models = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
+
+    assert_eq!(provider_models["gpt-test"]["limit"]["context"], 200_000);
+    assert_eq!(provider_models["gpt-test"]["limit"]["output"], 128_000);
+    assert_eq!(
+        provider_models["large-context"]["limit"]["context"],
+        1_000_000
+    );
+    assert_eq!(provider_models["large-context"]["limit"]["output"], 128_000);
+    assert_eq!(
+        provider_models["missing-context"]["limit"]["context"],
+        500_000
+    );
+    assert_eq!(
+        provider_models["missing-context"]["limit"]["output"],
+        128_000
+    );
+    assert_eq!(provider_models["small-context"]["limit"]["context"], 32_000);
+    assert_eq!(provider_models["small-context"]["limit"]["output"], 32_000);
+
+    let existing = serde_json::json!({
+        "provider": {
+            MANAGED_AGENT_PROVIDER_ID: {
+                "models": {
+                    "gpt-test": {
+                        "limit": {
+                            "context": 512_000,
+                            "output": 32_768
+                        }
+                    },
+                    "large-context": {
+                        "limit": {
+                            "context": 0,
+                            "output": 65_536
+                        }
+                    },
+                    "missing-context": {
+                        "limit": {
+                            "context": 128_000
+                        }
+                    },
+                    "small-context": {
+                        "limit": {
+                            "context": 64_000
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .to_string();
+
+    let preserved = build_opencode_agent_config(
+        Some(&existing),
+        "http://127.0.0.1:8317/v1",
+        DEFAULT_API_KEY,
+        "gpt-test",
+        &models,
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&preserved).unwrap();
+    let provider_models = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
+
+    assert_eq!(provider_models["gpt-test"]["limit"]["context"], 512_000);
+    assert_eq!(provider_models["gpt-test"]["limit"]["output"], 32_768);
+    assert_eq!(
+        provider_models["large-context"]["limit"]["context"],
+        1_000_000
+    );
+    assert_eq!(provider_models["large-context"]["limit"]["output"], 65_536);
+    assert_eq!(
+        provider_models["missing-context"]["limit"]["context"],
+        128_000
+    );
+    assert_eq!(
+        provider_models["missing-context"]["limit"]["output"],
+        128_000
+    );
+    assert_eq!(provider_models["small-context"]["limit"]["context"], 64_000);
+    assert_eq!(provider_models["small-context"]["limit"]["output"], 64_000);
+}
+
+#[test]
 fn opencode_config_path_supports_jsonc_and_custom_config() {
     let home = agent_test_home("opencode-config-paths");
     let default_path = home.join(".config/opencode/opencode.json");
@@ -2770,6 +2873,7 @@ fn export_omp_live_configuration() {
 #[test]
 fn kimi_grok_and_zcode_use_cpa_runtime_context_windows() {
     for client in [
+        AgentClient::OpenCode,
         AgentClient::KimiCode,
         AgentClient::GrokBuild,
         AgentClient::ZCode,
@@ -2780,7 +2884,6 @@ fn kimi_grok_and_zcode_use_cpa_runtime_context_windows() {
         AgentClient::ClaudeCode,
         AgentClient::ClaudeDesktop,
         AgentClient::Codex,
-        AgentClient::OpenCode,
         AgentClient::OpenClaw,
         AgentClient::Hermes,
         AgentClient::DeepSeekHarness,
