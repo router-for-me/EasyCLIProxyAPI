@@ -925,7 +925,7 @@ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 
 [[package]]
 name = "cpa-gui"
-version = "0.3.129"
+version = "0.3.130"
 dependencies = [
  "dbus",
  "ecpa-app",
@@ -1573,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "ecpa-web"
-version = "0.3.129"
+version = "0.3.130"
 dependencies = [
  "axum",
  "base64 0.22.1",
