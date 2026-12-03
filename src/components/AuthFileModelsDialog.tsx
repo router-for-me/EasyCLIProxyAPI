@@ -1,4 +1,5 @@
 import { MessageNotice } from '../appNotice';
+import { copyTextToClipboard } from '../services/clipboard';
 import { useEffect, useState } from 'react';
 import { Check, Copy, LoaderCircle, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n';
@@ -39,7 +40,7 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
   );
   const copyModel = async (id: string) => {
     try {
-      await navigator.clipboard.writeText(id);
+      await copyTextToClipboard(id);
       setCopied(id);
     } catch (copyError) {
       setError(String(copyError));

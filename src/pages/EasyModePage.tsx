@@ -1,6 +1,7 @@
 import { Checkbox } from '../components/Checkbox';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { getOAuthStatus, startOAuthLogin, openOAuthUrl } from '../services/oauth';
+import { copyTextToClipboard } from '../services/clipboard';
 import { Notice } from '../components/Notice';
 import { ThemeSelector } from '../components/ThemeSelector';
 import { useCoreRuntime } from '../coreRuntime';
@@ -408,7 +409,7 @@ export function EasyModePage({
 
   const copyDeviceCode = async (code: string) => {
     try {
-      await navigator.clipboard.writeText(code);
+      await copyTextToClipboard(code);
       showOAuthNotice({ key: "oauth.deviceCodeCopied" }, "success");
     } catch {
       showOAuthNotice({ key: "oauth.deviceCodeCopyFailed" }, "error");
@@ -417,7 +418,7 @@ export function EasyModePage({
 
   const copyAuthorizationUrl = async (url: string) => {
     try {
-      await navigator.clipboard.writeText(url);
+      await copyTextToClipboard(url);
       showOAuthNotice({ key: "oauth.linkCopied" }, "success");
     } catch {
       showOAuthNotice({ key: "oauth.linkCopyFailed" }, "error");

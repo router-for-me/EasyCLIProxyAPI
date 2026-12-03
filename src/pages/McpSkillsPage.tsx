@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyTextToClipboard } from '../services/clipboard';
 import {
   Blocks,
   Check,
@@ -63,27 +64,6 @@ function isPreviewCommandMissing(error: unknown): boolean {
     || lower.includes('unknown command')
     || lower.includes('cannot find command')
   );
-}
-
-async function copyTextToClipboard(text: string): Promise<void> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch {
-      // Fall back to textarea copy in headless / restricted webview contexts
-    }
-  }
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  textarea.style.pointerEvents = 'none';
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  document.execCommand('copy');
-  document.body.removeChild(textarea);
 }
 
 function formatExportMcpServers(servers: McpServer[]): string {

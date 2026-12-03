@@ -1,4 +1,5 @@
 import { Notice } from "../components/Notice";
+import { copyTextToClipboard } from "../services/clipboard";
 import { EmptyState } from "../components/EmptyState";
 import { Button, IconButton } from "../components/Button";
 import { SearchInput } from "../components/SearchInput";
@@ -93,7 +94,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, in
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyStoreId = async (id: string) => {
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(id);
+      await copyTextToClipboard(id);
     } catch {
       // Clipboard writes can fail in non-secure or headless contexts.
     }

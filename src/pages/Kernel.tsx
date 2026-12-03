@@ -1,4 +1,5 @@
 import { Notice } from '../components/Notice';
+import { copyTextToClipboard } from '../services/clipboard';
 import { onConfigFilesChanged } from '../services/events';
 import { restartCoreProcess, startCoreProcess, stopCoreProcess } from '../services/coreLifecycle';
 import { getCoreConfigSettings, getCoreTlsSettings } from '../services/coreSettings';
@@ -181,7 +182,7 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   const copyApiValue = async (value: string, field: string) => {
     copyFeedback.clearNotice();
     try {
-      await navigator.clipboard.writeText(value);
+      await copyTextToClipboard(value);
       setCopiedApiField(field);
       if (copiedApiTimerRef.current !== null) {
         window.clearTimeout(copiedApiTimerRef.current);

@@ -1,3 +1,4 @@
+import { copyTextToClipboard } from '../../services/clipboard';
 import { maskSecret } from '../../services/managementApi';
 
 export const maskApiKey = maskSecret;
@@ -6,7 +7,7 @@ export const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-mo
 
 export async function copyToClipboard(value: string) {
   try {
-    await navigator.clipboard.writeText(value);
+    await copyTextToClipboard(value);
     return true;
   } catch {
     return false;

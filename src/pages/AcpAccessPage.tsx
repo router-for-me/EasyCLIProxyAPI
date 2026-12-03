@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, CircleCheck, Code2, Copy, ExternalLink, LoaderCircle, LockKeyhole, LogIn, LogOut, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Terminal, Trash2, Unplug, Users, X, Zap } from 'lucide-react';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import { Dialog } from '../components/Dialog';
+import { copyTextToClipboard } from '../services/clipboard';
 import { DropdownMenu, type DropdownMenuItem } from '../components/DropdownMenu';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { Notice } from '../components/Notice';
@@ -585,7 +586,7 @@ export function AcpAccessPage() {
       {apiReady ? <details className="acp-api-details"><summary>{t('acp.apiUsageTitle')}<ChevronDown size={14} aria-hidden="true" /></summary><div className="acp-api-details-body">
         <p className="acp-muted">{t('acp.apiUsage')}</p>
         <div className="acp-code-example"><div className="acp-code-heading"><span><b>POST</b><code>/v1/chat/completions</code></span>
-        <button type="button" className="secondary-button compact-button" onClick={() => void navigator.clipboard.writeText(example).then(() => setCopied(true)).catch(cause => setError(String(cause)))}><Copy size={14} aria-hidden="true" />{t(copied ? 'acp.exampleCopied' : 'common.copy')}</button>
+        <button type="button" className="secondary-button compact-button" onClick={() => void copyTextToClipboard(example).then(() => setCopied(true)).catch(cause => setError(String(cause)))}><Copy size={14} aria-hidden="true" />{t(copied ? 'acp.exampleCopied' : 'common.copy')}</button>
         </div><pre><code>{example}</code></pre></div>
         <details className="acp-api-model-list"><summary>{t('acp.models')} · {status?.models.length || 0}</summary><ul className="acp-api-models">{status?.models.map(model => <li key={model.id}><code>{`acp/${model.id}`}</code></li>)}</ul></details>
       </div></details> : null}

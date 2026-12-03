@@ -1,4 +1,5 @@
 import { EmptyState } from '../components/EmptyState';
+import { copyTextToClipboard } from '../services/clipboard';
 import { Button, IconButton } from '../components/Button';
 import { SearchInput } from '../components/SearchInput';
 import { Checkbox } from '../components/Checkbox';
@@ -493,7 +494,7 @@ export function EventsView({
   const feedback = useAppNotice();
   const copyError = async (detail: string) => {
     try {
-      await navigator.clipboard.writeText(detail);
+      await copyTextToClipboard(detail);
       feedback.showNotice({ key: 'usage.events.errorCopied' });
     } catch {
       feedback.showNotice({ key: 'common.copyFailed' }, 'error');
@@ -502,7 +503,7 @@ export function EventsView({
 
   const copyRecordJson = async (record: UsageRecord) => {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(record, null, 2));
+      await copyTextToClipboard(JSON.stringify(record, null, 2));
       feedback.showNotice({ key: 'ui.phase3.eventJsonCopied' });
     } catch {
       feedback.showNotice({ key: 'common.copyFailed' }, 'error');

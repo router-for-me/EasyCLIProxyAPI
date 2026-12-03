@@ -1,4 +1,5 @@
 import { requestRateColor } from '../services/authFileRequests';
+import { copyTextToClipboard } from '../services/clipboard';
 import { PluginLogo, usePluginList } from '../components/ProviderLogo';
 import { findPluginLogo } from '../services/pluginLogos';
 import { credentialQuotaPlugin } from '../services/pluginCredentialQuota';
@@ -261,7 +262,7 @@ export function QuotaPage() {
   }, [allCredentials, feedback, loadFiles, privacy, reauth, showNotice, t]);
 
   const copySignInLink = useCallback((url: string) => {
-    void navigator.clipboard.writeText(url).then(
+    void copyTextToClipboard(url).then(
       () => showNotice({ key: 'oauth.linkCopied' }, 'success'),
       () => setError(t('common.copyFailed')),
     );
@@ -330,7 +331,7 @@ export function QuotaPage() {
     [files, quotas],
   );
   const copyFileName = useCallback((rawName: string) => {
-    void navigator.clipboard.writeText(rawName).then(
+    void copyTextToClipboard(rawName).then(
       () => {
         setCopiedName(rawName);
         window.setTimeout(() => setCopiedName((current) => (current === rawName ? '' : current)), 1500);

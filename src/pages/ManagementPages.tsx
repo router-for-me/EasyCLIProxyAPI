@@ -1,4 +1,5 @@
 import { Notice } from '../components/Notice';
+import { copyTextToClipboard } from '../services/clipboard';
 import {
   getOAuthStatus, startOAuthLogin, openOAuthUrl, submitOAuthCallback, listOAuthBrowsers,
   loadOAuthBrowserPreference, saveOAuthBrowserPreference, NO_AUTO_OPEN_BROWSER_ID,
@@ -558,7 +559,7 @@ export function OAuthLoginPage({
   const copyAuthUrl = async (url?: string) => {
     if (!url) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await copyTextToClipboard(url);
       showNotice({ key: 'oauth.linkCopied' }, 'success');
     } catch {
       showNotice({ key: 'oauth.linkCopyFailed' }, 'error');
@@ -568,7 +569,7 @@ export function OAuthLoginPage({
   const copyDeviceCode = async (code?: string) => {
     if (!code) return;
     try {
-      await navigator.clipboard.writeText(code);
+      await copyTextToClipboard(code);
       showNotice({ key: 'oauth.deviceCodeCopied' }, 'success');
     } catch {
       showNotice({ key: 'oauth.deviceCodeCopyFailed' }, 'error');
