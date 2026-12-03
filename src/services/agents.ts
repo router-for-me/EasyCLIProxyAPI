@@ -62,6 +62,7 @@ export type AgentClientId =
   | 'deepseek-harness'
   | 'zcode'
   | 'workbuddy'
+  | 'stepcode'
   | 'antigravity-cli'
   | 'copilot-cli'
   | 'vscode-copilot'

@@ -43,6 +43,7 @@ pub fn agent_config_paths(client: AgentClient, home: &Path) -> Vec<PathBuf> {
         AgentClient::Hermes => vec![hermes_agent_config_path(home)],
         AgentClient::DeepSeekHarness => deepseek_harness_config_paths(home),
         AgentClient::WorkBuddy => vec![workbuddy_home(home).join("models.json")],
+        AgentClient::StepCode => stepcode_config_paths(home),
         AgentClient::AntigravityCli => antigravity_config_paths(client, home),
         AgentClient::CopilotCli | AgentClient::VscodeCopilot => copilot_config_paths(client, home),
         AgentClient::ZCode => vec![zcode_config_directory(home).join(ZCODE_PROVIDER_CONFIG_FILE)],
@@ -1473,7 +1474,7 @@ pub(crate) fn inspect_agent_config_and_executable(
     } else if client == AgentClient::CopilotCli {
         copilot_cli.as_ref().map(|(path, _)| path.clone())
     } else { executable_override.filter(|path| path.is_file()
-        || (matches!(client, AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy)
+        || (matches!(client, AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::StepCode)
             && manual_desktop_path(Some(path)).is_some())).map(Path::to_path_buf)
         .or_else(|| find_agent_executable(client, home)) };
     let plugin_version = (client == AgentClient::VscodeCopilot).then(||
@@ -1518,7 +1519,7 @@ pub(crate) fn inspect_agent_config_and_executable(
         AgentClient::DeepSeekHarness => harness_desktop_application
             .as_deref()
             .and_then(read_deepseek_harness_desktop_version),
-        AgentClient::ZCode => executable.as_deref().and_then(read_zcode_app_version),
+        AgentClient::ZCode | AgentClient::StepCode => executable.as_deref().and_then(read_desktop_executable_version),
         AgentClient::WorkBuddy => executable.as_deref().and_then(read_workbuddy_app_version),
         _ => None,
     };
@@ -1635,7 +1636,7 @@ pub(crate) fn agent_installation_detected(
 pub(crate) fn should_probe_primary_agent_executable_version(client: AgentClient) -> bool {
     // Desktop apps must use metadata only. A PATH entry (including a differently
     // cased path or a wrapper) is not proof of a separate, safe CLI entry point.
-    !matches!(client, AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy)
+    !matches!(client, AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::StepCode)
 }
 
 pub(crate) fn agent_launch_targets(
@@ -1689,7 +1690,7 @@ pub(crate) fn agent_launch_targets(
                 });
             }
         }
-        AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::VscodeCopilot => {
+        AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::StepCode | AgentClient::VscodeCopilot => {
             if let Some(executable) = executable {
                 targets.push(AgentLaunchTarget {
                     id: "app".to_string(),
@@ -1829,6 +1830,8 @@ pub fn inspect_agent_managed_config(
         }
         AgentClient::CopilotCli | AgentClient::VscodeCopilot => inspect_copilot_config(client, paths, port, api_key).map(|(configured, model)| (configured, model, false)),
         AgentClient::AntigravityCli => inspect_antigravity_config(client, paths, port, api_key).map(|(configured, model)| (configured, model, false)),
+        AgentClient::StepCode => inspect_stepcode_config(paths, port, api_key)
+            .map(|(configured, model)| (configured, model, false)),
         AgentClient::WorkBuddy => inspect_workbuddy_agent_config(&paths[0], port, api_key)
             .map(|(configured, model)| (configured, model, false)),
         AgentClient::KimiCode => inspect_kimi_code_agent_config(&paths[0], port, api_key)
@@ -2032,6 +2035,7 @@ pub(crate) fn agent_has_managed_marker(
         }
         AgentClient::DeepSeekHarness => deepseek_harness_has_managed_marker(paths),
         AgentClient::WorkBuddy => workbuddy_has_managed_marker(&paths[0]),
+        AgentClient::StepCode => stepcode_has_managed_provider(&paths[1]),
         AgentClient::AntigravityCli => antigravity_has_marker(client, paths),
         AgentClient::CopilotCli | AgentClient::VscodeCopilot => copilot_has_marker(client, paths),
         AgentClient::ZCode => {
@@ -2700,7 +2704,7 @@ pub(crate) fn read_codex_app_installation_version(
     }
 }
 
-pub(crate) fn read_zcode_app_version(executable: &Path) -> Option<String> {
+pub(crate) fn read_desktop_executable_version(executable: &Path) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         read_windows_executable_version(executable)
@@ -2975,6 +2979,9 @@ pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf
     }
     if client == AgentClient::ZCode {
         return find_zcode_desktop_executable(home);
+    }
+    if client == AgentClient::StepCode {
+        return find_stepcode_desktop_executable(home);
     }
     if client == AgentClient::WorkBuddy {
         return find_workbuddy_desktop_executable(home);

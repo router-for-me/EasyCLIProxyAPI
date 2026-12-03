@@ -375,6 +375,9 @@ fn configuration_root_candidates(home: &Path) -> Vec<PathBuf> {
         roots.push(custom.join(".zcode"));
         roots.push(custom.join(".zcode").join("v2"));
     }
+    if let Some(parent) = stepcode_config_paths(home)[0].parent() {
+        roots.push(parent.to_path_buf());
+    }
     if let Some(parent) = copilot_config_paths(AgentClient::VscodeCopilot, home)[0].parent() {
         roots.push(parent.to_path_buf());
     }
@@ -1022,6 +1025,9 @@ fn validate_unmanaged_preserved(
         return validate_workbuddy_unmanaged_preserved(before, after);
     }
     if client == "vscode-copilot" { return validate_copilot_groups_preserved(before, after); }
+    if client == "stepcode" {
+        return validate_stepcode_unmanaged(path, before, after);
+    }
     let project = |value: &Value| -> Result<Value, String> {
         let mut value = value.clone();
         if client == "codex" && path.file_name().and_then(|v| v.to_str()) == Some("config.toml") {
@@ -1293,6 +1299,9 @@ fn restore_text(
         } else {
             render(path, &root).map(Some)
         };
+    }
+    if client == "stepcode" {
+        return restore_stepcode_config(path, current, target);
     }
     if client == "claude-desktop" && paths.get(3).is_some_and(|p| p == path) {
         let mut root = parse(path, Some(current))?;
