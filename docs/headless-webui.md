@@ -148,4 +148,4 @@ bun run build
 cargo build --manifest-path src-tauri/Cargo.toml -p ecpa-web --release
 ```
 
-开发联调时可以同时运行 `ecpa-web --no-auth`（默认 `127.0.0.1:9317`）和 `bun run dev`（`vite.config.js` 已自动将 `/api`、`/v0`、`/v8` 代理到 `http://127.0.0.1:9317`）。
+开发联调时可以同时运行 `ecpa-web --no-auth`（默认 `127.0.0.1:9317`）和 `bun run dev`（`vite.config.js` 已自动将 `/api`、`/v0`、`/v1`、`/v1beta`、`/v8`、`/openai/v1`、`/backend-api/codex`、`/healthz` 代理到 `http://127.0.0.1:9317`）。
