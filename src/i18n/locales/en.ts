@@ -668,7 +668,7 @@ export const en: Record<MessageKey, string> = {
   'quota.queryableCredentials.other': '{count} queryable credentials',
   'quota.credentials.one': '{count} credential',
   'quota.credentials.other': '{count} credentials',
-  'quota.filter.label': 'Filter by category',
+  'quota.filter.label': 'Filter by provider',
   'quota.search.placeholder': 'Search credentials',
   'quota.search.clear': 'Clear search',
   'quota.search.empty': 'No matching credentials',

@@ -115,6 +115,7 @@ import { usePrivacyMask } from '../privacy';
 import { Select } from '../components/Select';
 import { PluginLogo, usePluginList } from '../components/ProviderLogo';
 import { findPluginLogo, resolveProviderIcon } from '../services/pluginLogos';
+import { ProviderPillStrip, providerPillIcon } from '../components/ProviderPillStrip';
 
 type AuthFile = Record<string, unknown>;
 
@@ -645,6 +646,12 @@ export function AuthFileManagementPage({
     });
     return Array.from(counts.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [files]);
+  const providerPillItems = useMemo(() => providerPills.map((item) => ({
+    key: item.label,
+    label: item.label,
+    count: item.count,
+    icon: providerPillIcon(item.rawKey, item.pluginHint, plugins),
+  })), [providerPills, plugins]);
   const toolsMenuItems = useMemo<DropdownMenuItem[]>(() => [
     {
       key: 'oauth-models',
@@ -753,43 +760,14 @@ export function AuthFileManagementPage({
 
       <section className="panel surface-bare auth-files-panel real-auth-files-panel">
         {providerPills.length > 1 ? (
-          <div className="auth-provider-strip" role="group" aria-label={t('authFiles.filter.allProviders')}>
-            <button
-              type="button"
-              className="auth-provider-pill"
-              aria-pressed={providerFilter === 'all'}
-              onClick={() => setProviderFilter('all')}
-            >
-              <span>{t('quota.filter.all')}</span>
-              <span className="auth-provider-pill-count">{files.length}</span>
-            </button>
-            {providerPills.map((item) => {
-              const pillIcon = resolveProviderIcon(item.rawKey, providerIcons, findPluginLogo(plugins, item.rawKey, item.pluginHint ?? ''));
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  className="auth-provider-pill"
-                  aria-pressed={providerFilter === item.label}
-                  onClick={() => setProviderFilter((current) => (current === item.label ? 'all' : item.label))}
-                >
-                  {pillIcon.kind === 'builtin' ? (
-                    <img
-                      src={pillIcon.src}
-                      alt=""
-                      data-provider={item.rawKey}
-                      data-monochrome={item.rawKey === 'kimi' || item.rawKey === 'xai' || item.rawKey === 'openai' || item.rawKey === 'copilot' ? 'true' : undefined}
-                      className={item.rawKey === 'devin' ? 'devin-logo' : undefined}
-                    />
-                  ) : (
-                    <PluginLogo src={pillIcon.kind === 'plugin' ? pillIcon.src : ''} size={14} className="auth-provider-pill-logo" />
-                  )}
-                  <span>{item.label}</span>
-                  <span className="auth-provider-pill-count">{item.count}</span>
-                </button>
-              );
-            })}
-          </div>
+          <ProviderPillStrip
+            ariaLabel={t('authFiles.filter.allProviders')}
+            allLabel={t('quota.filter.all')}
+            allCount={files.length}
+            items={providerPillItems}
+            value={providerFilter}
+            onChange={setProviderFilter}
+          />
         ) : null}
         <div className="auth-files-toolbar">
           <SearchInput

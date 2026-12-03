@@ -35,9 +35,10 @@ const exceptions: Record<string, string[]> = {
   'Native window caption controls use OS-sized chrome': ['window-controls', 'window-close'],
   'Tabs and SegmentedControl choices (1.3)': [
     'tabs-control', 'segmented-control', 'routing-segmented', 'agent-subpage-tabs', 'oauth-subpage-tabs', 'config-subpage-tabs', 'usage-tabs', 'plugin-tabs', 'home-protocol-tabs', 'usage-analysis-metric',
-    'quota-category-filter', 'thinking-effort-options', 'agent-auth-segmented', 'agent-auth-segmented-button', 'simple-mode-api-platforms', 'simple-mode-api-platform',
+    'thinking-effort-options', 'agent-auth-segmented', 'agent-auth-segmented-button', 'simple-mode-api-platforms', 'simple-mode-api-platform',
     'theme-selector-modes',
   ],
+  'Provider filter tabs shared by the credential and quota pages': ['provider-pill'],
   'Sidebar and theme/language menus: navigation chrome with its own sidebar tokens': [
     'nav-section', 'sidebar-link', 'sidebar-contact', 'sidebar-easy-entry', 'sidebar-language-trigger', 'sidebar-language-list', 'sidebar-privacy-toggle', 'nav-plugin-toggle',
     'nav-plugin-drag', 'nav-plugin-entry', 'nav-plugin-parent', 'nav-plugin-children', 'nav-plugin-row', 'theme-selector-trigger', 'theme-selector-card', 'theme-selector-actions',

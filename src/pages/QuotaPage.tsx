@@ -7,7 +7,7 @@ import { EmptyState } from '../components/EmptyState';
 import { Button } from '../components/Button';
 import { SearchInput } from '../components/SearchInput';
 import { ResourceSkeleton } from '../components/Skeleton';
-import { SegmentedControl } from '../components/SegmentedControl';
+import { ProviderPillStrip, providerPillIcon } from '../components/ProviderPillStrip';
 import { AuthFileDetailDrawer } from '../components/AuthFileDetailDrawer';
 import { commitFetchedQuota } from '../services/quotaEnrichment';
 import { ResetCreditExpiries } from '../components/ResetCreditExpiries';
@@ -70,6 +70,7 @@ import {
   useQuotaCache,
 } from '../services/quotaCache';
 import { dedupeAuthFiles, parseAuthFilePriority, sortAuthFilesByPriority } from '../services/authFiles';
+import { buildProviderPills, providerPillKey } from '../services/providerPills';
 import { estimateQuotaCardHeight } from '../services/quotaLayout';
 import { CardLayoutGrid, CardLayoutSwitch, useCardLayout, useExpandedCards, useSettledHeights, type StackedColumns } from '../components/CardLayout';
 import { useI18n } from '../i18n';
@@ -94,15 +95,18 @@ const REFRESH_CONCURRENCY = 4;
 const QUOTA_PAGE_SIZE = 20;
 const QUOTA_UI_STORAGE_KEY = 'cpa-gui.quota-ui.v1';
 
-const readStoredQuotaUi = (): { category?: 'all' | QuotaDisplayProvider; sortMode?: QuotaSortMode } => {
+/** Filter tab of a credential: built-in providers keep their provider key, plugin credentials keep the key of their plugin. */
+const quotaPillKey = (file: AuthFile, provider: QuotaDisplayProvider | null): string =>
+  provider && provider !== 'plugin' ? provider : providerPillKey(file);
+
+const readStoredQuotaUi = (): { category?: string; sortMode?: QuotaSortMode } => {
   if (typeof window === 'undefined') return {};
   try {
     const parsed: unknown = JSON.parse(window.sessionStorage.getItem(QUOTA_UI_STORAGE_KEY) ?? '{}');
     if (!parsed || typeof parsed !== 'object') return {};
     const record = parsed as Record<string, unknown>;
     return {
-      category: typeof record.category === 'string' && (record.category === 'all' || providerOrder.includes(record.category as QuotaDisplayProvider))
-        ? record.category as 'all' | QuotaDisplayProvider : undefined,
+      category: typeof record.category === 'string' ? record.category : undefined,
       sortMode: record.sortMode === 'soonest' || record.sortMode === 'default' ? record.sortMode : undefined,
     };
   } catch {
@@ -110,7 +114,7 @@ const readStoredQuotaUi = (): { category?: 'all' | QuotaDisplayProvider; sortMod
   }
 };
 
-const writeStoredQuotaUi = (value: { category: 'all' | QuotaDisplayProvider; sortMode: QuotaSortMode }) => {
+const writeStoredQuotaUi = (value: { category: string; sortMode: QuotaSortMode }) => {
   if (typeof window === 'undefined') return;
   try {
     window.sessionStorage.setItem(QUOTA_UI_STORAGE_KEY, JSON.stringify(value));
@@ -139,7 +143,7 @@ export function QuotaPage() {
     return () => { mountedRef.current = false; };
   }, []);
   const [storedQuotaUi] = useState(readStoredQuotaUi);
-  const [category, setCategory] = useState<'all' | QuotaDisplayProvider>(storedQuotaUi.category ?? 'all');
+  const [category, setCategory] = useState<string>(storedQuotaUi.category ?? 'all');
   const [sortMode, setSortMode] = useState<QuotaSortMode>(storedQuotaUi.sortMode ?? 'default');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -288,23 +292,29 @@ export function QuotaPage() {
     }
   }, [files]);
 
-  const grouped = useMemo(() => {
-    const groups = new Map<QuotaDisplayProvider, { file: AuthFile; quota: QuotaState }[]>();
-    files.forEach((file) => {
-      const provider = quotaProviderForFile(file);
-      if (!provider) return;
-      const items = groups.get(provider) ?? [];
-      items.push({ file, quota: quotas[quotaKey(file)] ?? idleQuota() });
-      groups.set(provider, items);
-    });
-    return providerOrder.flatMap((provider) => {
-      const items = groups.get(provider);
-      return items ? [[provider, items] as const] : [];
-    });
+  const quotaItems = useMemo(() => {
+    const order = new Map(providerOrder.map((provider, index) => [provider, index]));
+    return files
+      .map((file) => {
+        const provider = quotaProviderForFile(file);
+        if (!provider) return null;
+        return { provider, file, quota: quotas[quotaKey(file)] ?? idleQuota(), pillKey: quotaPillKey(file, provider) };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((left, right) => (order.get(left.provider) ?? providerOrder.length) - (order.get(right.provider) ?? providerOrder.length));
   }, [files, quotas]);
-  const activeCategory = category !== 'all' && grouped.some(([provider]) => provider === category) ? category : 'all';
-  const visibleItems = (activeCategory === 'all' ? grouped : grouped.filter(([provider]) => provider === activeCategory))
-    .flatMap(([provider, items]) => items.map((item) => ({ provider, ...item })));
+  const providerPills = useMemo(
+    () => buildProviderPills(files, (file) => quotaPillKey(file, quotaProviderForFile(file))),
+    [files],
+  );
+  const providerPillItems = useMemo(() => providerPills.map((pill) => ({
+    key: pill.key,
+    label: pill.label,
+    count: pill.count,
+    icon: providerPillIcon(pill.key, pill.pluginHint, plugins),
+  })), [providerPills, plugins]);
+  const activeCategory = category !== 'all' && providerPills.some((pill) => pill.key === category) ? category : 'all';
+  const visibleItems = activeCategory === 'all' ? quotaItems : quotaItems.filter((item) => item.pillKey === activeCategory);
   const filteredRows = sortQuotaRows(filterQuotaRows(visibleItems, search), sortMode, nextRecoveryMs);
   const isQuotaFiltered = activeCategory !== 'all' || Boolean(search.trim());
   const listedItems = paginate(
@@ -383,7 +393,7 @@ export function QuotaPage() {
       </OAuthPageToolbar>
       {loading ? (
         <ResourceSkeleton variant="cards" rows={4} label={t('quota.loadingFiles')} />
-      ) : grouped.length === 0 ? (
+      ) : quotaItems.length === 0 ? (
         <EmptyState
           className="management-empty"
           icon={<AlertCircle size={24} />}
@@ -403,14 +413,15 @@ export function QuotaPage() {
       ) : (
         <>
           <div className="quota-view-bar">
-            <SegmentedControl className="quota-category-filter" aria-label={t('quota.filter.label')} value={activeCategory} onChange={(value) => { setCategory(value); setPage(1); }}
-              items={([['all', files.length] as const, ...grouped.map(([provider, items]) => [provider, items.length] as const)]).map(([provider, count]) => {
-                const label = provider === 'all' ? t('quota.filter.all') : provider === 'plugin' ? t('quota.pluginCategory') : providerMeta[provider].label;
-                return { value: provider, 'aria-label': `${label}, ${t(count === 1 ? 'quota.credentials.one' : 'quota.credentials.other', { count })}`, label: <>
-                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={16} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" data-monochrome={provider === 'xai' || provider === 'kimi' || provider === 'copilot' ? 'true' : undefined} className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />}
-                  <span>{label}</span><span className="quota-filter-count">{count}</span>
-                </> };
-              })} />
+            <ProviderPillStrip
+              className="quota-provider-strip"
+              ariaLabel={t('quota.filter.label')}
+              allLabel={t('quota.filter.all')}
+              allCount={files.length}
+              items={providerPillItems}
+              value={activeCategory}
+              onChange={(value) => { setCategory(value); setPage(1); }}
+            />
           </div>
           <div className="quota-controls-bar">
             <SearchInput
