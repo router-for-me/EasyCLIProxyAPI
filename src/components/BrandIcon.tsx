@@ -15,12 +15,16 @@ import devin from '../assets/icons/devin.svg';
 import meta from '../assets/icons/meta.svg';
 import workbuddy from '../assets/icons/workbuddy.png';
 import grok from '../assets/icons/grok.svg';
+import openclaw from '../assets/icons/openclaw.svg';
+import hermes from '../assets/icons/hermes.png';
+import zai from '../assets/icons/zai.svg';
 
 const brands: [RegExp, string, boolean][] = [
   [/codex|mcode/i, codex, false], [/claude|anthropic/i, claude, false], [/gemini/i, gemini, false],
   [/deepseek|\bdsh\b/i, deepseek, false], [/kimi/i, kimi, true], [/antigravity/i, antigravity, false],
   [/copilot/i, copilot, true], [/workbuddy|codebuddy/i, workbuddy, false], [/grok|xai/i, grok, true],
-  [/zcode/i, zcode, false], [/opencode/i, opencode, false],
+  [/zcode/i, zcode, false], [/opencode/i, opencode, false], [/openclaw/i, openclaw, false],
+  [/hermes/i, hermes, false], [/\bz\.?ai\b|glm|zhipu/i, zai, false],
   [/\b(pi|omp)\b/i, pi, true], [/vertex/i, vertex, false], [/devin/i, devin, true],
   [/meta|llama/i, meta, false], [/openai|gpt|\bo[134]\b/i, openai, true],
 ];

@@ -27,16 +27,31 @@ on:
         required: true
         default: true
         type: boolean
+      source_sha:
+        description: Optional exact commit SHA to build (defaults to selected branch HEAD)
+        required: false
+        default: ''
+        type: string
+      from_tag_push:
+        description: Internal flag set when forwarded from a pushed Git tag
+        required: false
+        default: false
+        type: boolean
+      macos_runner:
+        description: macOS runner image (switch to macos-15-intel when ARM64 pool is congested)
+        required: false
+        default: macos-15
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
   push:
     branches:
       - preview
-    tags:
-      - 'v*'
-      - 'only-preview'
-      - 'preview-*'
 
 concurrency:
-  group: portable-${{ github.ref }}-${{ inputs.preview && inputs.source_sha || (github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && github.ref_type == 'branch' && 'cache' || 'release') }}
+  group: portable-${{ github.ref }}-${{ inputs.preview && inputs.source_sha || (github.event_name == 'pull_request' && 'pr' || inputs.release_tag || (github.event_name == 'push' && github.ref_type == 'branch' && 'cache' || 'release')) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 permissions:
@@ -159,6 +174,7 @@ jobs:
           RESOLVED_VERSION: ${{ steps.resolve.outputs.version }}
           EVENT_NAME: ${{ github.event_name }}
           MIAOMIAO_PREVIEW: ${{ inputs.preview }}
+          MACOS_RUNNER: ${{ inputs.macos_runner || '' }}
         run: node scripts/release-matrix.mjs >> "$GITHUB_OUTPUT"
 
   frontend:
@@ -204,6 +220,7 @@ jobs:
       RUST_TARGET: ${{ matrix.rust_target || '' }}
       TAURI_RELEASE_DIR: ${{ matrix.rust_target && format('src-tauri/target/{0}/release', matrix.rust_target) || 'src-tauri/target/release' }}
       PACKAGE_RELEASE: ${{ inputs.preview || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == 'preview') }}
+      BUILD_WEBUI: ${{ needs.version.outputs.is_preview != 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -226,10 +243,10 @@ jobs:
       - name: Cache Rust dependencies and build outputs
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.runner }}-${{ matrix.arch }}-desktop
+          shared-key: ${{ matrix.runner }}-${{ matrix.arch }}
           workspaces: src-tauri -> target
           cache-workspace-crates: true
-          save-if: ${{ github.event_name != 'pull_request' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview' }}
       - name: Sync bundled core version
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -237,9 +254,9 @@ jobs:
           # Set the CORE_VERSION_PIN repository variable to freeze the bundled kernel
           # for a release, for example while an upstream tag is missing a platform.
           CORE_VERSION_PIN: ${{ vars.CORE_VERSION_PIN }}
-        # A release tag builds the kernel pinned in core-version.txt; branch builds
-        # keep following the upstream latest release.
-        run: node scripts/update-bundled-core.mjs ${{ github.ref_type == 'tag' && '--freeze' || '' }}
+        # A release tag (or stable workflow_dispatch release) builds the kernel pinned in
+        # core-version.txt; branch/PR builds keep following the upstream latest release.
+        run: node scripts/update-bundled-core.mjs ${{ (github.ref_type == 'tag' || inputs.from_tag_push == true || (inputs.release_tag != '' && !inputs.prerelease)) && '--freeze' || '' }}
       - name: Restore bundled core archive
         id: core-cache
         uses: actions/cache/restore@v5
@@ -255,12 +272,13 @@ jobs:
           APP_VERSION: ${{ needs.version.outputs.version }}
         run: |
           echo "stem=EasyCLIProxyAPI-v${APP_VERSION}-${{ matrix.display_os }}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+          echo "webui_stem=EasyCLIProxyAPI-web-v${APP_VERSION}-${{ matrix.display_os }}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Install Linux dependencies
+      - name: Install headless Linux linker (mold)
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf mold
+          sudo apt-get install -y mold
           echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
       - name: Disable Spotlight indexing
         if: matrix.os == 'darwin'
@@ -280,6 +298,44 @@ jobs:
         with:
           name: release-frontend
           path: dist
+      - name: Build headless ecpa-web binary
+        if: env.BUILD_WEBUI == 'true'
+        shell: bash
+        env:
+          ECPA_RELEASE_FAMILY: ${{ needs.version.outputs.release_family }}
+          ECPA_STABLE_SERIES_VERSION: ${{ needs.version.outputs.stable_series_version || 'unknown' }}
+          ECPA_PREVIEW_SERIES_VERSION: ${{ needs.version.outputs.preview_series_version || 'unknown' }}
+          GITCODE_GUI_REPOSITORY: ${{ vars.GITCODE_GUI_REPOSITORY }}
+          GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
+        run: |
+          target_args=()
+          if [ -n "$RUST_TARGET" ]; then
+            target_args=(--target "$RUST_TARGET")
+          fi
+          cargo build --manifest-path src-tauri/Cargo.toml -p ecpa-web --release "${target_args[@]}"
+      - name: Assert zero GUI/GTK/WebKit/DBus dynamic links (Linux)
+        if: env.BUILD_WEBUI == 'true' && matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ldd "$TAURI_RELEASE_DIR/ecpa-web"
+          if ldd "$TAURI_RELEASE_DIR/ecpa-web" | grep -iE 'libwebkit|libgtk|libgdk|libdbus|libappindicator|libayatana'; then
+            echo "::error::ecpa-web unexpectedly linked against GUI/desktop libraries"
+            exit 1
+          fi
+      - name: Assert zero WebKit/AppKit dynamic links (macOS)
+        if: env.BUILD_WEBUI == 'true' && matrix.os == 'darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          otool -L "$TAURI_RELEASE_DIR/ecpa-web"
+          if otool -L "$TAURI_RELEASE_DIR/ecpa-web" | grep -iE 'WebKit|AppKit'; then
+            echo "::error::ecpa-web unexpectedly linked against macOS GUI frameworks"
+            exit 1
+          fi
+      - name: Install Linux GUI dependencies
+        if: matrix.os == 'linux'
+        run: sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - name: Build GUI
         env:
           ECPA_RELEASE_FAMILY: ${{ needs.version.outputs.release_family }}
@@ -304,14 +360,25 @@ jobs:
           --arch "${{ matrix.arch }}"
           --download true
         shell: bash
+      - name: Prepare headless portable directory
+        if: env.BUILD_WEBUI == 'true'
+        run: >-
+          node scripts/portable.mjs
+          --variant web
+          --binary "$TAURI_RELEASE_DIR/ecpa-web${{ matrix.os == 'windows' && '.exe' || '' }}"
+          --output "release/${{ steps.package.outputs.webui_stem }}"
+          --os "${{ matrix.os }}"
+          --arch "${{ matrix.arch }}"
+          --download true
+        shell: bash
       - name: Save Bun packages
-        if: ${{ github.event_name != 'pull_request' && steps.bun-cache.outputs.cache-hit != 'true' }}
+        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.bun-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ~/.bun/install/cache
           key: ${{ steps.bun-cache.outputs.cache-primary-key }}
       - name: Save bundled core archive
-        if: ${{ github.event_name != 'pull_request' && steps.core-cache.outputs.cache-hit != 'true' }}
+        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.core-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: cpa-core
@@ -473,12 +540,29 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path "release/${{ steps.package.outputs.stem }}" -DestinationPath "${{ steps.package.outputs.stem }}.zip"
+      - name: Archive WebUI Unix release
+        if: env.PACKAGE_RELEASE == 'true' && env.BUILD_WEBUI == 'true' && matrix.os != 'windows'
+        shell: bash
+        run: COPYFILE_DISABLE=1 tar -czf "${{ steps.package.outputs.webui_stem }}.tar.gz" -C release "${{ steps.package.outputs.webui_stem }}"
+      - name: Archive WebUI Windows release
+        if: env.PACKAGE_RELEASE == 'true' && env.BUILD_WEBUI == 'true' && matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "release/${{ steps.package.outputs.webui_stem }}" -DestinationPath "${{ steps.package.outputs.webui_stem }}.zip"
       - uses: actions/upload-artifact@v7
         id: upload
         if: env.PACKAGE_RELEASE == 'true'
         with:
           name: ${{ steps.package.outputs.stem }}
           path: ${{ steps.package.outputs.stem }}.${{ matrix.suffix }}
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 14 }}
+      - uses: actions/upload-artifact@v7
+        id: upload-webui
+        if: env.PACKAGE_RELEASE == 'true' && env.BUILD_WEBUI == 'true'
+        with:
+          name: ${{ steps.package.outputs.webui_stem }}
+          path: ${{ steps.package.outputs.webui_stem }}.${{ matrix.os == 'windows' && 'zip' || 'tar.gz' }}
           if-no-files-found: error
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 14 }}
       - name: Link PR test package
@@ -490,188 +574,12 @@ jobs:
         run: |
           echo "[Download $PACKAGE_NAME]($ARTIFACT_URL) (GitHub login required; retained for 7 days)." >> "$GITHUB_STEP_SUMMARY"
           echo "PR test build. macOS packages use ad-hoc signing without Apple notarization and may show security warnings." >> "$GITHUB_STEP_SUMMARY"
-
-  build-webui:
-    name: Build ${{ matrix.os }}-${{ matrix.arch }}-webui
-    if: needs.version.outputs.is_preview != 'true'
-    needs: [version, frontend]
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            os: linux
-            display_os: Linux
-            arch: amd64
-            suffix: tar.gz
-          - runner: ubuntu-22.04-arm
-            os: linux
-            display_os: Linux
-            arch: aarch64
-            suffix: tar.gz
-          - runner: macos-15
-            os: darwin
-            display_os: Darwin
-            arch: amd64
-            suffix: tar.gz
-            rust_target: x86_64-apple-darwin
-          - runner: macos-15
-            os: darwin
-            display_os: Darwin
-            arch: aarch64
-            suffix: tar.gz
-            rust_target: aarch64-apple-darwin
-          - runner: windows-2025
-            os: windows
-            display_os: Windows
-            arch: amd64
-            suffix: zip
-          - runner: windows-11-arm
-            os: windows
-            display_os: Windows
-            arch: aarch64
-            suffix: zip
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      RUST_TARGET: ${{ matrix.rust_target || '' }}
-      CARGO_RELEASE_DIR: ${{ matrix.rust_target && format('src-tauri/target/{0}/release', matrix.rust_target) || 'src-tauri/target/release' }}
-      PACKAGE_RELEASE: ${{ inputs.preview || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == 'preview') }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.97.0
-        with:
-          targets: ${{ matrix.rust_target || '' }}
-      - name: Cache Rust dependencies and build outputs (WebUI)
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.runner }}-${{ matrix.arch }}-webui
-          workspaces: src-tauri -> target
-          cache-workspace-crates: true
-          save-if: ${{ github.event_name != 'pull_request' }}
-      - name: Sync bundled core version
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
-          CORE_VERSION_PIN: ${{ vars.CORE_VERSION_PIN }}
-        run: node scripts/update-bundled-core.mjs ${{ github.ref_type == 'tag' && '--freeze' || '' }}
-      - name: Restore bundled core archive
-        id: core-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: cpa-core
-          key: core-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ hashFiles('core-version.txt') }}
-      - name: Apply release version
-        run: node scripts/set-version.mjs "${{ needs.version.outputs.version }}"
-      - name: Resolve WebUI release package name
-        id: package
-        shell: bash
-        env:
-          APP_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          echo "stem=EasyCLIProxyAPI-web-v${APP_VERSION}-${{ matrix.display_os }}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
-      - name: Install headless Linux linker (no GUI/GTK/WebKit packages)
-        if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mold
-          echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
-      - name: Disable Spotlight indexing
-        if: matrix.os == 'darwin'
-        run: sudo mdutil -a -i off || true
-      - name: Exclude CI build directories from Windows Defender
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          $paths = @($env:GITHUB_WORKSPACE, (Join-Path $env:USERPROFILE '.cargo'))
-          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME }
-          try {
-            Add-MpPreference -ExclusionPath ($paths | Select-Object -Unique) -ErrorAction Stop
-          } catch {
-            Write-Warning "Defender exclusions are unavailable: $_"
-          }
-      - uses: actions/download-artifact@v8
-        with:
-          name: release-frontend
-          path: dist
-      - name: Build headless ecpa-web binary
-        shell: bash
-        env:
-          ECPA_RELEASE_FAMILY: ${{ needs.version.outputs.release_family }}
-          ECPA_STABLE_SERIES_VERSION: ${{ needs.version.outputs.stable_series_version || 'unknown' }}
-          ECPA_PREVIEW_SERIES_VERSION: ${{ needs.version.outputs.preview_series_version || 'unknown' }}
-          GITCODE_GUI_REPOSITORY: ${{ vars.GITCODE_GUI_REPOSITORY }}
-          GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
-        run: |
-          target_args=()
-          if [ -n "$RUST_TARGET" ]; then
-            target_args=(--target "$RUST_TARGET")
-          fi
-          cargo build --manifest-path src-tauri/Cargo.toml -p ecpa-web --release "${target_args[@]}"
-      - name: Assert zero GUI/GTK/WebKit/DBus dynamic links (Linux)
-        if: matrix.os == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          ldd "$CARGO_RELEASE_DIR/ecpa-web"
-          if ldd "$CARGO_RELEASE_DIR/ecpa-web" | grep -iE 'libwebkit|libgtk|libgdk|libdbus|libappindicator|libayatana'; then
-            echo "::error::ecpa-web unexpectedly linked against GUI/desktop libraries"
-            exit 1
-          fi
-      - name: Assert zero WebKit/AppKit dynamic links (macOS)
-        if: matrix.os == 'darwin'
-        shell: bash
-        run: |
-          set -euo pipefail
-          otool -L "$CARGO_RELEASE_DIR/ecpa-web"
-          if otool -L "$CARGO_RELEASE_DIR/ecpa-web" | grep -iE 'WebKit|AppKit'; then
-            echo "::error::ecpa-web unexpectedly linked against macOS GUI frameworks"
-            exit 1
-          fi
-      - name: Prepare headless portable directory
-        run: >-
-          node scripts/portable.mjs
-          --variant web
-          --binary "$CARGO_RELEASE_DIR/ecpa-web${{ matrix.os == 'windows' && '.exe' || '' }}"
-          --output "release/${{ steps.package.outputs.stem }}"
-          --os "${{ matrix.os }}"
-          --arch "${{ matrix.arch }}"
-          --download true
-        shell: bash
-      - name: Save bundled core archive
-        if: ${{ github.event_name != 'pull_request' && steps.core-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
-        with:
-          path: cpa-core
-          key: ${{ steps.core-cache.outputs.cache-primary-key }}
-      - name: Archive WebUI Unix release
-        if: env.PACKAGE_RELEASE == 'true' && matrix.os != 'windows'
-        shell: bash
-        run: COPYFILE_DISABLE=1 tar -czf "${{ steps.package.outputs.stem }}.tar.gz" -C release "${{ steps.package.outputs.stem }}"
-      - name: Archive WebUI Windows release
-        if: env.PACKAGE_RELEASE == 'true' && matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "release/${{ steps.package.outputs.stem }}" -DestinationPath "${{ steps.package.outputs.stem }}.zip"
-      - uses: actions/upload-artifact@v7
-        id: upload
-        if: env.PACKAGE_RELEASE == 'true'
-        with:
-          name: ${{ steps.package.outputs.stem }}
-          path: ${{ steps.package.outputs.stem }}.${{ matrix.suffix }}
-          if-no-files-found: error
-          retention-days: ${{ github.event_name == 'pull_request' && 7 || 14 }}
       - name: Link PR WebUI test package
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && env.BUILD_WEBUI == 'true'
         shell: bash
         env:
-          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
-          PACKAGE_NAME: ${{ steps.package.outputs.stem }}
+          ARTIFACT_URL: ${{ steps.upload-webui.outputs.artifact-url }}
+          PACKAGE_NAME: ${{ steps.package.outputs.webui_stem }}
         run: |
           echo "[Download $PACKAGE_NAME]($ARTIFACT_URL) (Headless WebUI, retained for 7 days)." >> "$GITHUB_STEP_SUMMARY"
 
@@ -682,12 +590,10 @@ jobs:
       && !inputs.preview && github.event_name != 'pull_request'
       && needs.version.result == 'success'
       && needs.build.result == 'success'
-      && (needs.build-webui.result == 'success' || needs.build-webui.result == 'skipped')
       && (startsWith(github.ref, 'refs/tags/') || inputs.release_tag != '' || github.ref == 'refs/heads/preview')
     needs:
       - version
       - build
-      - build-webui
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -695,7 +601,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.source_sha || github.sha }}
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -745,9 +651,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
           MANUAL_PRERELEASE: ${{ inputs.prerelease }}
+          TARGET_SHA: ${{ inputs.source_sha || github.sha }}
+          FROM_TAG_PUSH: ${{ inputs.from_tag_push == true }}
         run: |
           set -euo pipefail
 
+          target_sha="${TARGET_SHA:-$GITHUB_SHA}"
           is_unique_preview=false
           if [[ "$RELEASE_TAG" =~ ^preview-[0-9]{8}-[0-9]{4}$ ]]; then
             is_unique_preview=true
@@ -764,7 +673,7 @@ jobs:
           release_args=(--title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/easycli-release-notes.md")
           if [[ "$is_unique_preview" == "true" ]]; then
             prerelease=true
-            release_args+=(--target "$GITHUB_SHA" --latest=false)
+            release_args+=(--target "$target_sha" --latest=false)
           elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             if [[ "$RELEASE_TAG" == *-* ]]; then
               prerelease=true
@@ -774,15 +683,15 @@ jobs:
               prerelease=false
             fi
           else
-            release_args+=(--target "$GITHUB_SHA")
+            release_args+=(--target "$target_sha")
           fi
           if [[ "$prerelease" == "true" ]]; then
             release_args+=(--prerelease)
           fi
 
-          if [[ "$GITHUB_REF_TYPE" != "tag" && "$is_unique_preview" != "true" ]]; then
+          if [[ "$GITHUB_REF_TYPE" != "tag" && "${FROM_TAG_PUSH:-false}" != "true" && "$is_unique_preview" != "true" ]]; then
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" \
-              -f sha="$GITHUB_SHA" -F force=true 2>/dev/null || true
+              -f sha="$target_sha" -F force=true 2>/dev/null || true
           fi
 
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -812,7 +721,7 @@ jobs:
           fi
 
           # Publishing an explicit tag must not remove unrelated releases.
-          if [[ "$is_unique_preview" == "true" && "$GITHUB_REF_TYPE" != "tag" ]]; then
+          if [[ "$is_unique_preview" == "true" && "$GITHUB_REF_TYPE" != "tag" && "${FROM_TAG_PUSH:-false}" != "true" ]]; then
             older_tags="$(gh release list --limit 200 --json tagName --jq '.[].tagName' 2>/dev/null \
               | grep -E '^preview-[0-9]{8}-[0-9]{4}$' \
               | sort -r \

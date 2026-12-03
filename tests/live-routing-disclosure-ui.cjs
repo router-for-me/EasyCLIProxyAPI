@@ -13,11 +13,11 @@ import '/src/styles/layers.css';
 import '/src/styles/index.css';
 
 const now = Date.now();
-const record = (id, model, provider, authIndex, age, options = {}) => ({
+const record = (id, client, model, provider, authIndex, age, options = {}) => ({
   id,
   row_id: id,
   request_id: id,
-  client_agent: 'codex',
+  client_agent: client,
   timestamp: new Date(now - age).toISOString(),
   latency_ms: 220,
   provider,
@@ -30,9 +30,9 @@ const record = (id, model, provider, authIndex, age, options = {}) => ({
   ...options,
 });
 
-const r1 = record('r1', 'gpt-5.2-codex', 'openai-oauth', 'codex-main.json', 800);
-const r2 = record('r2', 'claude-sonnet-4-6', 'claude-oauth', 'claude-pro.json', 900, { failed: true, failure_status: 429 });
-const fresh = record('r3', 'gpt-5.2-codex', 'openai-oauth', 'codex-main.json', 200);
+const r1 = record('r1', 'codex', 'gpt-5.2-codex', 'openai-oauth', 'codex-main.json', 800);
+const r2 = record('r2', 'claude-code', 'claude-sonnet-4-6', 'claude-oauth', 'claude-pro.json', 900, { failed: true, failure_status: 429 });
+const fresh = record('r3', 'codex', 'gpt-5.2-codex', 'openai-oauth', 'codex-main.json', 200);
 
 function Fixture() {
   const [records, setRecords] = useState([]);
@@ -101,15 +101,15 @@ createRoot(document.getElementById('root')).render(<I18nProvider><Fixture /></I1
     await page.route('**/*', (route) => (route.request().url().startsWith(`${base}/`) ? route.continue() : route.abort()));
     await page.goto(`${base}/live-routing-fixture.html`);
 
-    // 1. Standby ghost topology
-    await page.getByTestId('routing-empty').waitFor();
-    await page.getByTestId('routing-gateway').waitFor();
-    assert.equal(await page.locator('.live-routing-edge-ghost').count(), 2, 'idle map shows inbound and outbound ghost lanes');
+    // 1. Quiet empty state preserves exact plane height (zero CLS)
+    const empty = page.getByTestId('routing-empty');
+    await empty.waitFor();
+    const emptyHeight = await empty.evaluate((el) => Math.round(el.getBoundingClientRect().height));
+    assert.equal(emptyHeight, 320, 'empty state holds the exact 320px plane height');
 
-    // 2. Populated model & target tiles + accurate S-curve endpoints
+    // 2. Populated 3-column topology (client -> model -> credential) + S-curve docking
     await page.getByRole('button', { name: 'Load routes', exact: true }).click();
-    await page.locator('[data-testid="routing-model"]').first().waitFor();
-    await page.locator('.live-routing-edge-ghost').first().waitFor({ state: 'detached' });
+    await page.locator('[data-testid="routing-client"]').first().waitFor();
     await page.locator('[data-testid="routing-map"]').evaluate(async (map) => {
       await Promise.allSettled(
         map
@@ -119,59 +119,43 @@ createRoot(document.getElementById('root')).render(<I18nProvider><Fixture /></I1
       );
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
+    assert.equal(await page.locator('[data-testid="routing-client"]').count(), 2);
     assert.equal(await page.locator('[data-testid="routing-model"]').count(), 2);
     assert.equal(await page.locator('[data-testid="routing-target"]').count(), 2);
+    assert.equal(await page.locator('[data-testid="routing-lane"]').count(), 4);
 
     const geometryValid = await page.locator('[data-testid="routing-map"]').evaluate((map) => {
-      const box = map.getBoundingClientRect();
-      const hub = map.querySelector('[data-route-hub]').getBoundingClientRect();
-      const hubLeft = hub.left - box.left;
-      const hubRight = hub.right - box.left;
-      const hubMidY = hub.top + hub.height / 2 - box.top;
-
-      const modelWireOk = [...map.querySelectorAll('path[data-model]')].every((wire) => {
-        const tile = map.querySelector(`[data-route-model="${CSS.escape(wire.dataset.model)}"]`);
-        if (!tile) return false;
-        const tRect = tile.getBoundingClientRect();
+      const plane = map.querySelector('.live-routing-plane').getBoundingClientRect();
+      if (Math.round(plane.height) !== 320) return false;
+      return [...map.querySelectorAll('path[data-testid="routing-lane"]')].every((wire) => {
+        const from = map.querySelector(`[data-node="${CSS.escape(wire.dataset.from)}"]`)?.getBoundingClientRect();
+        const to = map.querySelector(`[data-node="${CSS.escape(wire.dataset.to)}"]`)?.getBoundingClientRect();
+        if (!from || !to) return false;
         const start = wire.getPointAtLength(0);
         const end = wire.getPointAtLength(wire.getTotalLength());
         return (
-          Math.hypot(start.x - (tRect.right - box.left), start.y - (tRect.top + tRect.height / 2 - box.top)) < 1 &&
-          Math.hypot(end.x - hubLeft, end.y - hubMidY) < 1
+          Math.hypot(start.x - (from.right - plane.left), start.y - (from.top + from.height / 2 - plane.top)) < 1.5 &&
+          Math.hypot(end.x - (to.left - plane.left), end.y - (to.top + to.height / 2 - plane.top)) < 1.5
         );
       });
-
-      const targetWireOk = [...map.querySelectorAll('path[data-target]')].every((wire) => {
-        const tile = map.querySelector(`[data-route-target="${CSS.escape(wire.dataset.target)}"]`);
-        if (!tile) return false;
-        const tRect = tile.getBoundingClientRect();
-        const start = wire.getPointAtLength(0);
-        const end = wire.getPointAtLength(wire.getTotalLength());
-        return (
-          Math.hypot(start.x - hubRight, start.y - hubMidY) < 1 &&
-          Math.hypot(end.x - (tRect.left - box.left), end.y - (tRect.top + tRect.height / 2 - box.top)) < 1
-        );
-      });
-
-      return modelWireOk && targetWireOk;
     });
-    assert.equal(geometryValid, true, 'all S-curves dock cleanly between tiles and gateway hub');
+    assert.equal(geometryValid, true, 'all S-curves dock cleanly between client, model, and credential cards');
 
     // 3. Travelling packet stroke replay on live arrival
     await page.getByRole('button', { name: 'Send live arrival', exact: true }).click();
     await page.locator('[data-testid="routing-packets"] .live-routing-packet').first().waitFor();
-    assert.equal(await page.locator('.live-routing-hub.live-routing-hub-busy').count(), 1);
 
     // 4. Pause halts live packets
     await page.getByRole('button', { name: 'Pause monitor', exact: true }).click();
     assert.equal(await page.locator('[data-testid="routing-packets"] .live-routing-packet').count(), 0);
 
-    // 5. Narrow spine layout (< 620px) keeps zero horizontal overflow
+    // 5. Compact mobile layout (< 480px) renders icon-only cards with zero horizontal overflow
     await page.setViewportSize({ width: 390, height: 740 });
     await page.waitForTimeout(100);
+    assert.equal(await page.locator('.live-routing-plane-compact').count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     assert.deepEqual(errors, []);
-    console.log('PASS: ghost standby topology, tile-to-hub S-curve geometry, travelling light strokes, pause control, and narrow spine layout.');
+    console.log('PASS: fixed-height empty state, 3-column topology S-curve geometry, travelling light strokes, pause control, and compact layout.');
   } finally {
     await browser?.close();
     await server.close();

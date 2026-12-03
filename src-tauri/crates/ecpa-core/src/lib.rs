@@ -5,6 +5,7 @@ pub mod app_settings;
 pub mod app_update;
 mod app_version_series;
 pub mod auto_update;
+pub mod build_info;
 mod claude_catalog;
 mod codex_catalog;
 pub mod configuration_watcher;
@@ -20,6 +21,7 @@ pub mod plugins;
 pub mod privacy_mode;
 mod progress;
 pub mod provider_health;
+pub mod ranking;
 pub mod remote_cpa;
 pub mod reverse_proxy;
 pub mod runtime;
@@ -50,6 +52,8 @@ pub use agents::state::sha256_bytes;
 pub use agents::windows_probe::windows_build_number;
 pub use app_settings::*;
 pub use app_update::*;
+pub use build_info::{app_user_agent, app_version, build_info, init_build_info, AppBuildInfo};
+use build_info::cpa_user_agent;
 pub use core_config::*;
 pub use core_runtime::*;
 use flate2::read::GzDecoder;
@@ -223,16 +227,6 @@ const AGENT_PHASE_RESTORING: &str = "restoring";
 const AGENT_PHASE_RECOVERY: &str = "recovery";
 #[cfg(test)]
 const AGENT_MODIFICATION_STATE_CONFLICT: &str = "conflict";
-const USER_AGENT: &str = concat!(
-    "CPA-GUI/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/router-for-me/CLIProxyAPI)"
-);
-pub const APP_USER_AGENT: &str = concat!(
-    "EasyCLIProxyAPI/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/router-for-me/EasyCLIProxyAPI)"
-);
 static CORE_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 pub static AGENT_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
@@ -1404,9 +1398,10 @@ pub fn default_true() -> bool {
 
 fn default_update_channel() -> String {
     // Official packages use their explicit family; retain the historic default for older builds.
-    let preview = match option_env!("ECPA_RELEASE_FAMILY") {
+    let info = build_info();
+    let preview = match info.release_family {
         Some(family) => family == "preview",
-        None => app_version_series::is_preview_package(env!("CARGO_PKG_VERSION")),
+        None => app_version_series::is_preview_package(info.app_version),
     };
     if preview {
         "preview".to_string()
@@ -2798,6 +2793,7 @@ pub fn bootstrap_core_states(
     ));
     app.manage(DeepSeekHarnessProcessState::default());
     app.manage(usage::UsageCollectorState::default());
+    app.manage(ranking::RankingState::default());
     app.manage(GuiConfigState::new(gui_config.clone()));
     app.manage(AgentConfigStatusCache::default());
     app.manage(reverse_proxy::ReverseProxyManagerState::default());
@@ -2845,7 +2841,8 @@ pub fn start_local_background_services(
 
     let usage_app = app.clone();
     runtime::async_runtime::spawn_blocking(move || {
-        usage::start_usage_collector(usage_app);
+        usage::start_usage_collector(usage_app.clone());
+        ranking::start_ranking_sync(usage_app);
     });
 
     let agent_status_app = app.clone();
@@ -2995,6 +2992,7 @@ pub fn start_local_background_services(
 /// Gracefully shuts down all managed core background services and releases the instance lock.
 pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
     if remote_launch {
+        ranking::stop_ranking_sync(app);
         usage::stop_usage_collector(app);
         app.state::<AppInstanceGuardState>().release();
         return;
@@ -3007,6 +3005,7 @@ pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
     }
     app.state::<CoreDownloadState>().cancel();
     app.state::<auto_update::AutoUpdateState>().shutdown();
+    ranking::stop_ranking_sync(app);
     usage::stop_usage_collector(app);
     let deepseek_process_state = app.state::<DeepSeekHarnessProcessState>();
     if let Err(error) = stop_managed_deepseek_harness(deepseek_process_state.inner()) {
@@ -3033,53 +3032,6 @@ pub fn local_core_proxy_target(app: &AppHandle) -> Result<(String, Option<String
     let origin = core_origin(&config.host, config.port, tls_enabled);
     let auth = management_authorization(&config).ok();
     Ok((origin, auth, tls_enabled))
-}
-
-/// Returns the current local plaintext CPA management secret key (or empty string
-/// if disabled / hashed).
-pub fn current_local_management_secret_key(app: &AppHandle) -> Result<String, String> {
-    let config = app.state::<GuiConfigState>().snapshot()?;
-    let key = config.management_secret_key.trim();
-    if key.is_empty() || is_hashed_management_secret_key(key) {
-        return Ok(String::new());
-    }
-    Ok(key.to_string())
-}
-
-/// Validates and updates the local CPA management secret key across both the
-/// kernel `config.yaml` (if installed) and `config.toml`.
-pub fn update_local_management_secret_key(
-    app: &AppHandle,
-    secret_key: String,
-) -> Result<String, String> {
-    let secret_key = normalize_management_secret_key(secret_key)?;
-    let gui_config_state = app.state::<GuiConfigState>();
-    let previous = gui_config_state.snapshot()?;
-    patch_core_management_secret_key(&secret_key)?;
-    match gui_config_state.set_management_secret_key(secret_key.clone()) {
-        Ok(_) => {
-            let _ = app.emit(CONFIG_FILES_CHANGED_EVENT, ());
-            Ok(secret_key)
-        }
-        Err(error) => {
-            let rollback_error =
-                patch_core_management_secret_key(&previous.management_secret_key).err();
-            Err(config_update_error_with_rollback(error, rollback_error))
-        }
-    }
-}
-
-/// Ensures a usable plaintext local CPA management secret key exists. If the
-/// current key is empty or hashed, generates a fresh strong random key, persists
-/// it to both kernel and GUI config, and returns `(key, true)`.
-pub fn ensure_local_management_secret_key(app: &AppHandle) -> Result<(String, bool), String> {
-    let existing = current_local_management_secret_key(app)?;
-    if !existing.is_empty() {
-        return Ok((existing, false));
-    }
-    let generated = generate_management_secret_key()?;
-    let saved = update_local_management_secret_key(app, generated)?;
-    Ok((saved, true))
 }
 
 /// Returns a path under the system temporary directory that is unique for the

@@ -1,6 +1,6 @@
 [package]
 name = "ecpa-antigravity"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 authors.workspace = true
 description = "Antigravity CPA bridge runtime and copy builder for EasyCLIProxyAPI"
@@ -16,6 +16,7 @@ getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+plist.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true

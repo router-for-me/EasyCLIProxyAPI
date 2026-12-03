@@ -16,7 +16,7 @@ default-members = ["."]
 
 [workspace.package]
 # Single source of truth for the app & workspace version.
-version = "0.3.122"
+version = "0.3.128"
 edition = "2021"
 authors = ["lzt404"]
 
@@ -29,7 +29,16 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "5.0"
 flate2 = "1"
 futures-util = "0.3"
+# Align transitive crate features between cpa-gui (tauri) and ecpa-web (axum) so
+# reqwest, ecpa-core, and all domain crates compile once across both binaries.
+bitflags = { version = "2", features = ["serde"] }
 getrandom = "0.3"
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["std", "sys_rng"] }
+icu_properties = "2"
+miniz_oxide = "0.8"
+simd-adler32 = "0.3"
+smallvec = { version = "1", features = ["union"] }
+typenum = { version = "1", features = ["const-generics"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring"] }
@@ -41,16 +50,18 @@ libc = "0.2"
 mime_guess = "2"
 notify = "7"
 pbkdf2 = "0.12"
+plist = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "multipart", "rustls-tls", "rustls-tls-native-roots", "socks", "stream"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 rustls = "0.23"
 rustls-pemfile = "2"
-semver = "1"
-# Include `alloc`/`rc` (tauri), `raw_value` (tauri/axum), and `serde_core` defaults (axum) so shared crates compile once across cpa-gui, ecpa-web, and --workspace.
+# Include `serde` (enabled by tauri) so ecpa-core shares one build hash across cpa-gui and ecpa-web.
+semver = { version = "1", features = ["serde"] }
+# Include `alloc`/`rc` (tauri), `raw_value`/`unbounded_depth` (tauri/axum), and `serde_core` defaults (axum) so shared crates compile once across cpa-gui, ecpa-web, and --workspace.
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = "1"
-serde_json = { version = "1", features = ["alloc", "raw_value"] }
+serde_json = { version = "1", features = ["alloc", "raw_value", "unbounded_depth"] }
 serde_norway = "0.9"
 serde_yaml = "0.9"
 sha1 = "0.10"
@@ -67,7 +78,8 @@ toml_edit = "0.20"
 # Align tower/tracing features with axum (ecpa-web) so reqwest & ecpa-core never recompile between cpa-gui and --workspace.
 tower = { version = "0.5", features = ["log", "make", "tracing", "util"] }
 tracing = { version = "0.1", features = ["log"] }
-url = "2.5"
+# Include `serde` (enabled by tauri) so ecpa-core shares one build hash across cpa-gui and ecpa-web.
+url = { version = "2.5", features = ["serde"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",

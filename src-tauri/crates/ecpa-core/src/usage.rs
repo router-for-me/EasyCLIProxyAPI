@@ -47,6 +47,7 @@ const USAGE_DATABASE_MIGRATION_KEY: &str = "keeper_v3";
 const USAGE_FAILURE_MIGRATION_KEY: &str = "failure_details_v4";
 const USAGE_EVENT_KEY_MIGRATION_KEY: &str = "event_key_v5";
 const USAGE_DATABASE_MAX_MB_KEY: &str = "max_database_size_mb";
+pub(crate) const USAGE_RANKING_HORIZON_KEY: &str = "ranking_detail_horizon_ms";
 const USAGE_UPDATED_EVENT: &str = "usage-records-updated";
 
 fn emit_usage_updated(app: &crate::runtime::AppHandle, collected_at: String) {
@@ -57,7 +58,7 @@ fn emit_usage_updated(app: &crate::runtime::AppHandle, collected_at: String) {
     }
 }
 const USAGE_SCHEMA_VERSION: u8 = 1;
-const USAGE_DATABASE_SCHEMA_VERSION: i64 = 6;
+const USAGE_DATABASE_SCHEMA_VERSION: i64 = 7;
 const MAX_USAGE_FAILURE_BODY_CHARS: usize = 2_000;
 const USAGE_QUEUE_BATCH_SIZE: usize = 10_000;
 const USAGE_INBOX_PROCESS_LIMIT: usize = 500;
@@ -707,7 +708,7 @@ fn copy_usage_storage_directory(source: &Path, target: &Path) -> Result<(), Stri
     Ok(())
 }
 
-fn initialize_usage_storage_at(root: &Path) -> Result<(), String> {
+pub(crate) fn initialize_usage_storage_at(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|error| format!("Failed to create usage records directory: {error}"))?;
     let mut connection = open_usage_database_at(root)?;
     // Brand-new databases enable incremental auto_vacuum before the first page
@@ -1415,11 +1416,63 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
                 source_model_id TEXT NOT NULL DEFAULT '',
                 updated_at_ms INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS usage_ranking_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                service_url TEXT NOT NULL DEFAULT 'https://ranking.router-for.ai',
+                reporting_enabled INTEGER NOT NULL DEFAULT 0 CHECK (reporting_enabled IN (0, 1)),
+                participation_state TEXT NOT NULL DEFAULT 'not_joined',
+                credential_ciphertext BLOB,
+                credential_nonce BLOB,
+                bound_server_id TEXT NOT NULL DEFAULT '',
+                client_id TEXT NOT NULL DEFAULT '',
+                display_name TEXT NOT NULL DEFAULT '',
+                avatar_id TEXT NOT NULL DEFAULT '',
+                avatar_url TEXT NOT NULL DEFAULT '',
+                pending_request_id TEXT NOT NULL DEFAULT '',
+                pending_authorize_url TEXT NOT NULL DEFAULT '',
+                pending_started_at_ms INTEGER,
+                pending_expires_at_ms INTEGER,
+                last_sync_at_ms INTEGER,
+                last_error_code TEXT NOT NULL DEFAULT '',
+                last_error_message TEXT NOT NULL DEFAULT '',
+                last_error_at_ms INTEGER,
+                sync_interval_seconds INTEGER NOT NULL DEFAULT 120,
+                config_revision INTEGER NOT NULL DEFAULT 1,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS usage_ranking_day_state (
+                utc_day TEXT PRIMARY KEY,
+                service_url TEXT NOT NULL DEFAULT '',
+                server_id TEXT NOT NULL DEFAULT '',
+                pending_revision INTEGER,
+                pending_digest TEXT NOT NULL DEFAULT '',
+                pending_payload_json TEXT NOT NULL DEFAULT '',
+                pending_requests INTEGER NOT NULL DEFAULT 0,
+                pending_tokens INTEGER NOT NULL DEFAULT 0,
+                pending_models INTEGER NOT NULL DEFAULT 0,
+                committed_revision INTEGER NOT NULL DEFAULT 0,
+                committed_digest TEXT NOT NULL DEFAULT '',
+                committed_requests INTEGER NOT NULL DEFAULT 0,
+                committed_tokens INTEGER NOT NULL DEFAULT 0,
+                committed_models INTEGER NOT NULL DEFAULT 0,
+                committed_at_ms INTEGER,
+                remote_conflict_revision INTEGER,
+                last_attempt_at_ms INTEGER,
+                last_status TEXT NOT NULL DEFAULT 'idle',
+                last_error_code TEXT NOT NULL DEFAULT '',
+                last_error_message TEXT NOT NULL DEFAULT '',
+                next_retry_at_ms INTEGER,
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            ) WITHOUT ROWID;
             "#,
         )
         .map_err(|error| format!("Failed to initialize SQLite usage records schema: {error}"))?;
     ensure_usage_failure_columns(connection)?;
     ensure_usage_response_model_column(connection)?;
+    crate::ranking::storage::ensure_ranking_config_columns(connection)?;
     connection
         .execute(
             "CREATE INDEX IF NOT EXISTS idx_usage_events_canceled_timestamp ON usage_events(canceled, timestamp_ms DESC)",
@@ -1542,7 +1595,7 @@ pub(crate) fn open_usage_database() -> Result<Connection, String> {
     open_usage_database_at(&usage_root_dir()?)
 }
 
-fn open_usage_database_at(root: &Path) -> Result<Connection, String> {
+pub(crate) fn open_usage_database_at(root: &Path) -> Result<Connection, String> {
     fs::create_dir_all(root).map_err(|error| format!("Failed to create usage records directory: {error}"))?;
     let path = root.join(USAGE_DATABASE_FILE);
     let connection = Connection::open(&path)
@@ -1833,6 +1886,32 @@ fn delete_oldest_usage_records_to_active_target(
             active_bytes = next_active_bytes;
             iteration = iteration.saturating_add(1);
         }
+    }
+
+    if deleted_records > 0 {
+        let surviving_min_ms: Option<i64> = transaction
+            .query_row("SELECT MIN(timestamp_ms) FROM usage_events", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| format!("Failed to read remaining usage record horizon: {error}"))?;
+        let candidate_horizon = surviving_min_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let existing_horizon = transaction
+            .query_row(
+                "SELECT value FROM usage_metadata WHERE key = ?1",
+                params![USAGE_RANKING_HORIZON_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| format!("Failed to read ranking detail horizon: {error}"))?
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0);
+        let next_horizon = existing_horizon.max(candidate_horizon);
+        transaction
+            .execute(
+                "INSERT INTO usage_metadata (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![USAGE_RANKING_HORIZON_KEY, next_horizon.to_string()],
+            )
+            .map_err(|error| format!("Failed to update ranking detail horizon: {error}"))?;
     }
 
     transaction
@@ -2175,6 +2254,7 @@ pub fn start_usage_collector(app: crate::runtime::AppHandle) {
 pub(crate) fn switch_collector(app: &crate::runtime::AppHandle) {
     stop_usage_collector(app);
     start_usage_collector(app.clone());
+    crate::ranking::wake_ranking_sync(app);
 }
 
 async fn collect_external_batch(root: &Path, target: &crate::remote_cpa::Target, config: &GuiConfigFile) -> Result<(UsagePersistOutcome, u64), String> {
@@ -5431,11 +5511,11 @@ fn query_window_minutes(query: &UsageQuery, first: Option<i64>, last: Option<i64
     ((end.saturating_sub(start)) as f64 / 60_000.0).max(1.0)
 }
 
-fn usage_root_dir() -> Result<PathBuf, String> {
+pub(crate) fn usage_root_dir() -> Result<PathBuf, String> {
     Ok(database_root(core_base_dir()?.join(USAGE_DIR_NAME), usage_target().as_ref()))
 }
 
-fn database_root(root: PathBuf, target: Option<&crate::remote_cpa::Target>) -> PathBuf {
+pub(crate) fn database_root(root: PathBuf, target: Option<&crate::remote_cpa::Target>) -> PathBuf {
     match target { Some(target) => root.join("instances").join(target.usage_id()), None => root }
 }
 

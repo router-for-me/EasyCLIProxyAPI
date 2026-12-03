@@ -19,14 +19,13 @@ export type RuntimeCapabilities = {
   dataDir: string;
 };
 
-export type WebAuthMode = 'management-key' | 'password' | 'none';
+export type WebAuthMode = 'password' | 'none';
 
 export type WebAuthStatus = {
   mode: 'desktop' | 'webui' | 'browser';
   authRequired: boolean;
   authenticated: boolean;
   authMode: WebAuthMode;
-  needsSetup: boolean;
   version: string;
 };
 
@@ -109,7 +108,6 @@ let authSnapshot: WebAuthStatus = {
   authRequired: false,
   authenticated: nativeIsTauri(),
   authMode: 'none',
-  needsSetup: false,
   version: '',
 };
 let capabilitiesSnapshot: RuntimeCapabilities = DEFAULT_DESKTOP_CAPABILITIES;
@@ -131,7 +129,6 @@ function setAuthSnapshot(next: WebAuthStatus) {
     && authSnapshot.authRequired === next.authRequired
     && authSnapshot.authenticated === next.authenticated
     && authSnapshot.authMode === next.authMode
-    && authSnapshot.needsSetup === next.needsSetup
     && authSnapshot.version === next.version
   ) {
     return;
@@ -210,7 +207,6 @@ export async function initializeRuntimeTransport(): Promise<WebAuthStatus> {
       authRequired: false,
       authenticated: true,
       authMode: 'none',
-      needsSetup: false,
       version: '',
     });
     void loadRuntimeCapabilities();
@@ -236,7 +232,7 @@ export async function initializeRuntimeTransport(): Promise<WebAuthStatus> {
           const authRequired = Boolean(data.authRequired);
           const rawAuthMode = data.authMode;
           const authMode: WebAuthMode =
-            rawAuthMode === 'management-key' || rawAuthMode === 'password' || rawAuthMode === 'none'
+            rawAuthMode === 'password' || rawAuthMode === 'none'
               ? rawAuthMode
               : authRequired
                 ? 'password'
@@ -246,7 +242,6 @@ export async function initializeRuntimeTransport(): Promise<WebAuthStatus> {
             authRequired,
             authenticated: Boolean(data.authenticated),
             authMode,
-            needsSetup: Boolean(data.needsSetup),
             version: typeof data.version === 'string' ? data.version : '',
           };
           setAuthSnapshot(next);
@@ -395,7 +390,6 @@ export async function listen<T>(
 
 type MockWebAuthHandler = {
   initialStatus: WebAuthStatus;
-  setupPassword: (password: string) => Promise<void>;
   login: (password: string) => Promise<void>;
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -411,42 +405,6 @@ export function registerMockWebAuth(handler: MockWebAuthHandler | null): void {
 }
 
 export const webAuth = {
-  async setupPassword(password: string, remember = false): Promise<void> {
-    if (mockWebAuthHandler) {
-      await mockWebAuthHandler.setupPassword(password);
-      setAuthSnapshot({
-        ...authSnapshot,
-        mode: 'webui',
-        authRequired: true,
-        authenticated: true,
-        needsSetup: false,
-      });
-      return;
-    }
-    const response = await fetch('/api/auth/setup', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-ECPA-Client': 'webui',
-      },
-      body: JSON.stringify({ password, remember }),
-    });
-    const body = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-    if (!response.ok || !body?.ok) {
-      throw new Error(body?.error || `Failed to configure initial password (${response.status})`);
-    }
-    setAuthSnapshot({
-      ...authSnapshot,
-      mode: 'webui',
-      authRequired: true,
-      authenticated: true,
-      needsSetup: false,
-    });
-    await loadRuntimeCapabilities();
-    ensureSseStream();
-  },
-
   async login(password: string, remember = false): Promise<void> {
     if (mockWebAuthHandler) {
       await mockWebAuthHandler.login(password);
@@ -454,7 +412,6 @@ export const webAuth = {
         ...authSnapshot,
         mode: 'webui',
         authenticated: true,
-        needsSetup: false,
       });
       return;
     }
@@ -475,7 +432,6 @@ export const webAuth = {
       ...authSnapshot,
       mode: 'webui',
       authenticated: true,
-      needsSetup: false,
     });
     await loadRuntimeCapabilities();
     ensureSseStream();

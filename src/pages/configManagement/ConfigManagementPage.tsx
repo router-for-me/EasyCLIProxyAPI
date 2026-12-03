@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Eye, EyeOff, KeyRound, RefreshCw } from 'lucide-react';
 import { diffLines } from 'diff';
 import { isMap, parseDocument } from 'yaml';
+import { IconButton } from '../../components/Button';
 import { useConfirmation } from '../../components/ConfirmationDialog';
 import { Dialog } from '../../components/Dialog';
 import { PageHeader } from '../../components/PageHeader';
+import { Switch } from '../../components/Switch';
 import { Tabs } from '../../components/Tabs';
 import { useI18n } from '../../i18n';
 import { APP_NAVIGATION_REQUEST_EVENT, requestAppNavigation, type AppNavigationRequest } from '../../navigation';
@@ -32,6 +34,12 @@ import { CONFIG_FIELD_SEARCH_INDEX, configFieldDomId, type ConfigFieldSearchEntr
 import { useTranslation } from './translation';
 import { useVisualConfig } from './useVisualConfig';
 import { prefersReducedMotion } from './utilities';
+import {
+  generateManagementSecretKey,
+  isHashedManagementSecretKey,
+  patchYamlManagementFallback,
+  readManagementFallbackState,
+} from './yamlManagementFallback';
 import './configManagement.css';
 
 const sections = {
@@ -108,6 +116,7 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
   const [offline, setOffline] = useState(false);
   const [restartRequired, setRestartRequired] = useState(false);
   const [remarkDraft, setRemarkDraft] = useState(() => new Map<string, string>());
+  const [showFallbackSecret, setShowFallbackSecret] = useState(false);
   const alive = useRef(false);
   const { publishStatus } = useCoreRuntime();
   const { askConfirmation, confirmationDialog } = useConfirmation();
@@ -117,6 +126,11 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
   } = useVisualConfig('');
   const dirty = (!offline && (source !== saved || visualDirty)) || remarkDraft.size > 0;
   const readOnly = !document?.etag || busy || offline || restartRequired || requestError === 'restartRequired';
+  const isLocalYamlFallback = document?.source === 'localYamlFallback';
+  const fallbackManagement = useMemo(() => readManagementFallbackState(source), [source]);
+  const fallbackAllowRemote = mode === 'visual' && visualDirty ? visualValues.rmAllowRemote : fallbackManagement.allowRemote;
+  const fallbackSecretKey = mode === 'visual' && visualDirty ? visualValues.rmSecretKey : fallbackManagement.secretKey;
+  const fallbackIsHashedKey = isHashedManagementSecretKey(fallbackSecretKey);
   const ActiveSection = sections[section];
   const invalidSections = CONFIG_TAB_IDS.filter((id) => id === 'payload' ? visualHasPayloadValidationErrors
     : id === 'common' ? Boolean(visualValidationErrors.port)
@@ -247,6 +261,18 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     if (!setSourceDraft(draft).ok || draft !== next.yaml) setMode('source');
   };
 
+  const applyFallbackPatch = (patch: { allowRemote?: boolean; secretKey?: string }) => {
+    if (readOnly) return;
+    const baseYaml = mode === 'visual' && visualDirty ? materialize() : source;
+    if (baseYaml === null) return;
+    try {
+      const updated = patchYamlManagementFallback(baseYaml, patch);
+      setSourceDraft(updated);
+    } catch {
+      setError(copy.applyError);
+    }
+  };
+
   const validate = () => {
     if (!invalidSections.length) return true;
     setError(copy.validation);
@@ -345,6 +371,7 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
 
   const confirmSave = async () => {
     if (!pending || !document?.etag || busy || verify || !isCurrent()) return;
+    const wasLocalFallback = document.source === 'localYamlFallback';
     setBusy(true);
     setRequestError(null);
     setPending(null);
@@ -360,8 +387,17 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
       }
       if (result.restartRequired) setRestartRequired(true);
       if (!result.remarksFailed) setRemarkDraft(new Map());
+      const primaryNotice = !result.document
+        ? messages.savedOffline
+        : wasLocalFallback && result.document.source === 'managementApi'
+          ? messages.localFallbackRecovered
+          : result.document.source === 'localYamlFallback'
+            ? messages.localFallbackSavedStillUnavailable
+            : result.readbackChanged
+              ? messages.readbackChanged
+              : t('config_management.save_success');
       setNotice([
-        !result.document ? messages.savedOffline : result.readbackChanged ? messages.readbackChanged : t('config_management.save_success'),
+        primaryNotice,
         result.syncFailed && messages.syncFailed, result.remarksFailed && messages.remarksFailed,
       ].filter(Boolean).join(' '));
     } catch (reason) {
@@ -378,28 +414,62 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     <button type="button" aria-pressed={mode === 'visual'} disabled={busy || Boolean(visualParseError)} onClick={() => changeMode('visual')}>{t('config_management.mode.visual')}</button>
     <button type="button" aria-pressed={mode === 'source'} disabled={busy} onClick={() => changeMode('source')}>{t('config_management.mode.source')}</button>
   </div>;
+  const reloadButton = (
+    <IconButton
+      size="compact"
+      quiet={false}
+      className="mock-config-reload"
+      disabled={busy}
+      onClick={() => void reset(true)}
+      title={t('config_management.reload')}
+      aria-label={t('config_management.reload')}
+    >
+      <RefreshCw size={15} aria-hidden="true" />
+    </IconButton>
+  );
   const validationNotice = (visualParseError || error) ? <p className="mock-config-error" role="alert">{visualParseError ? t('config_management.visual_mode_unavailable_detail', { message: visualParseError }) : error}</p> : null;
 
   const notes = new Map(document?.remarks.map(({ key, remark }) => [key, remark]));
   return <section className="mock-config-page" data-config-management data-mock-config-management={preview ? '' : undefined} aria-label={title} aria-busy={busy}>
-    <PageHeader
-      className="mock-config-header"
-      title={title}
-      subtitle={preview ? copy.hint : undefined}
-      actions={<>
-        {!preview ? (
-          <button
-            type="button"
-            className="secondary-button compact-button"
-            disabled={busy}
-            onClick={() => requestAppNavigation(() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'config' })))}
-          >
-            {appText('ui.ux.openQuickConfig')}
-          </button>
-        ) : null}
-        <button type="button" className="secondary-button compact-button" disabled={busy} onClick={() => void reset(true)}><RefreshCw size={15} aria-hidden="true" />{t('config_management.reload')}</button>
-      </>}
-    />
+    {!document && (
+      <PageHeader
+        className="mock-config-navrow mock-config-source-bar"
+        title={title}
+        hideTitleVisually
+        actions={reloadButton}
+      />
+    )}
+    {document && mode === 'visual' && isLocalYamlFallback && (
+      <PageHeader
+        className="mock-config-navrow mock-config-source-bar"
+        title={title}
+        actionsClassName="mock-config-toolbar"
+        actions={<>
+          {modeSwitch}
+          {reloadButton}
+        </>}
+      />
+    )}
+    {document && mode === 'visual' && !isLocalYamlFallback && (
+      <PageHeader
+        className="mock-config-navrow"
+        title={title}
+        actionsClassName="mock-config-toolbar"
+        tabs={
+          <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
+            items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
+              {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
+                : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
+            </> }))} />
+        }
+        actions={<>
+          <ConfigSearch onJump={jumpToField} />
+          {modeSwitch}
+          {reloadButton}
+        </>}
+      />
+    )}
+    {preview && <p className="mock-config-preview-hint">{copy.hint}</p>}
     {busy && !document && <p role="status">{appText('common.loading')}</p>}
     {requestError && <p role="alert" className="mock-config-error">{messages[requestError]}</p>}
     {requestError === 'startCore' && !remote && <div><button type="button" className="secondary-button" disabled={busy} onClick={() => void changeCore(false)}>{messages.start}</button></div>}
@@ -409,47 +479,159 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     {document && !document.etag && <p role="status">{messages.readOnly}</p>}
     {document?.remarksUnavailable && <p role="status">{messages.remarksUnavailable}</p>}
     {!document && validationNotice}
-    {document && (mode === 'source' ? <ConfigSourceEditor value={source} onChange={setSourceDraft} modeSwitch={modeSwitch} validationNotice={validationNotice} readOnly={readOnly} /> : <>
-      <div className="mock-config-navrow">
-        <Tabs className="mock-config-tabs secondary-page-tabs" aria-label={title} value={section} onChange={(next) => { setSection(next); setJump(null); }}
-          items={CONFIG_TAB_IDS.map((id) => ({ value: id, id: tabId(id), panelId, label: <>{t(`config_management.visual.sections.${id}.title`)}
-            {invalidSections.includes(id) ? <span className="mock-config-tab-error" aria-label={copy.validation}>!</span>
-              : CONFIG_FIELD_SEARCH_INDEX.some((entry) => (entry.sectionId === id || (id === 'common' && commonFields.has(entry.fieldId))) && FIELD_VALUE_KEYS[entry.fieldId]?.some((field) => visualDirtyFields.has(field))) && <span className="mock-config-tab-dirty" aria-label={t('config_management.status_dirty_short')}>•</span>}
-          </> }))} />
-        <div className="mock-config-toolbar"><ConfigSearch onJump={jumpToField} />{modeSwitch}</div>
-      </div>
-      {validationNotice}
-      <div id={panelId} role="tabpanel" aria-labelledby={tabId(section)}>
-        <KeyRemarksContext.Provider value={{
-          get: (key) => remarkDraft.get(key) ?? notes.get(key),
-          set: (key, remark) => setRemarkDraft(previous => {
-            const next = new Map(previous);
-            if (remark === (notes.get(key) ?? '')) next.delete(key);
-            else next.set(key, remark);
-            return next;
-          }),
-        }}>
-          <ActiveSection
-            values={visualValues}
-            validationErrors={visualValidationErrors}
-            disabled={readOnly}
-            headerAction={section === 'advanced' ? (
-              <button type="button" className="secondary-button compact-button" disabled={readOnly || verify} onClick={() => void importCloudRules()}>
-                {templateText(sensitiveWordsMessages.addLatest, locale)}
+    {document && (mode === 'source' ? (
+      <ConfigSourceEditor value={source} onChange={setSourceDraft} title={title} modeSwitch={modeSwitch} reloadAction={reloadButton} validationNotice={validationNotice} readOnly={readOnly} />
+    ) : isLocalYamlFallback ? (
+      <>
+        {validationNotice}
+        <section className="mock-config-fallback-card" aria-label={messages.localFallbackTitle} data-local-yaml-fallback>
+          <header className="mock-config-fallback-head">
+            <span className="mock-config-fallback-badge" aria-hidden="true">
+              <AlertTriangle size={18} />
+            </span>
+            <div className="mock-config-fallback-heading">
+              <h2>{messages.localFallbackTitle}</h2>
+              <p>{messages.localFallbackHint}</p>
+            </div>
+          </header>
+
+          {fallbackManagement.valid && (
+            <div className="mock-config-fallback-body">
+              <div className="mock-config-fallback-item mock-config-fallback-item-inline">
+                <div className="mock-config-fallback-item-copy">
+                  <div className="mock-config-fallback-label-row">
+                    <label className="mock-config-fallback-label" htmlFor="cfg-fallback-allow-remote">{messages.localFallbackAllowRemote}</label>
+                    <code className="mock-config-fallback-key-pill">allow-remote</code>
+                  </div>
+                  <p className="mock-config-fallback-desc">{messages.localFallbackAllowRemoteDesc}</p>
+                </div>
+                <Switch
+                  id="cfg-fallback-allow-remote"
+                  checked={fallbackAllowRemote}
+                  disabled={readOnly}
+                  aria-label={messages.localFallbackAllowRemote}
+                  onChange={(event) => applyFallbackPatch({ allowRemote: event.target.checked })}
+                />
+              </div>
+
+              <div className="mock-config-fallback-item">
+                <div className="mock-config-fallback-item-copy">
+                  <div className="mock-config-fallback-label-row">
+                    <label className="mock-config-fallback-label" htmlFor="cfg-fallback-secret-key">{messages.localFallbackSecretKey}</label>
+                    <code className="mock-config-fallback-key-pill">secret-key</code>
+                  </div>
+                  <p className="mock-config-fallback-desc">{messages.localFallbackSecretKeyDesc}</p>
+                </div>
+                <div className="mock-config-fallback-secret-row">
+                  <input
+                    id="cfg-fallback-secret-key"
+                    className="input mock-config-fallback-secret-input"
+                    type={showFallbackSecret ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={fallbackIsHashedKey ? '' : fallbackSecretKey}
+                    placeholder={fallbackIsHashedKey ? messages.localFallbackHashedKeyHint : messages.localFallbackSecretKeyPlaceholder}
+                    disabled={readOnly}
+                    onChange={(event) => applyFallbackPatch({ secretKey: event.target.value })}
+                  />
+                  <IconButton
+                    size="md"
+                    quiet={false}
+                    className="mock-config-fallback-eye-btn"
+                    disabled={readOnly}
+                    aria-label={showFallbackSecret ? messages.localFallbackHideKey : messages.localFallbackShowKey}
+                    title={showFallbackSecret ? messages.localFallbackHideKey : messages.localFallbackShowKey}
+                    onClick={() => setShowFallbackSecret((prev) => !prev)}
+                  >
+                    {showFallbackSecret ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                  </IconButton>
+                  <button
+                    type="button"
+                    className="secondary-button mock-config-fallback-gen-btn"
+                    disabled={readOnly}
+                    onClick={() => {
+                      setShowFallbackSecret(true);
+                      applyFallbackPatch({ secretKey: generateManagementSecretKey() });
+                    }}
+                  >
+                    <KeyRound size={14} aria-hidden="true" />
+                    <span>{messages.localFallbackGenerateKey}</span>
+                  </button>
+                </div>
+                {fallbackIsHashedKey && (
+                  <p className="mock-config-fallback-warn-note">{messages.localFallbackHashedKeyHint}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {document.localFilePath && (
+            <div className="mock-config-fallback-file" title={document.localFilePath}>
+              <span>{messages.localFallbackFilePath}</span>
+              <code>{document.localFilePath}</code>
+            </div>
+          )}
+
+          <footer className="mock-config-fallback-foot">
+            <div className="mock-config-fallback-foot-left">
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => void reset(true)}>{messages.localFallbackRetryApi}</button>
+              {!remote && (
+                <button type="button" className="secondary-button" disabled={busy} onClick={() => void changeCore(true)}>{messages.restart}</button>
+              )}
+            </div>
+            <div className="mock-config-fallback-foot-right">
+              {dirty && (
+                <button type="button" className="secondary-button" disabled={busy || offline} onClick={() => void reset(false)}>{t('config_management.actions.discard')}</button>
+              )}
+              <button
+                type="button"
+                className="primary-button"
+                disabled={!dirty || readOnly || verify || Boolean(visualParseError)}
+                onClick={reviewSave}
+              >
+                {t('config_management.actions.save')}
               </button>
-            ) : undefined}
-            onChange={(changes) => { setVisualValues(changes); setNotice(''); setError(''); }}
-          />
-        </KeyRemarksContext.Provider>
-      </div>
-    </>)}
-    <footer className="mock-config-footer">
-      <span role="status">{[notice, dirty && t('config_management.status_dirty')].filter(Boolean).join(' ')}</span>
-      {dirty && <div className="mock-config-actions">
-        <button type="button" className="secondary-button" disabled={busy || offline} onClick={() => void reset(false)}>{t('config_management.actions.discard')}</button>
-        <button type="button" className="primary-button" disabled={readOnly || verify || Boolean(visualParseError)} onClick={reviewSave}>{t('config_management.actions.save')}</button>
-      </div>}
-    </footer>
+            </div>
+          </footer>
+          {notice && <p className="mock-config-fallback-status" role="status">{notice}</p>}
+        </section>
+      </>
+    ) : (
+      <>
+        {validationNotice}
+        <div id={panelId} role="tabpanel" aria-labelledby={tabId(section)}>
+          <KeyRemarksContext.Provider value={{
+            get: (key) => remarkDraft.get(key) ?? notes.get(key),
+            set: (key, remark) => setRemarkDraft(previous => {
+              const next = new Map(previous);
+              if (remark === (notes.get(key) ?? '')) next.delete(key);
+              else next.set(key, remark);
+              return next;
+            }),
+          }}>
+            <ActiveSection
+              values={visualValues}
+              validationErrors={visualValidationErrors}
+              disabled={readOnly}
+              headerAction={section === 'advanced' ? (
+                <button type="button" className="secondary-button compact-button" disabled={readOnly || verify} onClick={() => void importCloudRules()}>
+                  {templateText(sensitiveWordsMessages.addLatest, locale)}
+                </button>
+              ) : undefined}
+              onChange={(changes) => { setVisualValues(changes); setNotice(''); setError(''); }}
+            />
+          </KeyRemarksContext.Provider>
+        </div>
+      </>
+    ))}
+    {!(isLocalYamlFallback && mode === 'visual') && (
+      <footer className="mock-config-footer">
+        <span role="status">{[notice, dirty && t('config_management.status_dirty')].filter(Boolean).join(' ')}</span>
+        {dirty && <div className="mock-config-actions">
+          <button type="button" className="secondary-button" disabled={busy || offline} onClick={() => void reset(false)}>{t('config_management.actions.discard')}</button>
+          <button type="button" className="primary-button" disabled={readOnly || verify || Boolean(visualParseError)} onClick={reviewSave}>{t('config_management.actions.save')}</button>
+        </div>}
+      </footer>
+    )}
     {pending !== null && <Dialog className="config-dialog mock-config-diff-dialog" title={t('config_management.diff.title')} onClose={() => setPending(null)} actions={<>
       <button type="button" className="secondary-button" onClick={() => setPending(null)}>{appText('common.cancel')}</button>
       <button type="button" className="primary-button" disabled={busy} onClick={() => void confirmSave()}>{t('config_management.diff.confirm')}</button>

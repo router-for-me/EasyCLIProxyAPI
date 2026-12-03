@@ -29,5 +29,11 @@
 .plugin-oauth-body form { padding-top: 16px; border-top: 1px solid var(--border-color); }
 @media (max-width: 560px) { .plugin-oauth-dialog .config-dialog-heading, .plugin-oauth-body, .plugin-oauth-footer { padding: 16px; } .plugin-oauth-link-actions button { flex: 1; } }
 .plugin-oauth-status { gap: 9px; padding: 12px 14px; }
+.oauth-login-dialog .oauth-login-dialog-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.oauth-login-dialog .oauth-login-dialog-title > div:last-child { min-width: 0; }
+.oauth-login-dialog .oauth-login-dialog-title .oauth-provider-icon .provider-logo { width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; }
+.oauth-login-dialog .oauth-auth-url-value { max-height: 96px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: var(--font-size-caption); user-select: all; }
+.oauth-login-dialog .oauth-callback-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.oauth-login-dialog .oauth-callback-row > button { white-space: nowrap; }
 
 }

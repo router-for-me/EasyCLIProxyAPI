@@ -3,6 +3,7 @@ import { EmptyState } from "../components/EmptyState";
 import { Button, IconButton } from "../components/Button";
 import { SearchInput } from "../components/SearchInput";
 import { ResourceSkeleton } from "../components/Skeleton";
+import { PageHeader } from "../components/PageHeader";
 import { Tabs } from "../components/Tabs";
 import { Switch } from "../components/Switch";
 import { open, pickBrowserFile, uploadTempFile, useRuntimeCapabilities } from "../services/platform";
@@ -40,7 +41,8 @@ import { PluginSettingsPanel } from "./PluginSettingsPanel";
 import { EcpaPluginsPage, TagFilterRow } from "./EcpaPluginsPage";
 import "./PluginsPage.css";
 
-type Tab = "installed" | "store" | "ecpa" | "settings";
+export type PluginPageTab = "installed" | "store" | "ecpa" | "settings";
+type Tab = PluginPageTab;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** The same plugin can arrive from several hints; the first entry wins. */
@@ -63,21 +65,23 @@ function knownUpdateEntry(store: PluginStoreResponse, id: string, version: strin
   };
 }
 
-export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, onPluginUpdatesResolved }: {
+export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, initialTab, onPluginUpdatesResolved }: {
   /** Plugins the sidebar already loaded, so startup updates show without a second check. */
   discoveredPlugins?: PluginListEntry[];
   /** Plugin ID → newer version found by the startup check. */
   discoveredUpdates?: Record<string, string>;
+  initialTab?: PluginPageTab;
   onPluginUpdatesResolved?: (pluginIDs: string[]) => void;
 } = {}) {
   const { t, locale } = useI18n();
   const pt = (key: Parameters<typeof pluginText>[0]) => pluginText(key, locale);
-  const [tab, setTab] = useState<Tab>("installed");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "installed");
   const [supported, setSupported] = useState<boolean | null>(null);
   const [data, setData] = useState<PluginListResponse | null>(null);
   const [store, setStore] = useState<PluginStoreResponse | null>(null);
   const [localUpdates, setLocalUpdates] = useState<PluginStoreResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialTab !== "ecpa");
+  const [logoReloadKey, setLogoReloadKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -465,9 +469,17 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
 
   return <div className="plugins-page" role="region" aria-label={pt("title")}>
     <div className="plugin-navigation">
-      {supported !== null && <Tabs className="plugin-tabs secondary-page-tabs" aria-label={pt("title")} value={tab} disabled={busy}
-        onChange={value => { setTab(value); setSearch(""); setFilter("all"); setStoreTags([]); }}
-        items={(["installed", "store", "ecpa", "settings"] as const).map(value => ({ value, id: `plugin-tab-${value}`, panelId: "plugin-tab-panel", label: pt(value === "installed" ? "local" : value === "ecpa" ? "featured" : value) }))} />}
+      {(supported !== null || tab === "ecpa") && (
+        <PageHeader
+          className="plugin-topbar"
+          title={pt("title")}
+          tabs={
+            <Tabs className="plugin-tabs secondary-page-tabs" aria-label={pt("title")} value={tab} disabled={busy}
+              onChange={value => { setTab(value); setSearch(""); setFilter("all"); setStoreTags([]); }}
+              items={(["installed", "store", "ecpa", "settings"] as const).map(value => ({ value, id: `plugin-tab-${value}`, panelId: "plugin-tab-panel", label: pt(value === "installed" ? "local" : value === "ecpa" ? "featured" : value) }))} />
+          }
+        />
+      )}
       <div className="ecpa-plugins-controls plugin-toolbar">
         {supported === true && tab !== "settings" && tab !== "ecpa" && <>
         <SearchInput
@@ -489,12 +501,12 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
         {tab !== "ecpa" && <div className="plugin-toolbar-group">
         <Button variant="secondary" className="plugin-development-guide" icon={<ExternalLink size={16} aria-hidden="true" />} onClick={() => void openExternalUrl({ url: "https://help.router-for.me/cn/plugin/development.html" }).catch(reason => { if (mounted.current) setError(message(reason)); })}>{pt("developmentGuide")}</Button>
         {data && !data.pluginsEnabled ? <span className="plugin-disabled-hint" role="status" aria-label={pt("disabledHint")} title={pt("disabledHint")}>{pt("pluginsOff")}</span> : null}
-        <Button variant="secondary" className="plugin-refresh" disabled={locked} icon={<RefreshCw size={16} aria-hidden="true" />} onClick={() => void load(tabRef.current, tabRef.current === "installed")}>{t("common.refresh")}</Button>
+        <Button variant="secondary" className="plugin-refresh" disabled={locked} icon={<RefreshCw size={16} aria-hidden="true" />} onClick={() => { setLogoReloadKey(value => value + 1); void load(tabRef.current, tabRef.current === "installed"); }}>{t("common.refresh")}</Button>
         </div>}
         </div>
       </div>
     </div>
-    <div className="plugin-tab-panel" id="plugin-tab-panel" role={supported !== null ? "tabpanel" : undefined} aria-labelledby={supported !== null ? `plugin-tab-${tab}` : undefined}>
+    <div className="plugin-tab-panel" id="plugin-tab-panel" role={(supported !== null || tab === "ecpa") ? "tabpanel" : undefined} aria-labelledby={(supported !== null || tab === "ecpa") ? `plugin-tab-${tab}` : undefined}>
     {tab !== "ecpa" && error && <Notice tone="error" icon={false} className="plugin-banner" action={<button className="secondary-button" disabled={busy || loading} onClick={() => void load(tabRef.current, tabRef.current === "installed")}>{pt("retry")}</button>}>{error}{isGitHubRateLimit(error) ? <GitHubTokenHint /> : null}</Notice>}
     {tab === "ecpa" ? <EcpaPluginsPage /> : supported === false ? <EmptyState className="plugin-empty" icon={<Puzzle size={36} />}>{pt("unsupported")}</EmptyState> : supported === null ? <EmptyState className="plugin-empty" role="status">{loading ? t("common.loading") : pt("retry")}</EmptyState> : <>
       {restartRequired && <Notice tone="info" icon={false} className="plugin-banner" action={<button className="secondary-button" disabled={locked} onClick={async () => { if (await askConfirmation({ title: pt("restartButton"), message: pt("restartConfirm") })) void mutate(async () => { await restartCoreProcess(); if (mounted.current) setRestartRequired(false); }, pt("saved")); }}>{pt("restartButton")}</button>}>{pt("restart")}</Notice>}
@@ -525,6 +537,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
             const status = getPluginStatus(plugin, data?.pluginsEnabled ?? false);
             const installed = isPluginInstalled(plugin);
             const storeEntry = localUpdates?.plugins.find(entry => entry.id === plugin.id);
+            const fallbackLogo = storeEntry?.logo || store?.plugins.find(entry => entry.id === plugin.id)?.logo;
             const update = storeEntry?.updateAvailable ? storeEntry : undefined;
             const currentVersion = plugin.metadata?.version || storeEntry?.installedVersion;
             const versionText = update
@@ -533,7 +546,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
             const meta = [versionText, plugin.metadata?.author || storeEntry?.author].filter(Boolean).join(" · ");
             const removeLabel = `${pt(installed ? "remove" : "removeConfig")} ${getPluginTitle(plugin)}`;
             return <article className="surface-card plugin-card plugin-local-card" key={plugin.id}>
-            <div className="plugin-card-title"><span className="plugin-icon"><PluginLogo src={plugin.logo || plugin.metadata?.logo} size={23} className="plugin-logo" /></span><div><h2>{getPluginTitle(plugin)}</h2>{getPluginTitle(plugin) !== plugin.id && <code title={plugin.id}>{plugin.id}</code>}</div><span className={`plugin-badge ${status === "active" ? "active" : status === "missingFile" || status === "notLoaded" ? "warning" : ""}`}>{pt(status)}</span></div>
+            <div className="plugin-card-title"><span className="plugin-icon"><PluginLogo src={plugin.logo || plugin.metadata?.logo || fallbackLogo} size={23} className="plugin-logo" reloadKey={logoReloadKey} /></span><div><h2>{getPluginTitle(plugin)}</h2>{getPluginTitle(plugin) !== plugin.id && <code title={plugin.id}>{plugin.id}</code>}</div><span className={`plugin-badge ${status === "active" ? "active" : status === "missingFile" || status === "notLoaded" ? "warning" : ""}`}>{pt(status)}</span></div>
             {!plugin.path && <p className="plugin-card-description">{pt("missingFileHint")}</p>}
             {status === "notLoaded" && <p className="plugin-card-description">{pt("notLoadedHint")}</p>}
             {meta && <p className="plugin-meta" title={meta}>{meta}</p>}
@@ -556,7 +569,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
               const updating = entry.installed && entry.updateAvailable;
               return <article className="surface-card ecpa-plugin-card" key={entry.storeId} tabIndex={0}>
                 <div className="ecpa-plugin-card-title">
-                  <span className="ecpa-plugin-icon"><PluginLogo src={entry.logo} size={23} className="plugin-logo" /></span>
+                  <span className="ecpa-plugin-icon"><PluginLogo src={entry.logo} size={23} className="plugin-logo" reloadKey={logoReloadKey} /></span>
                   <div>
                     <h2>{entry.name || entry.id}</h2>
                     <code title={entry.id}>{entry.id}</code>

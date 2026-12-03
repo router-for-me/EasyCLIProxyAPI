@@ -11,163 +11,158 @@
 <h1 align="center">EasyCLIProxyAPI</h1>
 
 <p align="center">
-  CLIProxyAPI のポータブルデスクトップコンソール。<br>
+  AI アカウント統合・ローカル API プロキシ・AI コーディングツール管理のオールインワンコンソール。<br>
   私たちの目標は、トークンを free（無料ではなく、自由という意味）にすることです。
 </p>
 
-## 概要
+<p align="center">
+  <a href="https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest">
+    <img src="https://img.shields.io/github/v/release/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="Latest Release">
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square" alt="Platforms">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="License">
+  </a>
+  <a href="https://discord.gg/PxvX4D9kgs">
+    <img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
+  </a>
+</p>
 
-EasyCLIProxyAPI は、[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
-をベースにしたグラフィカルなデスクトップ管理ツールです。コアのライフサイクル管理、OAuth 認証、
-API プロバイダー統合、プロトコル変換、認証情報管理、クォータ確認、使用履歴、モデルエイリアス、
-エージェントクライアント設定を一つの画面にまとめます。
+## EasyCLIProxyAPI でできること
 
-本アプリケーションは Tauri、React、Rust で構築されています。対応する CLIProxyAPI コアの
-アーカイブを同梱できるため、初回セットアップやオフラインインストールも簡単です。
+**EasyCLIProxyAPI (ECPA)** は、[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) をベースにしたクロスプラットフォーム対応のデスクトップアプリ＆ WebUI コンソールです。
 
-## 機能紹介
+複数の AI サブスクリプション、各種 API プロバイダー、そして AI コーディングツールをひとつの画面でまとめて管理できます。
 
-### ホーム画面とローカル API エンドポイント
+- **複数のアカウントや API を統一ローカルエンドポイントに集約** — OpenAI / Claude / Gemini 互換の統一エンドポイントを提供し、プロトコル変換や複数アカウントのフェイルオーバーを自動で行います。
+- **16 以上の AI コーディングツールをワンクリック設定** — Claude Code、Codex、OpenCode、OpenClaw などを自動検出し、JSON / TOML / YAML を手編集することなくモデルや接続先を設定できます。
+- **クォータ・使用量・コストを見える化** — 残クォータ、トークン消費量、キャッシュヒット率、応答速度、推定コストをリアルタイムに確認できます。
+- **デスクトップ＆ヘッドレスサーバー両対応** — Windows / macOS / Linux デスクトップ版に加え、Linux サーバー・VPS・NAS・Docker 向けの軽量なヘッドレス **WebUI (`ecpa-web`)** も提供します。
+
+---
+
+## 主な機能
+
+### 統一ローカルプロキシ＆スマートルーティング
 
 ![ホーム画面とローカル API エンドポイント](docs/screenshots/jp/1.png)
 
-ホーム画面では、ローカルプロキシの稼働状況とすぐに使えるローカル API エンドポイントを確認できます。
+- **すぐに使えるローカルエンドポイント**：ワンクリックでプロキシを起動し、**OpenAI**・**Claude**・**Gemini** 互換の API アドレスをコピーしてあらゆるクライアントから利用できます。
+- **プロトコル自動変換**：OpenAI 互換クライアントから Claude モデルを使ったり、Claude 系ツールで OpenAI・Gemini・DeepSeek モデルを利用したりできます。
+- **複数アカウントのプーリング＆フェイルオーバー**：優先度ティアや負荷分散を設定し、レート制限時は利用可能な別アカウントへ自動で切り替えます。
+- **リアルタイムルーティングマップ**：クライアントからモデル、上流アカウントへのリクエストの流れをリアルタイムに可視化します。
 
-- CLIProxyAPI コアの起動、停止、再起動、状態更新。
-- インストール状態、実行状態、プロセス ID、コアバージョン、アプリバージョンの確認。
-- OpenAI、Claude、Gemini 互換の API エンドポイントをそのままコピー。
-- ローカル接続状態の確認。
-
-コアのインストール、バージョン比較、オフラインインストールは **バージョン管理** ページで行えます。GitHub 公式、GitCode、GitHub ミラープロキシを切り替えたり、カスタム HTTPS ミラープレフィックスを追加したりできます。更新に失敗した場合は自動的に別の利用可能なソースへ切り替わります。
-
-**バージョン管理** ページには、現在のインターフェース言語でアプリの更新内容が表示されます。安定版の更新マニフェストには取得可能な過去の更新内容も含まれます。そのため、複数の安定版を飛ばして更新する場合、インストール済みバージョンより新しく、更新先より古い最大 9 件の安定版の内容が新しい順に表示され、更新先を含めて最大 10 件を表示します。シリアライズ後の履歴サイズは UTF-8 で 128 KiB までで、更新先の内容はこの上限に含まれません。更新後も更新先の内容を確認できます。プレビュー版と履歴のない旧形式のマニフェストでは、更新先の内容だけが表示されます。履歴に対応するバージョンへアップグレードするまでは、旧クライアントにも更新先の内容だけが表示されます。更新内容は現在の言語のみで表示され、その翻訳がない場合は他の言語に切り替えず、未提供であることを示します。作成者は引き続き [`docs/release-notes/`](docs/release-notes/README.md) で簡体字中国語、繁体字中国語、英語、日本語の Markdown をバージョンごとに編集します。CI が生成する更新マニフェストには利用可能な言語の内容が含まれ、GitHub Release の本文には英語、簡体字中国語の順で表示されます。
-
-### OAuth アカウント認証
+### マルチプラットフォーム OAuth ログイン
 
 ![OAuth アカウント認証](docs/screenshots/jp/2.png)
 
-OAuth 画面では、対応プロバイダーのブラウザー認証をまとめて管理できます。
+- 既存のサブスクリプションアカウントでブラウザーから直接サインインでき、プラットフォームごとに複数アカウントの追加に対応します。
+- **Codex (ChatGPT)**、**Claude**、**Antigravity**、**Kimi**、**xAI (Grok)**、**Devin**、**GitHub Copilot**、**Muse (Meta)** **など**の主要プラットフォームに標準対応し、プラグインでさらなる拡張も可能です。
+- 自動リダイレクトが使えないリモートサーバー環境向けに、コールバック URL の手動貼り付けにも対応します。
 
-- Codex OAuth
-- Claude OAuth
-- Antigravity OAuth
-- Kimi OAuth
-- xAI OAuth
-
-EasyCLIProxyAPI はブラウザーで認証ページを開きます。自動リダイレクトが利用できない場合は、
-コールバックを手動で完了することもできます。
-
-### API 接続とプロバイダー統合
+### マルチプロバイダー API 統合
 
 ![API 接続とプロバイダー統合](docs/screenshots/jp/3.png)
 
-API 接続画面では、プロトコルまたはプロバイダーごとに上流 API の認証情報と接続先を管理できます。
+- **OpenAI 互換プロバイダー**、**Claude**、**Codex**、**Gemini**、**Gemini Interactions**、**Vertex AI**、**DeepSeek**、**z.ai Coding Plan**、**xAI**、**Meta** **など**の API キーを一元管理できます。
+- モデル一覧の自動取得、ヘルスチェック、カスタム**モデル／推論エイリアス**、禁止語・置換ルールの管理に対応します。
 
-- Codex
-- OpenAI 互換プロバイダー
-- DeepSeek
-- Claude
-- Gemini
-
-複数の接続設定を追加し、既存設定の検索、プロバイダー状態の更新、ヘルスチェックを行えます。すべての接続は、
-統一されたローカル CLIProxyAPI エンドポイントから利用できます。リクエストとレスポンスは、
-OpenAI、Claude、Gemini、およびその他の互換形式の間で変換できます。
-
-### プラグイン管理
-
-**プラグイン**画面では、コアプラグインの有効化・無効化、削除、型に応じた設定編集ができます。
-ストアからのインストール・更新・バージョン指定、追加ストアと環境変数を使う認証の設定、
-有効なプラグインが提供するページの表示と OAuth アカウント認証に対応します。有効なプラグインのページは、サイドバーの「バージョン管理」の下にある「プラグイン」のサブメニューとして表示され、スペースに余裕があれば自動で展開され、手動で折りたたむこともできます。プラグインページはコンテンツ領域全体を占めるネイティブ WebView で開き、右下に戻る・再読み込み・ブラウザーで開くの小さなボタンを備えます（グリップのドラッグで移動、ダブルクリックでリセット）。新しいウィンドウのリンクはシステムブラウザーで開きます。サードパーティ製のインストールには
-ソースの確認と確認文字列の入力が必要です。非対応コアには案内を表示し、再起動が必要な操作後は
-再起動ボタンを表示します。
-**ローカルプラグイン**の更新ボタンはインストール済みプラグインの更新を確認し、カードに更新アクションを表示します。
-公開 GitHub リリースは設定済みの GitHub トークン、またはアプリの `GITHUB_TOKEN` 環境変数を使って直接確認します。認証が必要な項目はコアの認証処理を維持します。
-**プラグインストア**の更新は一覧の再取得のみを行います。バージョンを指定しない場合、インストール時に最新リリースを確認します。
-
-### 使用履歴と Token 統計
-
-![使用履歴と Token 統計](docs/screenshots/jp/4.png)
-
-使用履歴画面では、ローカルで発生したリクエストと Token 消費を確認できます。
-
-- リクエスト総数、Token 総量、成功率、TPS、キャッシュヒット率、推定コストを確認。
-- 時間、モデル、プロバイダー、ソース、キー、結果でデータを絞り込み。
-- リクエストと Token の推移、入力・出力・推論・キャッシュの使用量を確認。
-- リクエスト詳細、分析画面、価格統計を閲覧。
-- CPA のリアルタイム使用量購読と永続ローカル inbox で収集し、購読できない場合は HTTP に自動フォールバック。
-- 起動時に旧使用履歴データベースを一度だけ移行し、移行前のバックアップを `usage-records/backups` に保存。
-
-### エージェントクライアント設定
+### AI コーディングツールのワンクリック設定
 
 ![エージェントクライアント設定](docs/screenshots/jp/5.png)
 
-エージェント画面は、インストール済みのデスクトップクライアントと CLI クライアントを検出し、
-ローカルプロキシへの接続を支援します。対応クライアントは次のとおりです。
+- インストール済みの CLI / デスクトップ AI ツールを自動検出します（Windows では WSL 環境にも対応）。
+- 利用可能なモデルカタログの同期、既定モデル・サブエージェントモデルの設定、システムプロンプト管理、Codex セッション履歴の閲覧・編集を画面から完結できます。
+- 設定適用前に元の設定ファイルを自動バックアップするため、いつでも安全に復元できます。
 
-- Claude Code
-- Claude Desktop
-- Codex
-- OpenCode
-- OpenClaw
-- Hermes Agent
-- Pi（CLIProxyAPI provider 拡張機能）
-- ZCode
-- WorkBuddy / WorkBuddy AI
-- Antigravity CLI
-- Kimi Code
-- Grok Build
-- Oh My Pi
+### クォータ監視・使用量分析・コミュニティランキング
 
-対応クライアントでは、利用可能なモデルカタログの同期、デフォルトモデルの選択、管理設定を適用する前の
-元設定のバックアップ、以前の設定への復元、利用可能なデスクトップまたは CLI エントリーポイントの起動ができます。
+![使用履歴と Token 統計](docs/screenshots/jp/4.png)
 
-Antigravity CLI は CPA の Gemini 互換 API に接続します。CLI は CPA から起動すると、そのプロセスに接続先と API キーが渡されます。`agy` を直接実行する場合は環境変数を自分で設定してください。
+- **クォータ一覧**：各アカウントの残りクォータやリセット時期をひと目で確認できます（一部プロバイダーではクォータリセット操作にも対応）。
+- **使用量・コスト分析**：期間・モデル・プロバイダー別にリクエスト数、トークン内訳（入力・出力・推論・キャッシュ）、成功率、TPS、平均遅延、推定コストを可視化。プロキシ経由とローカル Agent の両方の履歴を確認できます。
+- **コミュニティランキング**：任意参加で使用量、キャッシュ再利用、安定性、初回応答速度のランキングに参加できます。
 
-Codex の **セッション管理 → コンテキスト編集（実験的）** は、セッションを選択した後にそのメッセージを読み込みます。
-一覧とページ切り替えでは SQLite、セッション索引、ディレクトリのメタデータだけを参照し、rollout を開いたりメッセージを先読みしたりしません。
-未登録のセッションは標準の rollout ファイル名から検出し、不足する作業ディレクトリや provider は編集画面で読み込みます。
-メタデータは初期状態で折りたたみ、メッセージ分類フィルターは維持します。保存前に対象セッションを閉じてください。保存は実際のローカル履歴を変更し、バックアップを作成します。
-会話 ID を含まない名前に変更され、データベースにもパスがないファイルは、本文を走査して検出しません。
+### その他の便利な機能
 
-## その他の機能
+- **MCP ＆スキル管理**：MCP サーバー（`stdio` / `HTTP` / `SSE`）の追加・編集・JSON インポート／エクスポートと、ローカル Agent スキルの閲覧を一元化します。
+- **初心者モード**：ステップバイステップのセットアップガイドで、初めてでも数分でアカウント接続から AI ツール設定まで完了できます。
+- **プラグインエコシステム**：内蔵プラグインストアからセマンティック自動ルーティング、サードパーティ OAuth / プロバイダー**など**の拡張プラグインをワンクリック導入でき、機能を自在に拡張できます。
+- **Antigravity マネージャー**：元の環境を変更せずにローカルプロキシへ接続できる独立コピーを管理でき、会話履歴の同期にも対応します。
+- **リモート管理＆ヘッドレス WebUI**：LAN やクラウド上の外部 CPA サーバーをデスクトップから管理できるほか、デスクトップ環境不要のスタンドアロン **WebUI (`ecpa-web`)** をバイナリ・systemd・Docker で運用できます。
+- **多言語・カスタムテーマ・自動アップデート**：6 言語（日本語、English、简体中文、繁體中文、Русский、Português）、内蔵＆カスタムテーマ、メニューバー／システムトレイ常駐、ミラー切替、アプリ内自動更新に対応します。
 
-- コア設定、API Key、リモート管理用認証情報、ルーティング戦略の管理。
-- クライアント向けモデルエイリアスを作成し、プロバイダーモデルや推論レベルへマッピング。
-- 認証ファイルのアップロード、ダウンロード、確認、管理。
-- プロバイダーのクォータとアカウント利用状態を確認。
-- macOS メニューバーまたは Windows システムトレイからバックグラウンド動作を継続。
+---
+
+## 対応エコシステム
+
+### 対応プロバイダー
+
+| 接続方式 | 対応プラットフォーム |
+| --- | --- |
+| **OAuth ログイン** | Codex (ChatGPT)、Claude、Antigravity、Kimi、xAI (Grok)、Devin、GitHub Copilot、Muse (Meta) **など**（プラグインでさらなる拡張に対応） |
+| **API キー接続** | OpenAI 互換（任意の公式・中継エンドポイント）、Claude、Codex、Gemini、Gemini Interactions、Vertex AI、DeepSeek、z.ai Coding Plan、xAI、Meta **など** |
+
+### 対応 AI コーディングツール＆クライアント
+
+| カテゴリ | 対応クライアント |
+| --- | --- |
+| **CLI / ターミナルツール** | Claude Code、Codex、OpenCode、OpenClaw、DeepSeek Harness、Hermes Agent、Pi、Oh My Pi、Grok Build、Copilot CLI、Antigravity CLI、Kimi Code **など** |
+| **デスクトップ / IDE クライアント** | Claude Desktop、VSCode Copilot、WorkBuddy / WorkBuddy AI、ZCode **など** |
+
+---
 
 ## クイックスタート
 
-1. [GitHub Releases](https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest)
-   から、お使いの OS に対応するパッケージをダウンロードします。
-2. Windows または Linux のアーカイブを展開します。macOS では DMG を開きます。
-3. EasyCLIProxyAPI を起動します。
-4. **バージョン管理** 画面を開き、同梱版または最新版の CLIProxyAPI コアをインストールします。
-5. **ホーム** に戻ってコアを起動し、必要なローカル API エンドポイントをコピーするか、OAuth/API プロバイダーを設定します。
+### デスクトップ版（おすすめ）
 
-## アップグレード
+1. [GitHub Releases](https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest) から、お使いの OS に対応するパッケージをダウンロードします。
+2. Windows / Linux はアーカイブを展開、macOS は DMG を開いて **EasyCLIProxyAPI** を起動します。
+3. **初心者モード**（または **バージョン管理 → ホーム**）に沿ってプロキシを起動し、OAuth ログインまたは API 接続を行ったあと、使いたい AI ツールをワンクリックで設定します。
 
-すべての Windows リリースで、完全版 ZIP と旧クライアント互換の `update` ZIP を同時に公開します。まだ移行できていない旧クライアントでもアプリ内更新を利用でき、新しいクライアントでは内蔵 core も更新できる完全版パッケージを使用します。
+### ヘッドレス WebUI / サーバー運用（`ecpa-web`）
 
-**バージョン管理**の更新確認では「コアも再起動する」が既定で有効です。Windows と macOS ではチェックを外して「ECPA のみ更新」を選ぶと、現在のコアと直接接続する Agent の実行を維持できます。新しい同梱コアは次回起動時も自動適用されず、後で手動更新できます。ECPA が管理するプロキシ接続と DeepSeek Harness は、GUI の再起動時に停止します。Linux は現在コアの再起動が必要なため、この選択肢は無効です。
+GUI のない Linux サーバー・VPS・NAS・Docker 環境向け：
 
-現在の Windows、Linux、macOS リリースはアプリ内自動更新に対応しています。Linux では実行時データを保持したままポータブルアプリのファイルを置き換え、macOS では署名済みアプリバンドル全体を置き換えます。新しいバージョンの起動確認に失敗した場合は自動的にロールバックします。インストール先は現在のユーザーが書き込める必要があります。
+```bash
+tar -xzf EasyCLIProxyAPI-web-v*-Linux-amd64.tar.gz
+cd EasyCLIProxyAPI-web-v*-Linux-amd64
+./EasyCLIProxyAPI-web
+```
 
-既存の Linux および macOS インストールでは、クロスプラットフォーム自動更新マーカーを含むリリースへ一度手動で更新する必要があります。そのリリースを起動した後は、以降の更新をアプリ内で実行できます。
+Docker Compose（`deploy/`）でのデプロイにも対応しています。systemd、Docker、Nginx / Caddy の設定手順は [ヘッドレス WebUI デプロイガイド（zh-CN）](docs/headless-webui.md) をご覧ください。
 
-v0.2.5 以前を使用している場合は、一度だけ手動で移行してください。EasyCLIProxyAPI を終了し、使用中のアーキテクチャに対応する最新版の完全版 Windows ZIP をダウンロードして、その最上位ディレクトリの内容を既存のインストール先へコピーし、同名ファイルを上書きします。既存のディレクトリを先に削除しないでください。`config.toml`、`oauth`、`cpa-core/config.yaml` などのユーザーデータは保持されます。新しいバージョンを起動した後は、以降のリリースでアプリ内自動更新を利用できます。
+---
 
 ## 対応プラットフォーム
 
-GitHub Actions では、次のリリースパッケージをビルドします。
+| エディション | OS | アーキテクチャ | 形式 |
+| --- | --- | --- | --- |
+| **デスクトップ版** | Windows | `amd64`、`aarch64` | ZIP |
+| **デスクトップ版** | macOS | `amd64`、`aarch64` | DMG |
+| **デスクトップ版** | Linux | `amd64`、`aarch64` | TAR.GZ |
+| **ヘッドレス WebUI (`ecpa-web`)** | Linux / macOS | `amd64`、`aarch64` | TAR.GZ |
+| **ヘッドレス WebUI (`ecpa-web`)** | Windows | `amd64`、`aarch64` | ZIP |
+| **Docker** | Linux | `amd64`、`aarch64` | [`deploy/`](deploy/) |
 
-| OS | アーキテクチャ | 形式 |
-| --- | --- | --- |
-| Windows | amd64、aarch64 | ZIP |
-| macOS | amd64、aarch64 | DMG |
-| Linux | amd64、aarch64 | TAR.GZ |
+**バージョン管理** 画面からダウンロードミラー（GitHub・GitCode・カスタムミラー）の切替とアプリ内自動アップデートを利用できます。
 
-## 関連プロジェクト
+---
 
-- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — 本アプリケーションが管理するプロキシコアです。
+## ドキュメント
+
+- [ヘッドレス WebUI ＆ Docker デプロイガイド（`ecpa-web` / zh-CN）](docs/headless-webui.md)
+- [外部・リモート CPA インスタンスの接続と管理（EN）](docs/remote-cpa.md)
+- [カスタムテーマガイド](docs/themes/custom-theme-guide.md)
+- [自動アップデートについて](docs/automatic-updates.md)
+- [セマンティック自動ルーティングプラグイン（zh-CN）](plugins/semantic-router/README.zh-CN.md)
+
+## コミュニティ・お問い合わせ
+
+- **Discord**: [Discord サーバーに参加](https://discord.gg/PxvX4D9kgs)
+- **不具合報告・ご提案**: [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues)
+
+## 関連プロジェクト・ライセンス
+
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — EasyCLIProxyAPI の中核となるプロキシコア。
+- [MIT License](LICENSE) の下で公開されています。

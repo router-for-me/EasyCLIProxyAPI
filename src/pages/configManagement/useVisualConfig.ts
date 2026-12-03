@@ -1778,7 +1778,7 @@ function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
   const v8ObservabilityLogs = asRecord(v8Observability?.['logs']);
   const v8ObservabilityUsage = asRecord(v8Observability?.['usage']);
   const tls = asRecord(v8Server?.['tls']);
-  const remoteManagement = asRecord(parsed['management']);
+  const remoteManagement = asRecord(parsed['management']) ?? asRecord(parsed['remote-management']);
   const routing = asRecord(parsed.routing);
   const payload = asRecord(v8Requests?.['payload']);
   const streaming = asRecord(v8Requests?.['streaming']);
@@ -2071,31 +2071,34 @@ export function useVisualConfig(initialYaml: string) {
           dirtyFields.has('rmDisableAutoUpdatePanel') ||
           dirtyFields.has('rmPanelRepo');
         if (remoteManagementDirty) {
-          ensureMapInDoc(doc, ['management']);
+          const mgmtSection = !isMap(doc.get('management', true)) && isMap(doc.get('remote-management', true))
+            ? 'remote-management'
+            : 'management';
+          ensureMapInDoc(doc, [mgmtSection]);
           if (dirtyFields.has('rmAllowRemote')) {
-            setBooleanInDoc(doc, ['management', 'allow-remote'], values.rmAllowRemote);
+            setBooleanInDoc(doc, [mgmtSection, 'allow-remote'], values.rmAllowRemote);
           }
           if (dirtyFields.has('rmSecretKey')) {
-            setStringInDoc(doc, ['management', 'secret-key'], values.rmSecretKey);
+            setStringInDoc(doc, [mgmtSection, 'secret-key'], values.rmSecretKey);
           }
           if (dirtyFields.has('rmDisableControlPanel')) {
             setBooleanInDoc(
               doc,
-              ['management', 'disable-control-panel'],
+              [mgmtSection, 'disable-control-panel'],
               values.rmDisableControlPanel
             );
           }
           if (dirtyFields.has('rmDisableAutoUpdatePanel')) {
             setBooleanInDoc(
               doc,
-              ['management', 'disable-auto-update-panel'],
+              [mgmtSection, 'disable-auto-update-panel'],
               values.rmDisableAutoUpdatePanel
             );
           }
           if (dirtyFields.has('rmPanelRepo')) {
-            setStringInDoc(doc, ['management', 'panel-github-repository'], values.rmPanelRepo);
+            setStringInDoc(doc, [mgmtSection, 'panel-github-repository'], values.rmPanelRepo);
           }
-          deleteIfMapEmpty(doc, ['management']);
+          deleteIfMapEmpty(doc, [mgmtSection]);
         }
 
         if (dirtyFields.has('authDir')) setStringInDoc(doc, ['oauth', 'auth-dir'], values.authDir);

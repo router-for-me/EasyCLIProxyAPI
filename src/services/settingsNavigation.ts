@@ -35,7 +35,7 @@ export const allSettingsTemplateGroups = Object.values(settingsTemplateGroups).f
 export const settingsMessages = {
   title: text('高级设置', 'Advanced settings', '詳細設定', "Configurações avançadas"),
   search: text('搜索设置', 'Search settings', '設定を検索', "Buscar configurações"),
-  searchHint: text('搜索设置…', 'Search settings…', '設定を検索…', "Buscar configurações…"),
+  searchHint: text('搜索设置…', 'Search settings…', '設定を検索…', "Buscar…"),
   clearSearch: text('清空搜索', 'Clear search', '検索をクリア', "Limpar busca"),
   outboundProxyTitle: text('出站代理', 'Outbound Proxy', '送信プロキシ', "Proxy de saída"),
   outboundProxySaved: text('出站代理设置已保存', 'Outbound proxy settings saved', '送信プロキシ設定を保存しました', "Configurações do proxy de saída salvas"),
@@ -76,19 +76,6 @@ export const settingsMessages = {
     'Protects access to ECPA WebUI (ecpa-web) itself, separate from the CPA core management key and API keys. Changing it invalidates other existing browser sessions.',
     'ECPA WebUI（ecpa-web）自体へのアクセスを保護します。CPA コア管理キーや API 認証キーとは独立しており、変更すると既存の他セッションは無効になります。',
     "Protege o acesso ao próprio ECPA WebUI (ecpa-web), separado da chave de gerenciamento do núcleo CPA e das chaves de API. Alterá-la invalida outras sessões ativas."
-  ),
-  webUiManagementKeyTitle: text('ECPA WebUI 登录密钥', 'ECPA WebUI Login Key', 'ECPA WebUI ログインキー', "Chave de login do ECPA WebUI"),
-  webUiManagementKeySubtitle: text(
-    '与 CPA 内核管理密钥共用，保存至 config.toml 并同步至内核 config.yaml',
-    'Shared with the CPA core management key; saved in config.toml and synced to config.yaml',
-    'CPA コア管理キーと共用され、config.toml に保存されて config.yaml と同期されます',
-    "Compartilhada com a chave de gerenciamento do núcleo CPA; salva no config.toml e sincronizada com config.yaml"
-  ),
-  webUiManagementKeyHelp: text(
-    '当前 ECPA WebUI 与 CPA 内核管理密钥（management.secret-key）统一。修改后会同时更新 WebUI 登录凭据与内核管理密钥，并使其他旧登录会话失效。',
-    'ECPA WebUI currently shares the CPA core management key (management.secret-key). Updating it rotates both the WebUI login credential and the core management key, invalidating other existing sessions.',
-    '現在の ECPA WebUI は CPA コア管理キー（management.secret-key）と統一されています。変更すると WebUI ログイン資格情報とコア管理キーの両方が更新され、既存の他セッションは無効になります。',
-    "O ECPA WebUI compartilha a chave de gerenciamento do núcleo CPA (management.secret-key). Alterá-la atualiza tanto o login do WebUI quanto a chave do núcleo e invalida outras sessões ativas."
   ),
   webUiPasswordChange: text('修改密码', 'Change password', 'パスワードを変更', "Alterar senha"),
   coreManagementKeySubtitle: text(
@@ -209,6 +196,24 @@ export const settingsMessages = {
     'ECPA WebUI listen settings saved.',
     'ECPA WebUI の待受設定を保存しました。',
     "Configurações de escuta do ECPA WebUI salvas."
+  ),
+  webUiNetworkRestartPendingShort: text(
+    '重启 ecpa-web 后生效',
+    'restart ecpa-web to apply',
+    'ecpa-web 再起動後に反映',
+    'reinicie o ecpa-web para aplicar'
+  ),
+  webUiNetworkOverrideShort: text(
+    '由启动参数/环境变量覆盖',
+    'overridden by CLI flag / env',
+    '起動引数・環境変数で上書き中',
+    'sobrescrito por argumento / env'
+  ),
+  webUiNetworkNoAuthShort: text(
+    '已启用 --no-auth，仅限本机访问',
+    '--no-auth enabled, loopback only',
+    '--no-auth 有効・ローカル限定',
+    '--no-auth ativo, apenas loopback'
   ),
   webUiNetworkRestartPending: text(
     '已保存的 ECPA WebUI 监听地址与当前运行地址不一致，重启 ecpa-web 后生效。',

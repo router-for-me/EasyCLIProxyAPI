@@ -167,50 +167,23 @@ body, html, #root {
   display: none;
 }
 
-.oauth-management-page .management-header {
-  min-height: 36px;
-  justify-content: flex-end;
-  margin-bottom: 4px;
-}
-
-.oauth-management-page:has(.oauth-login-page) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 16px;
-}
-
-.oauth-management-page:has(.oauth-login-page) > .oauth-subpage-tabs {
-  align-self: center;
-}
-
-.oauth-subpage-panel:has(.oauth-login-page),
-.oauth-login-page {
-  display: contents;
-}
-
-.oauth-login-page > .management-header {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: center;
-  min-height: 0;
-  margin: 0;
+.oauth-management-page .oauth-topbar-actions {
   gap: 8px;
-  justify-self: end;
 }
 
-.oauth-login-page > .management-header .oauth-browser-picker {
+.oauth-management-page .oauth-topbar-actions .oauth-browser-picker {
   gap: 8px;
   font-size: var(--font-size-meta);
   font-weight: var(--font-weight-medium);
 }
 
-.oauth-login-page > .management-header .oauth-browser-picker select {
+.oauth-management-page .oauth-topbar-actions .oauth-browser-picker select {
   width: 210px;
   height: 34px;
   font-size: var(--font-size-meta);
 }
 
-.oauth-login-page > .management-header > button {
+.oauth-management-page .oauth-topbar-actions > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -221,23 +194,14 @@ body, html, #root {
   filter: invert(1);
 }
 
-.oauth-login-page > .oauth-intro {
-  grid-column: 1 / -1;
-  grid-row: 2;
-}
-
-.oauth-login-page > .oauth-grid {
-  grid-column: 1 / -1;
-  grid-row: 3;
-}
-
 .oauth-intro {
   margin-bottom: 0;
 }
 
 .oauth-intro.notice {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 10px 16px;
   padding: 12px 16px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
@@ -246,6 +210,7 @@ body, html, #root {
 }
 
 .oauth-intro .notice-main {
+  flex: 1 1 320px;
   align-items: center;
   gap: 12px;
 }
@@ -264,29 +229,22 @@ body, html, #root {
   color: var(--text-tertiary);
 }
 
+.oauth-intro .oauth-intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .oauth-intro .oauth-intro-action {
   white-space: nowrap;
   flex-shrink: 0;
-  margin-left: 16px;
 }
 
 @container workspace (max-width: 760px) {
-  .oauth-management-page:has(.oauth-login-page) {
-    grid-template-columns: 1fr;
-  }
-
-  .oauth-login-page > .management-header {
-    grid-column: 1;
-    grid-row: 2;
-    justify-self: stretch;
-  }
-
-  .oauth-login-page > .oauth-intro {
-    grid-row: 3;
-  }
-
   .oauth-intro.notice {
-    flex-wrap: wrap;
     align-items: flex-start;
     gap: 10px 12px;
   }
@@ -296,13 +254,8 @@ body, html, #root {
     align-items: flex-start;
   }
 
-  .oauth-intro .oauth-intro-action {
-    margin-left: 0;
-    margin-top: 0;
-  }
-
-  .oauth-login-page > .oauth-grid {
-    grid-row: 4;
+  .oauth-intro .oauth-intro-actions {
+    justify-content: flex-start;
   }
 }
 
@@ -310,7 +263,7 @@ body, html, #root {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(370px, 100%), 1fr));
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .oauth-card {
@@ -321,12 +274,20 @@ body, html, #root {
   transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
-.oauth-card.has-body {
-  align-self: stretch;
+.oauth-more-plugins-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
-.oauth-grid:has(.oauth-auth-url-box, .oauth-card.is-waiting) .oauth-card {
-  align-self: start;
+.oauth-more-plugins-card:hover {
+  border-color: var(--primary-color);
+  box-shadow: var(--ui-card-hover-shadow);
+  transform: translateY(-1px);
 }
 
 .oauth-card:hover {
@@ -341,16 +302,16 @@ body, html, #root {
 
 .oauth-card-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
+  gap: 10px 12px;
   min-width: 0;
 }
 
-.oauth-card .provider-title-row {
+:is(.oauth-card, .oauth-more-plugins-card) .provider-title-row {
   display: flex;
-  flex: 1 1 190px;
+  flex: 1 1 0;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -378,7 +339,7 @@ body, html, #root {
   background: transparent;
 }
 
-.oauth-card .provider-title-row > .oauth-provider-meta {
+:is(.oauth-card, .oauth-more-plugins-card) .provider-title-row > .oauth-provider-meta {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -388,12 +349,15 @@ body, html, #root {
   min-width: 0;
 }
 
-.oauth-card .provider-title-row h2 {
+:is(.oauth-card, .oauth-more-plugins-card) .provider-title-row h2 {
   max-width: 100%;
+  overflow: hidden;
   font-size: var(--font-size-section);
   font-weight: var(--font-weight-semibold);
   line-height: 1.3;
   letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .oauth-card .oauth-provider-meta .oauth-account-count {
@@ -413,15 +377,16 @@ body, html, #root {
   line-height: 1.45;
 }
 
-.oauth-card .oauth-provider-meta .oauth-provider-subtitle {
+:is(.oauth-card, .oauth-more-plugins-card) .oauth-provider-meta .oauth-provider-subtitle {
   display: block;
   max-width: 100%;
   margin-top: 0;
+  overflow: hidden;
   color: var(--text-tertiary);
   font-size: var(--font-size-caption);
   line-height: 1.45;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 button.oauth-account-count {
@@ -457,18 +422,23 @@ button.oauth-account-count:focus-visible {
 
 .oauth-account-list {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
   margin: 0;
   padding: 0;
+  overflow: hidden;
   list-style: none;
 }
 
 .oauth-account-list li {
   --account-dot: var(--success-color);
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   padding: 3px 9px;
@@ -478,6 +448,12 @@ button.oauth-account-count:focus-visible {
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
   line-height: 1.45;
+  white-space: nowrap;
+}
+
+.oauth-account-list .oauth-account-label {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -509,12 +485,33 @@ button.oauth-account-count:focus-visible {
 }
 
 .oauth-account-list li.more {
+  flex: none;
   border-style: dashed;
   background: transparent;
   color: var(--text-tertiary);
 }
 
-.oauth-card .management-card-actions {
+.oauth-account-list .oauth-account-more-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.oauth-account-list li.more:has(.oauth-account-more-button):hover {
+  border-color: var(--border-primary);
+  color: var(--text-primary);
+}
+
+:is(.oauth-card, .oauth-more-plugins-card) .management-card-actions {
+  flex: none;
+  flex-wrap: nowrap;
   margin-left: auto;
 }
 
@@ -599,10 +596,6 @@ button.oauth-account-count:focus-visible {
 .usage-records-page {
   gap: clamp(8px, 1.5vh, 16px);
   color: var(--usage-records-page-color);
-}
-
-.usage-records-page .usage-topbar {
-  align-items: center;
 }
 
 .usage-records-page .usage-collector-state {

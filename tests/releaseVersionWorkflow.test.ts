@@ -274,3 +274,123 @@ it('executes the matrix workflow step with the resolved version output', () => {
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+describe('CI Rust cache sharing and quota safeguards', () => {
+  const tagReleaseWorkflow = Bun.YAML.parse(readFileSync('.github/workflows/tag-release.yml', 'utf8')) as any;
+
+  it('uses a shared Swatinem/rust-cache key and saves only on long-lived branches', () => {
+    const releaseCacheStep = releaseWorkflow.jobs.build.steps.find(
+      (step: any) => step.uses === 'Swatinem/rust-cache@v2',
+    );
+    expect(releaseCacheStep.with['shared-key']).toBe('${{ matrix.runner }}-${{ matrix.arch }}');
+    expect(releaseCacheStep.with['cache-workspace-crates']).toBe(true);
+    expect(releaseCacheStep.with['save-if']).toContain("github.ref == 'refs/heads/main'");
+    expect(releaseCacheStep.with['save-if']).not.toContain("github.event_name != 'pull_request'");
+  });
+
+  it('builds ecpa-web inside the same per-platform job before Linux GUI packages are installed', () => {
+    expect(releaseWorkflow.jobs['build-webui']).toBeUndefined();
+    const steps: any[] = releaseWorkflow.jobs.build.steps;
+    const webuiIdx = steps.findIndex((step) => step.name === 'Build headless ecpa-web binary');
+    const linuxGuiDepsIdx = steps.findIndex((step) => step.name === 'Install Linux GUI dependencies');
+    const guiIdx = steps.findIndex((step) => step.name === 'Build GUI');
+    expect(webuiIdx).toBeGreaterThan(-1);
+    expect(linuxGuiDepsIdx).toBeGreaterThan(webuiIdx);
+    expect(guiIdx).toBeGreaterThan(linuxGuiDepsIdx);
+  });
+
+  it('freezes the bundled kernel for stable manual releases and forwarded tag pushes', () => {
+    const syncStep = releaseWorkflow.jobs.build.steps.find(
+      (step: any) => step.name === 'Sync bundled core version',
+    );
+    expect(syncStep.run).toContain('inputs.from_tag_push == true');
+    expect(syncStep.run).toContain("inputs.release_tag != '' && !inputs.prerelease");
+    expect(syncStep.run).toContain("'--freeze'");
+  });
+
+  it('forwards pushed release tags to release.yml on the default branch without duplicate tag triggers', () => {
+    expect(releaseWorkflow.on.push.tags).toBeUndefined();
+    expect(tagReleaseWorkflow.on.push.tags).toEqual(['v*', 'only-preview', 'preview-*']);
+    expect(tagReleaseWorkflow.permissions.actions).toBe('write');
+
+    const forwardStep = tagReleaseWorkflow.jobs.dispatch.steps[0];
+    const runForward = (tagName: string) => {
+      const summaryDir = mkdtempSync(join(tmpdir(), 'tag-forward-'));
+      try {
+        const result = spawnSync('bash', ['-c', `
+          gh() { printf '%s\\n' "$*"; }
+          ${forwardStep.run}
+        `], {
+          env: {
+            ...process.env,
+            GH_TOKEN: 'test-token',
+            GH_REPO: 'router-for-me/EasyCLIProxyAPI',
+            TAG_NAME: tagName,
+            TAG_SHA: 'deadbeef1234',
+            DEFAULT_BRANCH: 'main',
+            GITHUB_STEP_SUMMARY: join(summaryDir, 'summary.md'),
+          },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        return result.stdout.trim();
+      } finally {
+        rmSync(summaryDir, { recursive: true, force: true });
+      }
+    };
+
+    expect(runForward('v0.3.125')).toBe(
+      'workflow run release.yml --repo router-for-me/EasyCLIProxyAPI --ref main -f release_tag=v0.3.125 -f prerelease=false -f source_sha=deadbeef1234 -f from_tag_push=true',
+    );
+    expect(runForward('v0.3.125-rc.1')).toContain('-f prerelease=true');
+    expect(runForward('preview-20261201-1200')).toContain('-f prerelease=true');
+    expect(runForward('only-preview')).toContain('-f prerelease=true');
+  });
+
+  it('does not prune older preview releases or rewrite tags when forwarded from an explicit tag push', () => {
+    const publish = releaseWorkflow.jobs.publish.steps.find((step: any) => step.name === 'Publish release');
+    const result = spawnSync('bash', ['-c', `
+      gh() {
+        case "$1 $2" in
+          'release view') return 1 ;;
+          'release create') printf '%s\\n' "$*" ;;
+          'api'|'release list'|'release delete') printf '%s\\n' "unexpected $1 $2" ;;
+          *) return 2 ;;
+        esac
+      }
+      ${publish.run}
+    `], {
+      env: {
+        ...process.env,
+        RELEASE_TAG: 'preview-20261201-1200',
+        GITHUB_REF_TYPE: 'branch',
+        GITHUB_SHA: 'main-head',
+        TARGET_SHA: 'tag-commit-sha',
+        FROM_TAG_PUSH: 'true',
+        MANUAL_PRERELEASE: 'true',
+        RUNNER_TEMP: tmpdir(),
+      },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('release create preview-20261201-1200');
+    expect(result.stdout).toContain('--target tag-commit-sha');
+    expect(result.stdout).not.toContain('unexpected');
+  });
+
+  it('allows overriding macOS runner image via workflow_dispatch input without touching Linux or Windows', () => {
+    const matrixStep = releaseWorkflow.jobs.version.steps.find((step: any) => step.id === 'matrix');
+    expect(matrixStep.env.MACOS_RUNNER).toBe("${{ inputs.macos_runner || '' }}");
+    expect(releaseWorkflow.on.workflow_dispatch.inputs.macos_runner.options).toContain('macos-15-intel');
+
+    const overridden = resolveBuildMatrix({
+      version: '0.3.125',
+      eventName: 'workflow_dispatch',
+      macosRunner: 'macos-15-intel',
+    });
+    const darwinRunners = overridden.matrix.include.filter((item) => item.os === 'darwin').map((item) => item.runner);
+    const nonDarwinRunners = overridden.matrix.include.filter((item) => item.os !== 'darwin').map((item) => item.runner);
+    expect(darwinRunners).toEqual(['macos-15-intel', 'macos-15-intel']);
+    expect(nonDarwinRunners).toEqual(['ubuntu-22.04', 'ubuntu-22.04-arm', 'windows-2025', 'windows-11-arm']);
+  });
+});

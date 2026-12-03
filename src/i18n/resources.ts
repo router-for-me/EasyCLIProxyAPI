@@ -5,6 +5,7 @@ import { agentSystemPromptsZhTW } from './agentSystemPrompts';
 import { authFileTagsZhTW } from './authFileList';
 import { accountSwitchZhTW } from './accountSwitch';
 import { uiPrimitivesZhTW } from './uiPrimitives';
+import { rankingZhTW } from './ranking';
 import { jaOverrides } from './ja';
 import { en } from './locales/en';
 import { zhCN, type MessageKey } from './locales/zh-CN';
@@ -44,6 +45,7 @@ export const zhTW: Record<MessageKey, string> = {
   ...authFileTagsZhTW,
   ...accountSwitchZhTW,
   ...uiPrimitivesZhTW,
+  ...rankingZhTW,
   'app.nav.mcpSkills': 'MCP 與技能',
   'app.nav.antigravityManage': 'Antigravity管理',
   'quota.service.cloud.label': '雲端工作階段額度',
@@ -171,6 +173,7 @@ export const zhTW: Record<MessageKey, string> = {
   'oauth.vertex.email': '服務帳號信箱',
   'oauth.vertex.authFile': '憑證檔案',
   'oauth.vertex.import': '匯入 Vertex 憑證',
+  'oauth.vertex.cardAction': '匯入憑證',
   'oauth.vertex.importing': '正在匯入…',
   'authFiles.cooldown.resetButton': '清除冷卻',
   'authFiles.cooldown.resetHint': '清除此憑證的本機路由冷卻狀態',

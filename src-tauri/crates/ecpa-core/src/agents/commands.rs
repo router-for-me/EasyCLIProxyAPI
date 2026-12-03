@@ -627,7 +627,7 @@ pub(crate) async fn update_codex_model_catalog_inner(
     let response = client
         .get(CODEX_MODEL_CATALOG_URL)
         .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, APP_USER_AGENT)
+        .header(reqwest::header::USER_AGENT, app_user_agent())
         .send()
         .await
         .map_err(|error| format!("Failed to read Codex model catalog from GitHub: {error}"))?;
@@ -1188,7 +1188,7 @@ pub(crate) async fn fetch_agent_model_payload(
             .get(endpoint)
             .bearer_auth(api_key)
             .header(reqwest::header::ACCEPT, "application/json")
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::USER_AGENT, cpa_user_agent())
             .send()
             .await
             .map_err(|error| format!("Failed to request local model list: {error}"))?;
@@ -1264,7 +1264,7 @@ async fn fetch_client_runtime_models(
             .query(&[("client_version", client_version)])
             .bearer_auth(api_key)
             .header(reqwest::header::ACCEPT, "application/json")
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::USER_AGENT, cpa_user_agent())
             .send()
             .await
             .map_err(|error| format!("Failed to request local Codex model list: {error}"))?;

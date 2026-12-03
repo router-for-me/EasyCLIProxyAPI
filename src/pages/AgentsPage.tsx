@@ -587,7 +587,7 @@ type AgentsPageProps = {
 };
 
 export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsPageProps = {}) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const capabilities = useRuntimeCapabilities();
   const scope = selectedRemoteEndpoint() ?? '';
   const drafts = agentDrafts(scope);
@@ -2614,23 +2614,15 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
             onDismiss={() => { setConfigurationError(''); setModelSelectionError(''); setModelError(''); }} />
           <MessageNotice tone="success" message={!configurationErrorMessage ? configurationNotice || clearNotice : null}
             onDismiss={() => { setConfigurationNotice(''); setClearNotice(''); }} />
-          {activeSubpage === 'core' ? (
-            capabilities.canLaunchDesktopApps || isDeepSeekHarnessClient ? (
-              <AgentRunControls name={activeDefinition.name} dualTargets={hasIndependentCliAndApp}
-                desktop={capabilities.canLaunchDesktopApps && (hasIndependentCliAndApp || selected === 'claude-desktop' || selected === 'zcode' || selected === 'workbuddy')}
-                cliService={selected === 'codex'} cliServiceRestarting={selected === 'codex' && cliServiceRestarting}
-                targets={activeLaunchTargets} enabled={launchEnabled} busyAction={busyAction}
-                harness={isDeepSeekHarnessClient ? deepSeekHarnessProcessStatus : null}
-                onLaunch={(target) => void launchAgent(target)} onRestart={() => void restartDesktopApp()}
-                onRestartCli={() => void restartCodexCliService()}
-                onStop={() => void stopDeepSeekHarness()} onRestartWeb={() => void restartDeepSeekHarness()} error={launchError} onErrorDismiss={() => setLaunchError('')} />
-            ) : (
-              <Notice tone="info">
-                {locale.startsWith('zh')
-                  ? '无头 WebUI 模式下已同步服务端 CLI 配置文件；请在服务器终端或 SSH 会话中直接运行该 CLI 工具。'
-                  : 'Server CLI configuration is synced automatically. Run this CLI agent directly from your server shell or SSH session in headless WebUI mode.'}
-              </Notice>
-            )
+          {activeSubpage === 'core' && (capabilities.canLaunchDesktopApps || isDeepSeekHarnessClient) ? (
+            <AgentRunControls name={activeDefinition.name} dualTargets={hasIndependentCliAndApp}
+              desktop={capabilities.canLaunchDesktopApps && (hasIndependentCliAndApp || selected === 'claude-desktop' || selected === 'zcode' || selected === 'workbuddy')}
+              cliService={selected === 'codex'} cliServiceRestarting={selected === 'codex' && cliServiceRestarting}
+              targets={activeLaunchTargets} enabled={launchEnabled} busyAction={busyAction}
+              harness={isDeepSeekHarnessClient ? deepSeekHarnessProcessStatus : null}
+              onLaunch={(target) => void launchAgent(target)} onRestart={() => void restartDesktopApp()}
+              onRestartCli={() => void restartCodexCliService()}
+              onStop={() => void stopDeepSeekHarness()} onRestartWeb={() => void restartDeepSeekHarness()} error={launchError} onErrorDismiss={() => setLaunchError('')} />
           ) : null}
           </div>
         </section>

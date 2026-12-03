@@ -11,192 +11,158 @@
 <h1 align="center">EasyCLIProxyAPI</h1>
 
 <p align="center">
-  A portable desktop console for CLIProxyAPI.<br>
+  All-in-one AI account aggregation, local API proxy, and AI coding agent manager.<br>
   Our goal is to make tokens free—as in freedom.
 </p>
 
-## Overview
+<p align="center">
+  <a href="https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest">
+    <img src="https://img.shields.io/github/v/release/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="Latest Release">
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square" alt="Platforms">
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/router-for-me/EasyCLIProxyAPI?style=flat-square" alt="License">
+  </a>
+  <a href="https://discord.gg/PxvX4D9kgs">
+    <img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord">
+  </a>
+</p>
 
-EasyCLIProxyAPI is a graphical desktop management tool built on
-[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). It brings core lifecycle management,
-OAuth authorization, API provider aggregation, protocol conversion, credential management,
-quota inspection, usage records, model aliases, and agent client configuration into one interface.
+## What is EasyCLIProxyAPI?
 
-The application is built with Tauri, React, and Rust. It can carry a matching CLIProxyAPI core
-archive, making first-time setup and offline installation easier.
+**EasyCLIProxyAPI (ECPA)** is a cross-platform desktop app and WebUI console powered by [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI).
 
-## Feature Tour
+If you juggle multiple AI subscriptions, third-party API providers, and AI coding tools, EasyCLIProxyAPI puts everything in one clean interface:
 
-### Home dashboard and local API endpoints
+- **Turn subscriptions & APIs into one unified local endpoint** — Pool multiple accounts and providers together with automatic OpenAI / Claude / Gemini protocol conversion and smart failover.
+- **One-click setup for 16+ AI coding tools** — Auto-detects tools like Claude Code, Codex, OpenCode, OpenClaw, and more. Switch models and providers visually without hand-editing JSON/TOML/YAML files.
+- **Full visibility over quotas, usage & costs** — Monitor remaining subscription quotas, token consumption, cache hit rates, latency, and estimated spending in real time.
+- **Desktop or Headless Server** — Run natively on Windows, macOS, and Linux, or deploy the lightweight headless **WebUI (`ecpa-web`)** on a VPS, NAS, or Docker container.
+
+---
+
+## Key Features
+
+### Unified Local Proxy & Smart Routing
 
 ![Home dashboard and local API endpoints](docs/screenshots/en/1.png)
 
-The Home page provides a quick overview of the local proxy runtime and ready-to-use API endpoints:
+- **Ready-to-use local endpoints**: Start the proxy in one click and copy unified **OpenAI**, **Claude**, or **Gemini** compatible API addresses for any app or SDK.
+- **Seamless protocol conversion**: Use Claude models in OpenAI-compatible clients, or route OpenAI, Gemini, and DeepSeek models to Claude tools automatically.
+- **Multi-account pooling & failover**: Combine multiple accounts and API keys with priority tiers, load balancing, and automatic failover when an account hits a rate limit.
+- **Live Routing Map**: Watch active requests flow from clients to models and upstream accounts in real time.
 
-- Start, stop, restart, and refresh the CLIProxyAPI core.
-- View installation state, runtime state, process ID, and listening port.
-- Copy ready-to-use OpenAI, Claude, and Gemini-compatible API endpoints.
-- Check local connectivity and the application/core version at a glance.
-
-Core installation, version comparison, and offline installation are available from the
-**Version Management** page. You can switch between official GitHub, GitCode, and GitHub
-mirror proxies or add custom HTTPS mirror prefixes; application and core updates prefer the selected
-channel and fall back automatically.
-
-Application and core updates are each checked once in the background at startup and automatically
-whenever you enter **Version Management**. Their respective **Check for Updates** buttons remain
-available for manual checks. Re-rendering the page does not trigger another check. Changing download
-sources does not trigger a check, and reopening the page preserves the saved source. Checks do not
-automatically download or install updates.
-
-**Version Management** also shows application release notes in the current interface language. Stable update manifests include available historical notes, so when upgrading across stable releases the page shows up to 9 skipped stable releases newer than the installed version and older than the target, newest first, for a maximum of 10 notes including the target. The serialized history is limited to 128 KiB of UTF-8, excluding the target notes. The target release notes remain visible after upgrading. Preview builds and legacy manifests without history show only the target release notes. Older clients that do not support history show only the target notes until upgraded. Notes are shown only in the current language; if that translation is unavailable, the page reports that notes are unavailable instead of falling back to another language. Authors maintain per-version Markdown files in [`docs/release-notes/`](docs/release-notes/README.md) for Simplified Chinese, Traditional Chinese, English, and Japanese. CI includes available translations in the update manifest; the GitHub Release body shows English followed by Simplified Chinese.
-
-### External CPA management
-
-[Connect to a running CPA instance](docs/remote-cpa.md) on this computer, on a private network, or in the cloud. Manage provider access, credentials, routing and client keys directly in ECPA through the v8 management API.
-
-**Configuration Management** edits the selected v8 instance in a visual form or as raw YAML. Review the diff before saving. If the configuration changed on the server, read the current version and review the retained draft again. Listener or TLS changes to the built-in core require a separate restart; API key remarks stay in the desktop app, outside YAML.
-
-### OAuth account authorization
+### Multi-Platform OAuth Account Sign-In
 
 ![OAuth account authorization](docs/screenshots/en/2.png)
 
-The OAuth page centralizes browser-based authorization for supported providers:
+- Sign in directly via your browser using existing accounts — add multiple accounts per platform to pool quotas effortlessly.
+- Built-in support for **Codex (ChatGPT)**, **Claude**, **Antigravity**, **Kimi**, **xAI (Grok)**, **Devin**, **GitHub Copilot**, **Muse (Meta)**, **and more** — continuously extensible via plugins.
+- Supports manual callback paste for headless servers or environments where browser redirect is unavailable.
 
-- Codex OAuth
-- Claude OAuth
-- Antigravity OAuth
-- Kimi OAuth
-- xAI OAuth
-
-EasyCLIProxyAPI opens the authorization page in the browser and supports completing the callback
-flow when an automatic redirect is unavailable.
-
-### API provider aggregation
+### Multi-Provider API Aggregation
 
 ![API provider aggregation](docs/screenshots/en/3.png)
 
-The provider workspace manages upstream API credentials and endpoints by protocol or provider:
+- Bring all your API keys together across **OpenAI-compatible providers**, **Claude**, **Codex**, **Gemini**, **Gemini Interactions**, **Vertex AI**, **DeepSeek**, **z.ai Coding Plan**, **xAI**, **Meta**, **and more**.
+- Fetch available model catalogs automatically, run health checks, create custom **model & thinking aliases**, and configure sensitive-word rules.
 
-- Codex
-- OpenAI-compatible providers
-- DeepSeek
-- Claude
-- Gemini
-
-You can add multiple connections, search existing entries, refresh provider state, and use them
-through the unified local CLIProxyAPI endpoint. Requests and responses can be converted between
-supported OpenAI, Claude, Gemini, and compatible formats.
-
-### Plugins
-
-The **Plugins** page manages installed core plugins, their enabled state and typed configuration.
-Browse the plugin store to install, update or select a release version, configure additional stores
-and environment-based authentication, open pages and sign in to accounts provided by enabled plugins. Pages provided by enabled plugins appear as a submenu under Plugins in the sidebar (below Versions), expanded when space allows and collapsible otherwise. A plugin page opens in a native webview that fills the content area, with small Back, Reload and Open in browser buttons in its bottom-right corner (drag the grip to move them; double-click it to reset); new-window links open in the system browser. Third-party
-installations require source review and a typed confirmation. The page detects unsupported core
-builds and shows a restart action when an installation or removal requires it.
-Refreshing **Local plugins** checks installed plugins for updates and shows an update action on their cards.
-Public GitHub releases are checked directly using the configured GitHub token or the app's `GITHUB_TOKEN` environment variable; auth-required entries keep the core's authentication flow.
-Refreshing the **Plugin store** only reloads the plugin list. Installation queries the latest release unless a version is selected.
-
-### Usage history and token analytics
-
-![Usage history and token analytics](docs/screenshots/en/4.png)
-
-The Usage page helps you understand local request activity and token consumption:
-
-- Review request totals, token counts, success rate, throughput, cache hit rate, and estimated cost.
-- Filter usage by time, model, provider, source, key, and result.
-- Inspect request/token trends and input, output, reasoning, and cache usage.
-- Browse request details, analysis views, and price statistics.
-- Collect through CPA's real-time usage subscription with a durable local inbox and automatic HTTP fallback.
-- Upgrade legacy usage databases once at startup after saving a backup under `usage-records/backups`.
-
-### Agent client configuration
+### One-Click AI Coding Tool Setup
 
 ![Agent client configuration](docs/screenshots/en/5.png)
 
-The Agents page detects installed desktop and CLI clients and helps connect them to the local
-proxy. Supported clients include:
+- Automatically detects installed AI CLI tools and desktop apps on your machine (including Windows WSL environments).
+- Apply configurations in one click: sync available models, set default and subagent models, manage system prompts, and browse or edit Codex sessions.
+- Every change automatically backs up your original config so you can restore it safely at any time.
 
-- Claude Code
-- Claude Desktop
-- Codex
-- OpenCode
-- OpenClaw
-- Hermes Agent
-- Pi (with the CLIProxyAPI provider extension)
-- ZCode
-- WorkBuddy / WorkBuddy AI
-- Antigravity CLI
-- Kimi Code
-- Grok Build
-- Oh My Pi
+### Quota Monitoring, Usage Analytics & Community Ranking
 
-For supported clients, the application can synchronize the available model catalog, select a
-default model, back up the original configuration before applying managed settings, and restore the
-previous configuration.
+![Usage history and token analytics](docs/screenshots/en/4.png)
 
-In **Agents → Management → Configuration directory**, enter or browse to the directory containing
-the client's configuration files, such as `.claude` or `.codex` (not the home directory).
-Windows also accepts WSL UNC paths such as `\\wsl$\Ubuntu\home\user\.claude` and
-`\\wsl.localhost\Ubuntu\home\user\.codex`. Each client remembers its own directory; clearing it
-restores the default. This setting changes configuration access, not how executables are launched.
+- **Quota Dashboard**: Check remaining quotas, usage windows, and reset times across your connected accounts at a glance.
+- **Usage & Cost Analytics**: Inspect total requests, token breakdown (input, output, reasoning, cache), success rate, throughput (TPS), latency, and estimated costs — covering both proxy traffic and local AI agent activity.
+- **Community Ranking**: Optionally join leaderboards to compare usage volume, cache reuse, reliability, and response speed.
 
-Antigravity CLI connects through CPA's Gemini-compatible API. Launch the CLI from CPA to supply its endpoint and API key for that process. Running `agy` directly requires setting those environment variables yourself.
+### More Built-In Capabilities
 
-Codex **Session Management → Edit Context (Experimental)** reads messages only after a session is selected.
-Listing and pagination query SQLite, the session index and directory metadata without opening or prefetching rollouts.
-Unindexed sessions are discovered by their standard rollout filenames; missing workspace and provider details load when the editor opens.
-Metadata is collapsed by default, with message-role filters retained. Close the target session before saving; saves modify real local history and create backups.
-Manually renamed files without a session ID in their filename or a database path are not discovered by scanning their contents.
+- **MCP & Skills Manager**: Centrally configure, toggle, and import/export MCP servers (`stdio` / `HTTP` / `SSE`) and browse local Agent Skills in one place.
+- **Beginner Mode**: A guided step-by-step setup wizard that helps new users sign in and connect their first AI tool in minutes.
+- **Plugin Ecosystem**: Built-in Plugin Store for one-click installation of semantic auto-routing, third-party OAuth/provider integrations, **and more** — continuously extensible on demand.
+- **Antigravity Manager**: Run an isolated Antigravity copy connected to your local proxy without touching your original installation, with optional conversation history sync.
+- **Remote & Headless WebUI**: Connect the desktop app to manage a remote CLIProxyAPI server on your LAN or cloud, or deploy the standalone headless **WebUI (`ecpa-web`)** via binary, systemd, or Docker.
+- **Themes, Languages & Auto-Updates**: 6 interface languages (English, 简体中文, 繁體中文, 日本語, Русский, Português), built-in & custom themes, system tray / menu bar background mode, fast download mirrors, and in-app auto-updates.
 
-## Additional Capabilities
+---
 
-- Manage core settings, API keys, remote management credentials, and routing strategy.
-- Create client-visible model aliases and map them to provider models and reasoning levels.
-- Upload, download, inspect, and manage authentication files.
-- Review provider quotas and account availability.
-- Keep the application available from the macOS menu bar or Windows system tray.
+## Supported Ecosystem
+
+### Providers
+
+| Access Method | Supported Platforms |
+| --- | --- |
+| **OAuth Sign-In** | Codex (ChatGPT), Claude, Antigravity, Kimi, xAI (Grok), Devin, GitHub Copilot, Muse (Meta), **and more** (extensible via plugins) |
+| **API Keys** | OpenAI-compatible (any custom/relay endpoint), Claude, Codex, Gemini, Gemini Interactions, Vertex AI, DeepSeek, z.ai Coding Plan, xAI, Meta, **and more** |
+
+### AI Coding Tools & Clients
+
+| Category | Supported Clients |
+| --- | --- |
+| **CLI & Terminal Agents** | Claude Code, Codex, OpenCode, OpenClaw, DeepSeek Harness, Hermes Agent, Pi, Oh My Pi, Grok Build, Copilot CLI, Antigravity CLI, Kimi Code, **and more** |
+| **Desktop & IDE Clients** | Claude Desktop, VSCode Copilot, WorkBuddy / WorkBuddy AI, ZCode, **and more** |
+
+---
 
 ## Quick Start
 
-1. Download the package for your operating system from
-   [GitHub Releases](https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest).
-2. Extract the Windows or Linux archive, or open the macOS DMG.
-3. Launch EasyCLIProxyAPI.
-4. Open **Version Management** and install the bundled or latest CLIProxyAPI core.
-5. Return to **Home**, start the core, then copy the required local endpoint or configure an OAuth/API provider.
+### Desktop App
 
-## Upgrading
+1. Download the release package for your OS from [GitHub Releases](https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest).
+2. Extract the ZIP / TAR.GZ archive (Windows / Linux) or open the DMG (macOS) and launch **EasyCLIProxyAPI**.
+3. Use **Beginner Mode** (or follow **Version Management → Home**) to start the proxy, sign in to an OAuth account or add an API provider, and connect your AI coding tool in one click.
 
-Optional [background downloads and updates on the next launch](docs/automatic-updates.md)
-can be configured in **Version Management**. They are disabled by default.
+### Headless WebUI / Server (`ecpa-web`)
 
-Behind an enterprise proxy, administrators should install the corporate root CA
-in the OS trust store, not disable TLS validation. See
-[enterprise proxy certificates and regression testing](docs/enterprise-proxy.md).
+Ideal for Linux servers, VPS, NAS, or Docker environments with no desktop GUI:
 
-Every Windows release publishes both the complete ZIP and the legacy `update` ZIP. This keeps in-app updates available to older clients that have not migrated yet, while newer clients use the complete package so the bundled core can be updated too.
+```bash
+tar -xzf EasyCLIProxyAPI-web-v*-Linux-amd64.tar.gz
+cd EasyCLIProxyAPI-web-v*-Linux-amd64
+./EasyCLIProxyAPI-web
+```
 
-**Version Management** asks whether to restart the core when updating ECPA. Restarting remains the default. On Windows and macOS, clear **Restart the core as well** to keep the current core and agents connected directly to it running while ECPA restarts. The newly bundled core is deferred until a manual core update; it is not installed automatically on the next launch. ECPA-hosted proxy connections and the managed DeepSeek Harness still stop when the GUI restarts. Linux currently requires a core restart and disables this choice.
+Or deploy via Docker Compose (`deploy/`). See the [Headless WebUI Deployment Guide](docs/headless-webui.md) for systemd, Docker, Nginx/Caddy, and startup options.
 
-Current Windows, Linux, and macOS release packages support in-app automatic updates. Linux replaces the portable application files while preserving runtime data, and macOS replaces the signed application bundle. Each platform waits for the new version to confirm a successful launch and rolls back automatically if startup fails. The installation directory must be writable by the current user.
-
-Existing Linux and macOS installations need one manual upgrade to a release that includes the cross-platform auto-update marker. In-app updates are available after that release has been launched once.
-
-If you are running v0.2.5 or earlier, perform one manual migration: exit EasyCLIProxyAPI, download the latest complete Windows ZIP for your architecture, then copy the contents of its top-level directory over the existing installation directory. Do not delete the existing directory first; user data such as `config.toml`, `oauth`, and `cpa-core/config.yaml` will remain in place. After launching the new version, later releases can use in-app automatic updates.
+---
 
 ## Supported Platforms
 
-GitHub Actions builds the following release packages:
+| Edition | Operating System | Architecture | Package |
+| --- | --- | --- | --- |
+| **Desktop App** | Windows | `amd64`, `aarch64` | ZIP |
+| **Desktop App** | macOS | `amd64`, `aarch64` | DMG |
+| **Desktop App** | Linux | `amd64`, `aarch64` | TAR.GZ |
+| **Headless WebUI (`ecpa-web`)** | Linux / macOS | `amd64`, `aarch64` | TAR.GZ |
+| **Headless WebUI (`ecpa-web`)** | Windows | `amd64`, `aarch64` | ZIP |
+| **Docker** | Linux | `amd64`, `aarch64` | [`deploy/`](deploy/) |
 
-| Operating System | Architecture | Package |
-| --- | --- | --- |
-| Windows | amd64, aarch64 | ZIP |
-| macOS | amd64, aarch64 | DMG |
-| Linux | amd64, aarch64 | TAR.GZ |
+In-app updates and download mirror switching (GitHub, GitCode, and custom mirrors) are available in **Version Management**.
 
-## Related Project
+---
 
-- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — the proxy core managed by this application.
+## Documentation
+
+- [Headless WebUI & Docker Deployment (`ecpa-web`)](docs/headless-webui.md)
+- [Connect & Manage Remote CPA Instances](docs/remote-cpa.md)
+- [Custom Themes Guide](docs/themes/custom-theme-guide.md)
+- [Automatic Updates](docs/automatic-updates.md)
+- [Semantic Auto-Router Plugin (zh-CN)](plugins/semantic-router/README.zh-CN.md)
+
+## Community & Support
+
+- **Discord**: [Join our Discord server](https://discord.gg/PxvX4D9kgs)
+- **Bug Reports & Feature Requests**: [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues)
+
+## Related Project & License
+
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — the proxy core powering EasyCLIProxyAPI.
+- Released under the [MIT License](LICENSE).

@@ -5,6 +5,8 @@ import { applyTemplateChanges, readTemplatePath, sameTemplateValue, type Templat
 import { requestBucketRangeLabel } from '../services/authFileRequests';
 import { createPluginMock, type PluginWebviewMockState } from './pluginMock';
 import { createAccountSwitchMock } from './accountSwitchMock';
+import { createRankingMock } from './rankingMock';
+import type { RankingBoard, RankingPeriod } from '../types/ranking';
 import { createQuotaMock, createQuotaMockFiles } from './quotaMock';
 import { normalizeAuthFileTags } from '../services/authFiles';
 import { hasDeepSeekArgumentConflict, parseAgentLaunchArguments } from '../services/agentLaunchArguments';
@@ -1566,7 +1568,13 @@ export function createBrowserMockRuntime(
     }, 4200);
   }
   let configVersion = 1;
-  const configDocument: ConfigDocument = { yaml: initialMockConfigYaml, etag: `"${'1'.padStart(64, '0')}"`, remarks: [], remarksUnavailable: false };
+  const configDocument: ConfigDocument = {
+    yaml: initialMockConfigYaml,
+    etag: `"${'1'.padStart(64, '0')}"`,
+    remarks: [],
+    remarksUnavailable: false,
+    source: 'managementApi',
+  };
   let reverseProxyConfig = {
     enabled: false,
     listenHost: '0.0.0.0',
@@ -1641,6 +1649,7 @@ export function createBrowserMockRuntime(
   ];
 
   const accountSwitchMock = createAccountSwitchMock();
+  const rankingMock = createRankingMock(scenario);
 
   const invoke = async (command: string, rawPayload?: unknown): Promise<unknown> => {
     await sleep(delayMs);
@@ -1719,9 +1728,44 @@ export function createBrowserMockRuntime(
       case 'read_cpa_config_document':
       case 'save_cpa_config_document': {
         if (payload.revision !== 0) throw 'targetChanged';
+        const localFallbackEtag = (version: number) => `"local-yaml-sha256:${version.toString(16).padStart(64, '0')}"`;
+        const localFallbackDocument = (): ConfigDocument => ({
+          ...clone(configDocument),
+          etag: localFallbackEtag(configVersion),
+          source: 'localYamlFallback',
+          localFilePath: '/mock/cpa/config.yaml',
+        });
+        const isLocalFallbackSave = command === 'save_cpa_config_document'
+          && typeof payload.etag === 'string'
+          && payload.etag.startsWith('"local-yaml-sha256:');
+        if (command === 'read_cpa_config_document') {
+          if (scenario === 'error') return localFallbackDocument();
+          if (!state.coreStatus.ready) throw 'startCore';
+          return clone(configDocument);
+        }
+        if (isLocalFallbackSave) {
+          if (!state.coreStatus.ready && scenario !== 'error') throw 'startCore';
+          if (payload.etag !== localFallbackEtag(configVersion)) throw 'conflict';
+          if (typeof payload.yaml !== 'string') throw 'rejected';
+          if (payload.yaml !== configDocument.yaml) {
+            configDocument.yaml = payload.yaml;
+            configDocument.etag = `"${(++configVersion).toString(16).padStart(64, '0')}"`;
+          }
+          for (const { key, remark } of (payload.remarks ?? []) as KeyRemark[]) {
+            configDocument.remarks = configDocument.remarks.filter(entry => entry.key !== key);
+            if (remark) configDocument.remarks.push({ key, remark });
+          }
+          const recovered = scenario !== 'error';
+          return {
+            document: recovered ? clone(configDocument) : localFallbackDocument(),
+            restartRequired: false,
+            syncFailed: false,
+            remarksFailed: false,
+            readbackChanged: false,
+          };
+        }
         if (scenario === 'error') throw 'unavailable';
         if (!state.coreStatus.ready) throw 'startCore';
-        if (command === 'read_cpa_config_document') return clone(configDocument);
         if (payload.etag !== configDocument.etag) throw 'conflict';
         if (typeof payload.yaml !== 'string') throw 'rejected';
         if (payload.yaml !== configDocument.yaml) {
@@ -2276,6 +2320,27 @@ export function createBrowserMockRuntime(
         totalRecords: state.usageEvents.length,
       };
       case 'get_usage_overview': return mockUsageOverview(filterMockUsage(state.usageEvents, asObject(payload.query) as UsageQuery), state.usagePrices, asObject(payload.query).speed_mode);
+      case 'get_ranking_status': return rankingMock.getStatus();
+      case 'get_ranking_leaderboard':
+        return rankingMock.getLeaderboard(
+          (readString(payload.board) || 'overall') as RankingBoard,
+          (readString(payload.period) || 'today') as RankingPeriod,
+        );
+      case 'get_ranking_avatar':
+        return rankingMock.getAvatar(readString(payload.avatarId), readString(payload.githubAvatarUrl));
+      case 'get_ranking_preview':
+        return rankingMock.getPreview(readString(payload.day) === 'yesterday' ? 'yesterday' : 'today');
+      case 'update_ranking_settings':
+        return rankingMock.updateSettings(
+          typeof payload.reportingEnabled === 'boolean' ? payload.reportingEnabled : undefined,
+          typeof payload.syncIntervalSeconds === 'number' ? payload.syncIntervalSeconds : undefined,
+        );
+      case 'start_ranking_registration': return rankingMock.startRegistration();
+      case 'complete_ranking_registration': return rankingMock.completeRegistration();
+      case 'cancel_ranking_pending_registration': return rankingMock.cancelPending();
+      case 'sync_ranking_now': return rankingMock.syncNow();
+      case 'withdraw_ranking': return rankingMock.withdraw();
+      case 'reset_ranking_local': return rankingMock.resetLocal();
       case 'get_usage_analysis': {
         const analysis = mockUsageAnalysis(filterMockUsage(state.usageEvents, asObject(payload.query) as UsageQuery));
         if (scenario === 'empty') delete analysis.upstreams;
