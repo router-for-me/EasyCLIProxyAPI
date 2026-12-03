@@ -1480,6 +1480,17 @@ fn context_text(system: &str) -> &str {
 }
 
 impl Completion {
+    fn check_prompt_size(&self) -> Result<(), String> {
+        let size = self
+            .prompt
+            .iter()
+            .fold(self.system.len(), |n, b| n.saturating_add(b.body_len()));
+        if size > MAX_REQUEST_BODY {
+            return Err("ACP prompt and system instructions exceed 16 MiB".into());
+        }
+        Ok(())
+    }
+
     // Called only for a new ACP session. Stored identity and continuation deltas
     // always retain the canonical, unframed request.
     fn frame_opening(&mut self) -> Result<(), String> {
@@ -1945,6 +1956,9 @@ async fn handle_inner(
                                 "ACP prompt rules matched {rewritten_matches} location(s) in system instructions"
                             );
                         }
+                        request
+                            .check_prompt_size()
+                            .map_err(RunError::InvalidRequest)?;
                         request.frame_opening().map_err(RunError::InvalidRequest)?;
                         let mut client = spawn(&worker_executable, &profile, &proxy)?;
                         client.initialize(&_guard.cancel)?;

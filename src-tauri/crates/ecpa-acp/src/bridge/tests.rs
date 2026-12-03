@@ -1229,6 +1229,12 @@ fn oversized_flattened_prompt_is_rejected() {
     ]);
     let error = parse_completion(&value, &models()).err().unwrap();
     assert!(error.contains("16 MiB"), "{error}");
+
+    let mut small = request(false);
+    small["messages"] = json!([{"role":"system","content":"short"},{"role":"user","content":"a"}]);
+    let mut append_req = parse_with_profile(&small, &models(), PromptProfile::Append).unwrap();
+    append_req.system = "Y".repeat(MAX_REQUEST_BODY);
+    assert!(append_req.check_prompt_size().unwrap_err().contains("16 MiB"));
 }
 
 #[test]

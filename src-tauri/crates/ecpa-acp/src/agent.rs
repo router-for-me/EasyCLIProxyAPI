@@ -12,12 +12,15 @@ const POLL: Duration = Duration::from_millis(50);
 const MAX_EMPTY_TOOL_RESULT_RECOVERIES: usize = 1;
 
 fn should_recover_empty_turn(
-    has_visible_assistant_text: bool,
-    tool_result_delivered: bool,
+    visible_text_generation: Option<usize>,
+    previous_generation: usize,
+    current_generation: usize,
     recovery_attempts: usize,
 ) -> bool {
-    !has_visible_assistant_text
-        && tool_result_delivered
+    let returned_tool_result = current_generation != previous_generation;
+    let has_visible_text = visible_text_generation == Some(current_generation);
+    !has_visible_text
+        && returned_tool_result
         && recovery_attempts < MAX_EMPTY_TOOL_RESULT_RECOVERIES
 }
 
@@ -92,7 +95,7 @@ pub(super) struct Live {
 pub(super) struct Session {
     receiver: mpsc::Receiver<Event>,
     cancel: Arc<AtomicBool>,
-    tool_result_delivered: Arc<AtomicBool>,
+    tool_result_generation: Arc<AtomicUsize>,
     commands: mpsc::SyncSender<Vec<bridge::PromptBlock>>,
     pending: BTreeMap<String, mpsc::SyncSender<Value>>,
     expected: Vec<Value>,
@@ -330,10 +333,11 @@ impl Sessions {
         // Do not consume the bearer ID or send a result until validation of
         // the entire batch succeeds. A racing/replayed request cannot fork.
         sessions.retain(|_, entry| !Arc::ptr_eq(&entry.turn, &live.turn));
-        let returned_tool_result = !results.is_empty();
-        if returned_tool_result {
-            turn.tool_result_delivered.store(true, Ordering::Release);
-        }
+        let previous_generation = if results.is_empty() {
+            None
+        } else {
+            Some(turn.tool_result_generation.fetch_add(1, Ordering::AcqRel))
+        };
         let delivery = if results.is_empty() {
             turn.commands
                 .try_send(request.prompt.clone())
@@ -348,8 +352,8 @@ impl Sessions {
             })
         };
         if delivery.is_err() {
-            if returned_tool_result {
-                turn.tool_result_delivered.store(false, Ordering::Release);
+            if let Some(previous) = previous_generation {
+                turn.tool_result_generation.store(previous, Ordering::Release);
             }
             live.cancel.store(true, Ordering::Release);
             return Err("ACP continuation has ended".into());
@@ -383,14 +387,14 @@ impl Sessions {
         let (sender, receiver) = mpsc::sync_channel(128);
         let (commands, prompts) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
-        let tool_result_delivered = Arc::new(AtomicBool::new(false));
+        let tool_result_generation = Arc::new(AtomicUsize::new(0));
         let live = Live {
             account_id,
             turn: Arc::new(Mutex::new(Session {
                 receiver,
                 commands,
                 cancel: cancel.clone(),
-                tool_result_delivered: tool_result_delivered.clone(),
+                tool_result_generation: tool_result_generation.clone(),
                 pending: BTreeMap::new(),
                 expected: Vec::new(),
                 transcript: None,
@@ -404,7 +408,7 @@ impl Sessions {
         let mut instructions = request.system.clone();
         let mut prompt = request.prompt.clone();
         let model = request.model.clone();
-        let worker_tool_result_delivered = tool_result_delivered.clone();
+        let worker_tool_result_generation = tool_result_generation.clone();
         let registry = Arc::downgrade(&self.0);
         let session_ref = Arc::downgrade(&live.turn);
         std::thread::spawn(move || {
@@ -427,11 +431,12 @@ impl Sessions {
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| "ACP did not return a session ID".to_owned())?;
                 client.model(&session, &model, &cancel)?;
+                let mut last_tool_result_generation = 0_usize;
                 loop {
                     let mut recovery_attempts = 0;
                     loop {
                         let mut bytes = 0_usize;
-                        let mut has_visible_text = false;
+                        let mut visible_text_generation: Option<usize> = None;
                         let result = client.agent_prompt(
                             json!({"sessionId":session_id,"prompt":prompt}),
                             &cancel,
@@ -442,7 +447,12 @@ impl Sessions {
                                 {
                                     if let Some(text) = update["content"]["text"].as_str() {
                                         bytes = bytes.saturating_add(text.len());
-                                        has_visible_text |= !text.trim().is_empty();
+                                        if !text.trim().is_empty() {
+                                            visible_text_generation = Some(
+                                                worker_tool_result_generation
+                                                    .load(Ordering::Acquire),
+                                            );
+                                        }
                                         if bytes > 1024 * 1024
                                             || send_event(&sender, &cancel, Event::Text(text.into()))
                                                 .is_err()
@@ -458,13 +468,17 @@ impl Sessions {
                                 format!("ACP agent turn stopped: {}", result["stopReason"]).into()
                             );
                         }
-                        let returned_tool_result = worker_tool_result_delivered
-                            .swap(false, Ordering::AcqRel);
-                        if should_recover_empty_turn(
-                            has_visible_text,
-                            returned_tool_result,
+                        let current_generation =
+                            worker_tool_result_generation.load(Ordering::Acquire);
+                        let has_visible_text = visible_text_generation == Some(current_generation);
+                        let recover = should_recover_empty_turn(
+                            visible_text_generation,
+                            last_tool_result_generation,
+                            current_generation,
                             recovery_attempts,
-                        ) {
+                        );
+                        last_tool_result_generation = current_generation;
+                        if recover {
                             recovery_attempts += 1;
                             prompt = vec![bridge::PromptBlock::Text {
                                 text: "A tool result was just returned, but this turn ended without a user-facing answer. Summarize the result and next step. If you cannot continue, explain the blocker without repeating completed tool calls.".into(),
@@ -705,11 +719,22 @@ fn canonical_history(messages: &[Value]) -> Vec<Value> {
                         object.remove("index");
                         // CPA's Gemini translator adds this placeholder when
                         // the upstream tool call has no thought signature.
-                        if object.get("extra_content") == Some(&json!({
-                            "google": {
-                                "thought_signature": "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
-                            }
-                        })) {
+                        if matches!(
+                            object.get("extra_content"),
+                            Some(extra)
+                                if *extra
+                                    == json!({
+                                        "google": {
+                                            "thought_signature": "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+                                        }
+                                    })
+                                    || *extra
+                                        == json!({
+                                            "google": {
+                                                "thought_signature": "skip_thought_signature_validator"
+                                            }
+                                        })
+                        ) {
                             object.remove("extra_content");
                         }
                     }
@@ -761,10 +786,47 @@ mod tests {
 
     #[test]
     fn empty_turn_recovery_requires_tool_result_and_is_bounded_once() {
-        assert!(should_recover_empty_turn(false, true, 0));
-        assert!(!should_recover_empty_turn(false, false, 0));
-        assert!(!should_recover_empty_turn(true, true, 0));
-        assert!(!should_recover_empty_turn(false, true, 1));
+        assert!(should_recover_empty_turn(None, 0, 1, 0));
+        // Visible text sent before the tool call must not suppress recovery
+        // when the post-tool-result turn finishes with no new assistant text.
+        assert!(should_recover_empty_turn(Some(0), 0, 1, 0));
+        assert!(!should_recover_empty_turn(None, 0, 0, 0));
+        assert!(!should_recover_empty_turn(Some(1), 0, 1, 0));
+        assert!(!should_recover_empty_turn(None, 0, 1, 1));
+    }
+
+    #[test]
+    fn canonical_history_strips_known_thought_signature_placeholders_only() {
+        let base = json!([{
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": "{\"key\":\"alpha\"}"}
+            }]
+        }]);
+        for placeholder in [
+            "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I=",
+            "skip_thought_signature_validator",
+        ] {
+            let mut with_placeholder = base.clone();
+            with_placeholder[0]["tool_calls"][0]["extra_content"] = json!({
+                "google": {"thought_signature": placeholder}
+            });
+            assert_eq!(
+                canonical_history(with_placeholder.as_array().unwrap()),
+                canonical_history(base.as_array().unwrap())
+            );
+        }
+        let mut with_real_signature = base.clone();
+        with_real_signature[0]["tool_calls"][0]["extra_content"] = json!({
+            "google": {"thought_signature": "real-opaque-signature"}
+        });
+        assert_ne!(
+            canonical_history(with_real_signature.as_array().unwrap()),
+            canonical_history(base.as_array().unwrap())
+        );
     }
 
     fn identity(id: &str, protocol: Protocol) -> Identity {
@@ -796,7 +858,7 @@ mod tests {
                 receiver,
                 commands,
                 cancel,
-                tool_result_delivered: Arc::new(AtomicBool::new(false)),
+                tool_result_generation: Arc::new(AtomicUsize::new(0)),
                 pending: BTreeMap::new(),
                 expected: Vec::new(),
                 transcript: None,
@@ -824,7 +886,7 @@ mod tests {
                 receiver,
                 commands,
                 cancel: cancel.clone(),
-                tool_result_delivered: Arc::new(AtomicBool::new(false)),
+                tool_result_generation: Arc::new(AtomicUsize::new(0)),
                 supports_images: false,
                 pending: BTreeMap::new(),
                 expected: Vec::new(),
@@ -864,7 +926,7 @@ mod tests {
                 receiver,
                 commands,
                 cancel: cancel.clone(),
-                tool_result_delivered: Arc::new(AtomicBool::new(false)),
+                tool_result_generation: Arc::new(AtomicUsize::new(0)),
                 supports_images: false,
                 pending: BTreeMap::from([("call_test".into(), result)]),
                 expected: expected.clone(),
@@ -911,12 +973,14 @@ mod tests {
         });
         assert!(sessions.resume(&request, &first, None).unwrap().is_some());
         assert_eq!(delivered.recv().unwrap()["content"][0]["text"], "RESULT");
-        assert!(turn
-            .turn
-            .lock()
-            .unwrap()
-            .tool_result_delivered
-            .load(Ordering::Acquire));
+        assert_eq!(
+            turn.turn
+                .lock()
+                .unwrap()
+                .tool_result_generation
+                .load(Ordering::Acquire),
+            1
+        );
         assert!(sessions.resume(&request, &first, None).is_err());
         drop(events);
     }
@@ -937,7 +1001,7 @@ mod tests {
                     receiver,
                     commands,
                     cancel: cancel.clone(),
-                    tool_result_delivered: Arc::new(AtomicBool::new(false)),
+                    tool_result_generation: Arc::new(AtomicUsize::new(0)),
                     supports_images: false,
                     pending: BTreeMap::new(),
                     expected: Vec::new(),
