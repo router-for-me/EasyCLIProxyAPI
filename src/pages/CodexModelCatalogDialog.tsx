@@ -5,6 +5,7 @@ import {
   saveCodexModelCatalogEditor,
   cloneCodexModelConfiguration,
   codexContextSourceHint,
+  codexMultiAgentVersionOptions,
   codexReasoningEfforts,
   hasCodexModelOrderChanged,
   moveCodexModel,
@@ -346,6 +347,8 @@ export function CodexModelCatalogDialog({ onClose, onSaved }: CodexModelCatalogD
 
                 <label><span>{t('agents.catalog.defaultReasoning')}</span><Select value={activeModel.configuration.default_reasoning_level ?? ''} onChange={(event) => updateField('default_reasoning_level', (event.currentTarget.value || null) as CodexReasoningEffort | null)}><option value="">{t('agents.catalog.clientDefault')}</option>{activeModel.configuration.supported_reasoning_levels.map((level) => <option key={level.effort} value={level.effort}>{level.effort}</option>)}</Select></label>
 
+                {activeModel.configuration.multi_agent_version !== undefined ? <label><span>{t('agents.catalog.multiAgent')}</span><Select value={activeModel.configuration.multi_agent_version ?? ''} onChange={(event) => updateField('multi_agent_version', event.currentTarget.value || null)}><option value="">{t('agents.catalog.clientDefault')}</option>{codexMultiAgentVersionOptions(activeModel.configuration.multi_agent_version, snapshot?.models.find((model) => model.slug === activeModel.slug)?.configuration.multi_agent_version, activeModel.defaults.multi_agent_version).map((version) => <option key={version} value={version}>{version === 'disabled' ? t('agents.catalog.multiAgentDisabled') : version}</option>)}</Select></label> : null}
+
                 <fieldset className="codex-catalog-choice-group surface-frame">
                   <legend>{t('agents.catalog.modalities')}</legend>
                   <div className="codex-catalog-checkboxes">
@@ -360,6 +363,7 @@ export function CodexModelCatalogDialog({ onClose, onSaved }: CodexModelCatalogD
               </div>
               <p className="codex-catalog-hint" role="note">{t(codexContextSourceHint(activeModel))}</p>
               <p className="codex-catalog-hint">{t('agents.catalog.toolSearchHint')}</p>
+              {activeModel.configuration.multi_agent_version !== undefined ? <p className="codex-catalog-hint">{t('agents.catalog.multiAgentHint')}</p> : null}
               <p className="codex-catalog-hint">{t('agents.catalog.capabilityHint')}</p>
             </>
           ) : !loading ? <div className="codex-catalog-state">{t('agents.catalog.empty')}</div> : null}
