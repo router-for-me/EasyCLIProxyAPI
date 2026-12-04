@@ -17,7 +17,7 @@ impl ModelCustomizations {
     }
 }
 
-pub(super) const EDITABLE_FIELDS: [&str; 13] = [
+pub(super) const EDITABLE_FIELDS: [&str; 14] = [
     "display_name",
     "description",
     "base_instructions",
@@ -31,6 +31,7 @@ pub(super) const EDITABLE_FIELDS: [&str; 13] = [
     "visibility",
     "supports_parallel_tool_calls",
     "supports_search_tool",
+    "multi_agent_version",
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -113,6 +114,13 @@ fn editable_configuration(model: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
+fn is_multi_agent_version(value: &str) -> bool {
+    value == "disabled"
+        || value.strip_prefix('v').is_some_and(|digits| {
+            (1..=3).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
 fn validate_configuration(model: &Map<String, Value>) -> Result<(), String> {
     if let Some(value) = model.get("base_instructions") {
         if !value.as_str().is_some_and(|text| !text.trim().is_empty()) {
@@ -179,6 +187,11 @@ fn validate_configuration(model: &Map<String, Value>) -> Result<(), String> {
     if let Some(value) = model.get("visibility") {
         if !matches!(value.as_str(), Some("list" | "hide" | "none")) {
             return Err("Invalid model display status".to_string());
+        }
+    }
+    if let Some(value) = model.get("multi_agent_version") {
+        if !value.is_null() && !value.as_str().is_some_and(is_multi_agent_version) {
+            return Err("Invalid multi-agent version".to_string());
         }
     }
     for field in ["supports_parallel_tool_calls", "supports_search_tool"] {
@@ -754,6 +767,183 @@ mod tests {
         let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["models"]["provider/custom-model"]["supports_search_tool"], false);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn multi_agent_version_overrides_survive_regeneration_restart_and_reset() {
+        let slug = "provider/custom-model";
+        let runtime = parse_public_models(&serde_json::json!({"data":[{"id":slug}]})).unwrap();
+        let mut state = CatalogState {
+            sources: parse_sources(MODEL_CATALOG_JSON).unwrap(),
+            json: MODEL_CATALOG_JSON.to_string(),
+            customizations: Default::default(),
+        };
+        let snapshot = snapshot_for_state(&runtime, &state).unwrap();
+        assert!(!snapshot.models[0].has_official_template);
+        assert_eq!(snapshot.models[0].defaults["multi_agent_version"], Value::Null);
+        assert_eq!(snapshot.models[0].configuration["multi_agent_version"], Value::Null);
+        let mut configuration = snapshot.models[0].configuration.clone();
+        configuration.insert("multi_agent_version".into(), Value::from("v2"));
+        let path = temporary_path();
+        save_for_state(&path, &runtime, CatalogEditorRequest {
+            review_model: None,
+            revision: snapshot.revision,
+            models: vec![CatalogEditorModelRequest { slug: slug.into(), configuration }],
+        }, &mut state).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["models"][slug], serde_json::json!({"multi_agent_version": "v2"}));
+        let restarted = CatalogState {
+            sources: parse_sources(MODEL_CATALOG_JSON).unwrap(),
+            json: MODEL_CATALOG_JSON.to_string(),
+            customizations: decode_customizations(&std::fs::read(&path).unwrap()).unwrap(),
+        };
+        for current in [&state, &restarted] {
+            let catalog = prepare_catalog_with_customizations(
+                &runtime, &current.sources, &current.customizations,
+            ).unwrap();
+            let generated: Value = serde_json::from_str(&catalog.json).unwrap();
+            assert_eq!(generated["models"][0]["multi_agent_version"], "v2");
+        }
+        let snapshot = snapshot_for_state(&runtime, &restarted).unwrap();
+        assert!(snapshot.models[0].customized);
+        assert_eq!(snapshot.models[0].defaults["multi_agent_version"], Value::Null);
+        assert_eq!(snapshot.models[0].configuration["multi_agent_version"], "v2");
+        let mut restored = restarted.clone();
+        save_for_state(&path, &runtime, CatalogEditorRequest {
+            review_model: None,
+            revision: snapshot.revision,
+            models: vec![CatalogEditorModelRequest {
+                slug: slug.into(), configuration: snapshot.models[0].defaults.clone(),
+            }],
+        }, &mut restored).unwrap();
+        let catalog = prepare_catalog_with_customizations(
+            &runtime, &restored.sources, &restored.customizations,
+        ).unwrap();
+        let generated: Value = serde_json::from_str(&catalog.json).unwrap();
+        assert_eq!(generated["models"][0].get("multi_agent_version"), Some(&Value::Null));
+        assert!(!snapshot_for_state(&runtime, &restored).unwrap().models[0].customized);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn multi_agent_version_accepts_disabled_or_numbered_versions_and_keeps_official_defaults() {
+        for value in ["disabled", "v1", "v2", "v3", "v9", "v999"].map(Value::from).into_iter().chain([Value::Null]) {
+            let model = serde_json::json!({"multi_agent_version": value});
+            assert!(validate_configuration(model.as_object().unwrap()).is_ok(), "{value}");
+        }
+        for value in ["", "V2", "v", "v2x", "v1000", "v\u{0663}", "enabled"].map(Value::from)
+            .into_iter()
+            .chain([Value::from(2), Value::Bool(true)])
+        {
+            let model = serde_json::json!({"multi_agent_version": value});
+            assert!(validate_configuration(model.as_object().unwrap()).is_err(), "{value}");
+        }
+        let sources = parse_sources(MODEL_CATALOG_JSON).unwrap();
+        for (slug, template) in &sources.templates {
+            let version = template.value.get("multi_agent_version").cloned().unwrap_or(Value::Null);
+            let model = serde_json::json!({"multi_agent_version": version});
+            assert!(validate_configuration(model.as_object().unwrap()).is_ok(), "{slug}");
+        }
+        let state = CatalogState {
+            sources,
+            json: MODEL_CATALOG_JSON.to_string(),
+            customizations: Default::default(),
+        };
+        let runtime = vec![runtime_model("provider/gpt-6.1-sol")];
+        let snapshot = snapshot_for_state(&runtime, &state).unwrap();
+        assert!(snapshot.models[0].has_official_template);
+        assert_eq!(snapshot.models[0].defaults["multi_agent_version"], "v2");
+        assert_eq!(snapshot.models[0].configuration["multi_agent_version"], "v2");
+    }
+
+    #[test]
+    fn inherited_template_versions_do_not_block_editing_other_models() {
+        let official = "provider/gpt-6.1-sol";
+        let custom = "provider/custom-model";
+        for version in ["v3", "v9"] {
+            let mut sources = parse_sources(MODEL_CATALOG_JSON).unwrap();
+            sources.templates.get_mut("gpt-6.1-sol").unwrap().value
+                .insert("multi_agent_version".into(), Value::from(version));
+            let path = temporary_path();
+            std::fs::write(&path, br#"{"version":1,"models":{"provider/gpt-6.1-sol":{"visibility":"hide"}}}"#).unwrap();
+            let mut state = CatalogState {
+                sources,
+                json: MODEL_CATALOG_JSON.to_string(),
+                customizations: decode_customizations(&std::fs::read(&path).unwrap()).unwrap(),
+            };
+            let runtime = parse_public_models(&serde_json::json!({"data":[{"id":official},{"id":custom}]})).unwrap();
+            let snapshot = snapshot_for_state(&runtime, &state).unwrap();
+            let row = |slug: &str| snapshot.models.iter().find(|model| model.slug == slug).unwrap();
+            assert_eq!(row(official).defaults["multi_agent_version"], version);
+            assert_eq!(row(official).configuration["multi_agent_version"], version);
+            assert_eq!(row(official).configuration["visibility"], "hide");
+            let models = snapshot.models.iter().map(|model| {
+                let mut configuration = model.configuration.clone();
+                if model.slug == custom {
+                    configuration.insert("description".into(), Value::from("Edited"));
+                }
+                CatalogEditorModelRequest { slug: model.slug.clone(), configuration }
+            }).collect();
+            save_for_state(&path, &runtime, CatalogEditorRequest {
+                review_model: None,
+                revision: snapshot.revision.clone(),
+                models,
+            }, &mut state).unwrap();
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["models"][official], serde_json::json!({"visibility": "hide"}), "{version}");
+            assert_eq!(saved["models"][custom]["description"], "Edited");
+            let customizations = decode_customizations(&std::fs::read(&path).unwrap()).unwrap();
+            let catalog = prepare_catalog_with_customizations(&runtime, &state.sources, &customizations).unwrap();
+            let generated: Value = serde_json::from_str(&catalog.json).unwrap();
+            let entry = |slug: &str| generated["models"].as_array().unwrap().iter()
+                .find(|model| model["slug"] == slug).unwrap().clone();
+            assert_eq!(entry(official)["multi_agent_version"], version);
+            assert_eq!(entry(official)["visibility"], "hide");
+            assert_eq!(entry(custom)["description"], "Edited");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn resetting_a_version_override_restores_an_absent_or_null_template_field() {
+        let slug = "provider/gpt-6.1-sol";
+        for template_value in [None, Some(Value::Null)] {
+            let mut sources = parse_sources(MODEL_CATALOG_JSON).unwrap();
+            let template = &mut sources.templates.get_mut("gpt-6.1-sol").unwrap().value;
+            template.remove("multi_agent_version");
+            if let Some(value) = &template_value {
+                template.insert("multi_agent_version".into(), value.clone());
+            }
+            let mut state = CatalogState {
+                sources,
+                json: MODEL_CATALOG_JSON.to_string(),
+                customizations: Default::default(),
+            };
+            let runtime = vec![runtime_model(slug)];
+            let path = temporary_path();
+            for step in ["override", "reset"] {
+                let snapshot = snapshot_for_state(&runtime, &state).unwrap();
+                let configuration = if step == "override" {
+                    let mut configuration = snapshot.models[0].configuration.clone();
+                    configuration.insert("multi_agent_version".into(), Value::from("v2"));
+                    configuration
+                } else {
+                    snapshot.models[0].defaults.clone()
+                };
+                save_for_state(&path, &runtime, CatalogEditorRequest {
+                    review_model: None,
+                    revision: snapshot.revision,
+                    models: vec![CatalogEditorModelRequest { slug: slug.into(), configuration }],
+                }, &mut state).unwrap();
+                let catalog = prepare_catalog_with_customizations(
+                    &runtime, &state.sources, &state.customizations,
+                ).unwrap();
+                let generated: Value = serde_json::from_str(&catalog.json).unwrap();
+                let expected = if step == "override" { Some(Value::from("v2")) } else { template_value.clone() };
+                assert_eq!(generated["models"][0].get("multi_agent_version"), expected.as_ref(), "{step}");
+            }
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]
