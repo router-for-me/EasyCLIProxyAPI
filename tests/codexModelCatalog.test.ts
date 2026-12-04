@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   cloneCodexModelConfiguration,
   codexContextSourceHint,
+  codexMultiAgentVersionOptions,
   sameCodexModelConfiguration,
   setCodexModelsVisibility,
   toggleCodexReasoningLevel,
@@ -28,6 +29,7 @@ const configuration = (): CodexModelConfiguration => ({
   visibility: 'list',
   supports_parallel_tool_calls: false,
   supports_search_tool: false,
+  multi_agent_version: null,
 });
 
 describe('Codex 模型列表编辑', () => {
@@ -39,6 +41,20 @@ describe('Codex 模型列表编辑', () => {
     expect(validateCodexModelConfiguration(edited)).toBeNull();
     expect(original.supports_search_tool).toBeFalse();
     expect(sameCodexModelConfiguration(original, cloneCodexModelConfiguration(original))).toBeTrue();
+  });
+  test('仅修改多代理版本也能触发保存，并可恢复默认值', () => {
+    const original = configuration();
+    const edited = cloneCodexModelConfiguration(original);
+    edited.multi_agent_version = 'v2';
+    expect(sameCodexModelConfiguration(original, edited)).toBeFalse();
+    expect(validateCodexModelConfiguration(edited)).toBeNull();
+    expect(original.multi_agent_version).toBeNull();
+    edited.multi_agent_version = original.multi_agent_version;
+    expect(sameCodexModelConfiguration(original, edited)).toBeTrue();
+  });
+  test('多代理版本选项保留继承值和已保存值且不重复', () => {
+    expect(codexMultiAgentVersionOptions(null, undefined)).toEqual(['v2', 'v3', 'v1', 'disabled']);
+    expect(codexMultiAgentVersionOptions('v2', 'v8', 'v9', 'v9')).toEqual(['v2', 'v3', 'v1', 'disabled', 'v8', 'v9']);
   });
   test('识别系统提示词修改并拒绝空提示词', () => {
     const original = configuration();

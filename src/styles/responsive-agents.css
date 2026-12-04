@@ -196,6 +196,7 @@
 
 .codex-catalog-sidebar,
 .codex-catalog-form > label,
+.codex-catalog-form > .codex-catalog-field,
 .codex-catalog-models > button {
   min-width: 0;
 }
@@ -224,6 +225,10 @@
   .codex-catalog-form,
   .harness-reasoning-levels {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .codex-catalog-multi-agent > select {
+    max-width: none;
   }
 }
 

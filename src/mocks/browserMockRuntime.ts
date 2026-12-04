@@ -774,6 +774,7 @@ function createState(scenario: BrowserMockScenario) {
           visibility: 'list',
           supports_parallel_tool_calls: true,
           supports_search_tool: true,
+          multi_agent_version: 'v2',
           base_instructions: 'You are Codex, a coding assistant.',
         };
         return {
