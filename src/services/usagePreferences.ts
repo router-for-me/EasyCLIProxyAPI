@@ -11,8 +11,25 @@ export class UsagePreferences {
   private values: Preferences = {};
   private backend?: Backend;
   private pending = Promise.resolve();
+  private listeners = new Set<(key?: string) => void>();
 
   constructor(private storage: () => Storage) {}
+
+  subscribe(listener: (key?: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(key?: string) {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(key);
+      } catch {
+      }
+    }
+  }
 
   async initialize(backend: Backend) {
     // A failed read must not be followed by writing defaults over the saved file.
@@ -30,6 +47,7 @@ export class UsagePreferences {
     } catch {}
     this.values = { ...legacy, ...saved };
     this.backend = backend;
+    this.notify();
     if (Object.keys(legacy).some((key) => !(key in saved))) await this.persist();
   }
 
@@ -43,7 +61,49 @@ export class UsagePreferences {
     const changed = this.values[key] !== value;
     this.values[key] = value;
     try { this.storage().setItem(key, value); } catch {}
-    if (changed && this.backend) void this.persist();
+    if (changed) {
+      this.notify(key);
+      if (this.backend) void this.persist();
+    }
+  }
+
+  /** 响应跨标签页 storage 事件，将浏览器存储中的最新值同步回内存缓存 */
+  syncFromStorage(key?: string | null) {
+    try {
+      const storage = this.storage();
+      if (key) {
+        if (!isUsageKey(key)) return;
+        const next = storage.getItem(key);
+        if (next === null) {
+          if (key in this.values) {
+            delete this.values[key];
+            this.notify(key);
+          }
+        } else if (this.values[key] !== next) {
+          this.values[key] = next;
+          this.notify(key);
+        }
+        return;
+      }
+      let changed = false;
+      for (const existing of Object.keys(this.values)) {
+        if (storage.getItem(existing) === null) {
+          delete this.values[existing];
+          changed = true;
+        }
+      }
+      for (let i = 0; i < storage.length; i++) {
+        const storageKey = storage.key(i);
+        if (!storageKey || !isUsageKey(storageKey)) continue;
+        const next = storage.getItem(storageKey);
+        if (next !== null && this.values[storageKey] !== next) {
+          this.values[storageKey] = next;
+          changed = true;
+        }
+      }
+      if (changed) this.notify();
+    } catch {
+    }
   }
 
   flush() { return this.pending; }

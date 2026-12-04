@@ -30,6 +30,16 @@ import type {
   ModelPriceSyncPreview,
 } from '../services/usage';
 import { usagePreferences } from '../services/usagePreferences';
+import {
+  buildUsageRangeQuery,
+  loadUsageCustomEnd,
+  loadUsageCustomStart,
+  loadUsageRange,
+  saveUsageCustomEnd,
+  saveUsageCustomStart,
+  saveUsageRange,
+  type UsageRange,
+} from '../services/usageRange';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -98,7 +108,6 @@ const AGENT_INTERVAL_LABELS = {
 } as const;
 
 type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'data-management';
-type UsageRange = '4h' | '24h' | 'today' | '7d' | '30d' | 'all' | 'custom';
 
 const USAGE_TABS = [
   { value: 'overview', labelKey: 'usage.tab.overview' },
@@ -119,7 +128,6 @@ type SyncPriceDraft = {
 };
 
 const TAB_KEY = 'cpa-gui.usage-records-tab.v1';
-const RANGE_KEY = 'cpa-gui.usage-records-range.v1';
 const PAGE_SIZE_KEY = 'cpa-gui.usage-events-page-size.v1';
 const EVENT_PAGE_SIZES = [20, 50, 100, 200] as const;
 
@@ -166,39 +174,6 @@ const loadTab = (): UsageTab => {
   }
 };
 
-const loadRange = (): UsageRange => {
-  try {
-    const saved = usagePreferences.getItem(RANGE_KEY) as UsageRange | null;
-    return ['4h', '24h', 'today', '7d', '30d', 'all', 'custom'].includes(saved ?? '')
-      ? (saved as UsageRange)
-      : '24h';
-  } catch {
-    return '24h';
-  }
-};
-
-const rangeQuery = (range: UsageRange, customStart: string, customEnd: string): Pick<UsageQuery, 'start' | 'end'> => {
-  const now = new Date();
-  if (range === 'all') return {};
-  if (range === 'custom') {
-    const start = customStart ? new Date(customStart) : null;
-    const end = customEnd ? new Date(customEnd) : null;
-    return {
-      start: start && !Number.isNaN(start.getTime()) ? start.toISOString() : undefined,
-      end: end && !Number.isNaN(end.getTime()) ? end.toISOString() : undefined,
-    };
-  }
-  if (range === 'today') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    return { start: start.toISOString(), end: now.toISOString() };
-  }
-  const hours = range === '4h' ? 4 : range === '24h' ? 24 : range === '7d' ? 24 * 7 : 24 * 30;
-  return {
-    start: new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString(),
-    end: now.toISOString(),
-  };
-};
-
 const compactNumber = (value: number) => formatUsageNumber(value, getCurrentLocale());
 const compactDuration = (value: number) => formatDuration(value, getCurrentLocale());
 
@@ -233,9 +208,9 @@ export function UsageRecordsPage() {
   const { t } = useI18n();
   const privacy = usePrivacyMask();
   const [activeTab, setActiveTab] = useState<UsageTab>(loadTab);
-  const [range, setRange] = useState<UsageRange>(loadRange);
-  const [customStart, setCustomStart] = useState('');
-  const [customEnd, setCustomEnd] = useState('');
+  const [range, setRange] = useState<UsageRange>(loadUsageRange);
+  const [customStart, setCustomStart] = useState(loadUsageCustomStart);
+  const [customEnd, setCustomEnd] = useState(loadUsageCustomEnd);
   const [model, setModel] = useState('');
 
   const [source, setSource] = useState('');
@@ -266,10 +241,7 @@ export function UsageRecordsPage() {
   }, [activeTab]);
 
   useEffect(() => {
-    try {
-      usagePreferences.setItem(RANGE_KEY, range);
-    } catch {
-    }
+    saveUsageRange(range);
   }, [range]);
 
   useEffect(() => {
@@ -280,7 +252,7 @@ export function UsageRecordsPage() {
   }, [pageSize]);
 
   const buildQueries = useCallback(() => {
-    const nextTimeQuery = rangeQuery(range, customStart, customEnd);
+    const nextTimeQuery = buildUsageRangeQuery({ range, customStart, customEnd });
     return {
       timeQuery: nextTimeQuery,
       query: {
@@ -456,7 +428,9 @@ export function UsageRecordsPage() {
               value={range}
               ariaLabel={t('usage.filter.timeRange')}
               onChange={(value) => {
-                setRange(value as UsageRange);
+                const nextRange = value as UsageRange;
+                setRange(nextRange);
+                saveUsageRange(nextRange);
                 setPage(1);
               }}
               options={[
@@ -515,14 +489,24 @@ export function UsageRecordsPage() {
           <input
             type="datetime-local"
             value={customStart}
-            onChange={(event) => setCustomStart(event.currentTarget.value)}
+            onChange={(event) => {
+              const nextValue = event.currentTarget.value;
+              setCustomStart(nextValue);
+              saveUsageCustomStart(nextValue);
+              setPage(1);
+            }}
             aria-label={t('usage.filter.startTime')}
           />
           <span>{t('usage.filter.to')}</span>
           <input
             type="datetime-local"
             value={customEnd}
-            onChange={(event) => setCustomEnd(event.currentTarget.value)}
+            onChange={(event) => {
+              const nextValue = event.currentTarget.value;
+              setCustomEnd(nextValue);
+              saveUsageCustomEnd(nextValue);
+              setPage(1);
+            }}
             aria-label={t('usage.filter.endTime')}
           />
         </div>
