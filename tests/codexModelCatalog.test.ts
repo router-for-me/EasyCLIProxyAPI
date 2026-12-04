@@ -53,8 +53,8 @@ describe('Codex 模型列表编辑', () => {
     expect(sameCodexModelConfiguration(original, edited)).toBeTrue();
   });
   test('多代理版本选项保留继承值和已保存值且不重复', () => {
-    expect(codexMultiAgentVersionOptions(null, undefined)).toEqual(['v3', 'v2', 'v1', 'disabled']);
-    expect(codexMultiAgentVersionOptions('v2', 'v8', 'v9', 'v9')).toEqual(['v3', 'v2', 'v1', 'disabled', 'v8', 'v9']);
+    expect(codexMultiAgentVersionOptions(null, undefined)).toEqual(['v2', 'v3', 'v1', 'disabled']);
+    expect(codexMultiAgentVersionOptions('v2', 'v8', 'v9', 'v9')).toEqual(['v2', 'v3', 'v1', 'disabled', 'v8', 'v9']);
   });
   test('识别系统提示词修改并拒绝空提示词', () => {
     const original = configuration();

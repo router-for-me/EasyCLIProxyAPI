@@ -4,7 +4,7 @@ import type { MessageKey } from '../i18n/resources';
 export const codexReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type CodexReasoningEffort = typeof codexReasoningEfforts[number];
 
-export const codexMultiAgentVersions = ['v3', 'v2', 'v1', 'disabled'] as const;
+export const codexMultiAgentVersions = ['v2', 'v3', 'v1', 'disabled'] as const;
 
 export type CodexReasoningLevel = {
   effort: CodexReasoningEffort;
