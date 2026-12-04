@@ -15,7 +15,7 @@ use super::types::{
     RefreshQuotaResult, SwitchAccountOptions, SwitchAccountResult, SwitchPlatformId,
 };
 use super::vault::AccountVault;
-use ecpa_core::agents::{
+use ecpa_agents::{
     validate_agent_config_directories, AgentConfigDirectories, AGENT_CONFIG_DIRECTORIES,
 };
 use ecpa_core::core_config::effective_agent_api_key;

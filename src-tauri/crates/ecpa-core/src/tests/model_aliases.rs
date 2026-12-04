@@ -224,36 +224,6 @@ async fn oauth_disabled_unavailable_credentials_and_inactive_plugins_are_exclude
     ]);
 }
 
-#[tokio::test]
-async fn oauth_plugin_provider_resolves_claude_desktop_mapping_preparation() {
-    let server = OAuthProviderTestServer::new(
-        serde_json::json!({"files": [{"provider": "doubao"}]}),
-        serde_json::json!({"plugins": [{"enabled": true, "supports_oauth": true,
-            "oauth_providers": ["doubao", "dola"]}]}),
-        serde_json::json!({"doubao": {"models": [{"id": "doubao-pro"}, {"id": "doubao"}]}}),
-    ).await;
-    let mut mappings = ClaudeDesktopModelMappings::all("doubao-pro");
-    mappings.desktop_models = Some(vec![
-        ClaudeDesktopModelMapping {
-            model: "doubao-pro".to_string(), alias: "claude-sonnet-5-5".to_string(), context_1m: true,
-        },
-        ClaudeDesktopModelMapping {
-            model: "doubao".to_string(), alias: "claude-haiku-5-5".to_string(), context_1m: false,
-        },
-    ]);
-    let available = test_agent_models(&["doubao-pro", "doubao"]);
-    let (_, after) = prepare_desktop_core_update(&server.config, &mut mappings, &available).await.unwrap();
-    let document: serde_norway::Value = serde_norway::from_str(&after).unwrap();
-    let aliases = document["oauth-model-alias"]["doubao"].as_sequence().unwrap();
-    for (model, alias) in [("doubao-pro", "claude-sonnet-5-5"), ("doubao", "claude-haiku-5-5")] {
-        assert!(aliases.iter().any(|entry| entry["name"].as_str() == Some(model)
-            && entry["alias"].as_str() == Some(alias) && entry["fork"].as_bool() == Some(true)));
-    }
-    assert!(mappings.desktop_models.as_ref().unwrap()[0].context_1m);
-    assert!(!mappings.desktop_models.as_ref().unwrap()[1].context_1m);
-    assert_eq!(resolve_available_agent_model(&available, "doubao-pro").unwrap(), "doubao-pro");
-}
-
 #[test]
 fn oauth_plugin_alias_sources_and_editing_keep_runtime_channels_and_force_mapping() {
     let definitions = [test_oauth_definition_set("doubao", &["doubao-pro"])];

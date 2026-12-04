@@ -91,26 +91,9 @@ async fn agent_catalog_uses_remote_prefix_and_client_authorization() {
         assert!(!headers.contains(KEY));
         send(&mut tcp, "200 OK", "", r#"{"data":[{"id":"only-on-remote"}]}"#).await;
     });
-    let result = AGENT_ORIGIN.scope(target.endpoint.as_str().trim_end_matches('/').to_owned(), crate::fetch_agent_models(443, "client-only")).await.unwrap();
+    let result = AGENT_ORIGIN.scope(target.endpoint.as_str().trim_end_matches('/').to_owned(), crate::fetch_agent_models_basic(443, "client-only")).await.unwrap();
     assert_eq!(result[0].name, "only-on-remote");
     fixture.await.unwrap();
-}
-
-#[test]
-fn remote_agent_writes_target_origin_and_client_key_not_loopback() {
-    let directory = TestDir::new();
-    let origin = "https://example.test:9443/team/cpa";
-    for (client, suffix) in [(crate::AgentClient::ClaudeCode, ""), (crate::AgentClient::OpenCode, "/v1"), (crate::AgentClient::Codex, "/v1")] {
-        AGENT_ORIGIN.sync_scope(origin.to_owned(), || {
-            crate::apply_agent_configuration_with_oauth(client, &directory.0, 8317, "client-only", "fixture-model",
-                crate::AgentConfigurationOptions { models: &[], codex_catalog: Some(r#"{"models":[{"slug":"fixture-model"}]}"#), oauth_configuration: false,
-                    claude_code_model_mappings: None, claude_desktop_model_mappings: None }).unwrap();
-        });
-        let saved = fs::read_to_string(&crate::agent_config_paths(client, &directory.0)[0]).unwrap();
-        assert!(saved.contains(&format!("{origin}{suffix}")));
-        assert!(saved.contains("client-only") || fs::read_to_string(directory.0.join(".codex/auth.json")).unwrap().contains("client-only"));
-        assert!(!saved.contains("127.0.0.1") && !saved.contains(KEY));
-    }
 }
 
 #[tokio::test]

@@ -8,15 +8,15 @@ struct EditableModelAlias {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ModelAliasEditContext {
-    pub(crate) source: ThinkingAliasSource,
-    pub(crate) effort: Option<String>,
-    pub(crate) fast: bool,
-    pub(crate) service_tier: Option<String>,
+pub struct ModelAliasEditContext {
+    pub source: ThinkingAliasSource,
+    pub effort: Option<String>,
+    pub fast: bool,
+    pub service_tier: Option<String>,
 }
 
 // Used by backup/template comparisons, not as an alias editor version lock.
-pub(crate) fn model_alias_config_revision(content: &str) -> Result<String, String> {
+pub fn model_alias_config_revision(content: &str) -> Result<String, String> {
     let document = serde_norway::from_str::<serde_norway::Value>(content)
         .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
     let mut value = serde_json::to_value(document).map_err(|error| error.to_string())?;
@@ -39,7 +39,7 @@ pub(crate) fn model_alias_config_revision(content: &str) -> Result<String, Strin
 }
 
 #[cfg(test)]
-pub(crate) fn model_alias_edit_context(
+pub fn model_alias_edit_context(
     content: &str,
     alias: &str,
     definitions: &[OAuthModelDefinitions],
@@ -47,7 +47,7 @@ pub(crate) fn model_alias_edit_context(
     model_alias_edit_context_for_mapping(content, alias, definitions, None)
 }
 
-pub(crate) fn model_alias_edit_context_for_mapping(
+pub fn model_alias_edit_context_for_mapping(
     content: &str,
     alias: &str,
     definitions: &[OAuthModelDefinitions],
@@ -68,7 +68,7 @@ pub(crate) fn model_alias_edit_context_for_mapping(
     })
 }
 
-pub(crate) fn model_alias_edit_source_id(alias: &str) -> String {
+pub fn model_alias_edit_source_id(alias: &str) -> String {
     format!("alias-edit:{}", alias.to_ascii_lowercase())
 }
 
@@ -263,8 +263,8 @@ fn editable_model_alias_for_mapping(
     Ok(matches.remove(0))
 }
 
-#[cfg(test)]
-pub(crate) fn resolve_model_alias_edit_source(
+#[doc(hidden)]
+pub fn resolve_model_alias_edit_source(
     content: &str,
     alias: &str,
     definitions: &[OAuthModelDefinitions],
@@ -272,7 +272,7 @@ pub(crate) fn resolve_model_alias_edit_source(
     resolve_model_alias_edit_source_for_mapping(content, alias, definitions, None)
 }
 
-pub(crate) fn resolve_model_alias_edit_source_for_mapping(
+pub fn resolve_model_alias_edit_source_for_mapping(
     content: &str,
     alias: &str,
     definitions: &[OAuthModelDefinitions],
@@ -303,8 +303,8 @@ pub(crate) fn resolve_model_alias_edit_source_for_mapping(
     Ok(source)
 }
 
-#[cfg(test)]
-pub(crate) fn edit_model_alias_in_yaml(
+#[doc(hidden)]
+pub fn edit_model_alias_in_yaml(
     content: &str,
     original_alias: &str,
     source: &ResolvedThinkingAliasSource,
@@ -315,8 +315,8 @@ pub(crate) fn edit_model_alias_in_yaml(
     edit_model_alias_in_yaml_for_mapping(content, original_alias, source, alias, effort, fast, None)
 }
 
-#[cfg(test)]
-pub(crate) fn edit_model_alias_in_yaml_for_mapping(
+#[doc(hidden)]
+pub fn edit_model_alias_in_yaml_for_mapping(
     content: &str,
     original_alias: &str,
     source: &ResolvedThinkingAliasSource,
@@ -328,7 +328,7 @@ pub(crate) fn edit_model_alias_in_yaml_for_mapping(
     edit_model_alias_with_tier_in_yaml_for_mapping(content, original_alias, source, alias, effort, fast.then_some("priority"), entry)
 }
 
-pub(crate) fn edit_model_alias_with_tier_in_yaml_for_mapping(
+pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
     content: &str,
     original_alias: &str,
     source: &ResolvedThinkingAliasSource,
@@ -515,7 +515,7 @@ fn remove_editable_model_alias(root: &mut serde_norway::Mapping, original: &Edit
     Ok(())
 }
 
-pub(crate) fn remove_model_alias_mapping_from_yaml(content: &str, alias: &str, entry: &ThinkingAliasEntry) -> Result<String, String> {
+pub fn remove_model_alias_mapping_from_yaml(content: &str, alias: &str, entry: &ThinkingAliasEntry) -> Result<String, String> {
     let mut updated = serde_norway::from_str::<serde_norway::Value>(content).map_err(|error| error.to_string())?;
     let root = updated.as_mapping_mut().ok_or("Kernel configuration root must be a YAML mapping")?;
     let original = editable_model_alias_for_mapping(root, alias, Some(entry))?;
@@ -525,7 +525,7 @@ pub(crate) fn remove_model_alias_mapping_from_yaml(content: &str, alias: &str, e
     render_updated_core_yaml(content, updated)
 }
 
-pub(crate) const ALIAS_EFFORT_KEYS: &[&str] = &[
+pub const ALIAS_EFFORT_KEYS: &[&str] = &[
     "reasoning.effort",
     "reasoning_effort",
     "output_config.effort",

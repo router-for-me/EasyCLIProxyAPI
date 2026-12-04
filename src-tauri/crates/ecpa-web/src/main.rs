@@ -111,11 +111,11 @@ fn main() {
     };
 
     if remote_launch {
-        ecpa_core::usage::start_usage_collector(core_app.clone());
-        ecpa_core::ranking::start_ranking_sync(core_app.clone());
+        ecpa_app::usage::start_usage_collector(core_app.clone());
+        ecpa_app::ranking::start_ranking_sync(core_app.clone());
         if let Some(ack_path) = bootstrap.portable_update_ack.as_ref() {
             if let Err(error) =
-                ecpa_core::acknowledge_update_runtime_with_probe(ack_path, false, || Ok((0, 0)))
+                ecpa_app::updater::acknowledge_update_runtime_with_probe(ack_path, false, || Ok((0, 0)))
             {
                 eprintln!("Application update runtime acceptance failed: {error}");
             }

@@ -1,4 +1,4 @@
-use ecpa_core::agents::{ensure_json_object_entry, openclaw_agent_config_path};
+use ecpa_core::{ensure_json_object_entry, openclaw_agent_config_path};
 use ecpa_core::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};

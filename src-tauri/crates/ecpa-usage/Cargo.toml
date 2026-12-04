@@ -1,0 +1,22 @@
+[package]
+name = "ecpa-usage"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "SQLite usage collector, pricing analytics, and Codex/Claude model catalogs for EasyCLIProxyAPI"
+
+[dependencies]
+chrono.workspace = true
+ecpa-core = { path = "../ecpa-core" }
+ecpa-macros = { path = "../ecpa-macros" }
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

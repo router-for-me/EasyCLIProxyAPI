@@ -480,7 +480,7 @@ pub(crate) async fn submit_oauth_callback(
     Ok(())
 }
 
-pub(crate) fn management_http_client() -> Result<reqwest::Client, String> {
+pub fn management_http_client() -> Result<reqwest::Client, String> {
     if crate::remote_cpa::AGENT_ORIGIN.try_with(|_| ()).is_ok() {
         return reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).build().map_err(|error| error.to_string());
     }
@@ -496,7 +496,7 @@ pub(crate) fn management_http_client() -> Result<reqwest::Client, String> {
     CLIENT.as_ref().cloned().map_err(Clone::clone)
 }
 
-pub(crate) fn format_management_request_error(
+pub fn format_management_request_error(
     action: &str,
     error: &(dyn Error + 'static),
 ) -> String {
@@ -531,11 +531,11 @@ pub fn management_plaintext_key(config: &GuiConfigFile) -> Result<&str, String> 
     Ok(secret_key)
 }
 
-pub(crate) fn management_authorization(config: &GuiConfigFile) -> Result<String, String> {
+pub fn management_authorization(config: &GuiConfigFile) -> Result<String, String> {
     Ok(format!("Bearer {}", management_plaintext_key(config)?))
 }
 
-pub(crate) fn management_endpoint(config: &GuiConfigFile, path: &str) -> Result<String, String> {
+pub fn management_endpoint(config: &GuiConfigFile, path: &str) -> Result<String, String> {
     if config.port == 0 {
         return Err("Invalid kernel port".to_string());
     }

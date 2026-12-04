@@ -2,17 +2,17 @@ use super::*;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OAuthAliasChannel {
-    pub(crate) key: &'static str,
-    pub(crate) provider: &'static str,
-    pub(crate) kind: &'static str,
-    pub(crate) protocol: &'static str,
-    pub(crate) supports_reasoning: bool,
-    pub(crate) supports_fast: bool,
-    pub(crate) force_mapping: bool,
+pub struct OAuthAliasChannel {
+    pub key: &'static str,
+    pub provider: &'static str,
+    pub kind: &'static str,
+    pub protocol: &'static str,
+    pub supports_reasoning: bool,
+    pub supports_fast: bool,
+    pub force_mapping: bool,
 }
 
-pub(crate) const OAUTH_ALIAS_CHANNELS: [OAuthAliasChannel; 10] = [
+pub const OAUTH_ALIAS_CHANNELS: [OAuthAliasChannel; 10] = [
     OAuthAliasChannel {
         key: "vertex",
         provider: "Vertex OAuth",
@@ -106,26 +106,26 @@ pub(crate) const OAUTH_ALIAS_CHANNELS: [OAuthAliasChannel; 10] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OAuthModelDefinitions {
-    pub(crate) channel: String,
-    pub(crate) models: Vec<CodexModelDefinition>,
+pub struct OAuthModelDefinitions {
+    pub channel: String,
+    pub models: Vec<CodexModelDefinition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AliasSourceCapability {
+pub enum AliasSourceCapability {
     Base,
     Reasoning,
     Fast,
 }
 
-pub(crate) fn oauth_alias_channel(channel: &str) -> Option<OAuthAliasChannel> {
+pub fn oauth_alias_channel(channel: &str) -> Option<OAuthAliasChannel> {
     OAUTH_ALIAS_CHANNELS
         .iter()
         .copied()
         .find(|candidate| candidate.key.eq_ignore_ascii_case(channel))
 }
 
-pub(crate) fn oauth_alias_channel_details(channel: &str) -> (String, String, String) {
+pub fn oauth_alias_channel_details(channel: &str) -> (String, String, String) {
     oauth_alias_channel(channel)
         .map(|details| {
             (
@@ -144,7 +144,7 @@ pub(crate) fn oauth_alias_channel_details(channel: &str) -> (String, String, Str
         })
 }
 
-pub(crate) fn normalize_oauth_alias_channel(value: &str) -> Option<&'static str> {
+pub fn normalize_oauth_alias_channel(value: &str) -> Option<&'static str> {
     let value = value.trim().to_ascii_lowercase().replace('_', "-");
     match value.as_str() {
         "vertex" | "vertex-ai" => Some("vertex"),
@@ -166,7 +166,7 @@ pub(crate) fn normalize_oauth_alias_channel(value: &str) -> Option<&'static str>
 // and normalize_management_oauth_provider): lowercase ASCII letters, digits and
 // the hyphen only. Discovery must not accept an id that submission would later
 // reject, otherwise the provider would be listed but unusable.
-pub(crate) fn normalize_oauth_model_provider(value: &str) -> Option<String> {
+pub fn normalize_oauth_model_provider(value: &str) -> Option<String> {
     let value = value.trim().to_ascii_lowercase();
     (!value.is_empty()
         && value
@@ -175,7 +175,7 @@ pub(crate) fn normalize_oauth_model_provider(value: &str) -> Option<String> {
         .then_some(value)
 }
 
-pub(crate) async fn fetch_active_oauth_alias_channels(
+pub async fn fetch_active_oauth_alias_channels(
     config: &GuiConfigFile,
 ) -> Result<std::collections::HashSet<String>, String> {
     let client = management_http_client()?;
@@ -219,7 +219,7 @@ pub(crate) async fn fetch_active_oauth_alias_channels(
         .collect())
 }
 
-pub(crate) async fn discover_oauth_model_providers(config: &GuiConfigFile) -> Vec<String> {
+pub async fn discover_oauth_model_providers(config: &GuiConfigFile) -> Vec<String> {
     let mut providers = OAUTH_ALIAS_CHANNELS
         .iter()
         .map(|channel| channel.key.to_string())
@@ -277,7 +277,7 @@ pub(crate) async fn discover_oauth_model_providers(config: &GuiConfigFile) -> Ve
 // force-mapping is a channel-level flag in the kernel config: a channel's aliases
 // share one routing mode, so any entry that already asks for force-mapping
 // defines the mode for the whole channel.
-pub(crate) fn oauth_alias_force_mapping(root: &serde_norway::Mapping, channel: &str) -> bool {
+pub fn oauth_alias_force_mapping(root: &serde_norway::Mapping, channel: &str) -> bool {
     oauth_alias_channel(channel).map(|details| details.force_mapping).unwrap_or_else(|| {
         yaml_mapping_value(root, "oauth-model-alias")
             .and_then(|aliases| aliases.get(channel))
@@ -287,7 +287,7 @@ pub(crate) fn oauth_alias_force_mapping(root: &serde_norway::Mapping, channel: &
     })
 }
 
-pub(crate) fn existing_thinking_alias_model_id(value: &str, label: &str) -> Result<String, String> {
+pub fn existing_thinking_alias_model_id(value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(format!("{label} cannot be empty"));
@@ -298,7 +298,7 @@ pub(crate) fn existing_thinking_alias_model_id(value: &str, label: &str) -> Resu
     Ok(value.to_string())
 }
 
-pub(crate) fn validate_thinking_alias_model_id(value: &str, label: &str) -> Result<String, String> {
+pub fn validate_thinking_alias_model_id(value: &str, label: &str) -> Result<String, String> {
     let value = existing_thinking_alias_model_id(value, label)?;
     if value
         .chars()
@@ -309,7 +309,7 @@ pub(crate) fn validate_thinking_alias_model_id(value: &str, label: &str) -> Resu
     Ok(value)
 }
 
-pub(crate) fn validate_thinking_alias_effort(value: &str) -> Result<String, String> {
+pub fn validate_thinking_alias_effort(value: &str) -> Result<String, String> {
     let effort = value.trim().to_ascii_lowercase();
     if effort.is_empty() {
         return Err("Reasoning effort cannot be empty".to_string());
@@ -327,11 +327,11 @@ pub(crate) fn validate_thinking_alias_effort(value: &str) -> Result<String, Stri
     Ok(effort)
 }
 
-pub(crate) async fn fetch_management_config_yaml(config: &GuiConfigFile) -> Result<String, String> {
+pub async fn fetch_management_config_yaml(config: &GuiConfigFile) -> Result<String, String> {
     management_v8_yaml_to_legacy_view(&fetch_management_raw_config_yaml(config).await?)
 }
 
-pub(crate) async fn fetch_management_raw_config_yaml(config: &GuiConfigFile) -> Result<String, String> {
+pub async fn fetch_management_raw_config_yaml(config: &GuiConfigFile) -> Result<String, String> {
     let client = management_http_client()?;
     let response = client
         .get(management_endpoint(config, "config.yaml")?)
@@ -346,7 +346,7 @@ pub(crate) async fn fetch_management_raw_config_yaml(config: &GuiConfigFile) -> 
     read_management_text(response).await
 }
 
-pub(crate) async fn put_management_config_yaml(
+pub async fn put_management_config_yaml(
     config: &GuiConfigFile,
     content: &str,
 ) -> Result<(), String> {
@@ -354,7 +354,7 @@ pub(crate) async fn put_management_config_yaml(
     put_management_legacy_alias_view_changes(config, &current, content).await
 }
 
-pub(crate) async fn put_management_oauth_model_aliases(
+pub async fn put_management_oauth_model_aliases(
     config: &GuiConfigFile,
     aliases: &serde_json::Value,
 ) -> Result<(), String> {
@@ -369,7 +369,7 @@ pub(crate) async fn put_management_oauth_model_aliases(
     read_management_value(response).await.map(|_| ())
 }
 
-pub(crate) const V8_PROVIDER_FAMILIES: [(&str, &str); 8] = [
+pub const V8_PROVIDER_FAMILIES: [(&str, &str); 8] = [
     ("gemini-api-key", "gemini"),
     ("interactions-api-key", "interactions"),
     ("vertex-api-key", "vertex"),
@@ -447,7 +447,7 @@ fn normalize_v8_provider_record(
     record
 }
 
-pub(crate) fn flatten_v8_provider_groups(
+pub fn flatten_v8_provider_groups(
     provider: &str,
     groups: &serde_norway::Value,
 ) -> Result<serde_norway::Value, String> {
@@ -520,7 +520,7 @@ pub(crate) fn flatten_v8_provider_groups(
     Ok(serde_norway::Value::Sequence(records))
 }
 
-pub(crate) fn group_legacy_provider_records(
+pub fn group_legacy_provider_records(
     provider: &str,
     records: &serde_norway::Value,
 ) -> Result<serde_norway::Value, String> {
@@ -573,7 +573,7 @@ pub(crate) fn group_legacy_provider_records(
     Ok(serde_norway::Value::Sequence(groups))
 }
 
-pub(crate) fn management_v8_yaml_to_legacy_view(content: &str) -> Result<String, String> {
+pub fn management_v8_yaml_to_legacy_view(content: &str) -> Result<String, String> {
     let mut document = serde_norway::from_str::<serde_norway::Value>(content)
         .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
     let root = document
@@ -652,7 +652,7 @@ pub(crate) fn management_v8_yaml_to_legacy_view(content: &str) -> Result<String,
         .map_err(|error| format!("Failed to serialize kernel YAML configuration: {error}"))
 }
 
-pub(crate) async fn put_management_config_value(
+pub async fn put_management_config_value(
     config: &GuiConfigFile,
     path: &str,
     value: &serde_norway::Value,
@@ -772,12 +772,12 @@ async fn put_management_legacy_alias_view_changes(
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct ManagementAliasConfigChanges {
-    pub(crate) oauth_model_aliases: Option<serde_json::Value>,
-    pub(crate) update_config_yaml: bool,
+pub struct ManagementAliasConfigChanges {
+    pub oauth_model_aliases: Option<serde_json::Value>,
+    pub update_config_yaml: bool,
 }
 
-pub(crate) fn management_alias_config_changes(
+pub fn management_alias_config_changes(
     current: &str,
     updated: &str,
 ) -> Result<ManagementAliasConfigChanges, String> {
@@ -808,7 +808,7 @@ pub(crate) fn management_alias_config_changes(
     })
 }
 
-pub(crate) fn ensure_claude_desktop_model_aliases_in_yaml(
+pub fn ensure_claude_desktop_model_aliases_in_yaml(
     content: &str,
     mappings: &ClaudeDesktopModelMappings,
     models: &[AgentModelOption],
@@ -816,7 +816,7 @@ pub(crate) fn ensure_claude_desktop_model_aliases_in_yaml(
     ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(content, mappings, models, &[])
 }
 
-pub(crate) fn ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(
+pub fn ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(
     content: &str,
     mappings: &ClaudeDesktopModelMappings,
     models: &[AgentModelOption],
@@ -836,7 +836,7 @@ pub(crate) fn ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(
     )
 }
 
-pub(crate) fn ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
+pub fn ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
     content: &str,
     mappings: &ClaudeDesktopModelMappings,
     models: &[AgentModelOption],
@@ -855,7 +855,7 @@ pub(crate) fn ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml
     )
 }
 
-pub(crate) fn assign_available_claude_desktop_aliases(
+pub fn assign_available_claude_desktop_aliases(
     mappings: &mut ClaudeDesktopModelMappings,
     models: &[AgentModelOption],
     content: &str,
@@ -924,7 +924,7 @@ fn claude_desktop_alias_conflicts(
                 .any(|existing| existing.eq_ignore_ascii_case(alias)))
 }
 
-pub(crate) fn ensure_claude_desktop_model_aliases_with_oauth_definitions_and_routes_in_yaml(
+pub fn ensure_claude_desktop_model_aliases_with_oauth_definitions_and_routes_in_yaml(
     content: &str,
     mappings: &ClaudeDesktopModelMappings,
     models: &[AgentModelOption],
@@ -1017,7 +1017,7 @@ pub(crate) fn ensure_claude_desktop_model_aliases_with_oauth_definitions_and_rou
     render_updated_core_yaml(content, updated)
 }
 
-pub(crate) fn validate_claude_desktop_entries(
+pub fn validate_claude_desktop_entries(
     entries: &[ClaudeDesktopModelMapping],
 ) -> Result<(), String> {
     if entries.is_empty() {
@@ -1041,7 +1041,7 @@ pub(crate) fn validate_claude_desktop_entries(
     Ok(())
 }
 
-pub(crate) fn valid_claude_desktop_alias(alias: &str) -> bool {
+pub fn valid_claude_desktop_alias(alias: &str) -> bool {
     claude_desktop_alias_has_valid_syntax(alias) && !claude_desktop_has_other_model_family(alias)
 }
 
@@ -1100,15 +1100,15 @@ fn claude_desktop_configured_models(root: &serde_norway::Mapping) -> Vec<&serde_
     models
 }
 
-pub(crate) fn managed_claude_desktop_aliases(root: &serde_norway::Mapping) -> Vec<String> {
+pub fn managed_claude_desktop_aliases(root: &serde_norway::Mapping) -> Vec<String> {
     claude_desktop_configured_models(root).into_iter().filter_map(|model| {
         let (_, alias, _) = configured_model_identity(model)?;
         is_managed_claude_model_alias(model, &alias).then_some(alias)
     }).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-#[cfg(test)]
-pub(crate) fn remove_managed_claude_model_aliases_in_yaml(content: &str) -> Result<String, String> {
+#[doc(hidden)]
+pub fn remove_managed_claude_model_aliases_in_yaml(content: &str) -> Result<String, String> {
     let mut updated = serde_norway::from_str::<serde_norway::Value>(content)
         .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
     let root = updated
@@ -1131,7 +1131,7 @@ pub(crate) fn remove_managed_claude_model_aliases_in_yaml(content: &str) -> Resu
     render_updated_core_yaml(content, updated)
 }
 
-pub(crate) fn remove_managed_claude_model_alias(
+pub fn remove_managed_claude_model_alias(
     root: &mut serde_norway::Mapping,
     alias: &str,
 ) -> Result<bool, String> {
@@ -1162,7 +1162,7 @@ pub(crate) fn remove_managed_claude_model_alias(
     Ok(changed)
 }
 
-pub(crate) fn remove_existing_claude_model_alias(
+pub fn remove_existing_claude_model_alias(
     root: &mut serde_norway::Mapping,
     alias: &str,
 ) -> Result<bool, String> {
@@ -1193,7 +1193,7 @@ pub(crate) fn remove_existing_claude_model_alias(
     Ok(changed)
 }
 
-pub(crate) fn remove_oauth_claude_model_alias(
+pub fn remove_oauth_claude_model_alias(
     root: &mut serde_norway::Mapping,
     alias: &str,
     managed_only: bool,
@@ -1236,7 +1236,7 @@ pub(crate) fn remove_oauth_claude_model_alias(
     Ok(changed)
 }
 
-pub(crate) fn managed_claude_alias_display_name(alias: &str) -> Option<&'static str> {
+pub fn managed_claude_alias_display_name(alias: &str) -> Option<&'static str> {
     if alias.eq_ignore_ascii_case(CLAUDE_DESKTOP_OPUS_MODEL_ID)
         || alias.eq_ignore_ascii_case(LEGACY_CLAUDE_DESKTOP_MODEL_IDS[0])
     {
@@ -1256,7 +1256,7 @@ pub(crate) fn managed_claude_alias_display_name(alias: &str) -> Option<&'static 
     }
 }
 
-pub(crate) fn claude_desktop_uses_source_directly(
+pub fn claude_desktop_uses_source_directly(
     source_model: &str,
     models: &[AgentModelOption],
 ) -> bool {
@@ -1266,7 +1266,7 @@ pub(crate) fn claude_desktop_uses_source_directly(
         || is_claude_native_model_id(source_model)
 }
 
-pub(crate) fn is_claude_native_model_id(name: &str) -> bool {
+pub fn is_claude_native_model_id(name: &str) -> bool {
     let name = name.trim();
     if name.is_empty() || claude_desktop_has_other_model_family(name) {
         return false;
@@ -1293,7 +1293,7 @@ pub(crate) fn is_claude_native_model_id(name: &str) -> bool {
         })
 }
 
-pub(crate) fn is_claude_desktop_route_id(name: &str) -> bool {
+pub fn is_claude_desktop_route_id(name: &str) -> bool {
     claude_desktop_route_pairs()
         .iter()
         .any(|(current, legacy)| current.eq_ignore_ascii_case(name) || legacy.eq_ignore_ascii_case(name))
@@ -1325,7 +1325,7 @@ fn occupies_claude_client_alias(model: &serde_norway::Value, alias: &str) -> boo
     })
 }
 
-pub(crate) fn is_managed_claude_model_alias(model: &serde_norway::Value, alias: &str) -> bool {
+pub fn is_managed_claude_model_alias(model: &serde_norway::Value, alias: &str) -> bool {
     let Some(expected_display_name) = managed_claude_alias_display_name(alias) else {
         return false;
     };
@@ -1363,7 +1363,7 @@ fn configured_managed_claude_provider_alias_matches(
     })
 }
 
-pub(crate) fn ensure_claude_desktop_model_alias(
+pub fn ensure_claude_desktop_model_alias(
     root: &mut serde_norway::Mapping,
     sources: &serde_norway::Mapping,
     source_model: &str,
@@ -1409,7 +1409,7 @@ pub(crate) fn ensure_claude_desktop_model_alias(
     ))
 }
 
-pub(crate) fn configured_model_client_identity(
+pub fn configured_model_client_identity(
     root: &serde_norway::Mapping,
     client_model: &str,
 ) -> Option<(String, String)> {
@@ -1472,7 +1472,7 @@ enum ClaudeDesktopAliasSource {
     },
 }
 
-pub(crate) fn configured_provider_model_is_enabled(provider: &serde_norway::Mapping, model: &str) -> bool {
+pub fn configured_provider_model_is_enabled(provider: &serde_norway::Mapping, model: &str) -> bool {
     if yaml_mapping_value(provider, "disabled") == Some(&serde_norway::Value::Bool(true)) {
         return false;
     }
@@ -1739,7 +1739,7 @@ fn append_claude_desktop_model_alias(
     Ok(())
 }
 
-pub(crate) fn append_managed_oauth_model_alias(
+pub fn append_managed_oauth_model_alias(
     root: &mut serde_norway::Mapping,
     channel: &str,
     source_model: &str,
@@ -1779,7 +1779,7 @@ pub(crate) fn append_managed_oauth_model_alias(
     Ok(())
 }
 
-pub(crate) async fn fetch_oauth_channel_model_definitions(
+pub async fn fetch_oauth_channel_model_definitions(
     config: &GuiConfigFile,
     channel: &str,
 ) -> Result<Vec<CodexModelDefinition>, String> {
@@ -1800,7 +1800,7 @@ pub(crate) async fn fetch_oauth_channel_model_definitions(
     parse_codex_model_definitions(&payload)
 }
 
-pub(crate) async fn fetch_oauth_model_definitions(
+pub async fn fetch_oauth_model_definitions(
     config: &GuiConfigFile,
 ) -> Vec<OAuthModelDefinitions> {
     let mut definitions = Vec::new();
@@ -1812,8 +1812,8 @@ pub(crate) async fn fetch_oauth_model_definitions(
     definitions
 }
 
-#[cfg(test)]
-pub(crate) fn resolved_thinking_alias_sources(
+#[doc(hidden)]
+pub fn resolved_thinking_alias_sources(
     content: &str,
     definitions: &[CodexModelDefinition],
     available_models: &[AgentModelOption],
@@ -1828,7 +1828,7 @@ pub(crate) fn resolved_thinking_alias_sources(
 }
 
 #[cfg(test)]
-pub(crate) fn resolved_speed_alias_sources(
+pub fn resolved_speed_alias_sources(
     content: &str,
     definitions: &[CodexModelDefinition],
     available_models: &[AgentModelOption],
@@ -1843,7 +1843,7 @@ pub(crate) fn resolved_speed_alias_sources(
 }
 
 #[cfg(test)]
-pub(crate) fn resolved_alias_sources(
+pub fn resolved_alias_sources(
     content: &str,
     definitions: &[CodexModelDefinition],
     available_models: &[AgentModelOption],
@@ -1862,8 +1862,8 @@ pub(crate) fn resolved_alias_sources(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn codex_oauth_definition_set(
+#[doc(hidden)]
+pub fn codex_oauth_definition_set(
     definitions: &[CodexModelDefinition],
 ) -> Vec<OAuthModelDefinitions> {
     vec![OAuthModelDefinitions {
@@ -1872,7 +1872,7 @@ pub(crate) fn codex_oauth_definition_set(
     }]
 }
 
-pub(crate) fn resolved_oauth_alias_sources(
+pub fn resolved_oauth_alias_sources(
     content: &str,
     definition_sets: &[OAuthModelDefinitions],
     available_models: &[AgentModelOption],
@@ -1976,7 +1976,7 @@ pub(crate) fn resolved_oauth_alias_sources(
     Ok(sources)
 }
 
-pub(crate) fn thinking_alias_model_is_available(
+pub fn thinking_alias_model_is_available(
     available_models: &[AgentModelOption],
     model: &str,
 ) -> bool {
@@ -1985,7 +1985,7 @@ pub(crate) fn thinking_alias_model_is_available(
         .any(|available| available.name.eq_ignore_ascii_case(model))
 }
 
-pub(crate) fn alias_source_supports_fast(source: &ResolvedThinkingAliasSource) -> bool {
+pub fn alias_source_supports_fast(source: &ResolvedThinkingAliasSource) -> bool {
     match &source.location {
         ThinkingAliasSourceLocation::Oauth { channel, .. } => channel == "codex",
         ThinkingAliasSourceLocation::ConfigModel { section, .. } => {
@@ -2007,7 +2007,7 @@ fn provider_has_unaliased_model(provider: &serde_norway::Mapping, upstream_model
         })
 }
 
-pub(crate) fn collect_config_thinking_alias_sources(
+pub fn collect_config_thinking_alias_sources(
     root: &serde_norway::Mapping,
     section: &'static str,
     fallback_provider: &str,
@@ -2085,7 +2085,7 @@ pub(crate) fn collect_config_thinking_alias_sources(
     Ok(())
 }
 
-pub(crate) fn configured_model_reasoning_levels(
+pub fn configured_model_reasoning_levels(
     model: &serde_norway::Value,
     protocol: &str,
 ) -> Vec<String> {
@@ -2116,7 +2116,7 @@ pub(crate) fn configured_model_reasoning_levels(
     levels
 }
 
-pub(crate) fn thinking_alias_provider_name(
+pub fn thinking_alias_provider_name(
     provider: &serde_norway::Mapping,
     fallback: &str,
     index: usize,
@@ -2130,7 +2130,7 @@ pub(crate) fn thinking_alias_provider_name(
         .unwrap_or_else(|| format!("{fallback} {}", index + 1))
 }
 
-pub(crate) fn configured_model_identity(
+pub fn configured_model_identity(
     model: &serde_norway::Value,
 ) -> Option<(String, String, Option<String>)> {
     if let Some(name) = model
@@ -2162,13 +2162,13 @@ pub(crate) fn configured_model_identity(
     ))
 }
 
-pub(crate) fn thinking_aliases_from_yaml(content: &str) -> Result<Vec<ThinkingAliasEntry>, String> {
+pub fn thinking_aliases_from_yaml(content: &str) -> Result<Vec<ThinkingAliasEntry>, String> {
     let document = serde_norway::from_str::<serde_norway::Value>(content)
         .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
     thinking_aliases_from_value(&document)
 }
 
-pub(crate) fn thinking_aliases_from_value(
+pub fn thinking_aliases_from_value(
     document: &serde_norway::Value,
 ) -> Result<Vec<ThinkingAliasEntry>, String> {
     let root = document
@@ -2260,13 +2260,13 @@ pub(crate) fn thinking_aliases_from_value(
     Ok(entries)
 }
 
-pub(crate) fn speed_aliases_from_yaml(content: &str) -> Result<Vec<SpeedAliasEntry>, String> {
+pub fn speed_aliases_from_yaml(content: &str) -> Result<Vec<SpeedAliasEntry>, String> {
     let document = serde_norway::from_str::<serde_norway::Value>(content)
         .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
     speed_aliases_from_value(&document)
 }
 
-pub(crate) fn speed_aliases_from_value(
+pub fn speed_aliases_from_value(
     document: &serde_norway::Value,
 ) -> Result<Vec<SpeedAliasEntry>, String> {
     let root = document
@@ -2346,7 +2346,7 @@ pub(crate) fn speed_aliases_from_value(
     Ok(entries)
 }
 
-pub(crate) fn collect_config_thinking_alias_entries(
+pub fn collect_config_thinking_alias_entries(
     root: &serde_norway::Mapping,
     section: &str,
     fallback_provider: &str,
@@ -2397,7 +2397,7 @@ pub(crate) fn collect_config_thinking_alias_entries(
     Ok(())
 }
 
-pub(crate) fn collect_config_speed_alias_entries(
+pub fn collect_config_speed_alias_entries(
     root: &serde_norway::Mapping,
     section: &str,
     fallback_provider: &str,
@@ -2490,7 +2490,7 @@ fn alias_payload_string(params: &serde_norway::Mapping, key: &str, raw: bool) ->
     (!value.is_empty()).then_some(value)
 }
 
-pub(crate) fn thinking_effort_from_params(
+pub fn thinking_effort_from_params(
     params: &serde_norway::Mapping,
     protocol: &str,
     raw: bool,
@@ -2513,7 +2513,7 @@ pub(crate) fn thinking_effort_from_params(
     )
 }
 
-pub(crate) fn find_thinking_alias_effort(
+pub fn find_thinking_alias_effort(
     root: &serde_norway::Mapping,
     alias: &str,
     protocol: &str,
@@ -2522,7 +2522,7 @@ pub(crate) fn find_thinking_alias_effort(
         .find_map(|(params, raw)| thinking_effort_from_params(params, protocol, raw))
 }
 
-pub(crate) fn find_speed_alias_service_tier(
+pub fn find_speed_alias_service_tier(
     root: &serde_norway::Mapping,
     alias: &str,
     protocol: &str,
@@ -2531,7 +2531,7 @@ pub(crate) fn find_speed_alias_service_tier(
         .find_map(|(params, raw)| alias_payload_string(params, "service_tier", raw))
 }
 
-pub(crate) fn thinking_payload_model_matches(
+pub fn thinking_payload_model_matches(
     model: &serde_norway::Value,
     alias: &str,
     protocol: &str,
@@ -2550,7 +2550,7 @@ pub(crate) fn thinking_payload_model_matches(
     name_matches && protocol_matches
 }
 
-pub(crate) fn thinking_payload_model_name_matches(
+pub fn thinking_payload_model_name_matches(
     model: &serde_norway::Value,
     alias: &str,
 ) -> bool {
@@ -2561,7 +2561,7 @@ pub(crate) fn thinking_payload_model_name_matches(
         .is_some_and(|name| name.trim().eq_ignore_ascii_case(alias))
 }
 
-pub(crate) fn insert_thinking_effort_params(
+pub fn insert_thinking_effort_params(
     params: &mut serde_norway::Mapping,
     source: &ThinkingAliasSource,
     effort: &str,
@@ -2640,8 +2640,8 @@ pub(crate) fn insert_thinking_effort_params(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn add_model_alias_to_yaml(
+#[doc(hidden)]
+pub fn add_model_alias_to_yaml(
     content: &str,
     source: &ResolvedThinkingAliasSource,
     alias: &str,
@@ -2651,14 +2651,14 @@ pub(crate) fn add_model_alias_to_yaml(
     add_model_alias_with_tier_to_yaml(content, source, alias, effort, fast.then_some("priority"))
 }
 
-pub(crate) fn validate_alias_service_tier(tier: Option<&str>) -> Result<(), String> {
+pub fn validate_alias_service_tier(tier: Option<&str>) -> Result<(), String> {
     if tier.is_some_and(|tier| !matches!(tier, "priority" | "ultrafast")) {
         return Err("Unsupported service tier; choose priority or ultrafast".to_string());
     }
     Ok(())
 }
 
-pub(crate) fn add_model_alias_with_tier_to_yaml(
+pub fn add_model_alias_with_tier_to_yaml(
     content: &str,
     source: &ResolvedThinkingAliasSource,
     alias: &str,
@@ -2718,7 +2718,7 @@ pub(crate) fn add_model_alias_with_tier_to_yaml(
     render_updated_core_yaml(content, updated)
 }
 
-pub(crate) fn append_alias_payload_override(
+pub fn append_alias_payload_override(
     root: &mut serde_norway::Mapping,
     alias: &str,
     protocol: &str,
@@ -2760,7 +2760,7 @@ pub(crate) fn append_alias_payload_override(
     Ok(())
 }
 
-pub(crate) fn add_speed_alias_to_yaml(
+pub fn add_speed_alias_to_yaml(
     content: &str,
     source: &ResolvedThinkingAliasSource,
     alias: &str,
@@ -2811,7 +2811,7 @@ pub(crate) fn add_speed_alias_to_yaml(
     render_updated_core_yaml(content, updated)
 }
 
-pub(crate) fn append_oauth_model_alias(
+pub fn append_oauth_model_alias(
     root: &mut serde_norway::Mapping,
     channel: &str,
     source_model: &str,
@@ -2845,7 +2845,7 @@ pub(crate) fn append_oauth_model_alias(
     Ok(())
 }
 
-pub(crate) fn append_config_thinking_alias(
+pub fn append_config_thinking_alias(
     root: &mut serde_norway::Mapping,
     section: &str,
     provider_index: usize,
@@ -2902,7 +2902,7 @@ pub(crate) fn append_config_thinking_alias(
     Ok(())
 }
 
-pub(crate) fn append_config_speed_alias(
+pub fn append_config_speed_alias(
     root: &mut serde_norway::Mapping,
     section: &str,
     provider_index: usize,
@@ -2957,14 +2957,14 @@ pub(crate) fn append_config_speed_alias(
 }
 
 #[cfg(test)]
-pub(crate) fn remove_thinking_alias_from_yaml(
+pub fn remove_thinking_alias_from_yaml(
     content: &str,
     alias: &str,
 ) -> Result<String, String> {
     remove_thinking_alias_from_yaml_for_channel(content, alias, None)
 }
 
-pub(crate) fn remove_thinking_alias_from_yaml_for_channel(
+pub fn remove_thinking_alias_from_yaml_for_channel(
     content: &str,
     alias: &str,
     oauth_channel: Option<&str>,
@@ -2990,11 +2990,11 @@ pub(crate) fn remove_thinking_alias_from_yaml_for_channel(
 }
 
 #[cfg(test)]
-pub(crate) fn remove_speed_alias_from_yaml(content: &str, alias: &str) -> Result<String, String> {
+pub fn remove_speed_alias_from_yaml(content: &str, alias: &str) -> Result<String, String> {
     remove_speed_alias_from_yaml_for_channel(content, alias, None)
 }
 
-pub(crate) fn remove_speed_alias_from_yaml_for_channel(
+pub fn remove_speed_alias_from_yaml_for_channel(
     content: &str,
     alias: &str,
     oauth_channel: Option<&str>,
@@ -3017,7 +3017,7 @@ pub(crate) fn remove_speed_alias_from_yaml_for_channel(
     render_updated_core_yaml(content, updated)
 }
 
-pub(crate) fn remove_oauth_model_alias(
+pub fn remove_oauth_model_alias(
     root: &mut serde_norway::Mapping,
     alias: &str,
     target_channel: Option<&str>,
@@ -3061,7 +3061,7 @@ pub(crate) fn remove_oauth_model_alias(
     Ok(removed)
 }
 
-pub(crate) fn configured_model_alias_exists(root: &serde_norway::Mapping, alias: &str) -> bool {
+pub fn configured_model_alias_exists(root: &serde_norway::Mapping, alias: &str) -> bool {
     let oauth_exists = yaml_mapping_value(root, "oauth-model-alias")
         .and_then(serde_norway::Value::as_mapping)
         .is_some_and(|channels| {
@@ -3091,7 +3091,7 @@ pub(crate) fn configured_model_alias_exists(root: &serde_norway::Mapping, alias:
             .any(|value| value.eq_ignore_ascii_case(alias))
 }
 
-pub(crate) fn remove_config_model_alias(
+pub fn remove_config_model_alias(
     root: &mut serde_norway::Mapping,
     section: &str,
     alias: &str,
@@ -3126,7 +3126,7 @@ pub(crate) fn remove_config_model_alias(
     Ok(removed)
 }
 
-pub(crate) fn remove_config_speed_alias(
+pub fn remove_config_speed_alias(
     root: &mut serde_norway::Mapping,
     section: &str,
     protocol: &str,
@@ -3165,7 +3165,7 @@ pub(crate) fn remove_config_speed_alias(
     Ok(removed)
 }
 
-pub(crate) struct AliasPayloadScope {
+pub struct AliasPayloadScope {
     protocol: Option<String>,
     preserved_protocols: BTreeSet<String>,
 }
@@ -3178,7 +3178,7 @@ impl AliasPayloadScope {
         }
     }
 
-    pub(crate) fn after_removal(root: &serde_norway::Mapping, alias: &str, channel: Option<&str>) -> Self {
+    pub fn after_removal(root: &serde_norway::Mapping, alias: &str, channel: Option<&str>) -> Self {
         let mut preserved_protocols = BTreeSet::new();
         if let Some(channels) =
             yaml_mapping_value(root, "oauth-model-alias").and_then(serde_norway::Value::as_mapping)
@@ -3226,7 +3226,7 @@ impl AliasPayloadScope {
         }
     }
 
-    pub(crate) fn matches(&self, model: &serde_norway::Value, alias: &str) -> bool {
+    pub fn matches(&self, model: &serde_norway::Value, alias: &str) -> bool {
         if !thinking_payload_model_name_matches(model, alias) {
             return false;
         }
@@ -3251,7 +3251,7 @@ impl AliasPayloadScope {
     }
 }
 
-pub(crate) fn remove_alias_payload_options(
+pub fn remove_alias_payload_options(
     root: &mut serde_norway::Mapping,
     alias: &str,
     scope: &AliasPayloadScope,
@@ -3357,7 +3357,7 @@ fn split_trailing_undocumentable_yaml(content: &str) -> Option<(usize, &str)> {
     Some((offset, tail))
 }
 
-pub(crate) fn render_updated_core_yaml(
+pub fn render_updated_core_yaml(
     content: &str,
     updated: serde_norway::Value,
 ) -> Result<String, String> {
@@ -3430,7 +3430,7 @@ fn remove_deleted_yaml_mapping_values(
     Ok(())
 }
 
-pub(crate) fn expand_top_level_flow_style_collections(
+pub fn expand_top_level_flow_style_collections(
     content: &str,
     document: &serde_norway::Value,
 ) -> Result<String, String> {
@@ -3459,7 +3459,7 @@ pub(crate) fn expand_top_level_flow_style_collections(
     Ok(rendered)
 }
 
-pub(crate) fn top_level_yaml_entry_uses_flow_style(content: &str, key: &str) -> bool {
+pub fn top_level_yaml_entry_uses_flow_style(content: &str, key: &str) -> bool {
     let prefix = format!("{key}:");
     yaml_line_ranges(content).into_iter().any(|range| {
         let line = yaml_line_content(content, range);
@@ -3472,7 +3472,7 @@ pub(crate) fn top_level_yaml_entry_uses_flow_style(content: &str, key: &str) -> 
     })
 }
 
-pub(crate) fn indent_indentationless_yaml_sequences(content: &str) -> String {
+pub fn indent_indentationless_yaml_sequences(content: &str) -> String {
     let mut lines = content
         .split_inclusive('\n')
         .map(str::to_string)
@@ -3540,7 +3540,7 @@ pub(crate) fn indent_indentationless_yaml_sequences(content: &str) -> String {
     lines.concat()
 }
 
-pub(crate) fn truncate_for_error(value: &str) -> String {
+pub fn truncate_for_error(value: &str) -> String {
     const LIMIT: usize = 240;
     let trimmed = value.trim();
     if trimmed.chars().count() <= LIMIT {

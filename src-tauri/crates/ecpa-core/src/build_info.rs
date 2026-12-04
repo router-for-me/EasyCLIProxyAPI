@@ -49,7 +49,7 @@ pub fn app_user_agent() -> &'static str {
         .as_str()
 }
 
-pub(crate) fn cpa_user_agent() -> &'static str {
+pub fn cpa_user_agent() -> &'static str {
     CPA_USER_AGENT_VALUE
         .get_or_init(|| {
             format!(

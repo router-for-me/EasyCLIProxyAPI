@@ -28,6 +28,88 @@ pub trait LocalBridgeHooks: Send + Sync + 'static {
 
 pub struct RegisteredLocalBridgeHooks(pub Arc<dyn LocalBridgeHooks>);
 
+/// Lifecycle callback registered by `ecpa-ranking` so `ecpa-core` / `ecpa-usage`
+/// can wake ranking synchronization on collector switches without depending on
+/// the ranking crate.
+pub trait RankingHooks: Send + Sync + 'static {
+    fn wake_sync(&self, _app: &AppHandle) {}
+}
+
+pub struct RegisteredRankingHooks(pub Arc<dyn RankingHooks>);
+
+/// Lifecycle callbacks registered by `ecpa-updater` so `ecpa-core` can
+/// coordinate startup self-update checks, runtime update acknowledgement,
+/// background polling, and shutdown without depending on `ecpa-updater`.
+pub trait UpdaterHooks: Send + Sync + 'static {
+    fn startup(&self, _app: &AppHandle) -> bool {
+        false
+    }
+
+    fn acknowledge_runtime(
+        &self,
+        _ack_path: &Path,
+        _process_state: &crate::CoreProcessState,
+        _config: &crate::GuiConfigFile,
+        _core_expected: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn spawn_background(&self, _app: AppHandle) {}
+
+    fn shutdown(&self, _app: &AppHandle) {}
+}
+
+pub struct RegisteredUpdaterHooks(pub Arc<dyn UpdaterHooks>);
+
+/// Lifecycle and lookup callbacks registered by `ecpa-agents` so `ecpa-core`
+/// (configuration watcher, startup/shutdown) and `ecpa-acp` (Antigravity CLI
+/// discovery) do not depend on `ecpa-agents`.
+pub trait AgentHooks: Send + Sync + 'static {
+    fn managed_paths(&self, _home: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn refresh_config_status_cache(
+        &self,
+        _app: &AppHandle,
+        _gui_config_state: &crate::GuiConfigState,
+        _cache: &crate::AgentConfigStatusCache,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn find_antigravity_cli(&self, _home: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    fn shutdown(&self, _app: &AppHandle) {}
+}
+
+pub struct RegisteredAgentHooks(pub Arc<dyn AgentHooks>);
+
+/// Lifecycle and persistence callbacks registered by `ecpa-usage` so
+/// `ecpa-core` (`provider_health`, `remote_cpa`, startup/shutdown) does not
+/// depend on `ecpa-usage` or `rusqlite`.
+pub trait UsageHooks: Send + Sync + 'static {
+    fn persist_local_usage_event(
+        &self,
+        _app: &AppHandle,
+        _source: &str,
+        _event: serde_json::Value,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn switch_collector(&self, _app: &AppHandle) {}
+
+    fn start_collector(&self, _app: AppHandle) {}
+
+    fn stop_collector(&self, _app: &AppHandle) {}
+}
+
+pub struct RegisteredUsageHooks(pub Arc<dyn UsageHooks>);
+
 /// Describes host-level capabilities so the shared frontend can adapt between
 /// desktop Tauri mode and headless Linux WebUI mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

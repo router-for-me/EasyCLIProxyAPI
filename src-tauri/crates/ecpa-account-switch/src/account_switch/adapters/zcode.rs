@@ -18,7 +18,7 @@ const ENC_V2_PREFIX: &str = "enc:v2:";
 const ENC_V1_PREFIX: &str = "enc:v1:";
 
 pub(crate) fn zcode_dir(home: &Path) -> PathBuf {
-    ecpa_core::agents::agent_config_paths(ecpa_core::AgentClient::ZCode, home)
+    ecpa_agents::agent_config_paths(ecpa_core::AgentClient::ZCode, home)
         .into_iter()
         .next()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -30,7 +30,7 @@ pub(crate) fn credentials_path(home: &Path) -> PathBuf {
 }
 
 pub(crate) fn is_installed(home: &Path) -> bool {
-    zcode_dir(home).is_dir() || ecpa_core::agents::find_zcode_desktop_executable(home).is_some()
+    zcode_dir(home).is_dir() || ecpa_agents::find_zcode_desktop_executable(home).is_some()
 }
 
 fn load_zcode_keyring_key() -> Option<[u8; 32]> {

@@ -21,7 +21,7 @@ const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_SCOPES: &str = "org:create_api_key user:profile user:inference user:sessions:claude_code";
 
 pub(crate) fn claude_dir(home: &Path) -> PathBuf {
-    ecpa_core::agents::agent_config_paths(ecpa_core::AgentClient::ClaudeCode, home)
+    ecpa_agents::agent_config_paths(ecpa_core::AgentClient::ClaudeCode, home)
         .into_iter()
         .next()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -39,7 +39,7 @@ pub(crate) fn claude_state_path(home: &Path) -> PathBuf {
 pub(crate) fn is_installed(home: &Path) -> bool {
     claude_dir(home).is_dir()
         || claude_state_path(home).is_file()
-        || ecpa_core::agents::find_agent_executable(ecpa_core::AgentClient::ClaudeCode, home)
+        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::ClaudeCode, home)
             .is_some()
 }
 

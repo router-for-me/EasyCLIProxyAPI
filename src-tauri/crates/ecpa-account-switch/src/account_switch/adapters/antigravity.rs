@@ -65,7 +65,7 @@ pub(crate) fn is_installed(home: &Path) -> bool {
     jetski_token_path(home).is_file()
         || agy_cli_token_path(home).is_file()
         || legacy_state_db_path(home).is_some_and(|p| p.is_file())
-        || ecpa_core::agents::find_agent_executable(ecpa_core::AgentClient::AntigravityCli, home)
+        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::AntigravityCli, home)
             .is_some()
 }
 

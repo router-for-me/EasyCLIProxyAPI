@@ -5,13 +5,13 @@ use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum AppVersionSeries {
+pub enum AppVersionSeries {
     Stable,
     Preview,
 }
 
 impl AppVersionSeries {
-    pub(crate) fn for_channel(channel: &str) -> Self {
+    pub fn for_channel(channel: &str) -> Self {
         if channel == "preview" || channel.starts_with("preview-") {
             Self::Preview
         } else {
@@ -19,14 +19,14 @@ impl AppVersionSeries {
         }
     }
 
-    pub(crate) fn accepts(self, version: &str) -> bool {
+    pub fn accepts(self, version: &str) -> bool {
         match self {
             Self::Stable => stable_version(version).is_some(),
             Self::Preview => preview_coordinate(version).is_some(),
         }
     }
 
-    pub(crate) fn newer(self, current: &str, candidate: &str) -> bool {
+    pub fn newer(self, current: &str, candidate: &str) -> bool {
         match self {
             Self::Stable => stable_version(current)
                 .zip(stable_version(candidate))
@@ -46,7 +46,7 @@ fn stable_version(version: &str) -> Option<Version> {
     parse_version(version).filter(|version| version.pre.is_empty())
 }
 
-pub(crate) fn preview_stamp(stamp: &str) -> Option<DateTime<Utc>> {
+pub fn preview_stamp(stamp: &str) -> Option<DateTime<Utc>> {
     let (date, time) = stamp.split_once('-')?;
     if date.len() != 8
         || time.len() != 4
@@ -63,14 +63,14 @@ pub(crate) fn preview_stamp(stamp: &str) -> Option<DateTime<Utc>> {
 
 /// An older named pin can still identify a preview package exactly even if it
 /// predates comparable timestamped preview identifiers.
-pub(crate) fn is_preview_package(version: &str) -> bool {
+pub fn is_preview_package(version: &str) -> bool {
     parse_version(version).is_some_and(|version| {
         let suffix = version.pre.as_str();
         suffix == "preview" || suffix.starts_with("preview.")
     })
 }
 
-pub(crate) fn preview_version_stamp(version: &str) -> Option<DateTime<Utc>> {
+pub fn preview_version_stamp(version: &str) -> Option<DateTime<Utc>> {
     let version = parse_version(version)?;
     preview_stamp(version.pre.as_str().strip_prefix("preview.")?)
 }
@@ -79,20 +79,20 @@ fn preview_coordinate(value: &str) -> Option<DateTime<Utc>> {
     preview_stamp(value).or_else(|| preview_version_stamp(value))
 }
 
-pub(crate) fn preview_display_coordinate(version: &str) -> Option<String> {
+pub fn preview_display_coordinate(version: &str) -> Option<String> {
     preview_coordinate(version).map(|stamp| stamp.format("%Y%m%d-%H%M").to_string())
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct AppVersionBaselines {
-    pub(crate) installed_series: Option<AppVersionSeries>,
-    pub(crate) stable: Option<String>,
-    pub(crate) preview: Option<String>,
+pub struct AppVersionBaselines {
+    pub installed_series: Option<AppVersionSeries>,
+    pub stable: Option<String>,
+    pub preview: Option<String>,
 }
 
 impl AppVersionBaselines {
-    pub(crate) fn from_local(
+    pub fn from_local(
         release_family: Option<&str>,
         stable: Option<&str>,
         preview: Option<&str>,
@@ -153,13 +153,13 @@ impl AppVersionBaselines {
         }
     }
 
-    pub(crate) fn installed_baseline(&self, series: AppVersionSeries) -> Option<&str> {
+    pub fn installed_baseline(&self, series: AppVersionSeries) -> Option<&str> {
         self.installed_series
             .filter(|family| *family == series)
             .and_then(|_| self.get(series))
     }
 
-    pub(crate) fn get(&self, series: AppVersionSeries) -> Option<&str> {
+    pub fn get(&self, series: AppVersionSeries) -> Option<&str> {
         match series {
             AppVersionSeries::Stable => self.stable.as_deref(),
             AppVersionSeries::Preview => self.preview.as_deref(),

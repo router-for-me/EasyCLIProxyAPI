@@ -987,8 +987,8 @@ fn external_custom_auth_directory_is_not_migrated() {
 #[test]
 fn legacy_gui_config_can_seed_managed_core_settings() {
     let legacy = "port: 8317\nallow-lan: false\nrun-on-startup: true\n";
-    let mut config = serde_yaml::from_str::<GuiConfigFile>(legacy).unwrap();
-    let presence = serde_yaml::from_str::<GuiConfigPresence>(legacy).unwrap();
+    let mut config = serde_norway::from_str::<GuiConfigFile>(legacy).unwrap();
+    let presence = serde_norway::from_str::<GuiConfigPresence>(legacy).unwrap();
     let core_settings = CoreConfigSettings {
         host: "0.0.0.0".to_string(),
         port: 9000,
@@ -2369,7 +2369,7 @@ fn startup_preserves_all_user_owned_yaml_and_only_applies_gui_managed_values() {
         transient_error_cooldown_seconds: 30,
         streaming_bootstrap_retries: 1,
         reverse_proxy: None,
-        auto_update: crate::auto_update::AutoUpdateSettings::default(),
+        auto_update: crate::AutoUpdateSettings::default(),
     };
     let merged = merge_core_config_yaml(template, Some(current), &config).unwrap();
     let current_document = serde_norway::from_str::<serde_norway::Value>(current).unwrap();

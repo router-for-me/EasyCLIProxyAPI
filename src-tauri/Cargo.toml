@@ -3,6 +3,10 @@ resolver = "2"
 members = [
     "crates/ecpa-macros",
     "crates/ecpa-core",
+    "crates/ecpa-usage",
+    "crates/ecpa-agents",
+    "crates/ecpa-ranking",
+    "crates/ecpa-updater",
     "crates/ecpa-acp",
     "crates/ecpa-agent-usage",
     "crates/ecpa-account-switch",
@@ -10,6 +14,7 @@ members = [
     "crates/ecpa-antigravity",
     "crates/ecpa-tools",
     "crates/ecpa-app",
+    "crates/ecpa-desktop",
     "crates/ecpa-web",
 ]
 default-members = ["."]
@@ -29,24 +34,13 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "5.0"
 flate2 = "1"
 futures-util = "0.3"
-# Align transitive crate features between cpa-gui (tauri) and ecpa-web (axum) so
-# reqwest, ecpa-core, and all domain crates compile once across both binaries.
-bitflags = { version = "2", features = ["serde"] }
 getrandom = "0.3"
-getrandom_04 = { package = "getrandom", version = "0.4", features = ["std", "sys_rng"] }
-icu_properties = "2"
-miniz_oxide = "0.8"
-simd-adler32 = "0.3"
-smallvec = { version = "1", features = ["union"] }
-typenum = { version = "1", features = ["const-generics"] }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring"] }
-# Include `service` (needed by axum/ecpa-web) so feature unification stays identical across workspace builds.
 hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
 json5 = "0.4"
 libc = "0.2"
-# Align mime_guess default features with ecpa-web so reqwest/ecpa-core share one build hash across cpa-gui and --workspace.
 mime_guess = "2"
 notify = "7"
 pbkdf2 = "0.12"
@@ -54,31 +48,23 @@ plist = "1"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "multipart", "rustls-tls", "rustls-tls-native-roots", "socks", "stream"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
-rustls = "0.23"
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 rustls-pemfile = "2"
-# Include `serde` (enabled by tauri) so ecpa-core shares one build hash across cpa-gui and ecpa-web.
 semver = { version = "1", features = ["serde"] }
-# Include `alloc`/`rc` (tauri), `raw_value`/`unbounded_depth` (tauri/axum), and `serde_core` defaults (axum) so shared crates compile once across cpa-gui, ecpa-web, and --workspace.
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
-serde_core = "1"
 serde_json = { version = "1", features = ["alloc", "raw_value", "unbounded_depth"] }
 serde_norway = "0.9"
-serde_yaml = "0.9"
 sha1 = "0.10"
 sha2 = "0.10"
 shlex = "2"
 sysinfo = "0.33"
 tar = "0.4"
-# Include `fs` (enabled by tauri/reqwest) and `signal` (enabled by ecpa-web) so ecpa-core is not recompiled per consumer.
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-rustls = "0.26"
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
 tokio-util = "0.7"
 toml = "0.8"
 toml_edit = "0.20"
-# Align tower/tracing features with axum (ecpa-web) so reqwest & ecpa-core never recompile between cpa-gui and --workspace.
 tower = { version = "0.5", features = ["log", "make", "tracing", "util"] }
-tracing = { version = "0.1", features = ["log"] }
-# Include `serde` (enabled by tauri) so ecpa-core shares one build hash across cpa-gui and ecpa-web.
 url = { version = "2.5", features = ["serde"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
 windows-sys = { version = "0.59", features = [
@@ -110,6 +96,14 @@ debug = "line-tables-only"
 [profile.dev.package.brotli]
 opt-level = 3
 
+[profile.release]
+# Desktop/WebUI shells delegate hot-path proxying to cli-proxy-api; opt-level = 2
+# with lto = "off" disables Rust's default thin-local LTO pass (~30% of codegen time)
+# while preserving responsive runtime performance.
+opt-level = 2
+lto = "off"
+strip = "symbols"
+
 [profile.release.package.brotli]
 # Optimize brotli used inside tauri::generate_context!() proc-macro so dist/ asset compression is fast on every cpa-gui rebuild.
 opt-level = 3
@@ -127,35 +121,36 @@ description = "CPA desktop management shell"
 authors.workspace = true
 edition.workspace = true
 
+[features]
+# Enables embedded `../dist` assets when building `cpa-gui` directly alongside `ecpa-web` in Cargo.
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Align host/proc-macro `typenum` features with `ecpa-web` (`rust-embed-impl`)
+# so `tauri-codegen` -> `tauri` -> `ecpa-desktop` share one build hash across preview and full builds.
+typenum = { version = "1", features = ["const-generics"] }
 
 [dependencies]
-ecpa-app = { path = "crates/ecpa-app" }
 ecpa-core = { path = "crates/ecpa-core" }
-serde.workspace = true
-serde_json.workspace = true
+ecpa-desktop = { path = "crates/ecpa-desktop" }
+# Feature-unification pins: align shared crates with `ecpa-web` (`axum` / `rust-embed`)
+# so `-p cpa-gui` (preview), `-p cpa-gui -p ecpa-web` (full release), and `--workspace`
+# share identical Cargo metadata hashes and 100% reuse Tier-1 + Tier-2 caches.
+mime_guess.workspace = true
+serde_core = "1"
 tauri = { version = "~2.12.4", features = ["macos-private-api", "tray-icon", "unstable"] }
+# Direct plugin entries expose `DEP_TAURI_PLUGIN_*` permission schemas to `tauri_build::build()`
+# without instantiating plugin code in the thin `cpa-gui` entry binary.
 tauri-plugin-autostart = "2.7.0"
 tauri-plugin-dialog = "2.8.3"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.2"
-tokio.workspace = true
-
-[dev-dependencies]
-tauri = { version = "~2.12.4", features = ["test"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-dbus = "0.9"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSRunningApplication", "NSStatusItem"] }
-objc2-foundation = "0.3"
-window-vibrancy = "0.8.1"
+tower.workspace = true
+tracing = { version = "0.1", features = ["log"] }
+typenum = { version = "1", features = ["const-generics"] }
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.39.1"
-windows = "0.62.2"
-window-vibrancy = "0.8.1"
-windows-sys.workspace = true
+# Align `rust-embed` features with `ecpa-web` so Windows `age` -> `ecpa-account-switch`
+# shares the exact same build hash between preview (`cpa-gui`) and full (`cpa-gui + ecpa-web`).
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }

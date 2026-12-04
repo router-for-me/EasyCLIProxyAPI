@@ -52,7 +52,7 @@ pub(crate) fn credentials_file(home: &Path) -> PathBuf {
 
 pub(crate) fn is_installed(home: &Path) -> bool {
     kimi_home(home).is_dir()
-        || ecpa_core::agents::find_agent_executable(ecpa_core::AgentClient::KimiCode, home)
+        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::KimiCode, home)
             .is_some()
 }
 

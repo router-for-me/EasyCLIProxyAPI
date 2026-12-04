@@ -11,7 +11,7 @@ use crate::agent_usage::{
     build_source_context, logical_file_key, proxy_codex_delta, read_usage_file_with_context,
     source_files, source_uses_cross_file_dedup, FileDelta, UsageCounter, SOURCE_NAMES,
 };
-use ecpa_core::usage::{load_agent_usage_prices, resolve_agent_usage_price, ModelPrice};
+use ecpa_usage::{load_agent_usage_prices, resolve_agent_usage_price, ModelPrice};
 
 const STORE_DIRECTORY: &str = "agent-usage";
 const STORE_DATABASE: &str = "agent_usage.db";
@@ -1443,7 +1443,7 @@ fn query_rows(connection: &Connection, hourly: bool, start: &str, end: &str) -> 
 }
 
 fn normalize_model(value: &str) -> String {
-    let tail = ecpa_core::usage::normalized_model_tail(value);
+    let tail = ecpa_usage::normalized_model_tail(value);
     let stripped_colon = if let Some((prefix, rest)) = tail.split_once(':') {
         if (matches!(prefix, "global" | "us" | "eu" | "ap" | "cn") || prefix.starts_with("custom-"))
             && !rest.trim().is_empty()

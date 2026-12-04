@@ -191,7 +191,7 @@ pub(crate) async fn check_latest_core(
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct CoreReleaseVersion {
+pub struct CoreReleaseVersion {
     tag_name: String,
     #[serde(default)]
     draft: bool,
@@ -227,7 +227,7 @@ pub(crate) async fn list_core_versions(
     Ok(versions)
 }
 
-pub(crate) async fn fetch_core_versions_from_source(
+pub async fn fetch_core_versions_from_source(
     client: &reqwest::Client,
     source: &VersionDownloadCandidate,
     repository: Option<&str>,
@@ -354,7 +354,7 @@ pub(crate) fn detect_bundled_core() -> Result<Option<BundledCoreInfo>, String> {
 pub(crate) async fn install_bundled_core(
     app: crate::runtime::AppHandle,
 ) -> Result<CoreInstallResult, String> {
-    let update_operation = app.state::<auto_update::AutoUpdateState>().try_operation()?;
+    let update_operation = app.state::<AutoUpdateOperationLock>().try_operation()?;
     crate::runtime::async_runtime::spawn_blocking(move || {
         let _update_operation = update_operation;
         let _guard = lock_core_operation(app.state::<CoreProcessState>().inner())?;
@@ -491,12 +491,12 @@ pub(crate) fn get_core_install_task(state: crate::runtime::State<'_, CoreDownloa
     state.snapshot()
 }
 
-pub(crate) struct StagedCoreInstall {
-    pub(crate) version: String,
-    pub(crate) asset_name: String,
-    pub(crate) install_dir: PathBuf,
-    pub(crate) staging_dir: PathBuf,
-    pub(crate) binary_relative_path: PathBuf,
+pub struct StagedCoreInstall {
+    pub version: String,
+    pub asset_name: String,
+    pub install_dir: PathBuf,
+    pub staging_dir: PathBuf,
+    pub binary_relative_path: PathBuf,
 }
 
 #[ecpa_macros::ecpa_command]
@@ -504,7 +504,7 @@ pub(crate) async fn install_core_version(
     app: crate::runtime::AppHandle,
     version: Option<String>,
 ) -> Result<CoreInstallResult, String> {
-    let update_operation = app.state::<auto_update::AutoUpdateState>().try_operation()?;
+    let update_operation = app.state::<AutoUpdateOperationLock>().try_operation()?;
     crate::runtime::async_runtime::spawn_blocking(move || {
         let _update_operation = update_operation;
         let _guard = lock_core_operation(app.state::<CoreProcessState>().inner())?;
@@ -611,7 +611,7 @@ pub(crate) fn install_staged_core(
     })
 }
 
-pub(crate) async fn prepare_core_automatically(
+pub async fn prepare_core_automatically(
     app: crate::runtime::AppHandle,
     client: reqwest::Client,
     release: GithubRelease,
@@ -628,7 +628,7 @@ pub(crate) async fn prepare_core_automatically(
     .map_err(|error| format!("Automatic core preparation failed: {error}"))?
 }
 
-pub(crate) async fn install_prepared_core(
+pub async fn install_prepared_core(
     app: crate::runtime::AppHandle,
     staged: StagedCoreInstall,
 ) -> Result<(), String> {
@@ -642,7 +642,7 @@ pub(crate) async fn install_prepared_core(
         let current = read_core_metadata(&staged.install_dir)
             .map(|metadata| metadata.version)
             .ok_or("The installed core version is unknown")?;
-        if !auto_update::newer(&current, &staged.version) {
+        if !is_semver_newer(&current, &staged.version) {
             return Err("The prepared core update is no longer newer".into());
         }
         archive_previous_core_rollback(&core_base_dir()?.join("cpa-core.rollback"))?;
@@ -990,7 +990,7 @@ pub(crate) fn install_bundled_core_inner(
     })
 }
 
-pub(crate) async fn fetch_release(
+pub async fn fetch_release(
     client: &reqwest::Client,
     version: Option<&str>,
     source: VersionDownloadCandidate,
@@ -1129,7 +1129,7 @@ pub(crate) async fn fetch_release_from_atom(
     ))
 }
 
-pub(crate) fn release_tag_from_atom(xml: &str) -> Option<String> {
+pub fn release_tag_from_atom(xml: &str) -> Option<String> {
     let entry = xml.split_once("<entry>")?.1;
     if let Some(tag_path) = entry.split_once("/releases/tag/").map(|(_, value)| value) {
         let tag = tag_path
@@ -1150,8 +1150,8 @@ pub(crate) fn release_tag_from_atom(xml: &str) -> Option<String> {
     (!title.is_empty()).then(|| normalize_version(title))
 }
 
-#[cfg(test)]
-pub(crate) fn release_from_tag(tag: &str) -> GithubRelease {
+#[doc(hidden)]
+pub fn release_from_tag(tag: &str) -> GithubRelease {
     release_from_tag_for_repositories(
         tag,
         configured_gitcode_core_repository(),
@@ -1159,7 +1159,7 @@ pub(crate) fn release_from_tag(tag: &str) -> GithubRelease {
     )
 }
 
-pub(crate) fn release_from_gitcode_tag(tag: &str, repository: &str) -> GithubRelease {
+pub fn release_from_gitcode_tag(tag: &str, repository: &str) -> GithubRelease {
     release_from_tag_for_repositories(
         tag,
         Some(repository),
@@ -1167,7 +1167,7 @@ pub(crate) fn release_from_gitcode_tag(tag: &str, repository: &str) -> GithubRel
     )
 }
 
-pub(crate) fn release_from_tag_for_repositories(
+pub fn release_from_tag_for_repositories(
     tag: &str,
     gitcode_repository: Option<&str>,
     source: &VersionDownloadCandidate,
@@ -1206,7 +1206,7 @@ pub(crate) fn release_from_tag_for_repositories(
     }
 }
 
-pub(crate) fn core_download_url(
+pub fn core_download_url(
     tag: &str,
     asset: &GithubAsset,
     source: &VersionDownloadCandidate,
@@ -1337,7 +1337,7 @@ pub fn apply_configured_proxy(
     Ok(builder.proxy(proxy))
 }
 
-pub(crate) fn build_http_client_with_proxy(
+pub fn build_http_client_with_proxy(
     builder: reqwest::ClientBuilder,
     proxy_url: &str,
     error_prefix: &str,
@@ -1348,7 +1348,7 @@ pub(crate) fn build_http_client_with_proxy(
         .map_err(|error| format!("{error_prefix}: {error}"))
 }
 
-pub(crate) fn update_request_error(error: reqwest::Error) -> String {
+pub fn update_request_error(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut causes = Vec::new();
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
@@ -1394,7 +1394,7 @@ pub(crate) fn update_request_error(error: reqwest::Error) -> String {
     causes.join(": ")
 }
 
-pub(crate) fn http_client(
+pub fn http_client(
     proxy_url: &str,
     custom_mirrors: &[String],
 ) -> Result<reqwest::Client, String> {
@@ -1409,7 +1409,7 @@ pub(crate) fn http_client(
     )
 }
 
-pub(crate) fn select_release_asset<'a>(
+pub fn select_release_asset<'a>(
     release: &'a GithubRelease,
     platform: &CorePlatform,
 ) -> Result<&'a GithubAsset, String> {
@@ -1429,7 +1429,7 @@ pub(crate) fn select_release_asset<'a>(
     Ok(asset)
 }
 
-pub(crate) fn core_release_asset_name(version: &str, platform: &CorePlatform) -> String {
+pub fn core_release_asset_name(version: &str, platform: &CorePlatform) -> String {
     let version = normalize_version(version);
     let version = version.trim_start_matches('v');
     format!(
@@ -1470,7 +1470,7 @@ pub(crate) async fn download_asset(
     })
 }
 
-pub(crate) fn core_download_source_name(url: &str) -> String {
+pub fn core_download_source_name(url: &str) -> String {
     let host = reqwest::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string));
@@ -1565,7 +1565,7 @@ pub(crate) fn ensure_not_cancelled(
     Ok(())
 }
 
-pub(crate) fn current_core_platform() -> Result<CorePlatform, String> {
+pub fn current_core_platform() -> Result<CorePlatform, String> {
     let os = env::consts::OS;
     let arch = env::consts::ARCH;
 
@@ -1906,7 +1906,7 @@ pub(crate) fn wait_for_core_port_release(address: SocketAddr) -> bool {
     .is_ok()
 }
 
-pub(crate) fn retry_core_operation<T, E>(
+pub fn retry_core_operation<T, E>(
     attempts: usize,
     delay: Duration,
     mut operation: impl FnMut() -> Result<T, E>,
@@ -2176,7 +2176,7 @@ pub fn executable_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Current executable path has no parent directory: {}", path_to_string(&exe_path)))
 }
 
-pub(crate) fn macos_app_resources_dir(executable_dir: &Path) -> Option<PathBuf> {
+pub fn macos_app_resources_dir(executable_dir: &Path) -> Option<PathBuf> {
     if executable_dir.file_name().and_then(|name| name.to_str()) != Some("MacOS") {
         return None;
     }
@@ -2389,7 +2389,7 @@ pub(crate) fn preserve_selected_bundled_core_asset(
     Ok(())
 }
 
-pub(crate) fn migrate_core_config_for_update(
+pub fn migrate_core_config_for_update(
     source_dir: &Path,
     target_dir: &Path,
 ) -> Result<(), String> {
@@ -2477,7 +2477,7 @@ pub(crate) fn validate_bundled_core_checksum(archive_path: &Path) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
+pub fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|error| format!("Failed to open checksum file: {error}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -2493,7 +2493,7 @@ pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub(crate) fn read_core_metadata(install_dir: &Path) -> Option<CoreMetadata> {
+pub fn read_core_metadata(install_dir: &Path) -> Option<CoreMetadata> {
     let metadata_path = install_dir.join(CORE_METADATA_FILE);
     let content = fs::read_to_string(metadata_path).ok()?;
     serde_json::from_str(&content).ok()
@@ -2549,7 +2549,7 @@ pub(crate) fn validate_download_metadata(
     Ok(())
 }
 
-pub(crate) fn cleanup_core_work_dirs() -> Result<(), String> {
+pub fn cleanup_core_work_dirs() -> Result<(), String> {
     let base_dir = core_base_dir()?;
     let mut last_error = None;
 
@@ -2576,7 +2576,7 @@ pub(crate) fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn normalize_version(version: &str) -> String {
+pub fn normalize_version(version: &str) -> String {
     let version = version.trim();
 
     if version.starts_with('v') {
@@ -2601,7 +2601,7 @@ pub(crate) fn find_core_process_ids(binary_path: &Path) -> Vec<u32> {
         .collect()
 }
 
-pub(crate) fn executable_paths_match(expected: &Path, actual: &Path) -> bool {
+pub fn executable_paths_match(expected: &Path, actual: &Path) -> bool {
     let expected = fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
     let actual = fs::canonicalize(actual).unwrap_or_else(|_| actual.to_path_buf());
 
@@ -2690,12 +2690,12 @@ pub(crate) fn find_candidate_core_process_ids() -> Vec<u32> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn process_executable_path(process_id: u32) -> Option<PathBuf> {
+pub fn process_executable_path(process_id: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{process_id}/exe")).ok()
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn process_executable_path(process_id: u32) -> Option<PathBuf> {
+pub fn process_executable_path(process_id: u32) -> Option<PathBuf> {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
     extern "C" {
@@ -2718,7 +2718,7 @@ pub(crate) fn process_executable_path(process_id: u32) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub(crate) fn process_executable_path(process_id: u32) -> Option<PathBuf> {
+pub fn process_executable_path(process_id: u32) -> Option<PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE},
@@ -2796,7 +2796,7 @@ pub(crate) fn adopt_existing_core_processes(
     Ok(alive)
 }
 
-pub(crate) fn prepare_core_for_app_update(process_state: &CoreProcessState) -> Result<(), String> {
+pub fn prepare_core_for_app_update(process_state: &CoreProcessState) -> Result<(), String> {
     let _guard = lock_core_operation(process_state)?;
     let mut child = process_state
         .child
@@ -2862,7 +2862,7 @@ pub(crate) fn shutdown_managed_core(
 }
 
 #[cfg(windows)]
-pub(crate) fn attach_child_to_windows_job(child: &Child) -> Result<isize, String> {
+pub fn attach_child_to_windows_job(child: &Child) -> Result<isize, String> {
     use std::{mem, os::windows::io::AsRawHandle, ptr};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE},
@@ -2908,7 +2908,7 @@ pub(crate) fn attach_child_to_windows_job(child: &Child) -> Result<isize, String
 }
 
 #[cfg(windows)]
-pub(crate) fn close_windows_handle(handle: isize) {
+pub fn close_windows_handle(handle: isize) {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
     unsafe {
@@ -3033,7 +3033,7 @@ pub(crate) fn send_process_signal(process_id: u32, signal: &str) -> Result<(), S
 }
 
 #[cfg(windows)]
-pub(crate) fn is_process_alive(process_id: u32) -> bool {
+pub fn is_process_alive(process_id: u32) -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, WAIT_TIMEOUT},
         System::Threading::{OpenProcess, WaitForSingleObject},
@@ -3050,7 +3050,7 @@ pub(crate) fn is_process_alive(process_id: u32) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn is_process_alive(process_id: u32) -> bool {
+pub fn is_process_alive(process_id: u32) -> bool {
     let process_id = process_id.to_string();
     Command::new("kill")
         .args(["-0", &process_id])
@@ -3533,7 +3533,7 @@ pub fn is_zip_symlink(file: &zip::read::ZipFile<'_>) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn find_core_binary(install_dir: &Path) -> Option<PathBuf> {
+pub fn find_core_binary(install_dir: &Path) -> Option<PathBuf> {
     let binary_path = install_dir.join(core_binary_name());
     if binary_path.is_file() {
         return Some(binary_path);
@@ -3562,7 +3562,7 @@ pub(crate) fn find_core_binary(install_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn core_binary_name() -> &'static str {
+pub fn core_binary_name() -> &'static str {
     if env::consts::OS == "windows" {
         "cli-proxy-api.exe"
     } else {

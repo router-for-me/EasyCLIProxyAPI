@@ -187,18 +187,33 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
+      - name: Restore built frontend dist cache
+        id: dist-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: dist
+          key: frontend-dist-v1-1.3.14-${{ hashFiles('package.json', 'bun.lock', 'index.html', 'tsconfig.json', 'vite.config.js', 'src/**') }}
       - uses: oven-sh/setup-bun@v2
+        if: steps.dist-cache.outputs.cache-hit != 'true'
         with:
           bun-version: 1.3.14
       - uses: actions/cache@v5
+        if: steps.dist-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.bun/install/cache
           key: bun-frontend-1.3.14-${{ hashFiles('bun.lock') }}
           restore-keys: bun-frontend-1.3.14-
       - name: Build frontend
+        if: steps.dist-cache.outputs.cache-hit != 'true'
         run: |
           bun install --frozen-lockfile
           bun run build
+      - name: Save built frontend dist cache
+        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.dist-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: dist
+          key: ${{ steps.dist-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         with:
           name: release-frontend
@@ -225,14 +240,71 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Restore Git file timestamps
+        run: node scripts/restore-git-mtime.mjs
+      - name: Disable Spotlight indexing
+        if: matrix.os == 'darwin'
+        run: sudo mdutil -a -i off || true
+      - name: Exclude CI build directories from Windows Defender
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, (Join-Path $env:USERPROFILE '.cargo'))
+          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME }
+          try {
+            Add-MpPreference -ExclusionPath ($paths | Select-Object -Unique) -ErrorAction Stop
+          } catch {
+            Write-Warning "Defender exclusions are unavailable: $_"
+          }
       - uses: oven-sh/setup-bun@v2
+        if: matrix.os == 'darwin'
         with:
           bun-version: 1.3.14
       - uses: dtolnay/rust-toolchain@1.97.0
         with:
           targets: ${{ matrix.rust_target || '' }}
+      - name: Install Linux build dependencies (mold + WebKit/GTK)
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
+      - name: Configure fast Windows linker (lld-link)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot).Trim()
+          $hostLine = (rustc -vV | Select-String '^host:').Line
+          $hostTriple = ($hostLine -replace '^host:\s*', '').Trim()
+          $candidates = @(
+            (Join-Path $sysroot "lib\rustlib\$hostTriple\bin\gcc-ld\lld-link.exe")
+          )
+          $pathLld = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+          if ($pathLld) { $candidates += $pathLld.Source }
+          $probeSrc = Join-Path $env:RUNNER_TEMP 'ecpa-lld-probe.rs'
+          $probeExe = Join-Path $env:RUNNER_TEMP 'ecpa-lld-probe.exe'
+          Set-Content -Path $probeSrc -Value 'fn main() {}' -Encoding ascii
+          try {
+            foreach ($candidate in $candidates) {
+              if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                Remove-Item -Force $probeExe -ErrorAction SilentlyContinue
+                & rustc --edition 2021 -C "linker=$candidate" $probeSrc -o $probeExe *> $null
+                if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $probeExe -PathType Leaf)) {
+                  $envVar = "CARGO_TARGET_" + ($hostTriple.ToUpperInvariant() -replace '-', '_') + "_LINKER"
+                  Add-Content -Path $env:GITHUB_ENV -Value "$envVar=$candidate"
+                  Write-Host "Enabled fast Windows linker (smoke-link verified): $envVar=$candidate"
+                  exit 0
+                }
+              }
+            }
+          } finally {
+            Remove-Item -Force $probeSrc, $probeExe -ErrorAction SilentlyContinue
+          }
+          Write-Host "lld-link.exe smoke-link unavailable; falling back to default MSVC link.exe"
       - name: Restore Bun packages
+        if: matrix.os == 'darwin'
         id: bun-cache
         uses: actions/cache/restore@v5
         with:
@@ -240,13 +312,27 @@ jobs:
           key: bun-${{ matrix.runner }}-${{ matrix.arch }}-1.3.14-${{ hashFiles('bun.lock') }}
           restore-keys: |
             bun-${{ matrix.runner }}-${{ matrix.arch }}-1.3.14-
-      - name: Cache Rust dependencies and build outputs
+      - name: Cache Rust third-party dependencies
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.runner }}-${{ matrix.arch }}
           workspaces: src-tauri -> target
-          cache-workspace-crates: true
+          cache-workspace-crates: false
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview' }}
+      - name: Compute workspace crate cache key
+        id: ws-cache-key
+        shell: bash
+        run: echo "key=$(node scripts/workspace-cache.mjs key)" >> "$GITHUB_OUTPUT"
+      - name: Restore workspace crate build cache
+        id: ws-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: src-tauri/.ws-cache
+          key: ws-crates-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.ws-cache-key.outputs.key }}
+          restore-keys: |
+            ws-crates-v1-${{ matrix.runner }}-${{ matrix.arch }}-
+      - name: Hydrate cached workspace crates
+        run: node scripts/workspace-cache.mjs restore
       - name: Sync bundled core version
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -274,32 +360,11 @@ jobs:
           echo "stem=EasyCLIProxyAPI-v${APP_VERSION}-${{ matrix.display_os }}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
           echo "webui_stem=EasyCLIProxyAPI-web-v${APP_VERSION}-${{ matrix.display_os }}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
-      - name: Install headless Linux linker (mold)
-        if: matrix.os == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mold
-          echo 'RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
-      - name: Disable Spotlight indexing
-        if: matrix.os == 'darwin'
-        run: sudo mdutil -a -i off || true
-      - name: Exclude CI build directories from Windows Defender
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          $paths = @($env:GITHUB_WORKSPACE, (Join-Path $env:USERPROFILE '.cargo'))
-          if ($env:CARGO_HOME) { $paths += $env:CARGO_HOME }
-          try {
-            Add-MpPreference -ExclusionPath ($paths | Select-Object -Unique) -ErrorAction Stop
-          } catch {
-            Write-Warning "Defender exclusions are unavailable: $_"
-          }
       - uses: actions/download-artifact@v8
         with:
           name: release-frontend
           path: dist
-      - name: Build headless ecpa-web binary
-        if: env.BUILD_WEBUI == 'true'
+      - name: Build release binaries
         shell: bash
         env:
           ECPA_RELEASE_FAMILY: ${{ needs.version.outputs.release_family }}
@@ -308,11 +373,16 @@ jobs:
           GITCODE_GUI_REPOSITORY: ${{ vars.GITCODE_GUI_REPOSITORY }}
           GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
         run: |
+          set -euo pipefail
           target_args=()
           if [ -n "$RUST_TARGET" ]; then
             target_args=(--target "$RUST_TARGET")
           fi
-          cargo build --manifest-path src-tauri/Cargo.toml -p ecpa-web --release "${target_args[@]}"
+          pkg_args=(-p cpa-gui --features cpa-gui/custom-protocol)
+          if [ "$BUILD_WEBUI" = "true" ]; then
+            pkg_args+=(-p ecpa-web)
+          fi
+          cargo build --manifest-path src-tauri/Cargo.toml --release "${pkg_args[@]}" "${target_args[@]}"
       - name: Assert zero GUI/GTK/WebKit/DBus dynamic links (Linux)
         if: env.BUILD_WEBUI == 'true' && matrix.os == 'linux'
         shell: bash
@@ -333,24 +403,19 @@ jobs:
             echo "::error::ecpa-web unexpectedly linked against macOS GUI frameworks"
             exit 1
           fi
-      - name: Install Linux GUI dependencies
-        if: matrix.os == 'linux'
-        run: sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - name: Build GUI
-        env:
-          ECPA_RELEASE_FAMILY: ${{ needs.version.outputs.release_family }}
-          ECPA_STABLE_SERIES_VERSION: ${{ needs.version.outputs.stable_series_version || 'unknown' }}
-          ECPA_PREVIEW_SERIES_VERSION: ${{ needs.version.outputs.preview_series_version || 'unknown' }}
-          GITCODE_GUI_REPOSITORY: ${{ vars.GITCODE_GUI_REPOSITORY }}
-          GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
-        run: |
-          target_args=()
-          if [ -n "$RUST_TARGET" ]; then
-            target_args=(--target "$RUST_TARGET")
-          fi
-          bunx --package @tauri-apps/cli@2.12.3 tauri build --no-bundle \
-            --config '{"build":{"beforeBuildCommand":""}}' "${target_args[@]}"
+      - name: Stage workspace crate build cache
+        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.ws-cache.outputs.cache-hit != 'true' }}
+        run: node scripts/workspace-cache.mjs stage
+      - name: Save workspace crate build cache
+        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.ws-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: src-tauri/.ws-cache
+          key: ${{ steps.ws-cache.outputs.cache-primary-key }}
+      - name: Clean staged workspace crate cache directory
+        if: always()
         shell: bash
+        run: rm -rf src-tauri/.ws-cache
       - name: Prepare portable directory
         run: >-
           node scripts/portable.mjs
@@ -372,7 +437,7 @@ jobs:
           --download true
         shell: bash
       - name: Save Bun packages
-        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.bun-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.os == 'darwin' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.bun-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ~/.bun/install/cache
@@ -597,6 +662,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: write
       contents: write
     steps:
       - uses: actions/checkout@v7
@@ -733,6 +799,12 @@ jobs:
               done <<< "$older_tags"
             fi
           fi
+      - name: Prune superseded CI caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/prune-ci-caches.mjs
 
   publish-preview:
     name: Update rolling miaomiao preview

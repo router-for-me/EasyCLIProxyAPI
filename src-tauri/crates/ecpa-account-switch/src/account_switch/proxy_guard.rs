@@ -1,6 +1,6 @@
 use super::crypto::write_atomic_secure;
 use super::types::{ProxyInspection, ProxyMode, SwitchPlatformId};
-use ecpa_core::agents::{
+use ecpa_agents::{
     agent_config_paths, clear_agent_managed_configuration, close_codex_configuration,
     codex_configuration_directory, codex_uses_openai_proxy, inspect_agent_managed_config,
 };

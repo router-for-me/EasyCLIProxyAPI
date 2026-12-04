@@ -20,8 +20,8 @@ describe('window material styles', () => {
     const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
     const mainWindow = config.app?.windows?.find((window: { label?: string }) => window.label === 'main');
     if (mainWindow?.transparent) {
-      const mainRs = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
-      const setupBlock = mainRs.match(/\.setup\(move \|app\| \{([\s\S]*?)\}\)\s*\.invoke_handler/)?.[1] ?? '';
+      const mainRs = readFileSync(new URL('../src-tauri/crates/ecpa-desktop/src/lib.rs', import.meta.url), 'utf8');
+      const setupBlock = mainRs.match(/\.setup\(move \|app\| \{([\s\S]*?)\n\s*\}\);/)?.[1] ?? '';
       const uncommented = setupBlock.split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
       expect(uncommented).toContain('window.set_background_color(Some(');
     }
