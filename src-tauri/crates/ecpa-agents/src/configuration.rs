@@ -4016,14 +4016,29 @@ pub(crate) fn build_zcode_agent_config(
     let api = ensure_json_object_entry(provider_config, "api");
     api.insert("type".to_string(), serde_json::json!("anthropic-messages"));
     api.insert("baseUrl".to_string(), serde_json::json!(base_url));
-    let ordered = ordered_agent_models(available_models, model);
+    // Keep the requested default model only while it still exists in the live
+    // gateway catalog; otherwise fall back to the first available model so we
+    // never point ZCode at a disabled or deleted model.
+    let selection_model = if available_models.is_empty() {
+        model.to_string()
+    } else if let Some(matched) = available_models
+        .iter()
+        .find(|option| option.name.eq_ignore_ascii_case(model))
+    {
+        matched.name.clone()
+    } else {
+        available_models[0].name.clone()
+    };
+    let ordered = ordered_agent_models(available_models, &selection_model);
     let model_names = ordered.iter().map(|option| option.name.clone()).collect::<Vec<String>>();
     if !model_names.is_empty() {
         // Models removed or disabled in the gateway disappear from /v1/models,
         // but the previous lists kept their ids forever and ZCode kept showing
         // these dead entries. Prune to the live catalog, drop duplicates and
-        // preserve the user's order. Never append: a model the user removed
-        // from the list must stay removed while it still exists upstream.
+        // preserve the user's order. Never append other hidden models, but
+        // always include the selected default model in personalModelIds (and
+        // modelOrder) so ZCode can load it and repair does not leave the
+        // integration stuck in needs-repair.
         let available = model_names.iter().map(String::as_str).collect::<std::collections::HashSet<_>>();
         let prune = |entries: &[serde_json::Value]| -> Vec<String> {
             let mut seen = std::collections::HashSet::new();
@@ -4032,14 +4047,22 @@ pub(crate) fn build_zcode_agent_config(
                 .filter(|name| seen.insert((*name).to_string()))
                 .map(String::from).collect()
         };
-        let personal_model_ids = match provider_config.get("personalModelIds").and_then(serde_json::Value::as_array) {
+        let mut personal_model_ids = match provider_config.get("personalModelIds").and_then(serde_json::Value::as_array) {
             Some(entries) => prune(entries),
             None => model_names.clone(),
         };
-        let model_order = match provider_config.get("modelOrder").and_then(serde_json::Value::as_array) {
+        let mut model_order = match provider_config.get("modelOrder").and_then(serde_json::Value::as_array) {
             Some(entries) => prune(entries),
             None => model_names.clone(),
         };
+        if !selection_model.is_empty() {
+            if !personal_model_ids.iter().any(|name| name == &selection_model) {
+                personal_model_ids.push(selection_model.clone());
+            }
+            if !model_order.iter().any(|name| name == &selection_model) {
+                model_order.push(selection_model.clone());
+            }
+        }
         provider_config.insert("personalModelIds".to_string(), serde_json::json!(personal_model_ids));
         provider_config.insert("modelOrder".to_string(), serde_json::json!(model_order));
     }
@@ -4194,22 +4217,14 @@ pub(crate) fn build_zcode_agent_config(
             provider_order.push(serde_json::json!(MANAGED_AGENT_PROVIDER_ID));
         }
     }
-    // Keep the previous default model only while it still exists; otherwise
-    // fall back to the first available model instead of pointing at a model
-    // that was disabled or deleted in the gateway.
-    let selection_model = if model_names.is_empty() || model_names.iter().any(|name| name.as_str() == model) {
-        model
-    } else {
-        model_names[0].as_str()
-    };
     let mut selection = serde_json::json!({
         "providerId": MANAGED_AGENT_PROVIDER_ID,
-        "modelId": selection_model,
+        "modelId": &selection_model,
     });
     if let Some(previous) = config.get("defaultModelSelection") {
         if previous.get("providerId").and_then(serde_json::Value::as_str)
             == Some(MANAGED_AGENT_PROVIDER_ID)
-            && previous.get("modelId").and_then(serde_json::Value::as_str) == Some(selection_model)
+            && previous.get("modelId").and_then(serde_json::Value::as_str) == Some(selection_model.as_str())
         {
             if let Some(options) = previous.get("options") {
                 selection["options"] = options.clone();
