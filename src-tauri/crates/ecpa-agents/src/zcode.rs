@@ -600,7 +600,16 @@ pub(crate) fn save_zcode_editor(
         .collect::<std::collections::HashSet<_>>();
     // The request carries the complete current catalog, so ids that are absent
     // from it are disabled or deleted models and must not be kept alive.
-    let enabled_ids: Vec<Value> = request.models.iter().filter(|m| m.enabled).map(|m| serde_json::json!(m.id)).collect();
+    let enabled_id_strings: Vec<String> = request
+        .models
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| m.id.clone())
+        .collect();
+    let enabled_ids: Vec<Value> = enabled_id_strings
+        .iter()
+        .map(|id| serde_json::json!(id))
+        .collect();
     provider_cfg.insert("personalModelIds".into(), Value::Array(enabled_ids));
     let order_ids: Vec<Value> = request.model_order.iter().map(|id| serde_json::json!(id)).collect();
     provider_cfg.insert("modelOrder".into(), Value::Array(order_ids));
@@ -609,6 +618,32 @@ pub(crate) fn save_zcode_editor(
         rules[idx] = managed;
     } else {
         rules.push(managed);
+    }
+
+    if !enabled_id_strings.is_empty() {
+        let needs_default_fallback = config
+            .get("defaultModelSelection")
+            .is_some_and(|selection| {
+                selection.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)
+                    && selection
+                        .get("modelId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !enabled_id_strings.iter().any(|enabled| enabled == id))
+            });
+        if needs_default_fallback {
+            let next_default = request
+                .model_order
+                .iter()
+                .find(|id| enabled_id_strings.iter().any(|enabled| enabled == *id))
+                .unwrap_or(&enabled_id_strings[0]);
+            config.insert(
+                "defaultModelSelection".into(),
+                serde_json::json!({
+                    "providerId": MANAGED_AGENT_PROVIDER_ID,
+                    "modelId": next_default,
+                }),
+            );
+        }
     }
 
     let mut new_provider_rules = Vec::new();
