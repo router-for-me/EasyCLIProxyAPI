@@ -32,7 +32,9 @@ function createApi() {
       const file = query?.name ? files[query.name] : undefined;
       if (path === '/credentials/download' && file) return structuredClone(file);
       if (path === '/credentials/models' && file) {
-        const allowed = openOAuthModelNames(models, [...authFileExcludedRulesFromPayload(file), ...globalRules.codex ?? []]);
+        const credentialRules = authFileExcludedRulesFromPayload(file);
+        const effectiveRules = credentialRules.length > 0 ? credentialRules : (globalRules.codex ?? []);
+        const allowed = openOAuthModelNames(models, effectiveRules);
         return { models: models.filter((model) => allowed.has(model.id)) };
       }
       throw new Error('file not found');
@@ -101,19 +103,26 @@ describe('OAuth model settings scopes', () => {
     expect(reads.some(({ path }) => path === '/config/oauth/excluded-models' || path.startsWith('/routing/model-definitions/'))).toBe(false);
   });
 
-  it('loads exact account exclusions as checked candidates without copying inherited bans', async () => {
+  it('overrides provider defaults with non-empty account exclusions and restores inheritance when cleared', async () => {
     const { api, files, globalRules } = createApi();
     globalRules.codex = ['gpt-image-*'];
+    expect((await api.get('/credentials/models', { name: 'a.json' }) as { models: typeof models }).models.map((model) => model.id))
+      .toEqual([modelId, 'gpt-5.4']);
+
     files['a.json'].excluded_models = ['gpt-5.4'];
     const settings = await loadOAuthModelSettings(account('a.json'), api);
-    expect(settings.models.map((model) => model.id)).toEqual(['gpt-5.4', modelId]);
+    expect(settings.models.map((model) => model.id)).toEqual(['gpt-5.4', modelId, 'gpt-image-2']);
     expect(settings.excludedRules).toEqual(['gpt-5.4']);
-    await saveOAuthModelSettings(settings, setOAuthModelsExcluded(settings.excludedRules, settings.models, true), api);
+    await saveOAuthModelSettings(settings, setOAuthModelsExcluded(settings.excludedRules, [{ id: modelId }], true), api);
     expect(files['a.json'].excluded_models).toEqual(['gpt-5.4', modelId]);
     expect(globalRules.codex).toEqual(['gpt-image-*']);
-    globalRules.codex = [];
     expect((await api.get('/credentials/models', { name: 'a.json' }) as { models: typeof models }).models)
       .toEqual([{ id: 'gpt-image-2' }]);
+
+    await saveOAuthModelSettings(await loadOAuthModelSettings(account('a.json'), api), [], api);
+    expect(files['a.json'].excluded_models).toEqual([]);
+    expect((await api.get('/credentials/models', { name: 'a.json' }) as { models: typeof models }).models.map((model) => model.id))
+      .toEqual([modelId, 'gpt-5.4']);
   });
 
   it('supports explicitly excluding a globally hidden model in account rules', async () => {

@@ -365,7 +365,7 @@ export function AuthFileManagementPage({
     setOauthModelSaving(true);
     setOauthModelError('');
     try {
-      await saveOAuthModelSettings(settings, oauthExcludedRules, managementApi, { syncCredentials: true });
+      await saveOAuthModelSettings(settings, oauthExcludedRules);
       showNotice(settings.target.scope === 'credential'
         ? { key: 'authFiles.models.credentialUpdated', variables: { name: shownNameFor(settings.target.name) } }
         : { key: 'authFiles.models.updated', variables: { provider: settings.target.label } });
@@ -1104,7 +1104,6 @@ export function AuthFileManagementPage({
                 </label>
               )}
               <span>{t(oauthModelTarget.scope === 'credential' ? 'authFiles.models.description' : 'authFiles.models.globalDescription', { provider: oauthModelTarget.label })}</span>
-              {oauthModelTarget.scope === 'provider' ? <small className="auth-model-sync-hint" style={{ display: 'block', marginTop: '4px', color: 'var(--text-tertiary)' }}>{t('authFiles.models.syncHint')}</small> : null}
             </div>
             <button type="button" className="icon-button quiet" onClick={closeOauthModels} disabled={oauthModelSaving} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
           </div>
