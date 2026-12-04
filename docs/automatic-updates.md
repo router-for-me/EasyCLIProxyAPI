@@ -29,7 +29,7 @@ release independently when updating the comparison reference for future
 builds. The initial anchors refer to GitHub releases `v0.3.112` and
 `preview-20261109-1316`. An anchor lives with the source so historical rebuilds
 use the same counterpart; the build and the running app never look up a remote
-latest release to populate that field. Pull-request, Miaomiao and unpublished
+latest release to populate that field. Pull-request and unpublished
 builds are not treated as official installed families. Older packages without
 embedded metadata fall back to a recognizable local package identity; otherwise
 the reference is shown as unknown.
