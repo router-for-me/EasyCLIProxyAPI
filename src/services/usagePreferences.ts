@@ -75,7 +75,8 @@ export class UsagePreferences {
         if (!isUsageKey(key)) return;
         const next = storage.getItem(key);
         if (next === null) {
-          if (key in this.values) {
+          // 后端持久化模式下磁盘文件为权威源，不因清理浏览器存储而抹除已持久化的偏好
+          if (!this.backend && key in this.values) {
             delete this.values[key];
             this.notify(key);
           }
@@ -86,10 +87,12 @@ export class UsagePreferences {
         return;
       }
       let changed = false;
-      for (const existing of Object.keys(this.values)) {
-        if (storage.getItem(existing) === null) {
-          delete this.values[existing];
-          changed = true;
+      if (!this.backend) {
+        for (const existing of Object.keys(this.values)) {
+          if (storage.getItem(existing) === null) {
+            delete this.values[existing];
+            changed = true;
+          }
         }
       }
       for (let i = 0; i < storage.length; i++) {

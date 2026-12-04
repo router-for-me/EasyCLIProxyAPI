@@ -169,7 +169,7 @@ function formatDateTime(date: Date, locale: string, includeYear: boolean): strin
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).format(date);
 }
 
@@ -177,7 +177,7 @@ function formatTimeOnly(date: Date, locale: string): string {
   return new Intl.DateTimeFormat(locale, {
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).format(date);
 }
 

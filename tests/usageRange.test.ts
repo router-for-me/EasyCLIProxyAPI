@@ -133,6 +133,16 @@ describe('shared usage range preferences and formatting', () => {
       nowMs,
     );
     expect(endOnly.label.startsWith('– ')).toBe(true);
+
+    const midnight = formatUsageRangePeriod(
+      { range: 'custom', customStart: '2026-12-04T00:05', customEnd: '2026-12-04T00:45' },
+      (key) => translate('en', key),
+      'en',
+      nowMs,
+    );
+    expect(midnight.label).toContain('00:05');
+    expect(midnight.label).toContain('00:45');
+    expect(midnight.label).not.toContain('24:');
   });
 
   it('notifies subscribers on local writes and cross-tab storage synchronization', async () => {
@@ -155,5 +165,40 @@ describe('shared usage range preferences and formatting', () => {
     unsubscribe();
     prefs.setItem(USAGE_RANGE_KEY, 'all');
     expect(events).toEqual([USAGE_RANGE_KEY, USAGE_RANGE_KEY]);
+  });
+
+  it('preserves disk-backed preferences when localStorage is cleared while still clearing browser-only stores', async () => {
+    const columnsKey = 'cpa-gui.usage-events-visible-cols.v6';
+    let disk: Record<string, string> = {
+      [columnsKey]: '["time","model"]',
+      [USAGE_RANGE_KEY]: '7d',
+    };
+    const store = createMemoryStorage();
+    const backed = new UsagePreferences(() => store);
+    await backed.initialize({
+      load: async () => ({ ...disk }),
+      save: async (values) => { disk = { ...values }; },
+    });
+
+    // 模拟外部触发 localStorage.clear() 与 removeItem，不能清空磁盘权威偏好
+    backed.syncFromStorage(null);
+    backed.syncFromStorage(USAGE_RANGE_KEY);
+    expect(backed.getItem(columnsKey)).toBe('["time","model"]');
+    expect(backed.getItem(USAGE_RANGE_KEY)).toBe('7d');
+
+    backed.setItem(USAGE_RANGE_KEY, '4h');
+    await backed.flush();
+    expect(disk).toEqual({
+      [columnsKey]: '["time","model"]',
+      [USAGE_RANGE_KEY]: '4h',
+    });
+
+    // 纯浏览器无后端模式下，localStorage.clear() 应正常清理内存缓存
+    const browserOnlyStore = createMemoryStorage({ [USAGE_RANGE_KEY]: '30d' });
+    const browserOnly = new UsagePreferences(() => browserOnlyStore);
+    browserOnly.setItem(USAGE_RANGE_KEY, '30d');
+    browserOnlyStore.clear();
+    browserOnly.syncFromStorage(null);
+    expect(browserOnly.getItem(USAGE_RANGE_KEY)).toBeNull();
   });
 });

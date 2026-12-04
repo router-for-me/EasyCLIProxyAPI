@@ -241,10 +241,6 @@ export function UsageRecordsPage() {
   }, [activeTab]);
 
   useEffect(() => {
-    saveUsageRange(range);
-  }, [range]);
-
-  useEffect(() => {
     try {
       usagePreferences.setItem(PAGE_SIZE_KEY, String(pageSize));
     } catch {
