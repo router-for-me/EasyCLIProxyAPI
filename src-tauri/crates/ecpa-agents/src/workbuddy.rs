@@ -122,7 +122,7 @@ fn find_workbuddy_macos_executable_in_roots(
                 if let Some(name) = read_bundle_executable(&info_plist) {
                     let name = name.trim();
                     let mut components = Path::new(name).components();
-                    if matches!(components.next(), Some(Component::Normal(_)))
+                    if matches!(components.next(), Some(std::path::Component::Normal(_)))
                         && components.next().is_none()
                     {
                         let executable = macos.join(name);
