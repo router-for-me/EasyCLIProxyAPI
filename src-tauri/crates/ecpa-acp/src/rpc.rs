@@ -18,6 +18,7 @@ pub(super) enum Rejection {
     InvalidRequest,
     Authentication,
     Permission,
+    AccountRestricted,
     Quota,
     Overloaded,
     Timeout,
@@ -43,12 +44,26 @@ impl From<&str> for RpcFailure {
 impl RpcFailure {
     fn remote(error: &Value) -> Self {
         // Only the matched JSON-RPC error envelope can supply a machine code.
-        // The error message, assistant text, and progress updates are not codes.
+        // Generic error text, assistant text, and progress updates are not codes.
         let data = &error["data"];
-        let kind = match data["status"]
+        let message = error["message"].as_str().unwrap_or("ACP request failed");
+        let status = data["status"]
             .as_str()
-            .or_else(|| data["error"]["status"].as_str())
-        {
+            .or_else(|| data["error"]["status"].as_str());
+        const RESTRICTION: &str = "This service has been disabled in this account for violation of Terms of Service.";
+        // Some CLI versions wrap the provider rejection in a generic RPC error.
+        // Only recognize the provider's specific wording in the matched error.
+        let restricted = matches!(status, None | Some("PERMISSION_DENIED"))
+            && [
+                Some(message),
+                data["message"].as_str(),
+                data["error"]["message"].as_str(),
+            ]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains(RESTRICTION));
+        let kind = match status {
+            _ if restricted => Rejection::AccountRestricted,
             Some("INVALID_ARGUMENT") => Rejection::InvalidRequest,
             Some("UNAUTHENTICATED") => Rejection::Authentication,
             Some("PERMISSION_DENIED") => Rejection::Permission,
@@ -66,10 +81,7 @@ impl RpcFailure {
         };
         Self::Remote {
             kind,
-            message: error["message"]
-                .as_str()
-                .unwrap_or("ACP request failed")
-                .into(),
+            message: message.into(),
         }
     }
 

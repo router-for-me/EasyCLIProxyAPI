@@ -75,6 +75,8 @@ const messages = {
     '「コピーを一括ビルド」をクリックすると Electron {version} を自動準備し、実行ディレクトリ内に分離コピーを構築します。',
   ],
   setupNeedSourceTitle: ['需要先指定原版 Antigravity 安装目录', 'Select Official Antigravity Folder First', '公式 Antigravity フォルダを指定してください'],
+  setupSourceIncompatibleTitle: ['检测到 Antigravity，但无法构建副本', 'Antigravity found, but this installation cannot be used to build the copy', 'Antigravity は検出されましたが、このインストールからコピーを作成できません'],
+  setupSourceIncompatibleDesc: ['检测到 v{version}。可用于构建的版本：{versions}。请查看诊断。', 'Detected v{version}. Supported versions for building the copy are {versions}. See Diagnostics for details.', 'v{version} を検出しました。コピーの作成に対応するバージョンは {versions} です。診断で詳細を確認してください。'],
   setupNeedSourceDesc: [
     '未在默认位置检测到受支持的原版 Antigravity（支持版本：{versions}），请先选择安装目录后再一键构建。',
     'No supported official Antigravity installation was detected (supported: {versions}). Choose the folder first to build.',

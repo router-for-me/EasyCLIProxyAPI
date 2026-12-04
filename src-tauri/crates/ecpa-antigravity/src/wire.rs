@@ -711,6 +711,13 @@ pub(crate) async fn test_connection_tools(
     let sample = format!("ecpa-probe-{hex}");
 
     let prompt = "Call read_sample, then reply with the exact text returned by the tool.";
+    // The ACP bridge accepts automatic tool selection. The probe verifies the
+    // actual call and result below rather than requiring an unsupported mode.
+    // Keep the tool list active on the second turn so the pending ACP session
+    // continues with the same tool identity.
+    let acp = model.starts_with("acp/");
+    let first_tool_choice = if acp { "auto" } else { "required" };
+    let second_tool_choice = if acp { "auto" } else { "none" };
 
     // Turn 1: require calling read_sample
     let first = if use_responses {
@@ -724,7 +731,7 @@ pub(crate) async fn test_connection_tools(
                 "parameters": { "type": "object", "properties": {} },
                 "strict": false
             }],
-            "tool_choice": "required",
+            "tool_choice": first_tool_choice,
             "parallel_tool_calls": false,
             "store": false,
             "stream": true
@@ -743,7 +750,7 @@ pub(crate) async fn test_connection_tools(
                     "parameters": { "type": "object", "properties": {} }
                 }
             }],
-            "tool_choice": "required",
+            "tool_choice": first_tool_choice,
             "stream": true
         });
         let events = post_sse(&format!("{base}/chat/completions"), api_key, &payload).await?;
@@ -805,7 +812,7 @@ pub(crate) async fn test_connection_tools(
                 "parameters": { "type": "object", "properties": {} },
                 "strict": false
             }],
-            "tool_choice": "none",
+            "tool_choice": second_tool_choice,
             "store": false,
             "stream": true
         });
@@ -839,7 +846,7 @@ pub(crate) async fn test_connection_tools(
                     "parameters": { "type": "object", "properties": {} }
                 }
             }],
-            "tool_choice": "none",
+            "tool_choice": second_tool_choice,
             "stream": true
         });
         let events = post_sse(&format!("{base}/chat/completions"), api_key, &payload).await?;
@@ -986,6 +993,11 @@ mod tests {
                             let req_json: Value =
                                 serde_json::from_slice(&body_bytes).unwrap_or_default();
                             let messages = req_json["messages"].as_array().cloned().unwrap_or_default();
+                            if req_json["model"].as_str().is_some_and(|model| model.starts_with("acp/"))
+                                && req_json.get("tools").is_some()
+                            {
+                                assert_eq!(req_json["tool_choice"], "auto");
+                            }
                             let sse = if let Some(tool_msg) =
                                 messages.iter().find(|m| m["role"] == "tool")
                             {
@@ -1053,7 +1065,22 @@ mod tests {
             .unwrap();
         assert!(tools.ok, "tool probe failed: {}", tools.message);
 
+        let acp_tools = test_connection_tools(&base_url, "test-key", "acp/example", "auto")
+            .await
+            .unwrap();
+        assert!(acp_tools.ok, "ACP tool probe failed: {}", acp_tools.message);
+
         handle.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an authenticated local CPA instance and makes real ACP requests"]
+    async fn live_acp_tool_probe() {
+        let base = std::env::var("ECPA_LIVE_TEST_BASE").expect("Set ECPA_LIVE_TEST_BASE");
+        let key = std::env::var("ECPA_LIVE_TEST_KEY").expect("Set ECPA_LIVE_TEST_KEY");
+        let model = std::env::var("ECPA_LIVE_TEST_MODEL").expect("Set ECPA_LIVE_TEST_MODEL");
+        let result = test_connection_tools(&base, &key, &model, "auto").await.unwrap();
+        assert!(result.ok, "ACP tool probe failed: {}", result.message);
     }
 
     #[test]

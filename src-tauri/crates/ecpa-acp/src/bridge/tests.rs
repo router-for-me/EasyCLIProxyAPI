@@ -999,6 +999,31 @@ fn text_clients_can_send_empty_tools_disabled_tools_and_metadata() {
 }
 
 #[test]
+fn claude_compaction_disables_tools_only_for_the_current_text_only_turn() {
+    let instructions = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\nYour task is to create a detailed summary of the conversation so far.\nPlease provide your summary based on the conversation so far.";
+    let tool = json!({"type":"function","function":{"name":"lookup"}});
+    let mut value = request(false);
+    value["tools"] = json!([tool]);
+    value["messages"] = json!([
+        {"role":"user","content":"An earlier task"},
+        {"role":"assistant","content":"An earlier response"},
+        {"role":"user","content":[{"type":"text","text":instructions}]},
+        {"role":"user","content":"<system-reminder>Additional context</system-reminder>"}
+    ]);
+    let parsed = parse_completion(&value, &models()).unwrap();
+    assert!(parsed.tools.is_empty());
+    assert!(parsed.system.contains("context-compaction request"));
+    assert!(parsed.prompt.iter().any(|block| block.as_text().is_some_and(|text| text.contains(instructions))));
+
+    // Historical compaction requests must not affect a later ordinary turn.
+    value["messages"].as_array_mut().unwrap().push(json!({"role":"assistant","content":"A summary"}));
+    value["messages"].as_array_mut().unwrap().push(json!({"role":"user","content":"Continue the task"}));
+    let parsed = parse_completion(&value, &models()).unwrap();
+    assert_eq!(parsed.tools.len(), 1);
+    assert!(!parsed.system.contains("context-compaction request"));
+}
+
+#[test]
 fn developer_instructions_are_delivered_through_the_official_session_field() {
     let mut value = request(false);
     value["messages"] = json!([
@@ -1303,6 +1328,17 @@ fn fake_official_server() {
                 let prompt = blocks[0]["text"].as_str().unwrap_or("");
                 prompt_count += 1;
                 assert_eq!(value["params"]["sessionId"], "isolated-session");
+                if prompt.contains("CRITICAL: Respond with TEXT ONLY")
+                    && prompt.contains("Your task is to create a detailed summary of the conversation so far")
+                {
+                    assert!(tool_config.is_null(), "compaction must not advertise MCP tools");
+                    assert!(system.contains("context-compaction request"));
+                }
+                if prompt == "empty-success" {
+                    println!("{}", json!({"jsonrpc":"2.0","id":value["id"],"result":{"stopReason":"end_turn"}}));
+                    std::io::stdout().flush().unwrap();
+                    continue;
+                }
                 if prompt.starts_with("large-probe:") {
                     assert!(prompt.ends_with(":end-of-large-probe"), "large ACP prompt was truncated");
                     assert!(prompt.len() > 1024 * 1024);
@@ -1631,6 +1667,23 @@ fn fake_official_server() {
                     std::io::stdout().flush().unwrap();
                     continue;
                 }
+                if matches!(prompt, "restricted-on-default" | "permission-on-default" | "unknown-on-default") {
+                    let account = std::env::var("ECPA_ACP_TEST_ACCOUNT")
+                        .unwrap_or_else(|_| "default".into());
+                    if account == "default" {
+                        let error = match prompt {
+                            "restricted-on-default" => json!({"code":-32603,"message":"transport error (403): PERMISSION_DENIED: This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product."}),
+                            "permission-on-default" => json!({"code":-32603,"message":"denied","data":{"status":"PERMISSION_DENIED"}}),
+                            _ => json!({"code":-32603,"message":"opaque worker error"}),
+                        };
+                        println!("{}", json!({"jsonrpc":"2.0","id":value["id"],"error":error}));
+                    } else {
+                        println!("{}", json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"isolated-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"unexpected replay"}}}}));
+                        println!("{}", json!({"jsonrpc":"2.0","id":value["id"],"result":{"stopReason":"end_turn"}}));
+                    }
+                    std::io::stdout().flush().unwrap();
+                    continue;
+                }
                 if prompt == "failover-auth-on-default" {
                     let account = std::env::var("ECPA_ACP_TEST_ACCOUNT")
                         .unwrap_or_else(|_| "default".into());
@@ -1831,6 +1884,161 @@ fn official_agent_waits_for_client_tool_and_continues() {
     );
 }
 
+#[test]
+#[ignore = "requires an authenticated official ACP profile and makes one real summary request"]
+fn official_cli_summarizes_compaction_without_tools() {
+    let profile = PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_PROFILE").expect("Set profile"));
+    let executable = PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_CLI").expect("Set CLI"));
+    let model = std::env::var("ECPA_ACP_PROBE_MODEL")
+        .unwrap_or_else(|_| "gemini-3.8-flash-high".into());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut client = rpc::Client::spawn(&executable, &profile, "").unwrap();
+    client.initialize(&cancel).unwrap();
+    let available = model_list(&client.session(&profile, &cancel).unwrap());
+    let marker = format!("COMPACT_FIXTURE_{}", super::super::tool_transport::secret().unwrap());
+    let compaction = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\nYour task is to create a detailed summary of the conversation so far.\nPlease provide your summary based on the conversation so far.";
+    let value = json!({
+        "model": format!("acp/{model}"),
+        "messages": [
+            {"role":"user","content":format!("Remember this project marker: {marker}")},
+            {"role":"assistant","content":"I have noted the project marker."},
+            {"role":"user","content":format!("{compaction}\nInclude the exact project marker.")}
+        ],
+        "tools":[{"type":"function","function":{
+            "name":"lookup",
+            "description":"Unrelated client tool",
+            "parameters":{"type":"object","properties":{}}
+        }}]
+    });
+    let request = parse_completion(&value, &available).unwrap();
+    assert!(request.tools.is_empty(), "compaction must not advertise tools");
+    let summary = complete(&mut client, &profile, &request, &cancel, |_| {}).unwrap();
+    assert!(summary.contains(&marker), "summary must retain the synthetic project marker");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an authenticated official ACP profile, a CPA kernel and Claude Code; makes real model requests"]
+async fn live_claude_code_text_only_compaction() {
+    let profile = PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_PROFILE").expect("Set profile"));
+    let official = PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_CLI").expect("Set ACP CLI"));
+    let core = PathBuf::from(std::env::var_os("ECPA_ACP_TEST_CORE").expect("Set CPA kernel"));
+    let claude = PathBuf::from(std::env::var_os("ECPA_LIVE_CLAUDE_CLI").expect("Set Claude CLI"));
+    let model = std::env::var("ECPA_ACP_PROBE_MODEL").expect("Set model");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut discovery = rpc::Client::spawn(&official, &profile, "").unwrap();
+    discovery.initialize(&cancel).unwrap();
+    let available = model_list(&discovery.session(&profile, &cancel).unwrap());
+    assert!(available.iter().any(|entry| entry.id == model));
+    drop(discovery);
+
+    let directory = ecpa_core::unique_test_temp_path("acp-claude-compact-live");
+    std::fs::create_dir_all(&directory).unwrap();
+    let app = ecpa_core::runtime::AppHandle::mock();
+    app.manage(AcpState::default());
+    app.manage(ecpa_core::GuiConfigState::new(ecpa_core::GuiConfigFile::default()));
+    {
+        let state = app.state::<AcpState>();
+        let mut status = state.status.lock().unwrap();
+        status.models = available.clone();
+        status.authenticated = true;
+        status.upstream_enabled = true;
+        status.executable = Some(official.to_string_lossy().into_owned());
+        status.profile = profile.to_string_lossy().into_owned();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bridge_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(serve(
+        app.clone(), listener, "internal-test-key".into(), stop.clone(),
+        PromptProfile::Append, rpc::Client::spawn,
+    ));
+    let port_reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = port_reservation.local_addr().unwrap().port();
+    drop(port_reservation);
+    let mut document: serde_norway::Value = serde_norway::to_value(json!({
+        "config-version":8,
+        "server":{"host":"127.0.0.1","port":port},
+        "management":{"disable-control-panel":true,"disable-auto-update-panel":true},
+        "oauth":{"auth-dir":directory.join("auth")},
+        "access":{"api-keys":["isolated-client-key"]},
+        "logging":{"to-file":false},
+        "requests":{"retry":0}
+    })).unwrap();
+    patch_provider(
+        &mut document,
+        Some(provider_entry(&bridge_url, "internal-test-key", &available, true).unwrap()),
+    ).unwrap();
+    let config = directory.join("config.yaml");
+    std::fs::write(&config, serde_norway::to_string(&document).unwrap()).unwrap();
+    let mut command = Command::new(core);
+    command.arg("-config").arg(&config).current_dir(&directory)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    ecpa_core::configure_background_command(&mut command);
+    let mut child = ecpa_core::spawn_core_child(command).unwrap();
+    let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let result: Result<(), String> = async {
+        let mut ready = false;
+        for _ in 0..80 {
+            if http.get(format!("{base}/v1/models")).bearer_auth("isolated-client-key")
+                .send().await.is_ok_and(|response| response.status().is_success())
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if !ready { return Err("Isolated CPA kernel did not start".into()); }
+        let marker = format!("COMPACT_FIXTURE_{}", super::super::tool_transport::secret()?);
+        let prompt = format!("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\nYour task is to create a detailed summary of the conversation so far.\nThe project marker is {marker}.\nPlease provide your summary based on the conversation so far and preserve the exact project marker.");
+        let detected_before = COMPACTION_DETECTIONS.load(Ordering::Relaxed);
+        let workdir = directory.clone();
+        let client_model = format!("acp/{model}");
+        let output = tokio::task::spawn_blocking(move || {
+            let mut child = Command::new(claude)
+                .current_dir(&workdir)
+                .env("HOME", &workdir)
+                .env("CLAUDE_CONFIG_DIR", workdir.join("claude-config"))
+                .env("ANTHROPIC_BASE_URL", base)
+                .env("ANTHROPIC_AUTH_TOKEN", "isolated-client-key")
+                .env_remove("ANTHROPIC_API_KEY")
+                .args(["--print", "--no-session-persistence", "--strict-mcp-config",
+                       "--tools", "Bash", "--system-prompt", "Summarize the provided context faithfully.",
+                       "--model", &client_model, &prompt])
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+                .spawn().map_err(|error| error.to_string())?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(90);
+            while child.try_wait().map_err(|error| error.to_string())?.is_none() {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Claude Code test timed out".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            child.wait_with_output().map_err(|error| error.to_string())
+        }).await.map_err(|error| error.to_string())??;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr)
+                .replace("isolated-client-key", "[redacted]");
+            return Err(format!("Claude Code exited unsuccessfully (status {}): {}", output.status, stderr));
+        }
+        if COMPACTION_DETECTIONS.load(Ordering::Relaxed) <= detected_before {
+            return Err("The Claude Code request did not reach the text-only compaction path".into());
+        }
+        if !String::from_utf8_lossy(&output.stdout).contains(&marker) {
+            return Err("Claude Code did not return the synthetic project marker".into());
+        }
+        Ok(())
+    }.await;
+    let cleanup = ecpa_core::terminate_child(&mut child);
+    stop.cancel();
+    server.await.unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+    cleanup.unwrap();
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn authenticated_http_bridge_lists_models_completes_streams_and_cancels_disconnects() {
     let app = ecpa_core::runtime::AppHandle::mock();
@@ -1882,6 +2090,19 @@ async fn authenticated_http_bridge_lists_models_completes_streams_and_cancels_di
         .unwrap();
     assert_eq!(listing["data"][0]["id"], "acp/test-model");
     let advertised_model = listing["data"][0]["id"].as_str().unwrap();
+    let mut compact = request(false);
+    compact["messages"][0]["content"] = json!("CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\nYour task is to create a detailed summary of the conversation so far.\nPlease provide your summary based on the conversation so far.");
+    compact["tools"] = json!([{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]);
+    let response = http.post(format!("{base}/v1/chat/completions"))
+        .bearer_auth("internal-test-key").json(&compact).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let compact_result: Value = response.json().await.unwrap();
+    assert_eq!(compact_result["choices"][0]["message"]["content"], "ACP_OK");
+    let mut empty = request(false);
+    empty["messages"][0]["content"] = json!("empty-success");
+    let response = http.post(format!("{base}/v1/chat/completions"))
+        .bearer_auth("internal-test-key").json(&empty).send().await.unwrap();
+    assert_eq!(response.status(), 502);
     // A long conversation that previously exceeded the 1 MiB request cap
     // must reach the ACP process without truncation. Oversized bodies stay bounded.
     let mut large = request(false);
@@ -3592,6 +3813,41 @@ async fn pre_output_failover_records_cooldown_and_never_replays_midstream() {
         state.snapshot().unwrap().account_runtime["default"].auth_state,
         AccountAuthState::AuthRequired
     );
+
+    let chat_url = url.replace("/v1/responses", "/v1/chat/completions");
+    for native in [false, true] {
+        for stream in [false, true] {
+            for (input, status, code, auth_required) in [
+                ("restricted-on-default", 403, "account_restricted", true),
+                ("permission-on-default", 403, "permission_denied", true),
+                ("unknown-on-default", 502, "upstream_error", false),
+            ] {
+                state.reset_account_health(Some("default"));
+                let request = if native {
+                    native_request(
+                        &http,
+                        &url,
+                        json!({"model":"acp/test-model","input":input,"stream":stream}),
+                    )
+                } else {
+                    http.post(&chat_url).bearer_auth("internal-test-key").json(&json!({
+                        "model":"acp/test-model",
+                        "messages":[{"role":"user","content":input}],
+                        "stream":stream
+                    }))
+                };
+                let response = request.send().await.unwrap();
+                // The backup would return HTTP 200 if sent the same prompt.
+                assert_eq!(response.status(), status, "{input}, native={native}, stream={stream}");
+                let error: Value = response.json().await.unwrap();
+                assert_eq!(error["error"]["code"], code);
+                assert_eq!(
+                    state.snapshot().unwrap().account_runtime["default"].auth_state == AccountAuthState::AuthRequired,
+                    auth_required,
+                );
+            }
+        }
+    }
 
     // 4. Mid-stream failure AFTER first text chunk MUST NOT replay on backup!
     state.reset_account_health(Some("default"));

@@ -329,7 +329,7 @@ pub(super) fn parse_with_profile(
         }
     }
     chat.insert("messages".into(), json!(messages));
-    let mut completion = super::parse_with_profile(&Value::Object(chat), models, policy)?;
+    let mut completion = super::parse_with_profile_mode(&Value::Object(chat), models, policy, false)?;
     completion.instructions_bytes = instructions_bytes;
     Ok(completion)
 }
