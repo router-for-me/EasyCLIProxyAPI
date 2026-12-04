@@ -296,13 +296,16 @@ impl Pool {
             rpc::Rejection::Authentication | rpc::Rejection::Permission => {
                 (settings.cooldown_max_secs, "auth_required")
             }
+            rpc::Rejection::AccountRestricted => (settings.cooldown_max_secs, "account_restricted"),
             rpc::Rejection::Unknown => ((settings.cooldown_base_secs / 4).max(5), "upstream_error"),
             rpc::Rejection::InvalidRequest => return,
         };
         let key = (
             account_id.to_string(),
             match kind {
-                rpc::Rejection::Authentication | rpc::Rejection::Permission => None,
+                rpc::Rejection::Authentication
+                | rpc::Rejection::Permission
+                | rpc::Rejection::AccountRestricted => None,
                 _ => model.map(str::to_owned),
             },
         );
@@ -542,6 +545,12 @@ fn select<'a>(
             .iter()
             .find(|c| c.route == *pin)
             .ok_or(AdmissionError::Stale)?;
+        if runtime
+            .get(&pin.id)
+            .is_some_and(|entry| entry.auth_state == AccountAuthState::AuthRequired)
+        {
+            return Err(AdmissionError::Stale);
+        }
         if operating.contains(&pin.id) {
             return Err(AdmissionError::Busy);
         }
@@ -592,7 +601,7 @@ fn select<'a>(
         }
         if saw_auth_required {
             return Err(AdmissionError::NoHealthyAccount(
-                "All eligible ACP accounts require re-authentication".into(),
+                "All eligible ACP accounts require attention before they can be used".into(),
             ));
         }
         if !excluded.is_empty() {
@@ -958,6 +967,29 @@ mod tests {
             .unwrap()
             .route,
             candidates[4].route
+        );
+        let runtime = BTreeMap::from([(
+            candidates[4].route.id.clone(),
+            AccountRuntime {
+                auth_state: AccountAuthState::AuthRequired,
+                ..Default::default()
+            },
+        )]);
+        assert_eq!(
+            select(
+                &candidates,
+                &mut inner,
+                &settings,
+                &rr,
+                Some(&candidates[4].route),
+                None,
+                &empty_set,
+                &empty_set,
+                &runtime,
+                now,
+            )
+            .unwrap_err(),
+            AdmissionError::Stale,
         );
     }
 
