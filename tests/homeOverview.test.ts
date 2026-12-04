@@ -3,11 +3,18 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import {
   countHomeProviderKeys,
   loadHomeOverview,
+  loadHomeUsage,
   normalizeHomeModels,
   reconcileHomeModels,
   summarizeHomeCredentials,
   summarizeHomeUsage,
 } from '../src/services/homeOverview';
+import { usagePreferences } from '../src/services/usagePreferences';
+import {
+  saveUsageCustomEnd,
+  saveUsageCustomStart,
+  saveUsageRange,
+} from '../src/services/usageRange';
 
 describe('home overview aggregation', () => {
   it('measures success over completed requests and leaves empty/canceled-only windows unmeasured', () => {
@@ -106,14 +113,31 @@ describe('home overview aggregation', () => {
 
 describe('home overview loading', () => {
   let originalWindow: PropertyDescriptor | undefined;
-  beforeEach(() => {
+  let originalStorage: PropertyDescriptor | undefined;
+  beforeEach(async () => {
     originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const values = new Map<string, string>();
+    const memoryStorage: Storage = {
+      get length() { return values.size; },
+      key: (index) => [...values.keys()][index] ?? null,
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => { values.set(key, value); },
+      removeItem: (key) => { values.delete(key); },
+      clear: () => values.clear(),
+    };
     Object.defineProperty(globalThis, 'window', { value: {}, writable: true, configurable: true });
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => memoryStorage });
+    await usagePreferences.initialize({ load: async () => ({}), save: async () => {} });
   });
-  afterEach(() => {
+  afterEach(async () => {
     clearMocks();
+    await usagePreferences.flush();
+    await usagePreferences.initialize({ load: async () => ({}), save: async () => {} });
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
     else Reflect.deleteProperty(globalThis, 'window');
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
   });
 
   const usage = { totalRequests: 5, successCount: 4, failureCount: 1, canceledCount: 0 };
@@ -130,6 +154,56 @@ describe('home overview loading', () => {
       usage: { ...usage, successRate: 80 }, credentials: null, providerKeys: null, models: null, errors: {},
     });
     expect(calls).toEqual(['get_usage_overview']);
+  });
+
+  it('follows the saved usage records range preference including all-time and custom bounds', async () => {
+    const nowMs = Date.parse('2026-10-03T08:30:00Z');
+    const queries: Array<unknown> = [];
+    mockIPC((command, args) => {
+      expect(command).toBe('get_usage_overview');
+      queries.push(args?.query);
+      return usage;
+    });
+
+    saveUsageRange('4h');
+    await loadHomeOverview(false, nowMs);
+    expect(queries.at(-1)).toEqual({
+      start: '2026-10-03T04:30:00.000Z',
+      end: '2026-10-03T08:30:00.000Z',
+    });
+
+    saveUsageRange('7d');
+    await loadHomeUsage(nowMs);
+    expect(queries.at(-1)).toEqual({
+      start: '2026-09-26T08:30:00.000Z',
+      end: '2026-10-03T08:30:00.000Z',
+    });
+
+    saveUsageRange('today');
+    await loadHomeUsage(nowMs);
+    const localNow = new Date(nowMs);
+    const expectedTodayStart = new Date(
+      localNow.getFullYear(),
+      localNow.getMonth(),
+      localNow.getDate(),
+    ).toISOString();
+    expect(queries.at(-1)).toEqual({
+      start: expectedTodayStart,
+      end: '2026-10-03T08:30:00.000Z',
+    });
+
+    saveUsageRange('all');
+    await loadHomeOverview(false, nowMs);
+    expect(queries.at(-1)).toEqual({});
+
+    saveUsageRange('custom');
+    saveUsageCustomStart('2026-10-01T10:00');
+    saveUsageCustomEnd('2026-10-02T18:30');
+    await loadHomeOverview(false, nowMs);
+    expect(queries.at(-1)).toEqual({
+      start: new Date('2026-10-01T10:00').toISOString(),
+      end: new Date('2026-10-02T18:30').toISOString(),
+    });
   });
 
   it('uses the credential and raw provider config endpoints plus the dedicated core model command', async () => {

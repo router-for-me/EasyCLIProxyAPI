@@ -1,4 +1,9 @@
 import { invokeUsage } from './usage';
+import {
+  buildUsageRangeQuery,
+  loadUsageRangeSelection,
+  type UsageRangeSelection,
+} from './usageRange';
 import { remoteTargetRevision } from './remoteCpa';
 import { invoke } from './platform';
 import { dedupeAuthFiles, isOAuthCredentialFile } from './authFiles';
@@ -153,14 +158,23 @@ async function loadProviderKeys(): Promise<number> {
   }
 }
 
-export async function loadHomeOverview(coreReady: boolean, nowMs = Date.now()): Promise<HomeOverviewSnapshot> {
-  const query = {
-    start: new Date(nowMs - 24 * 60 * 60_000).toISOString(),
-    end: new Date(nowMs).toISOString(),
-  };
+/** 按指定（或当前已保存的使用记录）时间范围查询首页用量摘要 */
+export async function loadHomeUsage(
+  nowMs = Date.now(),
+  usageRange: UsageRangeSelection = loadUsageRangeSelection(),
+): Promise<HomeUsageSummary> {
+  const query = buildUsageRangeQuery(usageRange, nowMs);
+  return summarizeHomeUsage(await invokeUsage<unknown>('get_usage_overview', { query }));
+}
+
+export async function loadHomeOverview(
+  coreReady: boolean,
+  nowMs = Date.now(),
+  usageRange: UsageRangeSelection = loadUsageRangeSelection(),
+): Promise<HomeOverviewSnapshot> {
   const [usage, credentials, providerKeys, models] = await Promise.allSettled([
     // Usage is stored locally and remains meaningful while the core is stopped.
-    invokeUsage<unknown>('get_usage_overview', { query }).then(summarizeHomeUsage),
+    loadHomeUsage(nowMs, usageRange),
     coreReady ? managementApi.get('/credentials').then(summarizeHomeCredentials) : Promise.resolve(null),
     coreReady ? loadProviderKeys() : Promise.resolve(null),
     coreReady ? invoke<unknown>('get_core_models', { targetRevision: remoteTargetRevision() }).then(normalizeHomeModels) : Promise.resolve(null),
