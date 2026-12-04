@@ -3,16 +3,31 @@ import { RefreshCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { requestRateColor } from '../services/authFileRequests';
 import type { HomeOverviewSnapshot } from '../services/homeOverview';
+import {
+  DEFAULT_USAGE_RANGE_SELECTION,
+  formatUsageRangePeriod,
+  type UsageRangeSelection,
+} from '../services/usageRange';
 
-export function HomeOverviewCards({ snapshot, loading, coreReady, onRefresh, onNavigate, actions }: {
+export function HomeOverviewCards({
+  snapshot,
+  usageRange = DEFAULT_USAGE_RANGE_SELECTION,
+  loading,
+  coreReady,
+  onRefresh,
+  onNavigate,
+  actions,
+}: {
   snapshot: HomeOverviewSnapshot | null;
+  usageRange?: UsageRangeSelection;
   loading: boolean;
   coreReady: boolean;
   onRefresh: () => void;
   onNavigate?: (pageId: string) => void;
   actions?: ReactNode;
 }) {
-  const { t, formatNumber } = useI18n();
+  const { locale, t, formatNumber } = useI18n();
+  const period = formatUsageRangePeriod(usageRange, t, locale);
   const usage = snapshot?.usage;
   const credentials = snapshot?.credentials;
   const rate = usage?.successRate;
@@ -65,7 +80,10 @@ export function HomeOverviewCards({ snapshot, loading, coreReady, onRefresh, onN
   return (
     <section className="home-overview" aria-labelledby="home-overview-title" aria-busy={loading}>
       <div className="home-overview-heading">
-        <div className="home-overview-label"><h2 id="home-overview-title">{t('home.overview.title')}</h2><span>{t('home.overview.period')}</span></div>
+        <div className="home-overview-label">
+          <h2 id="home-overview-title">{t('home.overview.title')}</h2>
+          <span data-overview-period={usageRange.range} title={period.title}>{period.label}</span>
+        </div>
         <div className="home-overview-actions">{actions}<button type="button" className="icon-button quiet small-button" aria-label={t('home.overview.refresh')} title={t('home.overview.refresh')} disabled={loading} onClick={onRefresh}><RefreshCw size={14} className={loading ? 'spin' : undefined} /></button></div>
       </div>
       <div className="surface-card home-stat-grid">

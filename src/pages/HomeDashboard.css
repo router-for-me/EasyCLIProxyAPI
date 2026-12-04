@@ -71,8 +71,8 @@
 
 .home-overview-heading { flex-wrap: wrap; margin: 0 2px 10px; }
 .home-overview-heading > div { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
-.home-overview-heading .home-overview-label { gap: 12px; }
-.home-overview-label > span { font-size: 12px; color: var(--text-secondary); }
+.home-overview-heading .home-overview-label { flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.home-overview-label > span { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .home-overview-actions { margin-left: auto; flex-wrap: wrap; }
 .model-catalog-refresh { display: inline-flex; align-items: center; gap: 6px; }
 .home-overview-actions .core-health-entry { gap: 8px 12px; }
