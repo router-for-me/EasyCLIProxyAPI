@@ -22,13 +22,13 @@ export const allowedMacosRunners = new Set([
   'macos-26-intel',
 ]);
 
-export function resolveBuildMatrix({ version, eventName, rollingPreview = false, macosRunner = '' }) {
+export function resolveBuildMatrix({ version, eventName, macosRunner = '' }) {
   const requestedMacosRunner = String(macosRunner ?? '').trim();
   if (requestedMacosRunner && !allowedMacosRunners.has(requestedMacosRunner)) {
     throw new Error(`Unsupported macOS runner: ${requestedMacosRunner}`);
   }
   // A PR tests all platforms even if its source is a Preview checkout.
-  const isPreview = eventName !== 'pull_request' && (rollingPreview || isPreviewVersion(version));
+  const isPreview = eventName !== 'pull_request' && isPreviewVersion(version);
   const selected = isPreview
     ? fullReleaseMatrix.filter(({ os, arch }) => os === 'windows' && arch === 'amd64')
     : fullReleaseMatrix;
@@ -48,7 +48,6 @@ if (import.meta.url === (process.argv[1] ? pathToFileURL(resolve(process.argv[1]
   const { isPreview, matrix } = resolveBuildMatrix({
     version: process.argv[2] ?? process.env.RESOLVED_VERSION,
     eventName: process.env.EVENT_NAME,
-    rollingPreview: process.env.MIAOMIAO_PREVIEW === 'true',
     macosRunner: process.env.MACOS_RUNNER,
   });
   console.log(`is_preview=${isPreview}`);
