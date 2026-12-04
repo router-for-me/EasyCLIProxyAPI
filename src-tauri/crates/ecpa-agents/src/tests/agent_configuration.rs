@@ -2018,24 +2018,159 @@ fn zcode_catalog_editor_preserves_native_rule_fields_and_empty_visibility() {
 
 #[test]
 fn zcode_preserves_catalog_visibility_and_model_order() {
-    let models = test_agent_models(&["first", "second"]);
-    let render = |existing: Option<&str>| build_zcode_agent_config(
-        existing, "http://127.0.0.1:8317/v1", DEFAULT_API_KEY, "first", &models,
+    let home = agent_test_home("zcode-catalog-visibility-and-order");
+    let path = home.join(".zcode/v2/provider_config.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let models = test_agent_models(&["first", "second", "third"]);
+    let render = |existing: Option<&str>, model: &str| build_zcode_agent_config(
+        existing, "http://127.0.0.1:8317/v1", DEFAULT_API_KEY, model, &models,
     ).unwrap();
-    let initial = render(None);
+    let initial = render(None, "first");
     let mut root: serde_json::Value = serde_json::from_str(&initial).unwrap();
     let provider = &root["config"]["providerConfigRules"]["providerRules"][0]["config"];
-    assert_eq!(provider["personalModelIds"], serde_json::json!(["first", "second"]));
-    assert_eq!(provider["modelOrder"], serde_json::json!(["first", "second"]));
-    for visible in [serde_json::json!(["second"]), serde_json::json!([])] {
+    assert_eq!(provider["personalModelIds"], serde_json::json!(["first", "second", "third"]));
+    assert_eq!(provider["modelOrder"], serde_json::json!(["first", "second", "third"]));
+
+    // Updating while keeping an already-enabled default model must keep hidden
+    // models hidden and preserve the user's custom model order.
+    {
         let provider = &mut root["config"]["providerConfigRules"]["providerRules"][0]["config"];
-        provider["personalModelIds"] = visible.clone();
+        provider["personalModelIds"] = serde_json::json!(["second"]);
         provider["modelOrder"] = serde_json::json!(["second", "first"]);
-        let updated: serde_json::Value = serde_json::from_str(&render(Some(&root.to_string()))).unwrap();
-        let provider = &updated["config"]["providerConfigRules"]["providerRules"][0]["config"];
-        assert_eq!(provider["personalModelIds"], visible);
-        assert_eq!(provider["modelOrder"], serde_json::json!(["second", "first"]));
     }
+    let preserved_text = render(Some(&root.to_string()), "second");
+    let preserved: serde_json::Value = serde_json::from_str(&preserved_text).unwrap();
+    let provider = &preserved["config"]["providerConfigRules"]["providerRules"][0]["config"];
+    assert_eq!(provider["personalModelIds"], serde_json::json!(["second"]));
+    assert_eq!(provider["modelOrder"], serde_json::json!(["second", "first"]));
+    fs::write(&path, &preserved_text).unwrap();
+    assert_eq!(
+        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
+        (true, Some("second".to_string()))
+    );
+
+    // Applying or repairing with a default model that is missing from
+    // personalModelIds must include only that selected model (not re-enable
+    // other hidden models) so ZCode can load it and status becomes configured.
+    for (visible, expected_visible) in [
+        (serde_json::json!(["second"]), serde_json::json!(["second", "first"])),
+        (serde_json::json!([]), serde_json::json!(["first"])),
+    ] {
+        let provider = &mut root["config"]["providerConfigRules"]["providerRules"][0]["config"];
+        provider["personalModelIds"] = visible;
+        provider["modelOrder"] = serde_json::json!(["second", "first"]);
+        let updated_text = render(Some(&root.to_string()), "first");
+        let updated: serde_json::Value = serde_json::from_str(&updated_text).unwrap();
+        let provider = &updated["config"]["providerConfigRules"]["providerRules"][0]["config"];
+        assert_eq!(provider["personalModelIds"], expected_visible);
+        assert_eq!(provider["modelOrder"], serde_json::json!(["second", "first"]));
+        fs::write(&path, &updated_text).unwrap();
+        assert_eq!(
+            inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
+            (true, Some("first".to_string()))
+        );
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn zcode_repair_includes_selected_default_model_in_personal_model_ids() {
+    let home = agent_test_home("zcode-repair-selected-default-model");
+    let path = home.join(".zcode/v2/provider_config.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let models = test_agent_models(&["qwenwork/flash", "glm-5.3-flash", "hidden-model"]);
+    let broken = serde_json::json!({
+        "schemaVersion": 1,
+        "config": {
+            "providerOrder": ["cpa-gui"],
+            "providerConfigRules": {
+                "providerRules": [{
+                    "providerId": "cpa-gui",
+                    "providerName": "EasyCLIProxyAPI",
+                    "enabled": true,
+                    "config": {
+                        "group": "standard-personal",
+                        "access": { "type": "api-key", "apiKey": DEFAULT_API_KEY },
+                        "api": { "type": "anthropic-messages", "baseUrl": "http://127.0.0.1:8317/v1" },
+                        "personalModelIds": ["glm-5.3-flash"],
+                        "modelOrder": ["glm-5.3-flash", "gone-model"]
+                    }
+                }]
+            },
+            "modelConfigRules": { "providerModelRules": [], "manualProviderModelRules": [] },
+            "defaultModelSelection": {
+                "providerId": "cpa-gui",
+                "modelId": "qwenwork/flash"
+            }
+        }
+    })
+    .to_string();
+    fs::write(&path, &broken).unwrap();
+    assert_eq!(
+        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
+        (false, Some("qwenwork/flash".to_string()))
+    );
+
+    let repaired = build_zcode_agent_config(
+        Some(&broken),
+        "http://127.0.0.1:8317/v1",
+        DEFAULT_API_KEY,
+        "qwenwork/flash",
+        &models,
+    )
+    .unwrap();
+    fs::write(&path, &repaired).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&repaired).unwrap();
+    let provider = &value["config"]["providerConfigRules"]["providerRules"][0]["config"];
+    assert_eq!(
+        provider["personalModelIds"],
+        serde_json::json!(["glm-5.3-flash", "qwenwork/flash"])
+    );
+    assert_eq!(
+        provider["modelOrder"],
+        serde_json::json!(["glm-5.3-flash", "qwenwork/flash"])
+    );
+    assert_eq!(
+        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
+        (true, Some("qwenwork/flash".to_string()))
+    );
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn zcode_catalog_editor_updates_default_model_when_disabling_active_model() {
+    let home = agent_test_home("zcode-catalog-disable-default");
+    let config_dir = zcode_config_directory(&home);
+    fs::create_dir_all(&config_dir).unwrap();
+    let path = config_dir.join(ZCODE_PROVIDER_CONFIG_FILE);
+    let models = test_agent_models(&["first", "second"]);
+    let initial = build_zcode_agent_config(
+        None,
+        "http://127.0.0.1:8317/v1",
+        DEFAULT_API_KEY,
+        "first",
+        &models,
+    )
+    .unwrap();
+    fs::write(&path, &initial).unwrap();
+    assert_eq!(
+        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
+        (true, Some("first".to_string()))
+    );
+
+    let mut snapshot = zcode_editor_snapshot(&home, &models).unwrap();
+    snapshot.models.iter_mut().find(|m| m.id == "first").unwrap().enabled = false;
+    let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest {
+        models: snapshot.models,
+        model_order: snapshot.model_order,
+    })
+    .unwrap();
+    assert_eq!(saved.default_model.as_deref(), Some("second"));
+    assert_eq!(
+        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
+        (true, Some("second".to_string()))
+    );
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
