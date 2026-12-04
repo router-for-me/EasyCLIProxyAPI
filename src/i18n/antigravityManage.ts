@@ -257,7 +257,7 @@ const zhCNFlat = Object.fromEntries(
 
 const zhTWMessages = createTraditionalMessages(zhCNFlat);
 
-const ptBRMessages: Record<AntigravityManageMessageKey, string> = {
+export const antigravityManagePtBR: Partial<Record<AntigravityManageMessageKey, string>> = {
   title: 'Gerenciador do Antigravity',
   description: 'Conecte a API local do CPA e modelos compatíveis com OpenAI por meio de uma cópia isolada do Antigravity CPA no diretório de execução, sem alterar a instalação original.',
   tabModels: 'Modelos',
@@ -432,6 +432,7 @@ const ptBRMessages: Record<AntigravityManageMessageKey, string> = {
   colTurns: 'Turnos',
   colTokens: 'Tokens entrada / cache',
 };
+
 export function agyManageText(
   key: AntigravityManageMessageKey,
   locale: AppLocale = getCurrentLocale(),
@@ -439,7 +440,7 @@ export function agyManageText(
 ): string {
   let text: string;
   if (locale === 'pt-BR') {
-    text = ptBRMessages[key] ?? messages[key][1] ?? messages[key][0];
+    text = antigravityManagePtBR[key] ?? messages[key][1] ?? messages[key][0];
   } else if (locale === 'zh-TW') {
     text = zhTWMessages[key] ?? messages[key][0];
   } else if (locale === 'ja') {
