@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn validate_core_api_key(api_key: &str) -> Result<(), String> {
+pub fn validate_core_api_key(api_key: &str) -> Result<(), String> {
     if api_key.is_empty() {
         return Err("Authentication key cannot be empty".to_string());
     }
@@ -13,7 +13,7 @@ pub(crate) fn validate_core_api_key(api_key: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_api_key_remark(remark: &str) -> Result<(), String> {
+pub fn validate_api_key_remark(remark: &str) -> Result<(), String> {
     if remark.chars().count() > 80 {
         return Err("Key note cannot exceed 80 characters".to_string());
     }
@@ -23,7 +23,7 @@ pub(crate) fn validate_api_key_remark(remark: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn validate_api_access_provider_section(section: &str) -> Result<(), String> {
+pub fn validate_api_access_provider_section(section: &str) -> Result<(), String> {
     if matches!(
         section,
         "gemini-api-key" | "interactions-api-key" | "vertex-api-key" | "codex-api-key"
@@ -35,12 +35,12 @@ pub(crate) fn validate_api_access_provider_section(section: &str) -> Result<(), 
     }
 }
 
-pub(crate) fn api_access_key_hash(value: &str) -> Option<String> {
+pub fn api_access_key_hash(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty()).then(|| sha256_bytes(value.as_bytes()))
 }
 
-pub(crate) fn usage_provider_section(provider: &str) -> Option<&'static str> {
+pub fn usage_provider_section(provider: &str) -> Option<&'static str> {
     match provider.trim().to_ascii_lowercase().as_str() {
         "codex" => Some("codex-api-key"),
         "claude" => Some("claude-api-key"),
@@ -55,7 +55,7 @@ pub(crate) fn usage_provider_section(provider: &str) -> Option<&'static str> {
 }
 
 impl GuiConfigFile {
-    pub(crate) fn api_access_remark_for_source(
+    pub fn api_access_remark_for_source(
         &self,
         provider: &str,
         source: &str,
@@ -137,7 +137,7 @@ pub fn generate_management_secret_key() -> Result<String, String> {
     Ok(out)
 }
 
-pub(crate) fn mask_management_secret_key(secret_key: &str) -> Option<String> {
+pub fn mask_management_secret_key(secret_key: &str) -> Option<String> {
     let value = secret_key.trim();
     if value.is_empty() || is_hashed_management_secret_key(value) {
         return None;
@@ -151,7 +151,7 @@ pub(crate) fn mask_management_secret_key(secret_key: &str) -> Option<String> {
     Some(format!("{prefix}••••••{suffix}"))
 }
 
-pub(crate) fn validate_management_secret_key(secret_key: &str) -> Result<(), String> {
+pub fn validate_management_secret_key(secret_key: &str) -> Result<(), String> {
     if secret_key.chars().count() > 512 {
         return Err("Management key cannot exceed 512 characters".to_string());
     }
@@ -177,7 +177,7 @@ pub fn validate_strong_management_secret_key(secret_key: &str) -> Result<(), Str
 // to the same usable credential. A disabled kernel stays disabled.
 // When no usable plaintext key exists on either side, generate a fresh strong
 // random key rather than falling back to the legacy `123456` literal.
-pub(crate) fn recover_management_secret(
+pub fn recover_management_secret(
     imported: &str,
     saved: Option<&str>,
     kernel_key: Option<&str>,
@@ -204,18 +204,18 @@ pub(crate) fn recover_management_secret(
     Ok((generate_management_secret_key()?, true))
 }
 
-pub(crate) fn normalize_management_secret_key(secret_key: String) -> Result<String, String> {
+pub fn normalize_management_secret_key(secret_key: String) -> Result<String, String> {
     let secret_key = secret_key.trim().to_string();
     validate_strong_management_secret_key(&secret_key)?;
     Ok(secret_key)
 }
 
-pub(crate) fn is_example_core_api_key(api_key: &str) -> bool {
+pub fn is_example_core_api_key(api_key: &str) -> bool {
     let value = api_key.trim();
     value == "your-api-key" || value.starts_with("your-api-key-")
 }
 
-pub(crate) fn is_hashed_management_secret_key(secret_key: &str) -> bool {
+pub fn is_hashed_management_secret_key(secret_key: &str) -> bool {
     let value = secret_key.trim();
     value.starts_with("$2a$")
         || value.starts_with("$2b$")
@@ -229,14 +229,14 @@ pub(crate) fn is_hashed_management_secret_key(secret_key: &str) -> bool {
         || value.starts_with("sha512:")
 }
 
-pub(crate) fn validate_routing_strategy(strategy: &str) -> Result<(), String> {
+pub fn validate_routing_strategy(strategy: &str) -> Result<(), String> {
     if matches!(strategy, "round-robin" | "weighted-round-robin" | "fill-first") {
         return Ok(());
     }
     Err("Routing strategy supports round-robin, weighted-round-robin, or fill-first".to_string())
 }
 
-pub(crate) fn normalize_optional_config_string(
+pub fn normalize_optional_config_string(
     value: String,
     field_name: &str,
 ) -> Result<String, String> {
@@ -247,7 +247,7 @@ pub(crate) fn normalize_optional_config_string(
     Ok(value)
 }
 
-pub(crate) fn normalize_session_affinity_ttl(value: String) -> Result<String, String> {
+pub fn normalize_session_affinity_ttl(value: String) -> Result<String, String> {
     let value = normalize_optional_config_string(value, "Session affinity TTL")?;
     if value.is_empty() {
         return Ok(value);
@@ -275,7 +275,7 @@ pub(crate) fn normalize_session_affinity_ttl(value: String) -> Result<String, St
     Ok(if nanos < 1_000_000_000.0 { "1s".to_string() } else { value })
 }
 
-pub(crate) fn normalize_core_tls_settings(
+pub fn normalize_core_tls_settings(
     settings: CoreTlsSettings,
 ) -> Result<CoreTlsSettings, String> {
     let cert = normalize_optional_config_string(settings.cert, "TLS certificate path")?;
@@ -294,11 +294,11 @@ pub(crate) fn normalize_core_tls_settings(
 }
 
 #[cfg(test)]
-pub(crate) fn core_loopback_origin(port: u16, tls_enabled: bool) -> String {
+pub fn core_loopback_origin(port: u16, tls_enabled: bool) -> String {
     core_origin("127.0.0.1", port, tls_enabled)
 }
 
-pub(crate) fn core_connect_host(listen_host: &str) -> String {
+pub fn core_connect_host(listen_host: &str) -> String {
     let host = listen_host
         .trim()
         .strip_prefix('[')
@@ -311,7 +311,7 @@ pub(crate) fn core_connect_host(listen_host: &str) -> String {
     }
 }
 
-pub(crate) fn core_origin(listen_host: &str, port: u16, tls_enabled: bool) -> String {
+pub fn core_origin(listen_host: &str, port: u16, tls_enabled: bool) -> String {
     let scheme = if tls_enabled { "https" } else { "http" };
     let host = core_connect_host(listen_host);
     let url_host = if host.contains(':') {
@@ -322,7 +322,7 @@ pub(crate) fn core_origin(listen_host: &str, port: u16, tls_enabled: bool) -> St
     format!("{scheme}://{url_host}:{port}")
 }
 
-pub(crate) fn managed_core_tls_enabled() -> bool {
+pub fn managed_core_tls_enabled() -> bool {
     #[cfg(test)]
     {
         false
@@ -335,7 +335,7 @@ pub(crate) fn managed_core_tls_enabled() -> bool {
     }
 }
 
-pub(crate) fn managed_core_loopback_origin(port: u16) -> String {
+pub fn managed_core_loopback_origin(port: u16) -> String {
     if let Ok(origin) = crate::remote_cpa::AGENT_ORIGIN.try_with(Clone::clone) { return origin; }
     #[cfg(test)]
     {
@@ -350,7 +350,7 @@ pub(crate) fn managed_core_loopback_origin(port: u16) -> String {
     }
 }
 
-pub(crate) fn config_update_error_with_rollback(
+pub fn config_update_error_with_rollback(
     error: String,
     rollback_error: Option<String>,
 ) -> String {
@@ -360,7 +360,7 @@ pub(crate) fn config_update_error_with_rollback(
     }
 }
 
-pub(crate) fn merge_core_config_yaml(
+pub fn merge_core_config_yaml(
     template: &str,
     current: Option<&str>,
     config: &GuiConfigFile,
@@ -458,7 +458,7 @@ pub(crate) fn merge_core_config_yaml(
     sanitize_unsupported_provider_disabled_yaml(&managed)
 }
 
-pub(crate) fn merge_core_config_fields(
+pub fn merge_core_config_fields(
     template: &str,
     current: Option<&str>,
 ) -> Result<String, String> {
@@ -475,7 +475,7 @@ pub(crate) fn merge_core_config_fields(
     merge_core_config_value(template, current_value)
 }
 
-pub(crate) fn merge_core_config_value(
+pub fn merge_core_config_value(
     template: &str,
     current: Option<serde_norway::Value>,
 ) -> Result<String, String> {
@@ -499,7 +499,7 @@ pub(crate) fn merge_core_config_value(
     Ok(rendered)
 }
 
-pub(crate) fn patch_core_network_yaml(
+pub fn patch_core_network_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
@@ -510,7 +510,7 @@ pub(crate) fn patch_core_network_yaml(
     })
 }
 
-pub(crate) fn patch_core_network_routing_yaml(
+pub fn patch_core_network_routing_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
@@ -580,7 +580,7 @@ pub(crate) fn patch_core_network_routing_yaml(
     })
 }
 
-pub(crate) fn patch_core_network_endpoint_yaml(
+pub fn patch_core_network_endpoint_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
@@ -597,7 +597,7 @@ pub(crate) fn patch_core_network_endpoint_yaml(
     })
 }
 
-pub(crate) fn patch_core_retry_yaml(
+pub fn patch_core_retry_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
@@ -645,7 +645,7 @@ pub(crate) fn patch_core_retry_yaml(
     })
 }
 
-pub(crate) fn patch_core_session_routing_yaml(
+pub fn patch_core_session_routing_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
@@ -667,7 +667,7 @@ pub(crate) fn patch_core_session_routing_yaml(
     })
 }
 
-pub(crate) fn merge_yaml_values(base: &mut serde_norway::Value, current: serde_norway::Value) {
+pub fn merge_yaml_values(base: &mut serde_norway::Value, current: serde_norway::Value) {
     match (base, current) {
         (
             serde_norway::Value::Mapping(base_mapping),
@@ -685,7 +685,7 @@ pub(crate) fn merge_yaml_values(base: &mut serde_norway::Value, current: serde_n
     }
 }
 
-pub(crate) fn apply_network_settings(
+pub fn apply_network_settings(
     document: &mut serde_norway::Value,
     config: &GuiConfigFile,
 ) -> Result<(), String> {
@@ -705,7 +705,7 @@ pub(crate) fn apply_network_settings(
     Ok(())
 }
 
-pub(crate) fn apply_gui_managed_settings(
+pub fn apply_gui_managed_settings(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<String, String> {
@@ -882,7 +882,7 @@ pub(crate) fn apply_gui_managed_settings(
     Ok(updated)
 }
 
-pub(crate) fn write_bytes_directly(path: &Path, content: &[u8]) -> Result<(), String> {
+pub fn write_bytes_directly(path: &Path, content: &[u8]) -> Result<(), String> {
     write_bytes_directly_inner(path, content, true)
 }
 
@@ -952,7 +952,7 @@ pub fn write_bytes_atomically(path: &Path, content: &[u8]) -> Result<(), String>
     Ok(())
 }
 
-pub(crate) fn normalized_config_path(path: &Path) -> PathBuf {
+pub fn normalized_config_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -962,7 +962,7 @@ pub fn remember_software_write(path: &Path, content: &[u8]) {
     }
 }
 
-pub(crate) fn consume_software_write(path: &Path) -> bool {
+pub fn consume_software_write(path: &Path) -> bool {
     let Ok(content) = fs::read(path) else {
         return false;
     };
@@ -976,8 +976,8 @@ pub(crate) fn consume_software_write(path: &Path) -> bool {
         .is_some_and(|expected_hash| expected_hash == hash)
 }
 
-#[cfg(test)]
-pub(crate) fn write_yaml_if_changed(path: &Path, content: &str) -> Result<bool, String> {
+#[doc(hidden)]
+pub fn write_yaml_if_changed(path: &Path, content: &str) -> Result<bool, String> {
     if fs::read_to_string(path).ok().as_deref() == Some(content) {
         return Ok(false);
     }
@@ -987,7 +987,7 @@ pub(crate) fn write_yaml_if_changed(path: &Path, content: &str) -> Result<bool, 
     Ok(true)
 }
 
-pub(crate) fn write_core_config_if_changed(path: &Path, content: &str) -> Result<bool, String> {
+pub fn write_core_config_if_changed(path: &Path, content: &str) -> Result<bool, String> {
     if fs::read_to_string(path).ok().as_deref() == Some(content) {
         return Ok(false);
     }
@@ -1004,7 +1004,7 @@ pub fn replace_file_atomically(
 }
 
 #[cfg(windows)]
-pub(crate) fn retry_windows_file_replace(
+pub fn retry_windows_file_replace(
     mut replace: impl FnMut() -> io::Result<()>,
     mut wait: impl FnMut(Duration),
 ) -> io::Result<()> {
@@ -1039,8 +1039,7 @@ pub(crate) fn retry_windows_file_replace(
     }
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn is_wsl_path(path: &Path) -> bool {
+pub fn is_wsl_path(path: &Path) -> bool {
     let normalized = path
         .to_string_lossy()
         .replace('/', "\\")
@@ -1101,17 +1100,17 @@ pub fn replace_file_atomically(
     )
 }
 
-pub(crate) fn fixed_oauth_dir() -> Result<PathBuf, String> {
+pub fn fixed_oauth_dir() -> Result<PathBuf, String> {
     Ok(core_base_dir()?.join(OAUTH_DIR_NAME))
 }
 
-pub(crate) fn auth_dir_path_for_core(auth_dir: &str, install_dir: &Path) -> Result<PathBuf, String> {
+pub fn auth_dir_path_for_core(auth_dir: &str, install_dir: &Path) -> Result<PathBuf, String> {
     let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let user_home = env::var_os(variable).filter(|value| !value.is_empty()).map(PathBuf::from);
     auth_dir_path_for_core_with_home(auth_dir, install_dir, user_home.as_deref())
 }
 
-pub(crate) fn auth_dir_path_for_core_with_home(
+pub fn auth_dir_path_for_core_with_home(
     auth_dir: &str,
     install_dir: &Path,
     user_home: Option<&Path>,
@@ -1134,14 +1133,14 @@ fn resolve_core_relative_path(path: &Path, install_dir: &Path) -> PathBuf {
     })
 }
 
-pub(crate) fn core_logs_dir_path(auth_dir: &str, install_dir: &Path) -> Result<PathBuf, String> {
+pub fn core_logs_dir_path(auth_dir: &str, install_dir: &Path) -> Result<PathBuf, String> {
     let writable_base = ["WRITABLE_PATH", "writable_path"].into_iter().find_map(|key| {
         env::var(key).ok().filter(|value| !value.trim().is_empty())
     });
     core_logs_dir_path_with_base(auth_dir, install_dir, writable_base.as_deref())
 }
 
-pub(crate) fn core_logs_dir_path_with_base(
+pub fn core_logs_dir_path_with_base(
     auth_dir: &str,
     install_dir: &Path,
     writable_base: Option<&str>,
@@ -1199,7 +1198,7 @@ fn normalize_path_lexically(path: &Path) -> PathBuf {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn auth_dir_is_inside_macos_app_bundle(path: &Path) -> bool {
+pub fn auth_dir_is_inside_macos_app_bundle(path: &Path) -> bool {
     let normalized = normalize_path_lexically(path);
     let mut previous_component_was_app = false;
     for component in normalized.components() {
@@ -1378,7 +1377,7 @@ fn copy_auth_directory(source: &Path, destination: &Path) -> Result<(), String> 
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn migrate_auth_dir_from_macos_app_bundle(
+pub fn migrate_auth_dir_from_macos_app_bundle(
     config: &mut GuiConfigFile,
     install_dir: &Path,
     persistent_auth_dir: &Path,
@@ -1464,7 +1463,7 @@ fn auth_directory_has_json_files(path: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-pub(crate) fn recover_relative_oauth_dir(
+pub fn recover_relative_oauth_dir(
     config: &mut GuiConfigFile,
     install_dir: &Path,
     persistent_auth_dir: &Path,
@@ -1482,7 +1481,7 @@ pub(crate) fn recover_relative_oauth_dir(
     Ok(true)
 }
 
-pub(crate) fn migrate_auth_dir_at(
+pub fn migrate_auth_dir_at(
     config: &mut GuiConfigFile,
     install_dir: &Path,
     persistent_auth_dir: &Path,
@@ -1502,22 +1501,22 @@ pub(crate) fn migrate_auth_dir_at(
     Ok(migrated || recovered)
 }
 
-pub(crate) fn should_import_core_api_keys(
+pub fn should_import_core_api_keys(
     had_existing_gui_config: bool,
     core_api_keys: &[String],
 ) -> bool {
     had_existing_gui_config || !core_api_keys.is_empty()
 }
 
-pub(crate) fn file_modified_time(path: &Path) -> Option<SystemTime> {
+pub fn file_modified_time(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-pub(crate) fn strip_utf8_bom(content: &str) -> &str {
+pub fn strip_utf8_bom(content: &str) -> &str {
     content.strip_prefix('\u{feff}').unwrap_or(content)
 }
 
-pub(crate) fn patch_core_yaml_from_gui_config(
+pub fn patch_core_yaml_from_gui_config(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<String, String> {
@@ -1529,7 +1528,7 @@ pub(crate) fn patch_core_yaml_from_gui_config(
     Ok(updated)
 }
 
-pub(crate) fn sync_gui_config_to_core_config_at(
+pub fn sync_gui_config_to_core_config_at(
     core_config_path: &Path,
     config: &GuiConfigFile,
 ) -> Result<Option<((String, u16), (String, u16))>, String> {
@@ -1557,7 +1556,7 @@ pub(crate) fn sync_gui_config_to_core_config_at(
     )))
 }
 
-pub(crate) fn sync_newer_gui_config_to_core_at(
+pub fn sync_newer_gui_config_to_core_at(
     base_dir: &Path,
     core_config_path: &Path,
     gui_config_state: &GuiConfigState,
@@ -1605,7 +1604,7 @@ pub(crate) fn sync_newer_gui_config_to_core_at(
     Ok(())
 }
 
-pub(crate) fn load_or_create_gui_config_with_bootstrap(
+pub fn load_or_create_gui_config_with_bootstrap(
 ) -> Result<(GuiConfigFile, Option<String>), String> {
     let base_dir = core_base_dir()?;
     let install_dir = core_install_dir()?;
@@ -1613,14 +1612,14 @@ pub(crate) fn load_or_create_gui_config_with_bootstrap(
 }
 
 #[cfg(test)]
-pub(crate) fn load_or_create_gui_config_at(
+pub fn load_or_create_gui_config_at(
     base_dir: &Path,
     install_dir: &Path,
 ) -> Result<GuiConfigFile, String> {
     load_or_create_gui_config_with_bootstrap_at(base_dir, install_dir).map(|(config, _)| config)
 }
 
-pub(crate) fn load_or_create_gui_config_with_bootstrap_at(
+pub fn load_or_create_gui_config_with_bootstrap_at(
     base_dir: &Path,
     install_dir: &Path,
 ) -> Result<(GuiConfigFile, Option<String>), String> {
@@ -1666,9 +1665,9 @@ pub(crate) fn load_or_create_gui_config_with_bootstrap_at(
                     path_to_string(&legacy_config_path)
                 )
             })?;
-            let mut config = serde_yaml::from_str::<GuiConfigFile>(&content)
+            let mut config = serde_norway::from_str::<GuiConfigFile>(&content)
                 .map_err(|err| format!("Failed to parse old GUI configuration: {err}"))?;
-            let presence = serde_yaml::from_str::<GuiConfigPresence>(&content)
+            let presence = serde_norway::from_str::<GuiConfigPresence>(&content)
                 .map_err(|err| format!("Failed to parse old GUI configuration field: {err}"))?;
             if presence.management_secret_key.is_none() {
                 config.management_secret_key.clear();
@@ -1966,7 +1965,7 @@ pub(crate) fn load_or_create_gui_config_with_bootstrap_at(
     Ok((config, generated_management_secret))
 }
 
-pub(crate) fn apply_core_settings_to_gui_config(
+pub fn apply_core_settings_to_gui_config(
     config: &mut GuiConfigFile,
     core_settings: &CoreConfigSettings,
 ) {
@@ -2010,7 +2009,7 @@ pub(crate) fn apply_core_settings_to_gui_config(
     config.streaming_bootstrap_retries = core_settings.streaming_bootstrap_retries;
 }
 
-pub(crate) fn apply_external_core_proxy_override(
+pub fn apply_external_core_proxy_override(
     config: &mut GuiConfigFile,
     core_settings: &CoreConfigSettings,
 ) -> Result<(), String> {
@@ -2024,21 +2023,21 @@ pub(crate) fn apply_external_core_proxy_override(
     Ok(())
 }
 
-pub(crate) fn default_api_key_entry() -> GuiApiKeyEntry {
+pub fn default_api_key_entry() -> GuiApiKeyEntry {
     GuiApiKeyEntry {
         key: DEFAULT_API_KEY.to_string(),
         remark: DEFAULT_API_KEY_INITIAL_REMARK.to_string(),
     }
 }
 
-pub(crate) fn random_default_api_key_entry() -> Result<GuiApiKeyEntry, String> {
+pub fn random_default_api_key_entry() -> Result<GuiApiKeyEntry, String> {
     Ok(GuiApiKeyEntry {
         key: generate_default_api_key()?,
         remark: DEFAULT_API_KEY_INITIAL_REMARK.to_string(),
     })
 }
 
-pub(crate) fn gui_api_key_values(entries: &[GuiApiKeyEntry]) -> Vec<String> {
+pub fn gui_api_key_values(entries: &[GuiApiKeyEntry]) -> Vec<String> {
     entries.iter().map(|entry| entry.key.clone()).collect()
 }
 
@@ -2063,7 +2062,7 @@ pub fn resolve_agent_api_key<'a>(
     effective_agent_api_key(config)
 }
 
-pub(crate) fn merge_core_api_keys_with_gui_metadata(
+pub fn merge_core_api_keys_with_gui_metadata(
     existing: &[GuiApiKeyEntry],
     core_api_keys: &[String],
     added_api_key: Option<&GuiApiKeyEntry>,
@@ -2122,7 +2121,7 @@ pub fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-pub(crate) fn is_valid_listen_host(host: &str) -> bool {
+pub fn is_valid_listen_host(host: &str) -> bool {
     let host = host
         .trim()
         .strip_prefix('[')
@@ -2133,7 +2132,7 @@ pub(crate) fn is_valid_listen_host(host: &str) -> bool {
         || host.parse::<IpAddr>().is_ok()
 }
 
-pub(crate) fn reconcile_gui_host_and_allow_lan(
+pub fn reconcile_gui_host_and_allow_lan(
     config: &mut GuiConfigFile,
     host_present: bool,
     allow_lan_present: bool,
@@ -2173,13 +2172,13 @@ pub(crate) fn reconcile_gui_host_and_allow_lan(
     changed
 }
 
-pub(crate) fn sanitize_gui_config(config: &mut GuiConfigFile) -> Result<bool, String> {
+pub fn sanitize_gui_config(config: &mut GuiConfigFile) -> Result<bool, String> {
     let install_dir = core_install_dir()?;
     let persistent_auth_dir = fixed_oauth_dir()?;
     sanitize_gui_config_at(config, &install_dir, &persistent_auth_dir)
 }
 
-pub(crate) fn sanitize_gui_config_at(
+pub fn sanitize_gui_config_at(
     config: &mut GuiConfigFile,
     install_dir: &Path,
     persistent_auth_dir: &Path,
@@ -2538,11 +2537,11 @@ pub fn write_webui_config_to_path(
     Ok(())
 }
 
-pub(crate) fn write_gui_config(config: &GuiConfigFile) -> Result<(), String> {
+pub fn write_gui_config(config: &GuiConfigFile) -> Result<(), String> {
     write_gui_config_to_path(config, &gui_config_path()?)
 }
 
-pub(crate) fn patch_gui_config_fields_on_disk<F>(
+pub fn patch_gui_config_fields_on_disk<F>(
     config: &GuiConfigFile,
     patch: F,
 ) -> Result<(), String>
@@ -2552,7 +2551,7 @@ where
     patch_gui_config_fields_at(config, &gui_config_path()?, patch)
 }
 
-pub(crate) fn patch_gui_config_fields_at<F>(
+pub fn patch_gui_config_fields_at<F>(
     config: &GuiConfigFile,
     config_path: &Path,
     patch: F,
@@ -2592,7 +2591,7 @@ where
     write_bytes_directly_inner(config_path, content.as_bytes(), !had_external_network_diff)
 }
 
-pub(crate) fn write_gui_config_to_path(
+pub fn write_gui_config_to_path(
     config: &GuiConfigFile,
     config_path: &Path,
 ) -> Result<(), String> {
@@ -2631,7 +2630,7 @@ fn write_gui_config_to_path_unlocked(
     } else {
         root.remove("management-secret-key-unmanaged");
     }
-    crate::auto_update::write_settings(root, &config.auto_update)?;
+    crate::write_auto_update_settings(root, &config.auto_update)?;
     if config.usage_statistics_disabled == Some(true) {
         set_codex_table_item(root, "usage_statistics_disabled", value(true));
     } else {
@@ -2817,7 +2816,7 @@ fn write_gui_config_to_path_unlocked(
     Ok(())
 }
 
-pub(crate) fn validate_gui_config(config: &GuiConfigFile) -> Result<(), String> {
+pub fn validate_gui_config(config: &GuiConfigFile) -> Result<(), String> {
     if config.port == 0 {
         return Err("GUI configuration port must be between 1 and 65535".to_string());
     }
@@ -2896,10 +2895,10 @@ pub(crate) fn validate_gui_config(config: &GuiConfigFile) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn gui_config_path() -> Result<PathBuf, String> {
+pub fn gui_config_path() -> Result<PathBuf, String> {
     Ok(core_base_dir()?.join(GUI_CONFIG_FILE))
 }
 
-pub(crate) fn legacy_gui_config_path() -> Result<PathBuf, String> {
+pub fn legacy_gui_config_path() -> Result<PathBuf, String> {
     Ok(core_base_dir()?.join(LEGACY_GUI_CONFIG_FILE))
 }

@@ -23,12 +23,12 @@ const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_CALLBACK_PORT: u16 = 1455;
 
 pub(crate) fn codex_dir(home: &Path) -> PathBuf {
-    ecpa_core::agents::codex_configuration_directory(home)
+    ecpa_agents::codex_configuration_directory(home)
 }
 
 pub(crate) fn is_installed(home: &Path) -> bool {
     codex_dir(home).is_dir()
-        || ecpa_core::agents::find_agent_executable(ecpa_core::AgentClient::Codex, home).is_some()
+        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::Codex, home).is_some()
 }
 
 pub(crate) fn read_local_account(home: &Path) -> Result<Option<AccountRecord>, String> {

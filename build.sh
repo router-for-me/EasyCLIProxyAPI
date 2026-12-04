@@ -43,6 +43,13 @@ BUILD_JOBS="${CARGO_BUILD_JOBS:-20}"
 GITCODE_GUI_REPOSITORY="${GITCODE_GUI_REPOSITORY:-lzt404/EasyCLIProxyAPI}"
 GITCODE_CORE_REPOSITORY="${GITCODE_CORE_REPOSITORY:-lzt404/CLIProxyAPI}"
 
+if [ "$(uname -s)" = "Linux" ] && command -v mold >/dev/null 2>&1; then
+  case " ${RUSTFLAGS:-} " in
+    *"-fuse-ld="*) ;;
+    *) export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=mold" ;;
+  esac
+fi
+
 if ! command -v bun >/dev/null 2>&1; then
   echo "bun is not installed or not in PATH." >&2
   exit 1

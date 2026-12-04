@@ -278,25 +278,75 @@ it('executes the matrix workflow step with the resolved version output', () => {
 describe('CI Rust cache sharing and quota safeguards', () => {
   const tagReleaseWorkflow = Bun.YAML.parse(readFileSync('.github/workflows/tag-release.yml', 'utf8')) as any;
 
-  it('uses a shared Swatinem/rust-cache key and saves only on long-lived branches', () => {
-    const releaseCacheStep = releaseWorkflow.jobs.build.steps.find(
-      (step: any) => step.uses === 'Swatinem/rust-cache@v2',
-    );
+  it('uses two-tier Rust caching (deps via rust-cache + workspace crates with git mtimes) and prunes superseded caches', () => {
+    const steps: any[] = releaseWorkflow.jobs.build.steps;
+    const checkoutStep = steps.find((step) => step.uses === 'actions/checkout@v7');
+    expect(checkoutStep.with['fetch-depth']).toBe(0);
+
+    const mtimeIdx = steps.findIndex((step) => step.name === 'Restore Git file timestamps');
+    const releaseCacheIdx = steps.findIndex((step) => step.uses === 'Swatinem/rust-cache@v2');
+    const wsRestoreIdx = steps.findIndex((step) => step.id === 'ws-cache');
+    const wsHydrateIdx = steps.findIndex((step) => step.name === 'Hydrate cached workspace crates');
+    const buildIdx = steps.findIndex((step) => step.name === 'Build release binaries');
+    const wsStageIdx = steps.findIndex((step) => step.name === 'Stage workspace crate build cache');
+
+    expect(mtimeIdx).toBeGreaterThan(-1);
+    expect(releaseCacheIdx).toBeGreaterThan(mtimeIdx);
+    expect(wsRestoreIdx).toBeGreaterThan(releaseCacheIdx);
+    expect(wsHydrateIdx).toBeGreaterThan(wsRestoreIdx);
+    expect(buildIdx).toBeGreaterThan(wsHydrateIdx);
+    expect(wsStageIdx).toBeGreaterThan(buildIdx);
+
+    const releaseCacheStep = steps[releaseCacheIdx];
     expect(releaseCacheStep.with['shared-key']).toBe('${{ matrix.runner }}-${{ matrix.arch }}');
-    expect(releaseCacheStep.with['cache-workspace-crates']).toBe(true);
+    expect(releaseCacheStep.with['cache-workspace-crates']).toBe(false);
     expect(releaseCacheStep.with['save-if']).toContain("github.ref == 'refs/heads/main'");
     expect(releaseCacheStep.with['save-if']).not.toContain("github.event_name != 'pull_request'");
+
+    // Linux linker flags must be configured before rust-cache so restore and save hashes stay identical.
+    const linuxDepsIdx = steps.findIndex((step) => step.name === 'Install Linux build dependencies (mold + WebKit/GTK)');
+    expect(linuxDepsIdx).toBeGreaterThan(-1);
+    expect(linuxDepsIdx).toBeLessThan(releaseCacheIdx);
+
+    // Windows Defender exclusions and lld-link configuration must run before rust-cache extraction.
+    const defenderIdx = steps.findIndex((step) => step.name === 'Exclude CI build directories from Windows Defender');
+    const winLinkerIdx = steps.findIndex((step) => step.name === 'Configure fast Windows linker (lld-link)');
+    expect(defenderIdx).toBeGreaterThan(-1);
+    expect(defenderIdx).toBeLessThan(releaseCacheIdx);
+    expect(winLinkerIdx).toBeGreaterThan(-1);
+    expect(winLinkerIdx).toBeLessThan(releaseCacheIdx);
+
+    // Tier-2 workspace cache key is shared across full (main) and gui-only (preview) builds.
+    expect(steps[wsRestoreIdx].with.key).not.toContain('BUILD_WEBUI');
+
+    // Frontend job caches built dist/ so Rust-only commits skip bun install and vite build.
+    const frontendSteps: any[] = releaseWorkflow.jobs.frontend.steps;
+    const distRestore = frontendSteps.find((step) => step.id === 'dist-cache');
+    expect(distRestore).toBeDefined();
+    expect(distRestore.with.path).toBe('dist');
+    const frontendBuild = frontendSteps.find((step) => step.name === 'Build frontend');
+    expect(frontendBuild.if).toContain("steps.dist-cache.outputs.cache-hit != 'true'");
+
+    // Publish job prunes superseded caches to stay well under GitHub's 10 GB cache quota.
+    expect(releaseWorkflow.jobs.publish.permissions.actions).toBe('write');
+    const pruneStep = releaseWorkflow.jobs.publish.steps.find(
+      (step: any) => step.name === 'Prune superseded CI caches',
+    );
+    expect(pruneStep).toBeDefined();
+    expect(pruneStep.run).toContain('scripts/prune-ci-caches.mjs');
   });
 
-  it('builds ecpa-web inside the same per-platform job before Linux GUI packages are installed', () => {
+  it('builds cpa-gui and ecpa-web in a single unified cargo invocation and enforces headless link assertions', () => {
     expect(releaseWorkflow.jobs['build-webui']).toBeUndefined();
     const steps: any[] = releaseWorkflow.jobs.build.steps;
-    const webuiIdx = steps.findIndex((step) => step.name === 'Build headless ecpa-web binary');
-    const linuxGuiDepsIdx = steps.findIndex((step) => step.name === 'Install Linux GUI dependencies');
-    const guiIdx = steps.findIndex((step) => step.name === 'Build GUI');
-    expect(webuiIdx).toBeGreaterThan(-1);
-    expect(linuxGuiDepsIdx).toBeGreaterThan(webuiIdx);
-    expect(guiIdx).toBeGreaterThan(linuxGuiDepsIdx);
+    const buildIdx = steps.findIndex((step) => step.name === 'Build release binaries');
+    const linuxAssertIdx = steps.findIndex((step) => step.name === 'Assert zero GUI/GTK/WebKit/DBus dynamic links (Linux)');
+    const macosAssertIdx = steps.findIndex((step) => step.name === 'Assert zero WebKit/AppKit dynamic links (macOS)');
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(steps[buildIdx].run).toContain('-p cpa-gui --features cpa-gui/custom-protocol');
+    expect(steps[buildIdx].run).toContain('-p ecpa-web');
+    expect(linuxAssertIdx).toBeGreaterThan(buildIdx);
+    expect(macosAssertIdx).toBeGreaterThan(buildIdx);
   });
 
   it('freezes the bundled kernel for stable manual releases and forwarded tag pushes', () => {

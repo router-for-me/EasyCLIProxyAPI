@@ -4,6 +4,10 @@
 pub mod rpc;
 
 pub use ecpa_acp as acp;
+pub use ecpa_agents as agents;
+pub use ecpa_ranking as ranking;
+pub use ecpa_updater as updater;
+pub use ecpa_usage as usage;
 pub use ecpa_core::{
     AppHandle, AppInstanceGuard, CoreBootstrap,
 };
@@ -24,6 +28,23 @@ pub fn try_run_helper_subcommand() -> Option<i32> {
             }
         });
     }
+    let mut args = std::env::args_os();
+    while let Some(argument) = args.next() {
+        if argument == "--portable-update-helper" {
+            let result = args
+                .next()
+                .map(PathBuf::from)
+                .ok_or_else(|| "Application update helper is missing its descriptor file".to_string())
+                .and_then(|path| ecpa_updater::run_portable_update_helper(&path));
+            if let Err(error) = result {
+                eprintln!("{error}");
+            }
+            return Some(0);
+        }
+    }
+    if let Some(code) = ecpa_agents::try_run_helper_subcommand() {
+        return Some(code);
+    }
     ecpa_core::try_run_helper_subcommand()
 }
 
@@ -34,6 +55,16 @@ pub fn bootstrap_core_states(
     instance_guard: AppInstanceGuard,
 ) -> Result<CoreBootstrap, String> {
     let bootstrap = ecpa_core::bootstrap_core_states(app, instance_guard)?;
+    app.manage(ecpa_usage::UsageCollectorState::default());
+    ecpa_usage::register_lifecycle_hooks(app);
+    app.manage(ecpa_agents::DeepSeekHarnessProcessState::default());
+    ecpa_agents::register_lifecycle_hooks(app);
+    app.manage(ecpa_updater::AppUpdateState::default());
+    let op_lock = app.state::<ecpa_core::AutoUpdateOperationLock>().inner().clone();
+    app.manage(ecpa_updater::AutoUpdateState::with_operation_lock(op_lock));
+    ecpa_updater::register_lifecycle_hooks(app);
+    app.manage(ecpa_ranking::RankingState::default());
+    ecpa_ranking::register_lifecycle_hooks(app);
     app.manage(ecpa_acp::AcpState::default());
     ecpa_acp::register_lifecycle_hooks(app);
     app.manage(ecpa_agent_usage::AgentUsageState::default());
@@ -47,12 +78,21 @@ pub fn start_local_background_services(
     switch_start: bool,
     portable_update_ack: Option<PathBuf>,
 ) {
+    if let Err(error) = ecpa_usage::codex_catalog::validate_embedded_catalog() {
+        eprintln!("Invalid bundled Codex model catalog: {error}");
+    }
+    ecpa_agents::start_local_agent_services(app);
     ecpa_agent_usage::start_background_sync(app.clone());
+    let ranking_app = app.clone();
+    ecpa_core::runtime::async_runtime::spawn_blocking(move || {
+        ecpa_ranking::start_ranking_sync(ranking_app);
+    });
     ecpa_core::start_local_background_services(app, switch_start, portable_update_ack);
 }
 
 /// Gracefully shuts down all managed core and bridge services and releases
 /// the application instance lock.
 pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
+    ecpa_ranking::stop_ranking_sync(app);
     ecpa_core::shutdown_core_services(app, remote_launch);
 }

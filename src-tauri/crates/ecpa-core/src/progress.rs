@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-pub(crate) struct ProgressThrottle {
+pub struct ProgressThrottle {
     last: Option<Instant>,
 }
 
 impl ProgressThrottle {
-    pub(crate) fn ready(&mut self, now: Instant, finished: bool) -> bool {
+    pub fn ready(&mut self, now: Instant, finished: bool) -> bool {
         if finished
             || self
                 .last

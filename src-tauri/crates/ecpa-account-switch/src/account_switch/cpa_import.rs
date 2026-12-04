@@ -14,11 +14,11 @@ pub(crate) fn resolve_local_cpa_oauth_dir() -> Result<PathBuf, String> {
     let base = ecpa_core::core_base_dir()?;
     let core_config_path = base.join("cpa-core").join("config.yaml");
     if let Ok(raw) = fs::read_to_string(&core_config_path) {
-        if let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(&raw) {
+        if let Ok(yaml) = serde_norway::from_str::<serde_norway::Value>(&raw) {
             if let Some(auth_dir) = yaml
                 .get("auth-dir")
                 .or_else(|| yaml.get("auth_dir"))
-                .and_then(serde_yaml::Value::as_str)
+                .and_then(serde_norway::Value::as_str)
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
             {

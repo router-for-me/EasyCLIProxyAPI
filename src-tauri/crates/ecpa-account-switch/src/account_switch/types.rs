@@ -447,7 +447,7 @@ pub(crate) struct SwitchAccountOptions {
     #[serde(default)]
     pub(crate) restart_client: bool,
     #[serde(default)]
-    pub(crate) config_directories: Option<ecpa_core::agents::AgentConfigDirectories>,
+    pub(crate) config_directories: Option<ecpa_agents::AgentConfigDirectories>,
 }
 
 fn default_true() -> bool {

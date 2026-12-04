@@ -11,31 +11,6 @@ struct TestCore {
     client: reqwest::Client,
 }
 
-#[tokio::test]
-#[ignore = "requires an explicitly prepared isolated CPA_DESKTOP_E2E_CONFIG; never use a production config"]
-async fn desktop_e2e_prepare_isolated_gateway_profile() {
-    let path = PathBuf::from(std::env::var_os("CPA_DESKTOP_E2E_CONFIG").expect("set isolated config path"));
-    let native: serde_json::Value = serde_norway::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let port = native["server"]["port"].as_u64().unwrap() as u16;
-    assert_ne!(port, 8317, "Never modify the production kernel");
-    assert_eq!(native["server"]["host"], "127.0.0.1");
-    let key = native["access"]["api-keys"][0].as_str().unwrap();
-    let gui = GuiConfigFile { port,
-        management_secret_key: "claude-e2e-local-management".into(),
-        api_keys: vec![GuiApiKeyEntry {key:key.into(),remark:String::new()}],
-        ..GuiConfigFile::default() };
-    let models = fetch_agent_models(port, key).await.unwrap();
-    let mappings = ClaudeDesktopModelMappings {
-        desktop_models: Some(vec![ClaudeDesktopModelMapping {
-            model:"grok-4.7-build-fast".into(), alias:"claude-sonnet-5-cc".into(), context_1m:true,
-        }]), ..ClaudeDesktopModelMappings::all("grok-4.7-build-fast") };
-    let profile = commit_agent_with_core(&gui, Some(mappings), &models, |mappings| {
-        build_claude_desktop_profile(None, &managed_core_loopback_origin(port), key,
-            "grok-4.7-build-fast", &models, mappings)
-    }).await.unwrap();
-    fs::write(path.parent().unwrap().join("desktop-profile.json"), profile).unwrap();
-}
-
 impl Drop for TestCore {
     fn drop(&mut self) {
         self.stop();
@@ -150,117 +125,6 @@ impl TestCore {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("client key did not reach HTTP {expected}");
-    }
-}
-
-#[tokio::test]
-#[ignore = "requires CPA_V8_TEST_CORE pointing to a v8 executable"]
-async fn v8_claude_desktop_and_code_share_persisted_model_routes() {
-    check_claude_model_routes(None).await;
-}
-
-#[tokio::test]
-#[ignore = "requires CPA_V8_TEST_CORE pointing to a v8 executable"]
-async fn v7_claude_routes_survive_v8_migration_and_reapply() {
-    for marker in ["", "config-version: 7\n"] {
-        check_claude_model_routes(Some(marker)).await;
-    }
-}
-
-async fn check_claude_model_routes(legacy_marker: Option<&str>) {
-    let executable = fs::canonicalize(std::env::var_os("CPA_V8_TEST_CORE").expect("set CPA_V8_TEST_CORE")).unwrap();
-    let directory = agent_test_home("v8-contract-claude-routes");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let mut core = TestCore {
-        child: None, config: directory.join("config.yaml"), directory, executable,
-        origin: format!("http://127.0.0.1:{port}"),
-        client: reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap(),
-    };
-    let gui = GuiConfigFile {
-        port, management_secret_key: "isolated-test-secret".into(),
-        auth_dir: path_to_string(&core.directory.join("auth")),
-        api_keys: vec![GuiApiKeyEntry { key: "isolated-client-key".into(), remark: String::new() }],
-        ..GuiConfigFile::default()
-    };
-    let initial = "config-version: 8\nmanagement: {disable-control-panel: true, disable-auto-update-panel: true}\noauth:\n  providers:\n    antigravity:\n      sensitive-words-replace: {\"first: key\": \"val 1\", \"second key\": \"val 2\"}\n      antigravity-credits: true\napi-keys:\n  codex:\n    - name: test-upstream\n      base-url: http://127.0.0.1:1/v1\n      models: [{name: model-one}]\n      keys: [{api-key: upstream-test, weight: 2}]\n";
-    let migrated;
-    let initial = if let Some(marker) = legacy_marker {
-        let legacy = format!("{marker}codex-api-key:\n  - api-key: upstream-test\n    base-url: http://127.0.0.1:1/v1\n    models: [{{name: model-one, alias: claude-sonnet-custom}}]\noauth-model-alias:\n  codex: [{{name: oauth-original, alias: claude-opus-legacy, fork: true}}]\npayload:\n  override:\n    - models: [{{name: claude-sonnet-custom, protocol: codex}}]\n      params: {{reasoning.effort: high, service_tier: priority}}\n");
-        migrated = migrate_legacy_core_config_to_v8("config-version: 8\nserver: {port: 8317}\nmanagement: {disable-control-panel: true, disable-auto-update-panel: true}\n", &legacy).unwrap();
-        let document: serde_norway::Value = serde_norway::from_str(&migrated).unwrap();
-        assert_eq!(document["config-version"].as_u64(), Some(8));
-        assert_eq!(document["oauth"]["model-alias"]["codex"][0]["alias"], "claude-opus-legacy");
-        assert_eq!(document["requests"]["payload"]["override"][0]["params"]["service_tier"], "priority");
-        for key in ["codex-api-key", "oauth-model-alias", "payload"] {
-            assert!(document.get(key).is_none(), "legacy field {key} must be migrated");
-        }
-        migrated.as_str()
-    } else { initial };
-    fs::write(&core.config, apply_gui_managed_settings(initial, &gui).unwrap()).unwrap();
-    core.start().await;
-    let before = core.config_view().await;
-    let desktop = fetch_prepared_agent_models(AgentClient::ClaudeDesktop, &gui).await.unwrap();
-    let mappings = ClaudeDesktopModelMappings {
-        desktop_models: Some(vec![ClaudeDesktopModelMapping {
-            model: if legacy_marker.is_some() { "claude-sonnet-custom" } else { "model-one" }.into(),
-            alias: if legacy_marker.is_some() { "" } else { "claude-sonnet-custom" }.into(), context_1m: false,
-        }]),
-        ..ClaudeDesktopModelMappings::all("model-one")
-    };
-    let profile = commit_agent_with_core(&gui, Some(mappings), &desktop.models, |mappings| {
-        build_claude_desktop_profile(None, &core.origin, "isolated-client-key", "model-one", &desktop.models, mappings)
-    }).await.unwrap();
-    let profile: serde_json::Value = serde_json::from_str(&profile).unwrap();
-    assert_eq!(profile["inferenceModels"][0]["name"], "claude-sonnet-custom");
-    assert_eq!(profile["inferenceGatewayBaseUrl"], core.origin);
-    let saved = core.config_view().await;
-    if legacy_marker.is_some() {
-        // Reapplying an existing public route must preserve its upstream,
-        // credentials, OAuth mappings, and reasoning/Fast overrides.
-        assert_eq!(saved["api-keys"], before["api-keys"]);
-        assert_eq!(saved["oauth"]["model-alias"], before["oauth"]["model-alias"]);
-        assert_eq!(saved["requests"]["payload"], before["requests"]["payload"]);
-    }
-    assert_eq!(saved["api-keys"]["codex"][0]["keys"], before["api-keys"]["codex"][0]["keys"]);
-    assert_eq!(saved["oauth"]["providers"], before["oauth"]["providers"]);
-    if legacy_marker.is_none() {
-        assert_eq!(
-            saved["oauth"]["providers"]["antigravity"]["sensitive-words-replace"]["second key"],
-            "val 2"
-        );
-        assert_eq!(
-            saved["oauth"]["providers"]["antigravity"]["antigravity-credits"],
-            true
-        );
-        let persisted: serde_norway::Value =
-            serde_norway::from_str(&fs::read_to_string(&core.config).unwrap()).unwrap();
-        assert_eq!(
-            persisted["oauth"]["providers"]["antigravity"]["sensitive-words-replace"]["second key"],
-            "val 2"
-        );
-    }
-    assert!(saved["api-keys"]["codex"][0]["models"].as_array().unwrap().iter()
-        .any(|entry| entry["name"] == "model-one" && entry["alias"] == "claude-sonnet-custom"));
-
-    for client in [AgentClient::ClaudeDesktop, AgentClient::ClaudeCode] {
-        let mut available = None;
-        for _ in 0..50 {
-            let prepared = fetch_prepared_agent_models(client, &gui).await.unwrap();
-            if prepared.models.iter().any(|model| model.name == "claude-sonnet-custom") {
-                available = Some(prepared.models);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let models = available.expect("Claude client must see the route published by the core");
-        if client == AgentClient::ClaudeCode {
-            let settings = build_claude_agent_config(None, &core.origin, "isolated-client-key", "claude-sonnet-custom", &models, None).unwrap();
-            let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
-            assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "claude-sonnet-custom");
-            assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], core.origin);
-        }
     }
 }
 
@@ -540,50 +404,6 @@ async fn v8_config_document_conditional_raw_yaml_and_readback() {
     assert_eq!(saved.etag.as_deref(), saved_etag.to_str().ok());
     assert_eq!(saved.yaml, fs::read_to_string(&core.config).unwrap());
     assert!(saved.yaml.contains("strategy: fill-first"));
-}
-
-#[tokio::test]
-#[ignore = "requires CPA_V8_TEST_CORE pointing to a v8 executable"]
-async fn three_v8_instances_keep_selected_queue_and_database_isolated() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let executable = fs::canonicalize(std::env::var_os("CPA_V8_TEST_CORE").unwrap()).unwrap();
-    let mut instances = Vec::new();
-    for index in 0..3 {
-        let bind = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = bind.local_addr().unwrap().port();
-        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let upstream_address = upstream.local_addr().unwrap();
-        let directory = agent_test_home(&format!("v8-contract-instance-{index}"));
-        let gui = GuiConfigFile { host: "127.0.0.1".into(), port, management_secret_key: "isolated-test-secret".into(), auth_dir: path_to_string(&directory.join("auth")), usage_statistics_enabled: true, ..GuiConfigFile::default() };
-        fs::create_dir_all(&gui.auth_dir).unwrap();
-        let mut core = TestCore { config: directory.join("config.yaml"), directory, child: None, executable: executable.clone(), origin: format!("http://127.0.0.1:{port}"), client: reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap() };
-        let initial = format!("remote-management: {{disable-control-panel: true, disable-auto-update-panel: true}}\nopenai-compatibility:\n  - name: fixture\n    base-url: http://{upstream_address}/v1\n    api-key-entries: [{{api-key: upstream-test}}]\n    models: [{{name: same-model, alias: same-model}}]\n");
-        fs::write(&core.config, apply_gui_managed_settings(&initial,&gui).unwrap()).unwrap();
-        drop(bind);
-        core.start().await;
-        let upstream_task = tokio::spawn(async move {
-            let (mut socket,_) = upstream.accept().await.unwrap();
-            let mut buf = [0;8192]; assert!(socket.read(&mut buf).await.unwrap()>0);
-            let body = serde_json::json!({"id":"fixture","object":"chat.completion","model":"same-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":index+1,"completion_tokens":1,"total_tokens":index+2}}).to_string();
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-        });
-        core.client.post(format!("{}/v1/chat/completions",core.origin)).bearer_auth(&gui.api_keys[0].key).json(&serde_json::json!({"model":"same-model","messages":[{"role":"user","content":"test"}]})).send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap();
-        upstream_task.await.unwrap();
-        let target = (index != 0).then(|| remote_cpa::Target::new(&core.origin,"isolated-test-secret").unwrap());
-        instances.push((core,gui,target));
-    }
-    let root = instances[0].0.directory.join("usage-records");
-    for (index,(_,gui,target)) in instances.iter().enumerate() {
-        assert_eq!(usage::fixture_usage_totals(&root,target.as_ref(),gui,false).await.unwrap(),(0,0));
-        let collected = tokio::time::timeout(Duration::from_secs(5),async {
-            loop { let totals = usage::fixture_usage_totals(&root,target.as_ref(),gui,true).await.unwrap(); if totals.0 > 0 { break totals; } tokio::time::sleep(Duration::from_millis(50)).await; }
-        }).await.unwrap();
-        assert_eq!(collected,(1,index as u64+2));
-    }
-    for (index,(core,gui,target)) in instances.iter_mut().enumerate() {
-        core.stop();
-        assert_eq!(usage::fixture_usage_totals(&root,target.as_ref(),gui,false).await.unwrap(),(1,index as u64+2));
-    }
 }
 
 #[tokio::test]

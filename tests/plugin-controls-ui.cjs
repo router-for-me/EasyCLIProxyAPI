@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 (async () => {
-  const body = fs.readFileSync(path.resolve(__dirname, '../src-tauri/src/plugin_webview_script.js'), 'utf8');
+  const body = fs.readFileSync(path.resolve(__dirname, '../src-tauri/crates/ecpa-desktop/src/plugin_webview_script.js'), 'utf8');
   const script = `(function(){var O="http://127.0.0.1:9",K="key",L={back:"Back",reload:"Reload",open:"Open",move:"Move"};${body}})();`;
   const browser = await chromium.launch({ args: ['--no-proxy-server'] });
   try {

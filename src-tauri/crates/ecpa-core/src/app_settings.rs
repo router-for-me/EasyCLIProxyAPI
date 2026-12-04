@@ -139,7 +139,7 @@ fn find_api_access_record_remark(
     exact_remark
 }
 
-pub(crate) fn resolve_api_access_remark(
+pub fn resolve_api_access_remark(
     config: &GuiConfigFile,
     query: &ApiAccessRemarkQuery,
 ) -> Result<String, String> {
@@ -814,7 +814,7 @@ pub(crate) fn desktop_preferences_only() -> Result<GuiConfigFile, String> {
     let saved: GuiConfigFile = if path.is_file() {
         toml::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|_| "Invalid desktop settings")?
     } else if legacy.is_file() {
-        serde_yaml::from_str(&fs::read_to_string(legacy).map_err(|e| e.to_string())?).map_err(|_| "Invalid legacy desktop settings")?
+        serde_norway::from_str(&fs::read_to_string(legacy).map_err(|e| e.to_string())?).map_err(|_| "Invalid legacy desktop settings")?
     } else { GuiConfigFile::default() };
     Ok(GuiConfigFile { close_behavior: saved.close_behavior, start_core_on_launch: saved.start_core_on_launch, silent_start: saved.silent_start, default_terminal: saved.default_terminal, ..Default::default() })
 }
