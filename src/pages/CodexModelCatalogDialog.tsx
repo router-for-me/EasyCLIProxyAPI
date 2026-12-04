@@ -5,6 +5,7 @@ import {
   saveCodexModelCatalogEditor,
   cloneCodexModelConfiguration,
   codexContextSourceHint,
+  codexMultiAgentVersionOptions,
   codexReasoningEfforts,
   hasCodexModelOrderChanged,
   moveCodexModel,
@@ -346,16 +347,28 @@ export function CodexModelCatalogDialog({ onClose, onSaved }: CodexModelCatalogD
 
                 <label><span>{t('agents.catalog.defaultReasoning')}</span><Select value={activeModel.configuration.default_reasoning_level ?? ''} onChange={(event) => updateField('default_reasoning_level', (event.currentTarget.value || null) as CodexReasoningEffort | null)}><option value="">{t('agents.catalog.clientDefault')}</option>{activeModel.configuration.supported_reasoning_levels.map((level) => <option key={level.effort} value={level.effort}>{level.effort}</option>)}</Select></label>
 
-                <fieldset className="codex-catalog-choice-group surface-frame">
-                  <legend>{t('agents.catalog.modalities')}</legend>
+                <div className="codex-catalog-field" role="group" aria-labelledby="codex-catalog-modalities-label">
+                  <span id="codex-catalog-modalities-label">{t('agents.catalog.modalities')}</span>
                   <div className="codex-catalog-checkboxes">
                     {(['text', 'image'] as const).map((modality) => <label key={modality}><Checkbox checked={activeModel.configuration.input_modalities.includes(modality)} onChange={(event) => toggleModality(modality, event.currentTarget.checked)} />{t(`agents.catalog.${modality}`)}</label>)}
                   </div>
-                </fieldset>
+                </div>
 
                 <label className="codex-catalog-option"><Switch checked={activeModel.configuration.visibility === 'list'} onChange={(event) => updateField('visibility', event.currentTarget.checked ? 'list' : 'hide')} /><span>{t('agents.catalog.visible')}</span></label>
                 <label className="codex-catalog-option"><Checkbox checked={activeModel.configuration.supports_parallel_tool_calls} onChange={(event) => updateField('supports_parallel_tool_calls', event.currentTarget.checked)} /><span>{t('agents.catalog.parallel')}</span></label>
                 <label className="codex-catalog-option"><Checkbox checked={activeModel.configuration.supports_search_tool} onChange={(event) => updateField('supports_search_tool', event.currentTarget.checked)} /><span>{t('agents.catalog.toolSearch')}</span></label>
+
+                {activeModel.configuration.multi_agent_version !== undefined ? (
+                  <label className="wide codex-catalog-multi-agent">
+                    <span>{t('agents.catalog.multiAgent')}</span>
+                    <Select value={activeModel.configuration.multi_agent_version ?? ''} onChange={(event) => updateField('multi_agent_version', event.currentTarget.value || null)} aria-describedby="codex-catalog-multi-agent-hint">
+                      <option value="">{t('agents.catalog.clientDefault')}</option>
+                      {codexMultiAgentVersionOptions(activeModel.configuration.multi_agent_version, snapshot?.models.find((model) => model.slug === activeModel.slug)?.configuration.multi_agent_version, activeModel.defaults.multi_agent_version).map((version) => <option key={version} value={version}>{version === 'disabled' ? t('agents.catalog.multiAgentDisabled') : version}</option>)}
+                    </Select>
+                    <small id="codex-catalog-multi-agent-hint">{t('agents.catalog.multiAgentHint')}</small>
+                  </label>
+                ) : null}
+
                 <label className="wide"><span>{t('agents.catalog.systemPrompt')}</span><textarea className="codex-catalog-system-prompt" rows={12} spellCheck={false} value={activeModel.configuration.base_instructions} onChange={(event) => updateField('base_instructions', event.currentTarget.value)} aria-describedby="codex-catalog-prompt-hint" /><small id="codex-catalog-prompt-hint">{t('agents.catalog.systemPromptHint')}</small></label>
               </div>
               <p className="codex-catalog-hint" role="note">{t(codexContextSourceHint(activeModel))}</p>

@@ -4,6 +4,8 @@ import type { MessageKey } from '../i18n/resources';
 export const codexReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
 export type CodexReasoningEffort = typeof codexReasoningEfforts[number];
 
+export const codexMultiAgentVersions = ['v2', 'v3', 'v1', 'disabled'] as const;
+
 export type CodexReasoningLevel = {
   effort: CodexReasoningEffort;
   description: string;
@@ -23,6 +25,7 @@ export type CodexModelConfiguration = {
   visibility: 'list' | 'hide' | 'none';
   supports_parallel_tool_calls: boolean;
   supports_search_tool: boolean;
+  multi_agent_version?: string | null;
 };
 
 export type CodexCatalogEditorModel = {
@@ -93,10 +96,19 @@ export function sameCodexModelConfiguration(left: CodexModelConfiguration, right
     && left.visibility === right.visibility
     && left.supports_parallel_tool_calls === right.supports_parallel_tool_calls
     && left.supports_search_tool === right.supports_search_tool
+    && left.multi_agent_version === right.multi_agent_version
     && left.input_modalities.join(',') === right.input_modalities.join(',')
     && left.supported_reasoning_levels.length === right.supported_reasoning_levels.length
     && left.supported_reasoning_levels.every((level, index) => level.effort === right.supported_reasoning_levels[index].effort
       && level.description === right.supported_reasoning_levels[index].description);
+}
+
+export function codexMultiAgentVersionOptions(...values: Array<string | null | undefined>): string[] {
+  const options: string[] = [...codexMultiAgentVersions];
+  for (const value of values) {
+    if (value && !options.includes(value)) options.push(value);
+  }
+  return options;
 }
 
 export function toggleCodexReasoningLevel(

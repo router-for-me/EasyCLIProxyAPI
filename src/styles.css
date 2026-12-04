@@ -7737,7 +7737,8 @@ textarea:focus-visible {
   gap: 14px;
 }
 
-.codex-catalog-form > label {
+.codex-catalog-form > label,
+.codex-catalog-form > .codex-catalog-field {
   display: grid;
   align-content: start;
   gap: 7px;
@@ -7749,6 +7750,17 @@ textarea:focus-visible {
 .codex-catalog-form > label.wide,
 .codex-catalog-form > fieldset.wide {
   grid-column: 1 / -1;
+}
+
+.codex-catalog-form > label > small {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--line-height-relaxed);
+}
+
+.codex-catalog-multi-agent > select {
+  max-width: calc((100% - 14px) / 2);
 }
 
 .codex-catalog-form input[type='text'],
@@ -7850,6 +7862,16 @@ textarea:focus-visible {
   gap: 6px;
   color: var(--color-text-secondary);
   font-size: var(--font-size-label);
+}
+
+.codex-catalog-field > .codex-catalog-checkboxes {
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 11px;
+  gap: 16px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
 }
 
 .codex-catalog-option {
@@ -7987,6 +8009,10 @@ textarea:focus-visible {
   .codex-catalog-form > label.wide,
   .codex-catalog-form > fieldset.wide {
     grid-column: auto;
+  }
+
+  .codex-catalog-multi-agent > select {
+    max-width: none;
   }
 
   .codex-catalog-footer {
