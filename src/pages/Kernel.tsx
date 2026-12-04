@@ -421,6 +421,7 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
       {coldStartPriority ? topGrid : null}
       <HomeOverviewCards
         snapshot={overview.snapshot}
+        usageRange={overview.usageRange}
         loading={overview.loading}
         coreReady={coreReady}
         onRefresh={overview.refresh}
