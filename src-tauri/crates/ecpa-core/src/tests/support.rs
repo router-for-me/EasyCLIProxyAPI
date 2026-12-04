@@ -21,14 +21,6 @@ pub(super) fn test_agent_models(names: &[&str]) -> Vec<AgentModelOption> {
         .collect()
 }
 
-pub(super) fn test_codex_models(names: &[&str]) -> String {
-    let payload = serde_json::json!({
-        "models": names.iter().map(|name| serde_json::json!({ "id": name })).collect::<Vec<_>>()
-    });
-    let runtime = codex_catalog::parse_runtime_models(&payload).unwrap();
-    codex_catalog::prepare_catalog(&runtime).unwrap().json
-}
-
 pub(super) fn test_codex_oauth_thinking_source(model: &str) -> ResolvedThinkingAliasSource {
     ResolvedThinkingAliasSource {
         source: ThinkingAliasSource {

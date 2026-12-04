@@ -111,8 +111,8 @@ test('service IPC commands are registered and have browser mock contracts', () =
   commands.add('get_runtime_capabilities');
   commands.add('browse_server_path');
 
-  const desktopBackend = readFileSync(join(root, 'src-tauri/src/main.rs'), 'utf8');
-  const coreRpc = readFileSync(join(root, 'src-tauri/crates/ecpa-core/src/rpc.rs'), 'utf8');
+  const desktopBackend = readFileSync(join(root, 'src-tauri/crates/ecpa-desktop/src/lib.rs'), 'utf8');
+  const coreRpc = readFileSync(join(root, 'src-tauri/crates/ecpa-app/src/rpc.rs'), 'utf8');
   const registered = new Set([
     ...[...desktopBackend.matchAll(/generate_handler!\[([\s\S]*?)\]/g)]
       .flatMap(match => match[1].match(/\b\w+\b/g) ?? []),

@@ -486,7 +486,7 @@ pub(crate) fn detect() -> String {
     detect_system_proxy().unwrap_or_default()
 }
 
-pub(crate) fn resolve(config: &GuiConfigFile) -> String {
+pub fn resolve(config: &GuiConfigFile) -> String {
     if config.proxy_override {
         config.proxy_url.clone()
     } else {

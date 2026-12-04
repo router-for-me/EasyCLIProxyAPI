@@ -148,7 +148,7 @@ fn sync_store(app: &ecpa_core::runtime::AppHandle) -> Result<AgentUsageSyncResul
         .path()
         .home_dir()
         .map_err(|error| format!("Failed to get user directory: {error}"))?;
-    let proxy_database = ecpa_core::usage::usage_database_path().ok();
+    let proxy_database = ecpa_usage::usage_database_path().ok();
     let mut connection = agent_usage_store::open_store()?;
     agent_usage_store::sync(
         &mut connection,

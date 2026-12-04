@@ -1,7 +1,7 @@
 use super::{
-    build_http_client_with_proxy, effective_agent_api_key, fetch_agent_model_payload, is_loopback_host,
-    managed_core_loopback_origin, managed_core_tls_enabled, usage, validate_agent_model,
-    app_user_agent, GuiConfigFile, GuiConfigState,
+    app_user_agent, build_http_client_with_proxy, effective_agent_api_key,
+    fetch_agent_model_payload, is_loopback_host, managed_core_loopback_origin,
+    managed_core_tls_enabled, validate_agent_model, GuiConfigFile, GuiConfigState,
 };
 use chrono::Local;
 use futures_util::StreamExt;
@@ -360,8 +360,13 @@ fn persist_provider_health_success(
             "total_tokens": tokens.total_tokens,
         },
     });
-    if let Err(error) = usage::persist_local_usage_event(app, "desktop_health_check", event) {
-        eprintln!("Failed to save desktop health check usage record: {error}");
+    if let Some(hooks) = app.try_state::<crate::runtime::RegisteredUsageHooks>() {
+        if let Err(error) = hooks
+            .0
+            .persist_local_usage_event(app, "desktop_health_check", event)
+        {
+            eprintln!("Failed to save desktop health check usage record: {error}");
+        }
     }
 }
 

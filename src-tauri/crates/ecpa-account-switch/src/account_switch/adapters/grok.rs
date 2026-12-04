@@ -19,7 +19,7 @@ const XAI_CLIENT_ID: &str = "grok-cli";
 const XAI_ME_URL: &str = "https://api.x.ai/v1/me";
 
 pub(crate) fn grok_dir(home: &Path) -> PathBuf {
-    ecpa_core::agents::agent_config_paths(ecpa_core::AgentClient::GrokBuild, home)
+    ecpa_agents::agent_config_paths(ecpa_core::AgentClient::GrokBuild, home)
         .into_iter()
         .next()
         .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -32,7 +32,7 @@ pub(crate) fn auth_path(home: &Path) -> PathBuf {
 
 pub(crate) fn is_installed(home: &Path) -> bool {
     grok_dir(home).is_dir()
-        || ecpa_core::agents::find_agent_executable(ecpa_core::AgentClient::GrokBuild, home)
+        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::GrokBuild, home)
             .is_some()
 }
 

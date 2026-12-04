@@ -184,11 +184,11 @@ fn find_default_desktop_executable(
 ) -> Option<std::path::PathBuf> {
     match platform {
         SwitchPlatformId::Workbuddy | SwitchPlatformId::WorkbuddyAi => {
-            ecpa_core::agents::find_workbuddy_desktop_executable(home)
+            ecpa_agents::find_workbuddy_desktop_executable(home)
         }
-        SwitchPlatformId::Zcode => ecpa_core::agents::find_zcode_desktop_executable(home),
+        SwitchPlatformId::Zcode => ecpa_agents::find_zcode_desktop_executable(home),
         SwitchPlatformId::GithubCopilot => {
-            ecpa_core::agents::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
+            ecpa_agents::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
         }
         #[cfg(target_os = "windows")]
         SwitchPlatformId::WindsurfDevin => {

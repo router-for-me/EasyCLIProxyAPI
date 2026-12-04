@@ -74,7 +74,7 @@ fn validate_alias_api_access_preserved(current: &str, updated: &str) -> Result<(
     Ok(())
 }
 
-pub(crate) async fn put_management_alias_config_changes(
+pub async fn put_management_alias_config_changes(
     config: &GuiConfigFile,
     current: &str,
     updated: &str,
@@ -86,7 +86,7 @@ pub(crate) async fn put_management_alias_config_changes(
     commit_management_alias_config_changes(config, current, updated, || Ok(())).await
 }
 
-pub(crate) async fn commit_management_alias_config_changes<T>(
+pub async fn commit_management_alias_config_changes<T>(
     config: &GuiConfigFile,
     current: &str,
     updated: &str,

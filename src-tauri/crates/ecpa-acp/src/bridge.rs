@@ -503,7 +503,7 @@ pub async fn restore(app: ecpa_core::runtime::AppHandle) {
                     let Ok(home) = bg_app.path().home_dir() else {
                         return;
                     };
-                    let Some(executable) = ecpa_core::find_antigravity_cli(&home) else {
+                    let Some(executable) = crate::find_antigravity_cli(&bg_app, &home) else {
                         return;
                     };
                     let Ok(registry) = accounts::read(&bg_root) else {

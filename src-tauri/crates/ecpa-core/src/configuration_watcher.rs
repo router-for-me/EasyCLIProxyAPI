@@ -1,10 +1,9 @@
 use super::{
-    agent_managed_paths, consume_software_write, core_config_settings_from_value, core_install_dir,
-    gui_config_path, normalized_config_path, path_to_string, reconcile_gui_host_and_allow_lan,
-    refresh_agent_config_status_cache, strip_utf8_bom, sync_gui_config_to_core_config_at,
-    validate_gui_config, write_gui_config_to_path, AgentClient, AgentConfigStatusCache,
-    ConfigFilesChangedPayload, CoreConfigSettings, CoreProcessState, GuiConfigFile,
-    GuiConfigPresence, GuiConfigState, CONFIG_FILES_CHANGED_EVENT, CORE_CONFIG_FILE,
+    consume_software_write, core_config_settings_from_value, core_install_dir, gui_config_path,
+    normalized_config_path, path_to_string, reconcile_gui_host_and_allow_lan, strip_utf8_bom,
+    sync_gui_config_to_core_config_at, validate_gui_config, write_gui_config_to_path,
+    AgentConfigStatusCache, ConfigFilesChangedPayload, CoreConfigSettings, CoreProcessState,
+    GuiConfigFile, GuiConfigPresence, GuiConfigState, CONFIG_FILES_CHANGED_EVENT, CORE_CONFIG_FILE,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
@@ -93,23 +92,8 @@ fn tracked_configuration_paths(app: &crate::runtime::AppHandle) -> Result<Vec<Pa
         gui_config_path()?,
         core_install_dir()?.join(CORE_CONFIG_FILE),
     ];
-    for client in [
-        AgentClient::ClaudeCode,
-        AgentClient::ClaudeDesktop,
-        AgentClient::Codex,
-        AgentClient::OpenCode,
-        AgentClient::OpenClaw,
-        AgentClient::Hermes,
-        AgentClient::DeepSeekHarness,
-        AgentClient::ZCode,
-        AgentClient::WorkBuddy,
-        AgentClient::StepCode,
-        AgentClient::AntigravityCli,
-        AgentClient::KimiCode,
-        AgentClient::GrokBuild,
-        AgentClient::Omp,
-    ] {
-        paths.extend(agent_managed_paths(client, &home));
+    if let Some(hooks) = app.try_state::<crate::runtime::RegisteredAgentHooks>() {
+        paths.extend(hooks.0.managed_paths(&home));
     }
     paths.sort();
     paths.dedup();
@@ -272,9 +256,13 @@ fn handle_configuration_file_changes(
         .any(|path| !is_gui_path(path) && !is_core_path(path));
 
     if refresh_agents {
-        if let Err(error) = refresh_agent_config_status_cache(app, gui_state.inner(), cache.inner())
-        {
-            errors.push(error);
+        if let Some(hooks) = app.try_state::<crate::runtime::RegisteredAgentHooks>() {
+            if let Err(error) = hooks
+                .0
+                .refresh_config_status_cache(app, gui_state.inner(), cache.inner())
+            {
+                errors.push(error);
+            }
         }
     }
     if !payload_paths.is_empty() || !errors.is_empty() {

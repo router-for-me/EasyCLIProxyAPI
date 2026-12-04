@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn merge_core_config_for_start(
+pub fn merge_core_config_for_start(
     install_dir: &Path,
     gui_config: &GuiConfigFile,
 ) -> Result<PathBuf, String> {
@@ -43,7 +43,7 @@ pub(crate) fn merge_core_config_for_start(
 /// Codex, Claude, Gemini and the other native key types have no disabled field.
 /// OpenAI-compatible providers do. Drop the illegal field and keep the key
 /// disabled through excluded-models: ["*"], which is how the enable switch works.
-pub(crate) fn sanitize_unsupported_provider_disabled_yaml(content: &str) -> Result<String, String> {
+pub fn sanitize_unsupported_provider_disabled_yaml(content: &str) -> Result<String, String> {
     let original = serde_norway::from_str::<serde_norway::Value>(content)
         .map_err(|error| format!("Failed to parse kernel configuration: {error}"))?;
     let mut updated = original.clone();
@@ -161,7 +161,7 @@ fn remove_yaml_edit_path(mapping: &yaml_edit::Mapping, path: &[String]) {
     }
 }
 
-pub(crate) fn patch_core_network_settings(config: &GuiConfigFile) -> Result<(), String> {
+pub fn patch_core_network_settings(config: &GuiConfigFile) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
     let install_dir = core_install_dir()?;
     let config_path = install_dir.join(CORE_CONFIG_FILE);
@@ -177,7 +177,7 @@ pub(crate) fn patch_core_network_settings(config: &GuiConfigFile) -> Result<(), 
     write_core_config_if_changed(&config_path, &updated).map(|_| ())
 }
 
-pub(crate) fn patch_core_network_routing_settings(config: &GuiConfigFile) -> Result<(), String> {
+pub fn patch_core_network_routing_settings(config: &GuiConfigFile) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     if !config_path.is_file() {
@@ -212,15 +212,15 @@ fn patch_installed_core_config_with(
     write_core_config_if_changed(&config_path, &updated).map(|_| ())
 }
 
-pub(crate) fn patch_core_network_endpoint_settings(config: &GuiConfigFile) -> Result<(), String> {
+pub fn patch_core_network_endpoint_settings(config: &GuiConfigFile) -> Result<(), String> {
     patch_installed_core_config_with(|content| patch_core_network_endpoint_yaml(content, config))
 }
 
-pub(crate) fn patch_core_retry_settings(config: &GuiConfigFile) -> Result<(), String> {
+pub fn patch_core_retry_settings(config: &GuiConfigFile) -> Result<(), String> {
     patch_installed_core_config_with(|content| patch_core_retry_yaml(content, config))
 }
 
-pub(crate) fn patch_core_session_routing_settings(config: &GuiConfigFile) -> Result<(), String> {
+pub fn patch_core_session_routing_settings(config: &GuiConfigFile) -> Result<(), String> {
     patch_installed_core_config_with(|content| patch_core_session_routing_yaml(content, config))
 }
 
@@ -230,12 +230,12 @@ pub fn lock_core_config_file() -> Result<std::sync::MutexGuard<'static, ()>, Str
         .map_err(|_| "Kernel configuration file lock is poisoned".to_string())
 }
 
-pub(crate) fn read_installed_core_config_settings() -> Result<CoreConfigSettings, String> {
+pub fn read_installed_core_config_settings() -> Result<CoreConfigSettings, String> {
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     read_core_config_settings_at(&config_path)
 }
 
-pub(crate) fn read_core_config_settings_at(
+pub fn read_core_config_settings_at(
     config_path: &Path,
 ) -> Result<CoreConfigSettings, String> {
     let _config_guard = lock_core_config_file()?;
@@ -243,7 +243,7 @@ pub(crate) fn read_core_config_settings_at(
     core_config_settings_from_value(&document)
 }
 
-pub(crate) fn current_core_config_settings(
+pub fn current_core_config_settings(
     gui_config_state: &GuiConfigState,
 ) -> Result<CoreConfigSettings, String> {
     let base_dir = core_base_dir()?;
@@ -251,7 +251,7 @@ pub(crate) fn current_core_config_settings(
     current_core_config_settings_at(&base_dir, &config_path, gui_config_state)
 }
 
-pub(crate) fn current_core_config_settings_at(
+pub fn current_core_config_settings_at(
     base_dir: &Path,
     config_path: &Path,
     gui_config_state: &GuiConfigState,
@@ -269,7 +269,7 @@ pub(crate) fn current_core_config_settings_at(
     }
 }
 
-pub(crate) fn current_core_tls_settings() -> Result<CoreTlsSettings, String> {
+pub fn current_core_tls_settings() -> Result<CoreTlsSettings, String> {
     let _config_guard = lock_core_config_file()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     if !config_path.is_file() {
@@ -290,7 +290,7 @@ pub(crate) fn current_core_tls_settings() -> Result<CoreTlsSettings, String> {
     core_tls_settings_from_value(&document)
 }
 
-pub(crate) fn core_tls_settings_from_value(
+pub fn core_tls_settings_from_value(
     document: &serde_norway::Value,
 ) -> Result<CoreTlsSettings, String> {
     let root = document
@@ -324,7 +324,7 @@ pub(crate) fn core_tls_settings_from_value(
     })
 }
 
-pub(crate) fn patch_core_tls_settings_yaml(
+pub fn patch_core_tls_settings_yaml(
     content: &str,
     settings: &CoreTlsSettings,
 ) -> Result<Option<String>, String> {
@@ -356,7 +356,7 @@ pub(crate) fn patch_core_tls_settings_yaml(
     })
 }
 
-pub(crate) fn patch_core_tls_settings(settings: &CoreTlsSettings) -> Result<(), String> {
+pub fn patch_core_tls_settings(settings: &CoreTlsSettings) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     if !config_path.is_file() {
@@ -374,7 +374,7 @@ pub(crate) fn patch_core_tls_settings(settings: &CoreTlsSettings) -> Result<(), 
     write_core_config_if_changed(&config_path, &updated).map(|_| ())
 }
 
-pub(crate) fn normalize_core_sensitive_words_settings(
+pub fn normalize_core_sensitive_words_settings(
     settings: CoreSensitiveWordsSettings,
 ) -> CoreSensitiveWordsSettings {
     let normalize = |words: Vec<String>| {
@@ -407,7 +407,7 @@ fn normalize_sensitive_word_replacements(
     normalized
 }
 
-pub(crate) fn core_sensitive_words_settings_from_value(
+pub fn core_sensitive_words_settings_from_value(
     document: &serde_norway::Value,
 ) -> Result<CoreSensitiveWordsSettings, String> {
     let root = document
@@ -461,7 +461,7 @@ pub(crate) fn core_sensitive_words_settings_from_value(
     })
 }
 
-pub(crate) fn read_core_sensitive_words_settings() -> Result<CoreSensitiveWordsSettings, String> {
+pub fn read_core_sensitive_words_settings() -> Result<CoreSensitiveWordsSettings, String> {
     let _config_guard = lock_core_config_file()?;
     let (_, document) = read_core_config_document()?;
     core_sensitive_words_settings_from_value(&document)
@@ -480,7 +480,7 @@ pub fn read_core_antigravity_prompt_rules() -> Result<CoreAntigravityPromptRules
     core_antigravity_prompt_rules_from_value(&document)
 }
 
-pub(crate) fn core_antigravity_prompt_rules_from_value(
+pub fn core_antigravity_prompt_rules_from_value(
     document: &serde_norway::Value,
 ) -> Result<CoreAntigravityPromptRules, String> {
     let settings = core_sensitive_words_settings_from_value(document)?;
@@ -528,7 +528,7 @@ pub(crate) fn core_antigravity_prompt_rules_from_value(
     })
 }
 
-pub(crate) fn patch_core_sensitive_words_yaml(
+pub fn patch_core_sensitive_words_yaml(
     content: &str,
     settings: &CoreSensitiveWordsSettings,
 ) -> Result<Option<String>, String> {
@@ -624,7 +624,7 @@ pub(crate) fn patch_core_sensitive_words_yaml(
     Ok((updated != content).then_some(updated))
 }
 
-pub(crate) fn patch_core_sensitive_words_settings(
+pub fn patch_core_sensitive_words_settings(
     settings: &CoreSensitiveWordsSettings,
 ) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
@@ -640,7 +640,7 @@ pub(crate) fn patch_core_sensitive_words_settings(
     Ok(())
 }
 
-pub(crate) fn patch_core_api_keys(api_keys: &[String]) -> Result<(), String> {
+pub fn patch_core_api_keys(api_keys: &[String]) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     if !config_path.is_file() {
@@ -654,12 +654,12 @@ pub(crate) fn patch_core_api_keys(api_keys: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn patch_core_management_secret_key(secret_key: &str) -> Result<(), String> {
+pub fn patch_core_management_secret_key(secret_key: &str) -> Result<(), String> {
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     patch_core_management_secret_key_at(&config_path, secret_key)
 }
 
-pub(crate) fn patch_core_management_secret_key_at(
+pub fn patch_core_management_secret_key_at(
     config_path: &Path,
     secret_key: &str,
 ) -> Result<(), String> {
@@ -674,13 +674,13 @@ pub(crate) fn patch_core_management_secret_key_at(
     })
 }
 
-pub(crate) fn patch_core_auth_dir_at(config_path: &Path, auth_dir: &str) -> Result<(), String> {
+pub fn patch_core_auth_dir_at(config_path: &Path, auth_dir: &str) -> Result<(), String> {
     patch_existing_core_config_at(config_path, |document| {
         set_core_yaml_auth_dir(document, auth_dir)
     })
 }
 
-pub(crate) fn set_core_yaml_auth_dir(
+pub fn set_core_yaml_auth_dir(
     document: &mut serde_norway::Value,
     auth_dir: &str,
 ) -> Result<bool, String> {
@@ -692,7 +692,7 @@ pub(crate) fn set_core_yaml_auth_dir(
     )
 }
 
-pub(crate) fn patch_core_plugins_enabled(enabled: bool) -> Result<(), String> {
+pub fn patch_core_plugins_enabled(enabled: bool) -> Result<(), String> {
     patch_existing_core_config(|document| {
         set_core_yaml_nested_value(
             document,
@@ -703,7 +703,7 @@ pub(crate) fn patch_core_plugins_enabled(enabled: bool) -> Result<(), String> {
     })
 }
 
-pub(crate) fn patch_core_request_log(enabled: bool) -> Result<(), String> {
+pub fn patch_core_request_log(enabled: bool) -> Result<(), String> {
     patch_existing_core_config(|document| {
         set_core_yaml_schema_value(
             document,
@@ -714,11 +714,11 @@ pub(crate) fn patch_core_request_log(enabled: bool) -> Result<(), String> {
     })
 }
 
-pub(crate) fn patch_core_logging_settings(settings: &CoreConfigSettings) -> Result<(), String> {
+pub fn patch_core_logging_settings(settings: &CoreConfigSettings) -> Result<(), String> {
     patch_existing_core_config(|document| apply_core_logging_settings(document, settings))
 }
 
-pub(crate) fn apply_core_logging_settings(
+pub fn apply_core_logging_settings(
     document: &mut serde_norway::Value,
     settings: &CoreConfigSettings,
 ) -> Result<bool, String> {
@@ -765,7 +765,7 @@ pub(crate) fn apply_core_logging_settings(
     Ok(changed)
 }
 
-pub(crate) fn patch_core_routing_strategy(strategy: &str) -> Result<(), String> {
+pub fn patch_core_routing_strategy(strategy: &str) -> Result<(), String> {
     let strategy = strategy.to_string();
     patch_existing_core_config(move |document| {
         set_core_yaml_nested_value(
@@ -777,7 +777,7 @@ pub(crate) fn patch_core_routing_strategy(strategy: &str) -> Result<(), String> 
     })
 }
 
-pub(crate) fn patch_core_proxy_url(proxy_url: &str) -> Result<(), String> {
+pub fn patch_core_proxy_url(proxy_url: &str) -> Result<(), String> {
     let proxy_url = proxy_url.to_string();
     patch_existing_core_config(move |document| {
         let v8 = core_config_uses_v8(document);
@@ -789,7 +789,7 @@ pub(crate) fn patch_core_proxy_url(proxy_url: &str) -> Result<(), String> {
     })
 }
 
-pub(crate) fn patch_core_session_affinity(enabled: bool) -> Result<(), String> {
+pub fn patch_core_session_affinity(enabled: bool) -> Result<(), String> {
     patch_existing_core_config(move |document| {
         set_core_yaml_nested_value(
             document,
@@ -800,7 +800,7 @@ pub(crate) fn patch_core_session_affinity(enabled: bool) -> Result<(), String> {
     })
 }
 
-pub(crate) fn patch_core_session_affinity_ttl(ttl: &str) -> Result<(), String> {
+pub fn patch_core_session_affinity_ttl(ttl: &str) -> Result<(), String> {
     let ttl = ttl.to_string();
     patch_existing_core_config(move |document| {
         set_core_yaml_nested_value(
@@ -812,7 +812,7 @@ pub(crate) fn patch_core_session_affinity_ttl(ttl: &str) -> Result<(), String> {
     })
 }
 
-pub(crate) fn patch_existing_core_config<F>(update: F) -> Result<(), String>
+pub fn patch_existing_core_config<F>(update: F) -> Result<(), String>
 where
     F: FnOnce(&mut serde_norway::Value) -> Result<bool, String>,
 {
@@ -860,14 +860,14 @@ where
     render_yaml_value_changes(content, &original, &updated).map(Some)
 }
 
-pub(crate) struct YamlValueChange {
+pub struct YamlValueChange {
     path: Vec<String>,
     value: serde_norway::Value,
 }
 
 type MissingNestedYamlGroup = (Vec<String>, Vec<(String, serde_norway::Value)>);
 
-pub(crate) fn render_yaml_value_changes(
+pub fn render_yaml_value_changes(
     content: &str,
     original: &serde_norway::Value,
     updated: &serde_norway::Value,
@@ -959,7 +959,7 @@ pub(crate) fn render_yaml_value_changes(
     Ok(rendered)
 }
 
-pub(crate) fn first_yaml_mismatch_path(
+pub fn first_yaml_mismatch_path(
     expected: &serde_norway::Value,
     actual: &serde_norway::Value,
     path: &mut Vec<String>,
@@ -1021,7 +1021,7 @@ pub(crate) fn first_yaml_mismatch_path(
     }
 }
 
-pub(crate) fn normalize_nested_yaml_comment_indentation(content: &str) -> String {
+pub fn normalize_nested_yaml_comment_indentation(content: &str) -> String {
     let lines = content.split_inclusive('\n').collect::<Vec<_>>();
     let mut normalized = String::with_capacity(content.len());
     for (index, line) in lines.iter().enumerate() {
@@ -1067,7 +1067,7 @@ pub(crate) fn normalize_nested_yaml_comment_indentation(content: &str) -> String
     normalized
 }
 
-pub(crate) fn collect_yaml_value_changes(
+pub fn collect_yaml_value_changes(
     original: &serde_norway::Value,
     updated: &serde_norway::Value,
     path: &mut Vec<String>,
@@ -1123,7 +1123,7 @@ pub(crate) fn collect_yaml_value_changes(
     }
 }
 
-pub(crate) fn yaml_value_at_path<'a>(
+pub fn yaml_value_at_path<'a>(
     root: &'a serde_norway::Value,
     path: &[String],
 ) -> Option<&'a serde_norway::Value> {
@@ -1132,7 +1132,7 @@ pub(crate) fn yaml_value_at_path<'a>(
     })
 }
 
-pub(crate) fn insert_yaml_mapping_values_at_path(
+pub fn insert_yaml_mapping_values_at_path(
     content: &str,
     parent_path: &[String],
     entries: &[(String, serde_norway::Value)],
@@ -1226,7 +1226,7 @@ pub(crate) fn insert_yaml_mapping_values_at_path(
     Ok(Some(updated))
 }
 
-pub(crate) fn yaml_block_mapping_key(line: &str) -> Option<String> {
+pub fn yaml_block_mapping_key(line: &str) -> Option<String> {
     let header = line
         .split_once('#')
         .map(|(value, _)| value)
@@ -1245,7 +1245,7 @@ pub(crate) fn yaml_block_mapping_key(line: &str) -> Option<String> {
     Some(key.to_string())
 }
 
-pub(crate) fn render_yaml_mapping_key(key: &str) -> String {
+pub fn render_yaml_mapping_key(key: &str) -> String {
     if !key.is_empty()
         && key
             .chars()
@@ -1257,7 +1257,7 @@ pub(crate) fn render_yaml_mapping_key(key: &str) -> String {
     }
 }
 
-pub(crate) fn replace_yaml_sequence_value(
+pub fn replace_yaml_sequence_value(
     content: &str,
     path: &[String],
     value: &serde_norway::Value,
@@ -1314,7 +1314,7 @@ pub(crate) fn replace_yaml_sequence_value(
     ))
 }
 
-pub(crate) fn yaml_edit_node_at_path(
+pub fn yaml_edit_node_at_path(
     mapping: &yaml_edit::Mapping,
     path: &[String],
 ) -> Option<yaml_edit::YamlNode> {
@@ -1327,7 +1327,7 @@ pub(crate) fn yaml_edit_node_at_path(
     yaml_edit_node_at_path(child, remaining)
 }
 
-pub(crate) fn set_yaml_edit_mapping_path(
+pub fn set_yaml_edit_mapping_path(
     mapping: &yaml_edit::Mapping,
     path: &[String],
     value: &serde_norway::Value,
@@ -1348,7 +1348,7 @@ pub(crate) fn set_yaml_edit_mapping_path(
     set_yaml_edit_mapping_value(mapping, key, &nested_value)
 }
 
-pub(crate) fn set_yaml_edit_mapping_value(
+pub fn set_yaml_edit_mapping_value(
     mapping: &yaml_edit::Mapping,
     key: &str,
     value: &serde_norway::Value,
@@ -1404,7 +1404,7 @@ pub(crate) fn set_yaml_edit_mapping_value(
     Ok(())
 }
 
-pub(crate) fn nested_yaml_value_for_path(
+pub fn nested_yaml_value_for_path(
     path: &[String],
     value: serde_norway::Value,
 ) -> serde_norway::Value {
@@ -1415,7 +1415,7 @@ pub(crate) fn nested_yaml_value_for_path(
     })
 }
 
-pub(crate) fn yaml_edit_node_from_value(
+pub fn yaml_edit_node_from_value(
     value: &serde_norway::Value,
 ) -> Result<yaml_edit::YamlNode, String> {
     const WRAPPER_KEY: &str = "__cpa_gui_value__";
@@ -1430,7 +1430,7 @@ pub(crate) fn yaml_edit_node_from_value(
         .ok_or_else(|| "Unable to construct kernel configuration value".to_string())
 }
 
-pub(crate) fn set_core_yaml_nested_value(
+pub fn set_core_yaml_nested_value(
     document: &mut serde_norway::Value,
     section: &str,
     key: &str,
@@ -1466,7 +1466,7 @@ pub fn core_config_uses_v8(document: &serde_norway::Value) -> bool {
 /// keeping every other line and comment untouched. Used for sections that no
 /// longer belong in the kernel configuration, which the general value walker
 /// refuses to delete.
-pub(crate) fn remove_core_yaml_section(content: &str, section: &str) -> Result<Option<String>, String> {
+pub fn remove_core_yaml_section(content: &str, section: &str) -> Result<Option<String>, String> {
     let lines: Vec<&str> = content.split_inclusive('\n').collect();
     let Some(first) = lines.iter().position(|line| is_root_yaml_section(line, section)) else {
         return Ok(None);
@@ -1515,7 +1515,7 @@ fn is_root_yaml_section(line: &str, section: &str) -> bool {
         && (rest.starts_with(": ") || rest == ":" || rest.starts_with(":\t"))
 }
 
-pub(crate) fn core_config_declares_v8(document: &serde_norway::Value) -> bool {
+pub fn core_config_declares_v8(document: &serde_norway::Value) -> bool {
     document
         .as_mapping()
         .and_then(|root| yaml_mapping_value(root, "config-version"))
@@ -1553,7 +1553,7 @@ pub fn set_core_yaml_path_value(
     Ok(true)
 }
 
-pub(crate) fn migrate_legacy_core_config_to_v8(
+pub fn migrate_legacy_core_config_to_v8(
     template: &str,
     legacy: &str,
 ) -> Result<String, String> {
@@ -1733,7 +1733,7 @@ fn remove_core_yaml_path_value(document: &mut serde_norway::Value, path: &[&str]
     mapping.remove(yaml_key(key)).is_some()
 }
 
-pub(crate) fn set_core_yaml_schema_value(
+pub fn set_core_yaml_schema_value(
     document: &mut serde_norway::Value,
     legacy_path: &[&str],
     v8_path: &[&str],
@@ -1754,7 +1754,7 @@ pub(crate) fn set_core_yaml_schema_value(
     Ok(changed)
 }
 
-pub(crate) fn patch_core_api_keys_yaml(
+pub fn patch_core_api_keys_yaml(
     content: &str,
     api_keys: &[String],
 ) -> Result<String, String> {
@@ -1800,7 +1800,7 @@ pub(crate) fn patch_core_api_keys_yaml(
     Ok(updated)
 }
 
-pub(crate) fn render_core_api_keys_yaml(api_keys: &[String]) -> Result<String, String> {
+pub fn render_core_api_keys_yaml(api_keys: &[String]) -> Result<String, String> {
     if api_keys.is_empty() {
         return Ok(String::new());
     }
@@ -1823,7 +1823,7 @@ pub(crate) fn render_core_api_keys_yaml(api_keys: &[String]) -> Result<String, S
     Ok(block)
 }
 
-pub(crate) fn replace_top_level_yaml_block(content: &str, key: &str, block: &str) -> String {
+pub fn replace_top_level_yaml_block(content: &str, key: &str, block: &str) -> String {
     let lines = yaml_line_ranges(content);
     let key_prefix = format!("{key}:");
 
@@ -1871,14 +1871,14 @@ pub(crate) fn replace_top_level_yaml_block(content: &str, key: &str, block: &str
     replace_yaml_range(content, insertion, insertion, block)
 }
 
-pub(crate) fn is_indentationless_yaml_sequence_item(line: &str) -> bool {
+pub fn is_indentationless_yaml_sequence_item(line: &str) -> bool {
     let Some(rest) = line.strip_prefix('-') else {
         return false;
     };
     rest.is_empty() || rest.chars().next().is_some_and(char::is_whitespace)
 }
 
-pub(crate) fn yaml_line_ranges(content: &str) -> Vec<(usize, usize)> {
+pub fn yaml_line_ranges(content: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut start = 0;
     for (index, character) in content.char_indices() {
@@ -1893,11 +1893,11 @@ pub(crate) fn yaml_line_ranges(content: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-pub(crate) fn yaml_line_content(content: &str, (start, end): (usize, usize)) -> &str {
+pub fn yaml_line_content(content: &str, (start, end): (usize, usize)) -> &str {
     content[start..end].trim_end_matches(['\r', '\n'])
 }
 
-pub(crate) fn replace_yaml_range(content: &str, start: usize, end: usize, block: &str) -> String {
+pub fn replace_yaml_range(content: &str, start: usize, end: usize, block: &str) -> String {
     let mut result = String::with_capacity(content.len() + block.len());
     result.push_str(&content[..start]);
     if !block.is_empty() {
@@ -1910,7 +1910,7 @@ pub(crate) fn replace_yaml_range(content: &str, start: usize, end: usize, block:
     result
 }
 
-pub(crate) fn clear_legacy_api_key_paths(document: &yaml_edit::Document) {
+pub fn clear_legacy_api_key_paths(document: &yaml_edit::Document) {
     use yaml_edit::path::YamlPath;
 
     let _ = document.try_remove_path("auth.providers.config-api-key.api-key-entries");
@@ -1918,7 +1918,7 @@ pub(crate) fn clear_legacy_api_key_paths(document: &yaml_edit::Document) {
 }
 
 #[cfg(test)]
-pub(crate) fn set_yaml_edit_nested_value(
+pub fn set_yaml_edit_nested_value(
     document: &yaml_edit::Document,
     section: &str,
     key: &str,
@@ -1933,12 +1933,12 @@ pub(crate) fn set_yaml_edit_nested_value(
     false
 }
 
-pub(crate) fn read_core_config_document() -> Result<(PathBuf, serde_norway::Value), String> {
+pub fn read_core_config_document() -> Result<(PathBuf, serde_norway::Value), String> {
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     read_core_config_document_at(&config_path)
 }
 
-pub(crate) fn read_core_config_document_at(
+pub fn read_core_config_document_at(
     config_path: &Path,
 ) -> Result<(PathBuf, serde_norway::Value), String> {
     if !config_path.is_file() {
@@ -1952,7 +1952,7 @@ pub(crate) fn read_core_config_document_at(
     Ok((config_path.to_path_buf(), document))
 }
 
-pub(crate) fn core_config_settings_from_value(
+pub fn core_config_settings_from_value(
     document: &serde_norway::Value,
 ) -> Result<CoreConfigSettings, String> {
     let root = document
@@ -2222,7 +2222,7 @@ fn core_api_keys_declared(root: &serde_norway::Mapping) -> bool {
         })
 }
 
-pub(crate) fn extract_core_api_keys(root: &serde_norway::Mapping) -> Result<Vec<String>, String> {
+pub fn extract_core_api_keys(root: &serde_norway::Mapping) -> Result<Vec<String>, String> {
     if let Some(value) = nested_yaml_value(root, &["access", "api-keys"]) {
         return extract_api_key_sequence(value, "access.api-keys");
     }
@@ -2246,7 +2246,7 @@ pub(crate) fn extract_core_api_keys(root: &serde_norway::Mapping) -> Result<Vec<
         .map(Option::unwrap_or_default)
 }
 
-pub(crate) fn extract_api_key_sequence(
+pub fn extract_api_key_sequence(
     value: &serde_norway::Value,
     field_name: &str,
 ) -> Result<Vec<String>, String> {
@@ -2263,7 +2263,7 @@ pub(crate) fn extract_api_key_sequence(
         .collect::<Result<Vec<_>, _>>()
 }
 
-pub(crate) fn extract_api_key_value(value: &serde_norway::Value) -> Option<Result<String, String>> {
+pub fn extract_api_key_value(value: &serde_norway::Value) -> Option<Result<String, String>> {
     if let Some(value) = value.as_str() {
         let value = value.trim();
         return (!value.is_empty()).then(|| Ok(value.to_string()));
@@ -2285,7 +2285,7 @@ pub(crate) fn extract_api_key_value(value: &serde_norway::Value) -> Option<Resul
     ))
 }
 
-pub(crate) fn extract_core_management_secret_key(
+pub fn extract_core_management_secret_key(
     root: &serde_norway::Mapping,
 ) -> Result<Option<String>, String> {
     let Some(value) = nested_yaml_value(root, &["management", "secret-key"])
@@ -2301,7 +2301,7 @@ pub(crate) fn extract_core_management_secret_key(
 }
 
 #[cfg(test)]
-pub(crate) fn set_core_api_keys(
+pub fn set_core_api_keys(
     document: &mut serde_norway::Value,
     api_keys: Vec<String>,
 ) -> Result<(), String> {
@@ -2322,7 +2322,7 @@ pub(crate) fn set_core_api_keys(
 }
 
 #[cfg(test)]
-pub(crate) fn remove_legacy_api_keys(root: &mut serde_norway::Mapping) {
+pub fn remove_legacy_api_keys(root: &mut serde_norway::Mapping) {
     let Some(auth) =
         yaml_mapping_value_mut(root, "auth").and_then(serde_norway::Value::as_mapping_mut)
     else {
@@ -2343,7 +2343,7 @@ pub(crate) fn remove_legacy_api_keys(root: &mut serde_norway::Mapping) {
 }
 
 #[cfg(test)]
-pub(crate) fn set_nested_yaml_value<T>(
+pub fn set_nested_yaml_value<T>(
     document: &mut serde_norway::Value,
     path: &[&str],
     value: T,
@@ -2368,7 +2368,7 @@ where
     Ok(())
 }
 
-pub(crate) fn nested_yaml_value<'a>(
+pub fn nested_yaml_value<'a>(
     root: &'a serde_norway::Mapping,
     path: &[&str],
 ) -> Option<&'a serde_norway::Value> {
@@ -2380,21 +2380,21 @@ pub(crate) fn nested_yaml_value<'a>(
     Some(value)
 }
 
-pub(crate) fn yaml_mapping_value<'a>(
+pub fn yaml_mapping_value<'a>(
     mapping: &'a serde_norway::Mapping,
     key: &str,
 ) -> Option<&'a serde_norway::Value> {
     mapping.get(yaml_key(key))
 }
 
-pub(crate) fn yaml_mapping_value_mut<'a>(
+pub fn yaml_mapping_value_mut<'a>(
     mapping: &'a mut serde_norway::Mapping,
     key: &str,
 ) -> Option<&'a mut serde_norway::Value> {
     mapping.get_mut(yaml_key(key))
 }
 
-pub(crate) fn yaml_key(key: &str) -> serde_norway::Value {
+pub fn yaml_key(key: &str) -> serde_norway::Value {
     serde_norway::Value::String(key.to_string())
 }
 

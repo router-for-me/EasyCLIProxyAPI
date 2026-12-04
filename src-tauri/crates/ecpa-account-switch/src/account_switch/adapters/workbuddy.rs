@@ -62,7 +62,7 @@ pub(crate) fn info_file_path(platform: SwitchPlatformId, home: &Path) -> PathBuf
 
 pub(crate) fn is_installed(platform: SwitchPlatformId, home: &Path) -> bool {
     info_file_path(platform, home).is_file()
-        || ecpa_core::agents::find_workbuddy_desktop_executable(home).is_some()
+        || ecpa_agents::find_workbuddy_desktop_executable(home).is_some()
 }
 
 #[allow(dead_code)]

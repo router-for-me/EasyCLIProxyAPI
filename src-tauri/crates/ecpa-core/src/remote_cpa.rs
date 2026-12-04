@@ -21,7 +21,7 @@ const RESPONSE_LIMIT: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum RemoteError {
+pub enum RemoteError {
     InvalidEndpoint,
     InvalidKey,
     KeyRequired,
@@ -294,15 +294,15 @@ fn parse_endpoint(raw: &str) -> Result<Url, RemoteError> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Target {
+pub struct Target {
     endpoint: Url,
     auth: header::HeaderValue,
 }
 
 impl Target {
-    pub(crate) fn usage_id(&self) -> String { crate::sha256_bytes(self.endpoint.as_str().as_bytes()) }
+    pub fn usage_id(&self) -> String { crate::sha256_bytes(self.endpoint.as_str().as_bytes()) }
 
-    pub(crate) fn new(endpoint: &str, key: &str) -> Result<Self, RemoteError> {
+    pub fn new(endpoint: &str, key: &str) -> Result<Self, RemoteError> {
         let endpoint = parse_endpoint(endpoint)?;
         let key = key.trim();
         if key.is_empty() {
@@ -339,7 +339,7 @@ impl Target {
         })
     }
 
-    pub(crate) fn request(
+    pub fn request(
         &self,
         method: reqwest::Method,
         route: &str,
@@ -371,7 +371,7 @@ impl Target {
 }
 
 impl RemoteCpaState {
-    pub(crate) async fn usage_target(&self, revision: Option<u32>) -> Result<Option<Target>, String> {
+    pub async fn usage_target(&self, revision: Option<u32>) -> Result<Option<Target>, String> {
         let selection = self.selection.lock().await;
         if revision.is_some_and(|revision| revision != selection.revision) { return Err("CPA target changed".into()); }
         match &selection.profile {
@@ -381,7 +381,7 @@ impl RemoteCpaState {
         }
     }
 
-    pub(crate) async fn is_remote(&self) -> bool {
+    pub async fn is_remote(&self) -> bool {
         !matches!(self.selection.lock().await.profile, Ok(Profile::Local))
     }
 
@@ -457,7 +457,11 @@ fn remote_settings_view(
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn remote_core_settings(app: crate::runtime::AppHandle, state: crate::runtime::State<'_, RemoteCpaState>, revision: u32, operation: String, args: serde_json::Value) -> Result<serde_json::Value, String> {
     let result = remote_settings_operation(&state, revision, &operation, args).await;
-    if operation == "set_core_management_secret_key" { crate::usage::switch_collector(&app); }
+    if operation == "set_core_management_secret_key" {
+        if let Some(hooks) = app.try_state::<crate::runtime::RegisteredUsageHooks>() {
+            hooks.0.switch_collector(&app);
+        }
+    }
     result
 }
 
@@ -766,12 +770,14 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
     }.map_err(|error| error.to_string())
 }
 
-tokio::task_local! { pub(crate) static AGENT_ORIGIN: String; }
+tokio::task_local! { pub static AGENT_ORIGIN: String; }
 
-tokio::task_local! { pub(crate) static AGENT_CONFIG: crate::GuiConfigFile; }
+tokio::task_local! { pub static AGENT_CONFIG: crate::GuiConfigFile; }
+
+tokio::task_local! { pub static USAGE_TARGET: Option<Target>; }
 
 impl RemoteCpaState {
-    pub(crate) async fn management_operation<T>(&self, revision: Option<u32>, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    pub async fn management_operation<T>(&self, revision: Option<u32>, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
         let selection = self.selection.lock().await;
         match &selection.profile {
             Ok(Profile::Local) if revision.is_none() => work.await,
@@ -784,7 +790,7 @@ impl RemoteCpaState {
         }
     }
 
-    pub(crate) async fn agent_operation<T>(&self, revision: Option<u32>, requested_key: Option<String>, operation: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    pub async fn agent_operation<T>(&self, revision: Option<u32>, requested_key: Option<String>, operation: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
         let selection = self.selection.lock().await;
         if matches!(selection.profile, Ok(Profile::Local)) && revision.is_none() && !self.remote_launch {
             drop(selection);
@@ -803,7 +809,7 @@ impl RemoteCpaState {
         config.port = target.endpoint.port_or_known_default().ok_or("Invalid remote port")?;
         config.management_secret_key = match &selection.profile { Ok(Profile::Remote {key, ..}) => key.clone(), _ => return Err("CPA target changed".into()) };
         let origin = target.endpoint.as_str().trim_end_matches('/').to_owned();
-        crate::usage::USAGE_TARGET.scope(Some(target), AGENT_CONFIG.scope(config, AGENT_ORIGIN.scope(origin, operation))).await
+        USAGE_TARGET.scope(Some(target), AGENT_CONFIG.scope(config, AGENT_ORIGIN.scope(origin, operation))).await
     }
 }
 
@@ -1042,7 +1048,9 @@ pub(crate) async fn select_cpa_connection(
                 process.remote_selected.store(true, Ordering::Release);
                 stopped.map_err(|_| RemoteError::StopFailed)?;
             } else {
-                crate::usage::switch_collector(&app);
+                if let Some(hooks) = app.try_state::<crate::runtime::RegisteredUsageHooks>() {
+                    hooks.0.switch_collector(&app);
+                }
                 crate::emit_core_status(&app, &status);
                 if let Some(hooks) = app.try_state::<crate::runtime::RegisteredLocalBridgeHooks>() {
                     hooks.0.prepare_for_local(&app);
@@ -1064,7 +1072,9 @@ pub(crate) async fn select_cpa_connection(
         view
     };
     if !remote && state.remote_launch {
-        crate::usage::stop_usage_collector(&app);
+        if let Some(hooks) = app.try_state::<crate::runtime::RegisteredUsageHooks>() {
+            hooks.0.stop_collector(&app);
+        }
         if let Some(guard) = app.try_state::<crate::AppInstanceGuardState>() {
             guard.release();
         }
@@ -1080,7 +1090,9 @@ pub(crate) async fn select_cpa_connection(
                 hooks.0.suspend_for_remote(&app);
             }
         }
-        crate::usage::switch_collector(&app);
+        if let Some(hooks) = app.try_state::<crate::runtime::RegisteredUsageHooks>() {
+            hooks.0.switch_collector(&app);
+        }
     }
     Ok(view)
 }

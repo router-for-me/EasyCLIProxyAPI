@@ -37,6 +37,14 @@ impl ecpa_core::runtime::LocalBridgeHooks for AcpLifecycleHooks {
     }
 }
 
+pub(crate) fn find_antigravity_cli(
+    app: &ecpa_core::runtime::AppHandle,
+    home: &Path,
+) -> Option<PathBuf> {
+    app.try_state::<ecpa_core::runtime::RegisteredAgentHooks>()
+        .and_then(|hooks| hooks.0.find_antigravity_cli(home))
+}
+
 pub fn register_lifecycle_hooks(app: &ecpa_core::runtime::AppHandle) {
     app.manage(ecpa_core::runtime::RegisteredLocalBridgeHooks(Arc::new(
         AcpLifecycleHooks,
@@ -630,7 +638,7 @@ pub(crate) fn get_acp_status(
     let mut snapshot = {
         let mut status = state.status.lock().map_err(|_| "ACP state unavailable")?;
         status.executable =
-            ecpa_core::find_antigravity_cli(&home).map(|path| path.to_string_lossy().into_owned());
+            find_antigravity_cli(&app, &home).map(|path| path.to_string_lossy().into_owned());
         status.upstream_enabled = upstream_enabled;
         status.active_account = accounts.active;
         status.accounts = accounts.accounts;
@@ -747,7 +755,7 @@ pub async fn add_acp_account_with_callback(
 ) -> Result<AcpStatus, String> {
     let guard = begin(&app, "login")?;
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let executable = ecpa_core::find_antigravity_cli(&home)
+    let executable = find_antigravity_cli(&app, &home)
         .ok_or("Install official Antigravity CLI before adding an account")?;
     let root = profile(&ecpa_core::core_base_dir()?);
     let replacement = if let Some(id) = replace.as_deref() {
@@ -948,7 +956,7 @@ pub(crate) async fn relogin_acp_account(
         return result;
     }
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let executable = match ecpa_core::find_antigravity_cli(&home) {
+    let executable = match find_antigravity_cli(&app, &home) {
         Some(executable) => executable,
         None => {
             let state = app.state::<AcpState>();
@@ -1134,7 +1142,7 @@ pub(crate) async fn logout_acp_account(
     let exclusive = lock_account_exclusive(&app, &target_id)?;
     clear_account_for(&app, &target_id)?;
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let executable = match ecpa_core::find_antigravity_cli(&home) {
+    let executable = match find_antigravity_cli(&app, &home) {
         Some(executable) => executable,
         None => {
             let state = app.state::<AcpState>();
@@ -1249,7 +1257,7 @@ pub(crate) async fn verify_acp_account(
     let account = accounts::get(&root, &account_id)?;
     let target_profile = accounts::directory(&root, &account_id)?;
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let executable = ecpa_core::find_antigravity_cli(&home)
+    let executable = find_antigravity_cli(&app, &home)
         .ok_or("Install official Antigravity CLI before connecting")?;
     let global_proxy = app.state::<ecpa_core::GuiConfigState>().snapshot()?.proxy_url;
     let proxy = accounts::resolve_proxy(account.proxy_url.as_deref(), &global_proxy);
@@ -1285,7 +1293,7 @@ pub(crate) async fn verify_all_acp_accounts(app: ecpa_core::runtime::AppHandle) 
     let guard = begin(&app, "verify_all")?;
     let root = profile(&ecpa_core::core_base_dir()?);
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let executable = ecpa_core::find_antigravity_cli(&home)
+    let executable = find_antigravity_cli(&app, &home)
         .ok_or("Install official Antigravity CLI before connecting")?;
     let registry = accounts::read(&root)?;
     let global_proxy = app.state::<ecpa_core::GuiConfigState>().snapshot()?.proxy_url;
@@ -1501,7 +1509,7 @@ async fn connect(
     guard: OperationGuard,
 ) -> Result<AcpStatus, String> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
-    let executable = match ecpa_core::find_antigravity_cli(&home) {
+    let executable = match find_antigravity_cli(&app, &home) {
         Some(executable) => executable,
         None if pending.is_some() => {
             return Err("Install official Antigravity CLI before adding an account".into());
@@ -1806,7 +1814,7 @@ pub(crate) async fn test_acp_connection(
     let guard = begin(&app, "test")?;
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let executable =
-        ecpa_core::find_antigravity_cli(&home).ok_or("Official Antigravity CLI not found")?;
+        find_antigravity_cli(&app, &home).ok_or("Official Antigravity CLI not found")?;
     let root = profile(&ecpa_core::core_base_dir()?);
     let registry = accounts::read(&root)?;
     let target_id = account_id.unwrap_or_else(|| registry.active.clone());
