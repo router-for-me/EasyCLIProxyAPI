@@ -28,7 +28,6 @@ function runResolveVersionScript(env: Record<string, string>, sourceOverride?: s
         GITHUB_RUN_NUMBER: '10',
         GITHUB_RUN_ATTEMPT: '1',
         PR_NUMBER: '42',
-        MIAOMIAO_PREVIEW: 'false',
         MANUAL_PRERELEASE: 'true',
         ...env,
       },
@@ -57,7 +56,6 @@ describe('release version resolution workflow', () => {
   it('supports non-semver preview tags such as only-preview', () => {
     const outputs = runResolveVersionScript({
       REQUESTED_VERSION: 'only-preview',
-      MIAOMIAO_PREVIEW: 'false',
       GITHUB_EVENT_NAME: 'workflow_dispatch',
     });
     expect(outputs.tag).toBe('only-preview');
@@ -71,7 +69,6 @@ describe('release version resolution workflow', () => {
   it('normalizes bare semver to v-prefixed tag', () => {
     const outputs = runResolveVersionScript({
       REQUESTED_VERSION: '1.2.3',
-      MIAOMIAO_PREVIEW: 'false',
       GITHUB_EVENT_NAME: 'workflow_dispatch',
     });
     expect(outputs.tag).toBe('v1.2.3');
@@ -81,7 +78,6 @@ describe('release version resolution workflow', () => {
   it('preserves v-prefixed semver tag', () => {
     const outputs = runResolveVersionScript({
       REQUESTED_VERSION: 'v2.0.0-rc.1',
-      MIAOMIAO_PREVIEW: 'false',
       GITHUB_EVENT_NAME: 'workflow_dispatch',
     });
     expect(outputs.tag).toBe('v2.0.0-rc.1');
@@ -91,27 +87,15 @@ describe('release version resolution workflow', () => {
   it('defaults to source version when requested version is empty', () => {
     const outputs = runResolveVersionScript({
       REQUESTED_VERSION: '',
-      MIAOMIAO_PREVIEW: 'false',
       GITHUB_EVENT_NAME: 'workflow_dispatch',
     });
     expect(outputs.tag).toBe(`v${sourceVersion}`);
     expect(outputs.version).toBe(sourceVersion);
   });
 
-  it('resolves rolling miaomiao preview tag and version', () => {
-    const outputs = runResolveVersionScript({
-      REQUESTED_VERSION: '',
-      MIAOMIAO_PREVIEW: 'true',
-      GITHUB_EVENT_NAME: 'workflow_call',
-    });
-    expect(outputs.tag).toBe(`v${baseVersion}-miaomiao.10.1`);
-    expect(outputs.version).toBe(`${baseVersion}-miaomiao.10.1`);
-  });
-
   it('resolves pull request tag and version', () => {
     const outputs = runResolveVersionScript({
       REQUESTED_VERSION: '',
-      MIAOMIAO_PREVIEW: 'false',
       GITHUB_EVENT_NAME: 'pull_request',
     });
     expect(outputs.tag).toBe(`v${baseVersion}-pr.42.10.1`);
@@ -134,7 +118,6 @@ describe('release version resolution workflow', () => {
       { ...manual, MANUAL_PRERELEASE: 'true' },
       { ...manual, REQUESTED_VERSION: '', MANUAL_PRERELEASE: 'false' },
       { ...manual, EVENT_NAME: 'pull_request' },
-      { ...manual, MIAOMIAO_PREVIEW: 'true' },
     ]) {
       const build = runResolveVersionScript(env);
       expect(build.release_family).toBe('unknown');
@@ -191,8 +174,7 @@ it('publishes an explicit Preview tag without pruning other releases', () => {
 describe('resolved release build matrix', () => {
   function matrixFor(env: Record<string, string>, source?: string) {
     const outputs = runResolveVersionScript(env, source);
-    return { outputs, ...resolveBuildMatrix({ version: outputs.version, eventName: env.EVENT_NAME,
-      rollingPreview: env.MIAOMIAO_PREVIEW === 'true' }) };
+    return { outputs, ...resolveBuildMatrix({ version: outputs.version, eventName: env.EVENT_NAME }) };
   }
 
   const windowsX64 = [{ runner: 'windows-2025', os: 'windows', display_os: 'Windows', arch: 'amd64', suffix: 'zip' }];
@@ -202,7 +184,6 @@ describe('resolved release build matrix', () => {
     { EVENT_NAME: 'workflow_dispatch', REQUESTED_VERSION: 'preview-20261121-0146' },
     { EVENT_NAME: 'workflow_dispatch', REQUESTED_VERSION: 'only-preview' },
     { EVENT_NAME: 'workflow_dispatch', REQUESTED_VERSION: 'v0.3.117-preview.20261121-0146' },
-    { EVENT_NAME: 'workflow_call', REQUESTED_VERSION: '', MIAOMIAO_PREVIEW: 'true' },
   ])('narrows Preview from its resolved version: %j', (env) => {
     const build = matrixFor(env);
     expect(build.isPreview).toBe(true);
@@ -242,9 +223,8 @@ describe('resolved release build matrix', () => {
     expect(releaseWorkflow.jobs.build.strategy.matrix).toBe('${{ fromJSON(needs.version.outputs.build_matrix) }}');
     const matrixStep = releaseWorkflow.jobs.version.steps.find((step: any) => step.id === 'matrix');
     expect(matrixStep.env.RESOLVED_VERSION).toBe('${{ steps.resolve.outputs.version }}');
-    const publishScript = releaseWorkflow.jobs['publish-preview'].steps.find((step: any) => step.run)?.run;
-    expect(publishScript).toContain('packages=("artifacts/EasyCLIProxyAPI-v${APP_VERSION}-Windows-amd64.zip")');
-    expect(publishScript).not.toContain('for platform in Windows Linux Darwin');
+    expect(releaseWorkflow.on.workflow_call).toBeUndefined();
+    expect(releaseWorkflow.jobs['publish-preview']).toBeUndefined();
     const manifests = releaseWorkflow.jobs.publish.steps.find((step: any) => step.name === 'Generate portable update manifests');
     expect(manifests.env.IS_PREVIEW).toBe('${{ needs.version.outputs.is_preview }}');
     expect(manifests.run).toContain('platforms=(windows linux darwin)');
@@ -260,7 +240,7 @@ it('executes the matrix workflow step with the resolved version output', () => {
       const output = join(tempDir, version);
       const result = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: {
         ...process.env, GITHUB_OUTPUT: output, RESOLVED_VERSION: version,
-        EVENT_NAME: 'workflow_dispatch', MIAOMIAO_PREVIEW: 'false',
+        EVENT_NAME: 'workflow_dispatch',
       } });
       expect(result.status).toBe(0);
       const lines = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => {
