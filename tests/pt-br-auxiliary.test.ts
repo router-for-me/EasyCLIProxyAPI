@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { agyManageText, antigravityManagePtBR } from '../src/i18n/antigravityManage';
 import { autoUpdateEn, autoUpdatePtBR } from '../src/i18n/autoUpdate';
 import { homeEn, homePtBR } from '../src/i18n/home';
 import { mcpSkillsPtBR, mcpSkillsText } from '../src/i18n/mcpSkills';
@@ -68,15 +69,18 @@ describe('PT-BR auxiliary dictionaries', () => {
   });
 
   it('selects the explicit auxiliary dictionaries rather than fallback text', () => {
+    expectLookup(antigravityManagePtBR, agyManageText);
     expectLookup(mcpSkillsPtBR, mcpSkillsText);
     expectLookup(pluginConfigPtBR, pluginConfigText);
     expectLookup(pluginOAuthPtBR, pluginOAuthText);
     expectLookup(pluginsPtBR, pluginText);
     expectLookup(providerTemplatePtBR, providerText);
+    expect(agyManageText('copyReady', 'pt-BR', { version: '1.2.3' })).toBe('Cópia pronta v1.2.3');
     expect(mcpSkillsText('serverCount', 'pt-BR', { count: 2, total: 4 })).toBe('Mostrando 2 de 4 servidores');
   });
 
   it('falls back to English when a PT-BR auxiliary entry is missing', () => {
+    expectFallback(antigravityManagePtBR, agyManageText);
     expectFallback(mcpSkillsPtBR, mcpSkillsText);
     expectFallback(pluginConfigPtBR, pluginConfigText);
     expectFallback(pluginOAuthPtBR, pluginOAuthText);
