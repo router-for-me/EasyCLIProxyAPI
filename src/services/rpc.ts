@@ -39,7 +39,6 @@ export type WebUiNetworkSettings = {
   hostSource: WebUiSettingSource;
   portSource: WebUiSettingSource;
   allowLan: boolean;
-  noAuth: boolean;
   tlsEnabled: boolean;
   restartRequired: boolean;
   configPath: string;

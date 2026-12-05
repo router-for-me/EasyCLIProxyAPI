@@ -37,8 +37,7 @@ cd EasyCLIProxyAPI-web-v*-Linux-amd64
 | `--host <ADDR>` | `ECPA_WEB_HOST` | `127.0.0.1` | 监听地址（如需公网/局域网访问可设为 `0.0.0.0`） |
 | `--port <PORT>` | `ECPA_WEB_PORT` | `9317` | WebUI 监听端口 |
 | `--data-dir <PATH>` | `ECPA_DATA_DIR` | 二进制同级目录 | 配置（`config.toml`）、CPA 内核、凭据与 SQLite 统计存储目录 |
-| `--password <PASS>` | `ECPA_WEB_PASSWORD` | 自动生成 | 设置或重置独立的 ECPA WebUI 登录密码（哈希保存至 `config.toml [webui]`） |
-| `--no-auth` | `ECPA_WEB_NO_AUTH=1` | `false` | 仅允许在回环地址（`127.0.0.1` / `::1`）关闭鉴权；非回环地址强制拒绝启动 |
+| `--password <PASS>` | `ECPA_WEB_PASSWORD` | 自动生成 | 启动时随时设置或重置独立的 ECPA WebUI 登录密码（哈希保存至 `config.toml [webui]`，变更后旧会话立即失效） |
 | `--trusted-proxy-cidrs <CIDRS>` | `ECPA_WEB_TRUSTED_PROXY_CIDRS` | 空 | 逗号分隔的可信反代 IP/CIDR（如 `127.0.0.1/32,::1/128,172.16.0.0/12`），仅对匹配来源信任 `X-Forwarded-*` |
 | `--trust-proxy` | `ECPA_WEB_TRUST_PROXY=1` | `false` | 信任回环与内网私网段（RFC1918 / ULA）反代传入的 `X-Forwarded-Proto` / `X-Forwarded-Host` / `X-Forwarded-For` |
 | `--tls-cert <PATH>` | `ECPA_WEB_TLS_CERT` | 空 | 内置 HTTPS PEM 证书链（需与 `--tls-key` 同时提供） |
@@ -148,4 +147,4 @@ bun run build
 cargo build --manifest-path src-tauri/Cargo.toml -p ecpa-web --release
 ```
 
-开发联调时可以同时运行 `ecpa-web --no-auth`（默认 `127.0.0.1:9317`）和 `bun run dev`（`vite.config.js` 已自动将 `/api`、`/v0`、`/v1`、`/v1beta`、`/v8`、`/openai/v1`、`/backend-api/codex`、`/healthz` 代理到 `http://127.0.0.1:9317`）。
+开发联调时可以同时运行 `ecpa-web --password dev-password`（默认 `127.0.0.1:9317`，启动时随时可通过 `--password` 或 `ECPA_WEB_PASSWORD` 指定/重置密码）和 `bun run dev`（`vite.config.js` 已自动将 `/api`、`/v0`、`/v1`、`/v1beta`、`/v8`、`/openai/v1`、`/backend-api/codex`、`/healthz` 代理到 `http://127.0.0.1:9317`）。

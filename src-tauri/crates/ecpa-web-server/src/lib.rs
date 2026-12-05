@@ -4,7 +4,7 @@ pub mod proxy;
 pub mod server;
 pub mod upload;
 
-use auth::{AuthManager, AuthMode, WebServerRuntimeInfo};
+use auth::{AuthManager, WebServerRuntimeInfo};
 use config::{parse_cli_args, resolve_config, usage_text};
 use ecpa_core::{
     acquire_app_instance_guard, set_data_dir_override, AppBuildInfo, AppHandle as CoreAppHandle,
@@ -131,7 +131,6 @@ pub fn run(
         active_sse_clients,
         shutdown: shutdown.clone(),
     };
-    let auth_mode = app_state.auth.mode();
     let router = build_router(app_state);
 
     println!("============================================================");
@@ -141,19 +140,14 @@ pub fn run(
     );
     println!("  Listening : {}", web_config.display_url());
     println!("  Data dir  : {}", web_config.data_dir.display());
-    match auth_mode {
-        AuthMode::None => {
-            println!("  Auth      : DISABLED (--no-auth, loopback only)");
-        }
-        AuthMode::PasswordHash => {
-            if let Some(generated) = auth_bootstrap.generated_password.as_deref() {
-                println!("  Auth      : Standalone WebUI password (generated & saved)");
-                println!("  Password  : {generated}");
-                println!("  Note      : Use this password to sign in (independent of CPA management key). You can change it in Quick Configuration or reset via --password / ECPA_WEB_PASSWORD.");
-            } else {
-                println!("  Auth      : Standalone WebUI password (config.toml [webui], cookie session)");
-            }
-        }
+    if let Some(generated) = auth_bootstrap.generated_password.as_deref() {
+        println!("  Auth      : Standalone WebUI password (generated & saved)");
+        println!("  Password  : {generated}");
+        println!("  Note      : Use this password to sign in (independent of CPA management key). You can change it in Quick Configuration or reset anytime via --password / ECPA_WEB_PASSWORD.");
+    } else if auth_bootstrap.password_updated {
+        println!("  Auth      : Standalone WebUI password (updated via --password / ECPA_WEB_PASSWORD, previous sessions invalidated)");
+    } else {
+        println!("  Auth      : Standalone WebUI password (config.toml [webui], cookie session; reset anytime via --password / ECPA_WEB_PASSWORD)");
     }
     if web_config.trust_proxy {
         println!(
