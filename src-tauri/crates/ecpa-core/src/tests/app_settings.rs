@@ -130,24 +130,6 @@ fn software_write_hash_suppresses_only_the_matching_file_content() {
 }
 
 #[test]
-fn configuration_watcher_uses_the_nearest_existing_parent() {
-    let home = agent_test_home("watch-parent");
-    let target = home.join("nested/client/config.json");
-
-    assert_eq!(
-        nearest_existing_watch_directory(&target),
-        Some(home.clone())
-    );
-    fs::create_dir_all(target.parent().unwrap()).unwrap();
-    assert_eq!(
-        nearest_existing_watch_directory(&target),
-        target.parent().map(Path::to_path_buf)
-    );
-
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
 fn gui_config_defaults_are_stable() {
     let config = GuiConfigFile::default();
     let content = toml::to_string_pretty(&config).unwrap();

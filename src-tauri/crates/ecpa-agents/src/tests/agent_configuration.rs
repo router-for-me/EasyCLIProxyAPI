@@ -1,5 +1,6 @@
 use super::support::*;
 use super::*;
+use crate::zcode::{save_zcode_editor, ZCodeCatalogEditorSaveRequest};
 
 #[test]
 fn claude_response_language_round_trip_preserves_custom_and_unrelated_settings() {
@@ -1750,7 +1751,7 @@ fn zcode_reasoning_levels_are_deduplicated_and_trimmed() {
         "low".to_string(),
     ];
     assert_eq!(
-        crate::sanitize_reasoning_levels(&levels),
+        crate::zcode::sanitize_reasoning_levels(&levels),
         vec!["low".to_string(), "high".to_string()]
     );
 }
@@ -2583,7 +2584,7 @@ api_key = "other-key"
 
 #[test]
 fn kimi_and_grok_toml_restore_preserves_runtime_fields_and_original_selection() {
-    use toml_edit::{value, Document};
+    use toml_edit::{value, DocumentMut as Document};
 
     let models = test_agent_models(&["gpt-test", "deepseek-test"]);
     let kimi_original = r#"default_model = "cpa-gui/original"

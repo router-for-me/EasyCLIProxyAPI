@@ -4,7 +4,7 @@ use serde_json::Value;
 #[cfg(test)]
 mod tests;
 
-pub(crate) type Images = Vec<(PathBuf, Option<Vec<u8>>)>;
+pub type Images = Vec<(PathBuf, Option<Vec<u8>>)>;
 
 const AGENT_INTEGRATION_STATE_VERSION: u8 = 1;
 const AGENT_INTEGRATION_STATE_FILE: &str = "integration-state.json";
@@ -234,7 +234,7 @@ pub(crate) fn prepare_recorded_integration_restore(
         .transpose()
 }
 
-pub(crate) fn config_paths(client: &str, home: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn config_paths(client: &str, home: &Path) -> Result<Vec<PathBuf>, String> {
     if client == PI_AGENT_ID {
         return Ok(vec![
             pi_provider_config_path(home),
@@ -439,7 +439,7 @@ fn configuration_root_candidates(home: &Path) -> Vec<PathBuf> {
     roots
 }
 
-pub(crate) fn config_images(paths: &[PathBuf]) -> Result<Images, String> {
+pub fn config_images(paths: &[PathBuf]) -> Result<Images, String> {
     paths
         .iter()
         .map(|path| Ok((path.clone(), read_agent_bytes(path)?)))
@@ -487,7 +487,7 @@ pub(crate) fn write_config_images(client: &str, images: &Images) -> Result<(), S
     Ok(())
 }
 
-pub(crate) fn commit_config(
+pub fn commit_config(
     client: &str,
     paths: &[PathBuf],
     before: &Images,
@@ -1199,7 +1199,7 @@ pub(crate) fn text(bytes: Option<&[u8]>) -> Result<Option<&str>, String> {
 /// Parses JSON configuration, accepting JSON5 syntax (comments, trailing commas) as well.
 /// Strict JSON is tried first: the json5 (pest) parser needs about 80x the input size in memory,
 /// so a 64 MB generated Codex model catalog took more than 5 GB at every start.
-pub(crate) fn parse_json_or_json5(content: &str) -> Result<Value, String> {
+pub fn parse_json_or_json5(content: &str) -> Result<Value, String> {
     serde_json::from_str::<Value>(content)
         .or_else(|_| json5::from_str::<Value>(content))
         .map_err(|e| e.to_string())

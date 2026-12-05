@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::Arc;
+
 fn build_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
@@ -14,6 +16,7 @@ fn main() {
             gitcode_gui_repository: option_env!("GITCODE_GUI_REPOSITORY"),
             gitcode_core_repository: option_env!("GITCODE_CORE_REPOSITORY"),
         },
+        Arc::new(ecpa_app::AppFacade),
         build_context,
     );
 }

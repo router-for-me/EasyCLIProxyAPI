@@ -347,7 +347,7 @@ pub(crate) fn omp_agent_directory_from_environment(
     root.join("agent")
 }
 
-pub(crate) fn deepseek_harness_home(home: &Path) -> PathBuf {
+pub fn deepseek_harness_home(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("deepseek-harness") {
         return directory;
     }
@@ -439,7 +439,7 @@ pub(crate) fn read_package_json_version(path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-pub(crate) fn pi_agent_directory(home: &Path) -> PathBuf {
+pub fn pi_agent_directory(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("pi") {
         return directory;
     }
@@ -645,7 +645,7 @@ pub(crate) fn build_pi_provider_settings(
     Ok(rendered)
 }
 
-pub(crate) fn inspect_pi_provider_status_with_executable(
+pub fn inspect_pi_provider_status_with_executable(
     home: &Path,
     port: u16,
     api_key: &str,
@@ -956,7 +956,7 @@ pub(crate) fn uninstall_pi_provider_inner(
     ))
 }
 
-pub(crate) fn agent_command_path(
+pub fn agent_command_path(
     home: &Path,
     executable: &Path,
 ) -> Result<std::ffi::OsString, String> {
@@ -972,7 +972,7 @@ pub(crate) fn agent_command_path(
     env::join_paths(directories).map_err(|error| format!("Failed to construct agent command PATH: {error}"))
 }
 
-pub(crate) fn configure_agent_command_environment(
+pub fn configure_agent_command_environment(
     command: &mut Command,
     home: &Path,
     executable: &Path,
@@ -1499,7 +1499,7 @@ fn hermes_managed_provider(root: &serde_norway::Value) -> Option<&serde_norway::
     })
 }
 
-pub(crate) fn manual_desktop_path(path: Option<&Path>) -> Option<&Path> {
+pub fn manual_desktop_path(path: Option<&Path>) -> Option<&Path> {
     path.filter(|path| {
         path.is_file()
             || (cfg!(target_os = "macos") && path.is_dir()
@@ -1507,7 +1507,7 @@ pub(crate) fn manual_desktop_path(path: Option<&Path>) -> Option<&Path> {
     })
 }
 
-pub(crate) fn inspect_agent_config_with_executables(
+pub fn inspect_agent_config_with_executables(
     client: AgentClient,
     home: &Path,
     port: u16,
@@ -1520,7 +1520,7 @@ pub(crate) fn inspect_agent_config_with_executables(
     ).0
 }
 
-pub(crate) fn inspect_agent_config_and_executable(
+pub fn inspect_agent_config_and_executable(
     client: AgentClient,
     home: &Path,
     port: u16,
@@ -1749,7 +1749,7 @@ pub(crate) fn should_probe_primary_agent_executable_version(client: AgentClient)
     !matches!(client, AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::StepCode)
 }
 
-pub(crate) fn agent_launch_targets(
+pub fn agent_launch_targets(
     client: AgentClient,
     executable: Option<&Path>,
     app_version: Option<&str>,
@@ -2036,7 +2036,7 @@ pub(crate) fn agent_has_connection_evidence(
     Ok(false)
 }
 
-pub(crate) fn agent_has_managed_marker(
+pub fn agent_has_managed_marker(
     client: AgentClient,
     paths: &[PathBuf],
 ) -> Result<bool, String> {
@@ -2250,7 +2250,7 @@ pub(crate) fn inspect_managed_toml_model_marker(
     Ok(provider_exists && catalog_has_selected)
 }
 
-pub(crate) fn find_codex_app_installation(home: &Path) -> Option<DesktopAppTarget> {
+pub fn find_codex_app_installation(home: &Path) -> Option<DesktopAppTarget> {
     #[cfg(target_os = "macos")]
     {
         [PathBuf::from("/Applications"), home.join("Applications")]
@@ -2281,7 +2281,7 @@ pub(crate) fn find_codex_app_installation(home: &Path) -> Option<DesktopAppTarge
     }
 }
 
-pub(crate) fn find_opencode_desktop_application(home: &Path) -> Option<PathBuf> {
+pub fn find_opencode_desktop_application(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         [
@@ -3440,7 +3440,7 @@ pub(crate) fn find_pi_executable_candidates(home: &Path) -> Vec<PathBuf> {
     deduplicate_executable_candidates(filtered)
 }
 
-pub(crate) fn find_pi_executable(home: &Path) -> Option<PathBuf> {
+pub fn find_pi_executable(home: &Path) -> Option<PathBuf> {
     find_pi_executable_candidates(home).into_iter().next()
 }
 
@@ -3474,7 +3474,7 @@ pub(crate) fn agent_cli_executable(path: &Path) -> bool {
     true
 }
 
-pub(crate) fn find_named_agent_executable_in_directories(
+pub fn find_named_agent_executable_in_directories(
     directories: &[PathBuf],
     names: &[&str],
 ) -> Option<PathBuf> {
@@ -3512,12 +3512,12 @@ pub(crate) fn find_codex_executable(home: &Path) -> Option<PathBuf> {
 }
 
 #[derive(Debug)]
-pub(crate) struct ResolvedCodexCli {
-    pub(crate) path: PathBuf,
-    pub(crate) version: String,
+pub struct ResolvedCodexCli {
+    pub path: PathBuf,
+    pub version: String,
 }
 
-pub(crate) fn resolve_codex_cli(
+pub fn resolve_codex_cli(
     home: &Path,
     executable_override: Option<&Path>,
 ) -> Result<Option<ResolvedCodexCli>, String> {
@@ -3545,7 +3545,7 @@ pub(crate) fn resolve_codex_cli(
     )
 }
 
-pub(crate) fn resolve_codex_cli_in_directories(
+pub fn resolve_codex_cli_in_directories(
     home: &Path,
     executable_override: Option<&Path>,
     environment_override: Option<&Path>,
@@ -3659,8 +3659,8 @@ pub(crate) fn agent_lookup_environment_os(_: &str) -> Option<std::ffi::OsString>
 
 pub(crate) fn agent_lookup_environment_path(name: &str) -> Option<PathBuf> {
     agent_lookup_environment_os(name)
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -4227,7 +4227,7 @@ pub(crate) fn agent_executable_directories(home: &Path) -> Vec<PathBuf> {
     )
 }
 
-pub(crate) fn agent_executable_directories_from_environment(
+pub fn agent_executable_directories_from_environment(
     home: &Path,
     environment: impl Fn(&str) -> Option<std::ffi::OsString>,
     registered: &[PathBuf],
@@ -4608,7 +4608,7 @@ pub(crate) fn find_windows_claude_desktop_executable_in_roots(
     None
 }
 
-pub(crate) fn find_claude_desktop_executable(home: &Path) -> Option<PathBuf> {
+pub fn find_claude_desktop_executable(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         [
@@ -4665,7 +4665,7 @@ pub(crate) fn find_claude_desktop_executable(home: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn windows_command_for_executable(executable: &Path, keep_shell_open: bool) -> Command {
+pub fn windows_command_for_executable(executable: &Path, keep_shell_open: bool) -> Command {
     use std::os::windows::process::CommandExt;
 
     let is_batch_script = executable
@@ -4684,17 +4684,15 @@ pub(crate) fn windows_command_for_executable(executable: &Path, keep_shell_open:
     command
 }
 
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_batch_command_arguments(keep_shell_open: bool) -> [&'static str; 3] {
+pub fn windows_batch_command_arguments(keep_shell_open: bool) -> [&'static str; 3] {
     ["/D", if keep_shell_open { "/K" } else { "/C" }, "call"]
 }
 
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_batch_executable_argument(executable: &Path) -> String {
+pub fn windows_batch_executable_argument(executable: &Path) -> String {
     format!("\"{}\"", path_to_string(executable))
 }
 
-pub(crate) fn command_output_with_timeout(
+pub fn command_output_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> io::Result<Option<std::process::Output>> {
@@ -4802,7 +4800,7 @@ fn terminate_agent_probe_process(child: &mut Child) {
     let _ = child.wait();
 }
 
-pub(crate) fn read_agent_version(path: &Path, home: &Path) -> Option<String> {
+pub fn read_agent_version(path: &Path, home: &Path) -> Option<String> {
     read_agent_version_with_process_group(path, home, true)
 }
 

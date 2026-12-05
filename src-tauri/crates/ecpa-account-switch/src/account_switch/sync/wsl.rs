@@ -104,7 +104,7 @@ pub(crate) fn sync_codex_to_dir(record: &AccountRecord, codex_dir: &Path) -> Res
     // Also remove CPA reverse-proxy override in WSL config.toml if present.
     let config_path = codex_dir.join("config.toml");
     if let Ok(raw) = fs::read_to_string(&config_path) {
-        if let Ok(mut doc) = raw.parse::<toml_edit::Document>() {
+        if let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() {
             let mut dirty = false;
             if doc
                 .get("model_provider")

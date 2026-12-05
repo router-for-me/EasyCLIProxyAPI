@@ -4,12 +4,9 @@ mod configuration;
 pub mod deepseek_harness;
 mod deepseek_desktop;
 mod discovery;
-pub mod environments;
-pub mod launch;
 mod linux_discovery;
 pub mod native_oauth;
 pub(crate) mod state;
-pub mod system_prompts;
 pub mod templates;
 mod transactions;
 mod workbuddy;
@@ -27,8 +24,8 @@ pub(crate) use configuration::*;
 pub(crate) use deepseek_harness::*;
 pub(crate) use deepseek_desktop::*;
 pub use discovery::{
-    agent_config_paths, codex_configuration_directory, find_agent_executable,
-    find_zcode_desktop_executable, inspect_agent_managed_config,
+    agent_config_paths, agent_has_managed_marker, codex_configuration_directory,
+    find_agent_executable, find_zcode_desktop_executable, inspect_agent_managed_config,
 };
 pub(crate) use discovery::{agent_configuration_environment, is_managed_agent_base_url};
 pub(crate) use discovery::*;
@@ -38,22 +35,22 @@ pub use ecpa_core::agent_shared::{
 };
 #[cfg(windows)]
 pub use ecpa_core::agent_shared::windows_literal_cli_command;
-pub(crate) use launch::*;
 pub use linux_discovery::sanitize_host_command_environment;
 pub(crate) use linux_discovery::*;
 pub use native_oauth::{close_codex_configuration, codex_uses_openai_proxy};
 pub(crate) use native_oauth::*;
 pub(crate) use state::*;
-pub(crate) use system_prompts::*;
 pub(crate) use templates::*;
+pub use transactions::{commit_config, config_images, config_paths, parse_json_or_json5, Images};
 pub(crate) use transactions::*;
-pub use workbuddy::find_workbuddy_desktop_executable;
+pub use workbuddy::{find_workbuddy_desktop_executable, workbuddy_managed_model};
 pub(crate) use workbuddy::*;
 pub(crate) use stepcode::*;
 pub use antigravity::find_antigravity_cli;
 pub(crate) use antigravity::*;
 pub(crate) use copilot::*;
-pub(crate) use zcode::*;
+pub use commands::{fetch_agent_models, fetch_prepared_agent_models};
+pub use zcode::zcode_editor_snapshot;
 #[cfg(target_os = "windows")]
 pub(crate) use windows_probe::*;
 
@@ -61,37 +58,30 @@ use ecpa_core::{
     agent_shared::*,
     app_user_agent,
     build_info::cpa_user_agent,
-    core_config, core_runtime, default_claude_auto_compact_pct,
-    default_claude_code_max_context_tokens, github_https_redirect_policy, remote_cpa,
-    reverse_proxy, runtime, AgentClient, AgentConfigStatus, AgentConfigStatusCache,
-    AgentLaunchTarget, AgentModelOption, AppHandle, ClaudeDesktopModelMapping,
-    ClaudeDesktopModelMappings, ConfigFilesChangedPayload, GuiConfigFile, GuiConfigState,
-    SpeedAliasEntry, ThinkingAliasEntry, ThinkingAliasSource, AGENT_CONFIG_FILE_LOCK,
-    CLAUDE_DESKTOP_EXTENDED_CONTEXT_WINDOW, CLAUDE_DESKTOP_HAIKU_MODEL_ID,
-    CLAUDE_DESKTOP_OPUS_MODEL_ID, CLAUDE_DESKTOP_SONNET_MODEL_ID,
-    CODEX_MODEL_CATALOG_OVERRIDE_DIR, CODEX_MODEL_CATALOG_SOURCE_FILE, CODEX_MODEL_CATALOG_URL,
-    CONFIG_FILES_CHANGED_EVENT, CORE_CONFIG_FILE, DEFAULT_CLAUDE_CONTEXT_WINDOW,
-    LEGACY_CLAUDE_DESKTOP_MODEL_IDS, MANAGED_AGENT_PROVIDER_ID, MAX_CODEX_MODEL_CATALOG_BYTES,
-    PI_AGENT_ID,
+    default_claude_auto_compact_pct, default_claude_code_max_context_tokens,
+    github_https_redirect_policy, remote_cpa, runtime, AgentClient, AgentConfigStatus,
+    AgentConfigStatusCache, AgentLaunchTarget, AgentModelOption, AppHandle,
+    ClaudeDesktopModelMapping, ClaudeDesktopModelMappings, ConfigFilesChangedPayload,
+    GuiConfigFile, GuiConfigState, SpeedAliasEntry, ThinkingAliasEntry, ThinkingAliasSource,
+    AGENT_CONFIG_FILE_LOCK, CLAUDE_DESKTOP_EXTENDED_CONTEXT_WINDOW, CLAUDE_DESKTOP_HAIKU_MODEL_ID,
+    CLAUDE_DESKTOP_OPUS_MODEL_ID, CLAUDE_DESKTOP_SONNET_MODEL_ID, CODEX_MODEL_CATALOG_OVERRIDE_DIR,
+    CODEX_MODEL_CATALOG_SOURCE_FILE, CODEX_MODEL_CATALOG_URL, CONFIG_FILES_CHANGED_EVENT,
+    DEFAULT_CLAUDE_CONTEXT_WINDOW, LEGACY_CLAUDE_DESKTOP_MODEL_IDS, MANAGED_AGENT_PROVIDER_ID,
+    MAX_CODEX_MODEL_CATALOG_BYTES, PI_AGENT_ID,
 };
-use ecpa_usage::{claude_catalog, codex_catalog, usage};
+use ecpa_model_catalog::{claude_catalog, codex_catalog};
 use ecpa_core::core_config::*;
 use ecpa_core::core_runtime::*;
 #[cfg(test)]
 use ecpa_core::{
     normalize_app_locale, unique_test_temp_path, CodexModelDefinition, GuiApiKeyEntry,
-    ResolvedThinkingAliasSource, ThinkingAliasSourceLocation, DEFAULT_AGENT_TERMINAL,
-    DEFAULT_API_KEY, MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME,
+    ResolvedThinkingAliasSource, ThinkingAliasSourceLocation, DEFAULT_API_KEY, MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME,
     MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME, MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
-use std::{
-    collections::HashMap,
-    fs::File,
-    sync::LazyLock,
-};
+use std::fs::File;
 use std::{
     collections::HashSet,
     env, fs,
@@ -109,7 +99,6 @@ const GROK_BUILD_CONFIG_FILE: &str = "config.toml";
 const DEEPSEEK_HARNESS_PROVIDER_ID: &str = "easy-cliproxyapi";
 const DEEPSEEK_HARNESS_CREDENTIAL: &str = "EASYCLIPROXYAPI_API_KEY";
 const DEEPSEEK_HARNESS_CREDENTIALS_VERSION: u64 = 1;
-const DEEPSEEK_HARNESS_DEFAULT_WEB_PORT: u16 = 3080;
 const DEEPSEEK_HARNESS_SETTINGS_FILE: &str = "settings.yaml";
 const DEEPSEEK_HARNESS_CREDENTIALS_FILE: &str = ".credentials.yaml";
 const PI_AGENT_NAME: &str = "Pi";
@@ -145,61 +134,9 @@ const AGENT_APPLIED_STATE_VERSION: u8 = 4;
 #[cfg(test)]
 const AGENT_CONFIGURATION_REVISION: u8 = 1;
 #[cfg(test)]
-const AGENT_PHASE_APPLYING: &str = "applying";
+mod test_state;
 #[cfg(test)]
-const AGENT_PHASE_ACTIVE: &str = "active";
-#[cfg(test)]
-const AGENT_PHASE_RESTORING: &str = "restoring";
-#[cfg(test)]
-const AGENT_PHASE_RECOVERY: &str = "recovery";
-#[cfg(test)]
-const AGENT_MODIFICATION_STATE_CONFLICT: &str = "conflict";
-
-#[cfg(test)]
-static CODEX_APPLIED_STATES: LazyLock<Mutex<HashMap<PathBuf, AgentAppliedState>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[derive(Default)]
-pub struct DeepSeekHarnessProcessState {
-    process: Mutex<Option<ManagedDeepSeekHarnessProcess>>,
-}
-
-struct ManagedDeepSeekHarnessProcess {
-    child: Child,
-    mode: String,
-    launch: DeepSeekHarnessLaunchSnapshot,
-}
-
-#[derive(Clone)]
-struct DeepSeekHarnessLaunchSnapshot {
-    executable: PathBuf,
-    working_directory: PathBuf,
-    arguments: Vec<String>,
-    options: Option<DeepSeekHarnessLaunchOptions>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeepSeekHarnessLaunchOptions {
-    mode: String,
-    web_host: Option<String>,
-    web_port: Option<u16>,
-    open_browser: Option<bool>,
-    #[serde(default)]
-    trusted_hosts: Vec<String>,
-    task: Option<String>,
-    profile: Option<String>,
-    #[serde(default)]
-    patches: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DeepSeekHarnessProcessStatus {
-    running: bool,
-    pid: Option<u32>,
-    mode: Option<String>,
-}
+use test_state::*;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -225,66 +162,43 @@ struct CodexModelCatalogUpdateResult {
     outcome: String,
 }
 
-#[cfg(test)]
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentModificationRecord {
-    version: u8,
-    client: String,
-    phase: String,
-    model: String,
-    files: Vec<AgentModificationFile>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentModificationFile {
-    path: PathBuf,
-    backup_path: PathBuf,
-    existed_before: bool,
-    original_sha256: Option<String>,
-    managed_sha256: String,
-}
-
-#[cfg(test)]
-struct AgentModificationInspection {
-    enabled: bool,
-    state: String,
-    backup_available: bool,
-    warnings: Vec<String>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentAppliedState {
-    version: u8,
-    client: String,
-    model: String,
-    #[serde(default)]
-    configuration_revision: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    claude_desktop_model_mappings: Option<ClaudeDesktopModelMappings>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    backup_files: Vec<AgentAppliedBackupFile>,
-    updated_at_unix: u64,
-}
-
-#[cfg(test)]
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AgentAppliedBackupFile {
-    path: PathBuf,
-    backup_path: PathBuf,
-    existed_before: bool,
-}
-
 #[derive(Clone, Debug)]
-enum DesktopAppTarget {
+pub enum DesktopAppTarget {
     Application(PathBuf),
     #[cfg(target_os = "windows")]
     WindowsAppId(String),
+}
+
+#[doc(hidden)]
+pub mod launch_support {
+    pub use crate::antigravity::{
+        antigravity_cli_helper_arguments, antigravity_has_marker,
+        validate_managed_antigravity_arguments,
+    };
+    pub use crate::copilot::copilot_has_marker;
+    pub use crate::deepseek_desktop::find_deepseek_harness_desktop_application;
+    #[cfg(target_os = "windows")]
+    pub use crate::discovery::windows_command_for_executable;
+    pub use crate::discovery::{
+        agent_command_path, agent_config_paths, agent_executable_directories_from_environment,
+        agent_launch_targets, command_output_with_timeout, configure_agent_command_environment,
+        deepseek_harness_home, find_agent_executable, find_claude_desktop_executable,
+        find_codex_app_installation, find_named_agent_executable_in_directories,
+        find_opencode_desktop_application, find_pi_executable, find_zcode_desktop_executable,
+        inspect_agent_config_and_executable, inspect_agent_config_with_executables,
+        inspect_pi_provider_status_with_executable, manual_desktop_path, pi_agent_directory,
+        read_agent_version, resolve_codex_cli, resolve_codex_cli_in_directories,
+        windows_batch_command_arguments, windows_batch_executable_argument,
+    };
+    pub use crate::linux_discovery::sanitize_host_command_environment;
+    pub use crate::stepcode::find_stepcode_desktop_executable;
+    #[cfg(target_os = "windows")]
+    pub use crate::windows_probe::{
+        find_windows_claude_app_id, stop_windows_matching_processes, windows_desktop_stop_target,
+        windows_process_matches_stop_target,
+    };
+    pub use crate::workbuddy::find_workbuddy_desktop_executable;
+    pub use crate::DesktopAppTarget;
 }
 
 struct AgentFileUpdate {
@@ -300,9 +214,29 @@ struct AgentConfigurationOptions<'a> {
     claude_desktop_model_mappings: Option<&'a ClaudeDesktopModelMappings>,
 }
 
-struct PreparedAgentModels {
-    models: Vec<AgentModelOption>,
-    codex_catalog: Option<String>,
+pub struct PreparedAgentModels {
+    pub models: Vec<AgentModelOption>,
+    pub codex_catalog: Option<String>,
+}
+
+pub(crate) fn agent_effective_loopback_origin(client_id: &str, core_port: u16) -> String {
+    runtime::agent_prompt_hooks::effective_loopback_origin(client_id, core_port)
+}
+
+pub(crate) fn zcode_model_system_prompts_for_editor(
+    home: &Path,
+) -> (String, std::collections::BTreeMap<String, String>) {
+    runtime::agent_prompt_hooks::zcode_model_system_prompts_for_editor(home)
+}
+
+pub(crate) async fn sync_zcode_catalog_model_prompts(
+    app: &AppHandle,
+    home: &Path,
+    core_port: u16,
+    model_prompts: Vec<(String, Option<String>)>,
+) -> Result<(), String> {
+    runtime::agent_prompt_hooks::sync_zcode_catalog_model_prompts(app, home, core_port, model_prompts)
+        .await
 }
 
 type FileSnapshot = (PathBuf, Option<Vec<u8>>);
@@ -341,10 +275,6 @@ pub fn start_local_agent_services(app: &AppHandle) {
     if let Err(error) = load_codex_model_customizations(app) {
         eprintln!("Failed to load Codex custom model configuration: {error}");
     }
-    if let Err(error) = load_agent_system_prompts(app) {
-        eprintln!("Failed to load agent system prompt configuration: {error}");
-    }
-    restore_agent_prompt_proxies(app.clone());
 }
 
 struct AgentsLifecycleHooks;
@@ -386,16 +316,71 @@ impl runtime::AgentHooks for AgentsLifecycleHooks {
         antigravity::find_antigravity_cli(home)
     }
 
-    fn shutdown(&self, app: &AppHandle) {
-        if let Some(deepseek_process_state) = app.try_state::<DeepSeekHarnessProcessState>() {
-            if let Err(error) = stop_managed_deepseek_harness(deepseek_process_state.inner()) {
-                eprintln!("Failed to stop DeepSeek Harness: {error}");
-            }
-        }
+    fn shutdown(&self, _app: &AppHandle) {}
+}
+
+struct AgentsBridge;
+
+impl runtime::AgentBridge for AgentsBridge {
+    fn agent_config_paths(&self, client: AgentClient, home: &Path) -> Vec<PathBuf> {
+        discovery::agent_config_paths(client, home)
+    }
+
+    fn codex_configuration_directory(&self, home: &Path) -> PathBuf {
+        discovery::codex_configuration_directory(home)
+    }
+
+    fn find_agent_executable(&self, client: AgentClient, home: &Path) -> Option<PathBuf> {
+        discovery::find_agent_executable(client, home)
+    }
+
+    fn find_workbuddy_desktop_executable(&self, home: &Path) -> Option<PathBuf> {
+        workbuddy::find_workbuddy_desktop_executable(home)
+    }
+
+    fn find_zcode_desktop_executable(&self, home: &Path) -> Option<PathBuf> {
+        discovery::find_zcode_desktop_executable(home)
+    }
+
+    fn sanitize_host_command_environment(&self, command: &mut Command) {
+        linux_discovery::sanitize_host_command_environment(command);
+    }
+
+    fn inspect_agent_managed_config(
+        &self,
+        client: AgentClient,
+        paths: &[PathBuf],
+        port: u16,
+        api_key: &str,
+    ) -> Result<bool, String> {
+        discovery::inspect_agent_managed_config(client, paths, port, api_key)
+            .map(|(configured, _, _)| configured)
+    }
+
+    fn clear_agent_managed_configuration(
+        &self,
+        client: AgentClient,
+        home: &Path,
+        port: u16,
+    ) -> Result<Vec<String>, String> {
+        configuration::clear_agent_managed_configuration(client, home, port)
+            .map(|result| result.changed_files)
+    }
+
+    fn close_codex_configuration(&self, home: &Path) -> Result<Vec<String>, String> {
+        native_oauth::close_codex_configuration(home).map(|result| result.changed_files)
+    }
+
+    fn codex_uses_openai_proxy(&self, raw_toml: &str) -> bool {
+        raw_toml
+            .parse::<toml_edit::DocumentMut>()
+            .ok()
+            .is_some_and(|doc| native_oauth::codex_uses_openai_proxy(&doc))
     }
 }
 
 pub fn register_lifecycle_hooks(app: &AppHandle) {
+    runtime::register_agent_bridge(Arc::new(AgentsBridge));
     app.manage(runtime::RegisteredAgentHooks(Arc::new(
         AgentsLifecycleHooks,
     )));

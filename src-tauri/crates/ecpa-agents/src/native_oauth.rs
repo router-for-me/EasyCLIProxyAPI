@@ -35,7 +35,7 @@ struct NativeOAuthState {
 }
 
 // This is CPA routing under the built-in provider ID, not official direct access.
-pub fn codex_uses_openai_proxy(document: &toml_edit::Document) -> bool {
+pub fn codex_uses_openai_proxy(document: &toml_edit::DocumentMut) -> bool {
     document.get("model_provider").and_then(toml_edit::Item::as_str) == Some("openai")
         && codex_provider_table(document).is_some_and(|provider| {
             provider.get("name").and_then(toml_edit::Item::as_str).is_some_and(is_codex_managed_provider_name)
@@ -50,7 +50,7 @@ pub(crate) fn codex_openai_proxy_enabled(home: &Path) -> Result<bool, String> {
     Ok(codex_uses_openai_proxy(&parse_codex_document(content.as_deref(), "Codex config.toml")?))
 }
 
-fn codex_uses_drifted_openai_proxy(document: &toml_edit::Document) -> bool {
+fn codex_uses_drifted_openai_proxy(document: &toml_edit::DocumentMut) -> bool {
     document.get("model_provider").and_then(toml_edit::Item::as_str) == Some("openai")
         && document
             .get("openai_base_url")
@@ -58,7 +58,7 @@ fn codex_uses_drifted_openai_proxy(document: &toml_edit::Document) -> bool {
             .is_some_and(is_managed_agent_base_url)
 }
 
-fn restore_cpa_provider_identity(document: &mut toml_edit::Document, state: &mut NativeOAuthState) -> Result<(), String> {
+fn restore_cpa_provider_identity(document: &mut toml_edit::DocumentMut, state: &mut NativeOAuthState) -> Result<(), String> {
     if !codex_uses_openai_proxy(document) && !codex_uses_drifted_openai_proxy(document) {
         return Ok(());
     }
@@ -69,7 +69,7 @@ fn restore_cpa_provider_identity(document: &mut toml_edit::Document, state: &mut
     Ok(())
 }
 
-pub(crate) fn restore_codex_proxy_identity_for_removal(document: &mut toml_edit::Document, config_path: &Path) -> Result<(), String> {
+pub(crate) fn restore_codex_proxy_identity_for_removal(document: &mut toml_edit::DocumentMut, config_path: &Path) -> Result<(), String> {
     if !codex_uses_openai_proxy(document) { return Ok(()); }
     let mut state = parse_state(read_agent_bytes(&config_path.with_file_name(CODEX_NATIVE_OAUTH_STATE_FILE))?.as_deref())?;
     restore_cpa_provider_identity(document, &mut state)
@@ -96,7 +96,7 @@ pub(crate) fn switch_codex_openai_provider(home: &Path, enabled: bool) -> Result
                 || !provider.get("base_url").and_then(toml_edit::Item::as_str).is_some_and(is_managed_agent_base_url) {
                 return Err("Apply the CPA configuration before changing the provider identity".into());
             }
-            let mut saved = toml_edit::Document::new();
+            let mut saved = toml_edit::DocumentMut::new();
             restore_codex_table_item(saved.as_table_mut(), Some(document.as_table()), "openai_base_url");
             state.original_openai_override = Some(saved.to_string());
             document["openai_base_url"] = provider.get("base_url").cloned().ok_or("Missing CPA endpoint")?;
@@ -195,7 +195,7 @@ fn parse_state(bytes: Option<&[u8]>) -> Result<NativeOAuthState, String> {
     Ok(state)
 }
 
-fn native_selected(document: &toml_edit::Document, state: &NativeOAuthState) -> bool {
+fn native_selected(document: &toml_edit::DocumentMut, state: &NativeOAuthState) -> bool {
     state.enabled
         && document
             .get("model_provider")
@@ -220,8 +220,8 @@ pub(crate) fn codex_native_oauth_enabled(home: &Path) -> Result<bool, String> {
 }
 
 // Save only the settings changed by this switch. Other user edits survive both directions.
-fn routing_settings(document: &toml_edit::Document) -> toml_edit::Document {
-    let mut saved = toml_edit::Document::new();
+fn routing_settings(document: &toml_edit::DocumentMut) -> toml_edit::DocumentMut {
+    let mut saved = toml_edit::DocumentMut::new();
     for key in ROUTING_KEYS {
         restore_codex_table_item(saved.as_table_mut(), Some(document.as_table()), key);
     }
@@ -245,7 +245,7 @@ fn routing_settings(document: &toml_edit::Document) -> toml_edit::Document {
     saved
 }
 
-fn remove_openai_override(document: &mut toml_edit::Document) {
+fn remove_openai_override(document: &mut toml_edit::DocumentMut) {
     if let Some(providers) = document
         .get_mut("model_providers")
         .and_then(toml_edit::Item::as_table_like_mut)
@@ -648,7 +648,7 @@ pub(crate) fn prepare_codex_cpa_configuration(
         let mut saved = if codex_selected_profile_settings(&current_document).is_some() {
             routing_settings(&current_document)
         } else {
-            toml_edit::Document::new()
+            toml_edit::DocumentMut::new()
         };
         for key in ["profile", "cli_auth_credentials_store"] {
             restore_codex_table_item(saved.as_table_mut(), Some(current_document.as_table()), key);

@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import type { ZCodeCatalogEditorModel, ZCodeModelConfig } from "../src/services/zcodeModelCatalog";
 
 const dialogSource = readFileSync(new URL("../src/pages/ZCodeModelCatalogDialog.tsx", import.meta.url), "utf8");
-const configurationSource = readFileSync(new URL("../src-tauri/src/agents/configuration.rs", import.meta.url), "utf8");
-const catalogSource = readFileSync(new URL("../src-tauri/src/agents/zcode.rs", import.meta.url), "utf8");
-const usageSource = readFileSync(new URL("../src-tauri/src/usage.rs", import.meta.url), "utf8");
+const configurationSource = readFileSync(new URL("../src-tauri/crates/ecpa-agents/src/configuration.rs", import.meta.url), "utf8");
+const catalogSource = readFileSync(new URL("../src-tauri/crates/ecpa-agents/src/zcode.rs", import.meta.url), "utf8");
+const usageSource = readFileSync(new URL("../src-tauri/crates/ecpa-usage/src/usage.rs", import.meta.url), "utf8");
 
 function createEditor() {
   const defaults: ZCodeModelConfig = {
@@ -99,7 +99,7 @@ describe("ZCode model catalog editing", () => {
     expect(parser).not.toContain(".filter(|v| !v.is_empty())");
     const builder = catalogSource.slice(
       catalogSource.indexOf("fn build_zcode_rule_object("),
-      catalogSource.indexOf("pub(crate) fn zcode_editor_snapshot(")
+      catalogSource.indexOf("fn zcode_editor_snapshot(")
     );
     expect(builder).toContain('rl.insert("values".into(), serde_json::json!(config.reasoning_levels))');
     expect(builder).not.toContain("if !config.reasoning_levels.is_empty()");

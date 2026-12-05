@@ -9,6 +9,7 @@ description = "App self-update, portable helper, version channels, and auto-upda
 chrono.workspace = true
 ecpa-core = { path = "../ecpa-core" }
 ecpa-macros = { path = "../ecpa-macros" }
+ecpa-runtime = { path = "../ecpa-runtime" }
 flate2.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
@@ -19,7 +20,6 @@ sha2.workspace = true
 tar.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-toml_edit.workspace = true
 url.workspace = true
 zip.workspace = true
 
@@ -32,3 +32,4 @@ windows-sys.workspace = true
 [dev-dependencies]
 serde_norway.workspace = true
 toml.workspace = true
+toml_edit.workspace = true

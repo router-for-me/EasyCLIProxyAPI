@@ -1269,7 +1269,7 @@ pub(crate) async fn fetch_codex_catalog_runtime_models(
     Ok(runtime)
 }
 
-pub(crate) async fn fetch_prepared_agent_models(
+pub async fn fetch_prepared_agent_models(
     client: AgentClient,
     config: &GuiConfigFile,
 ) -> Result<PreparedAgentModels, String> {
@@ -1319,7 +1319,7 @@ pub(crate) async fn fetch_prepared_agent_models(
                         context_window == codex_catalog::CPA_RUNTIME_CONTEXT_PLACEHOLDER
                     })
             }) {
-                let _ = crate::usage::ensure_model_capabilities_catalog().await;
+                let _ = ecpa_model_catalog::ensure_model_capabilities_catalog().await;
                 codex_catalog::merge_external_model_capabilities(&mut models);
             }
         }

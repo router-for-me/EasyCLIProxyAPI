@@ -1400,7 +1400,7 @@ pub(crate) fn sync_codex_model_catalog_if_configured(
         let content = fs::read_to_string(&paths[0])
             .map_err(|error| format!("Failed to read Codex configuration: {error}"))?;
         let mut document = content
-            .parse::<toml_edit::Document>()
+            .parse::<toml_edit::DocumentMut>()
             .map_err(|error| format!("Invalid Codex config.toml format: {error}"))?;
         if let Some(model) = next_model {
             set_codex_table_item(document.as_table_mut(), "model", toml_edit::value(model));

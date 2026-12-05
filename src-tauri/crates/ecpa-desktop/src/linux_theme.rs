@@ -14,24 +14,34 @@ pub(crate) async fn get_linux_system_theme() -> Option<tauri::Theme> {
 }
 
 #[cfg(target_os = "linux")]
-fn read_portal_theme() -> Option<tauri::Theme> {
-    use dbus::{arg::Variant, blocking::Connection};
-    use std::time::Duration;
+fn unwrap_portal_u32(value: &zbus::zvariant::Value<'_>) -> Option<u32> {
+    match value {
+        zbus::zvariant::Value::U32(n) => Some(*n),
+        zbus::zvariant::Value::Value(inner) => unwrap_portal_u32(inner),
+        _ => None,
+    }
+}
 
-    let connection = Connection::new_session().ok()?;
-    let proxy = connection.with_proxy(
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        Duration::from_secs(1),
-    );
-    let (value,): (Variant<Variant<u32>>,) = proxy
-        .method_call(
-            "org.freedesktop.portal.Settings",
-            "Read",
-            ("org.freedesktop.appearance", "color-scheme"),
-        )
+#[cfg(target_os = "linux")]
+fn read_portal_theme() -> Option<tauri::Theme> {
+    use zbus::blocking::{proxy::Builder, Connection, Proxy};
+
+    let connection = Connection::session().ok()?;
+    let proxy: Proxy<'_> = Builder::new(&connection)
+        .destination("org.freedesktop.portal.Desktop")
+        .ok()?
+        .path("/org/freedesktop/portal/desktop")
+        .ok()?
+        .interface("org.freedesktop.portal.Settings")
+        .ok()?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
         .ok()?;
-    portal_color_scheme(value.0 .0)
+    let value: zbus::zvariant::OwnedValue = proxy
+        .call("Read", &("org.freedesktop.appearance", "color-scheme"))
+        .ok()?;
+    let scheme = unwrap_portal_u32(&zbus::zvariant::Value::from(value))?;
+    portal_color_scheme(scheme)
 }
 
 #[cfg(any(target_os = "linux", test))]

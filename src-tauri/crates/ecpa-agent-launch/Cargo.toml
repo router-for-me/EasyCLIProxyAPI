@@ -1,0 +1,22 @@
+[package]
+name = "ecpa-agent-launch"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "AI coding agent launch, daemon/app restart, WSL environments, and DeepSeek Harness process management for EasyCLIProxyAPI"
+
+[dependencies]
+ecpa-agents = { path = "../ecpa-agents" }
+ecpa-core = { path = "../ecpa-core" }
+ecpa-macros = { path = "../ecpa-macros" }
+ecpa-runtime = { path = "../ecpa-runtime" }
+serde.workspace = true
+serde_json.workspace = true
+shlex.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+base64.workspace = true

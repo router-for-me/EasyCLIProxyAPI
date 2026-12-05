@@ -6,7 +6,7 @@ const path = require('node:path');
 
 function loadHelper(api = {}, disk) {
   const extension = { exports: {} };
-  const source = fs.readFileSync(path.join(__dirname, '../src-tauri/src/agents/copilot/setup-helper.cjs'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../src-tauri/crates/ecpa-agents/src/copilot/setup-helper.cjs'), 'utf8');
   vm.runInNewContext(source, {
     require: name => name === 'vscode' ? api : name === 'node:fs/promises' && disk ? disk : require(name),
     module: extension, setTimeout, clearTimeout, process: { platform: process.platform },
