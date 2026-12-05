@@ -1379,7 +1379,6 @@ export const ru: Record<MessageKey, string> = {
   'usage.cost.estimate': 'Оценка · USD',
   'usage.cost.unpriced': 'Без цены',
   'usage.cost.hint': 'Оценка в USD по текущим ценам. Модель для цены: {model}; учитываются вход, выход, чтение и запись кэша, тарифный уровень и правила длинного контекста. Это не счет.',
-  'usage.model.mismatch': 'Модель mismatch',
   'usage.model.responseHint': 'Из поля response_model API использования: имя модели, заявленное вышестоящим сервисом, а не подтвержденная идентичность модели.',
   'usage.provider.hint': 'Из полей provider и auth_type API использования: маршрут и способ аутентификации, а не вендор, выведенный из имени модели.',
   'usage.provider.unknownAccess': 'Тип доступа не записан',

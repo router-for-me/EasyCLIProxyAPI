@@ -135,7 +135,7 @@ function parseCsv(text) {
     assert.equal(zhDetails[2].title, '请求模型: gpt4o\n路由模型: openai/gpt-4o-latest\n响应模型: gpt-4o-2024-08-06');
     assert.deepEqual(zhDetails.slice(3, 6).map(item => item.sublines), [[], [], []], 'Missing, empty, and whitespace response_model values stay omitted');
     assert.ok(zhDetails.slice(3, 6).every(item => !item.title.includes('响应模型')), 'Legacy rows never invent a response model');
-    assert.equal(await page.locator('.usage-model-mismatch').count(), 5, 'Only responses different from the routed model are flagged');
+    assert.equal(await page.locator('.usage-model-mismatch').count(), 0, 'Model mismatch badge is not rendered');
     assert.equal(await page.locator('.usage-td-cost strong').first().textContent(), '$0.0042');
     assert.equal(await page.locator('.usage-td-cost strong').nth(1).textContent(), '$0.00');
     assert.equal(await page.locator('.usage-td-cost').nth(2).locator('small').textContent(), '未定价');

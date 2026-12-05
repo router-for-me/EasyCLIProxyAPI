@@ -1200,7 +1200,6 @@ export const ptBR: Record<MessageKey, string> = {
   'usage.cost.estimate': 'Estimativa · USD',
   'usage.cost.unpriced': 'Sem preço',
   'usage.cost.hint': 'Estimativa em USD com os preços atuais. Modelo usado no cálculo: {model}. Inclui entrada, saída, leitura e gravação no cache, nível de serviço e regras de contexto longo. Não é uma fatura.',
-  'usage.model.mismatch': 'Divergência de modelo',
   'usage.model.responseHint': 'Campo response_model da API de uso: nome informado pelo provedor de destino, sem verificação da identidade do modelo.',
   'usage.provider.hint': 'Campos provider e auth_type da API de uso: mostram a rota e o método de autenticação. O provedor não é inferido pelo nome do modelo.',
   'usage.provider.unknownAccess': 'Tipo de acesso não registrado',

@@ -1212,7 +1212,6 @@ export const jaOverrides = {
   'usage.cost.estimate': '推定 · USD',
   'usage.cost.unpriced': '価格未設定',
   'usage.cost.hint': '現在の価格設定による USD 推定額。料金モデル：{model}。入力、出力、キャッシュ読み書き、サービス階層と長文ルールを含みます。実際の請求額ではありません。',
-  'usage.model.mismatch': 'モデル不一致',
   'usage.model.responseHint': '使用量 API の response_model（上流が申告したモデル名であり、モデルの実体を検証したものではありません）。',
   'usage.provider.hint': '使用量 API の provider と auth_type に基づく接続先と認証方式です。モデル名から提供元を推測しません。',
   'usage.provider.unknownAccess': '接続方式の記録なし',
