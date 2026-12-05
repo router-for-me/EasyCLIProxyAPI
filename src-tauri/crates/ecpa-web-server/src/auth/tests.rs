@@ -47,7 +47,6 @@ fn first_run_generates_and_persists_standalone_password_then_reuses_it() {
         port_source: SettingSource::Default,
         data_dir: tmp.clone(),
         password_override: None,
-        no_auth: false,
         trust_proxy: false,
         trusted_proxy_cidrs: Vec::new(),
         tls_cert: None,
@@ -98,7 +97,6 @@ fn trusted_proxy_cidr_resolves_rightmost_untrusted_client_ip() {
         port_source: SettingSource::Default,
         data_dir: tmp.clone(),
         password_override: Some("strong-webui-password-123".to_string()),
-        no_auth: false,
         trust_proxy: true,
         trusted_proxy_cidrs: parse_cidr_list("127.0.0.1/32,10.0.0.0/8").unwrap(),
         tls_cert: None,
@@ -150,7 +148,6 @@ fn progressive_rate_limit_locks_after_five_failures() {
         port_source: SettingSource::Default,
         data_dir: tmp.clone(),
         password_override: Some("strong-webui-password-123".to_string()),
-        no_auth: false,
         trust_proxy: false,
         trusted_proxy_cidrs: Vec::new(),
         tls_cert: None,
@@ -188,7 +185,6 @@ fn password_rotation_immediately_invalidates_old_sessions() {
         port_source: SettingSource::Default,
         data_dir: tmp.clone(),
         password_override: Some("initial-strong-pass-1234".to_string()),
-        no_auth: false,
         trust_proxy: false,
         trusted_proxy_cidrs: Vec::new(),
         tls_cert: None,
@@ -246,7 +242,6 @@ fn csrf_checks_client_header_and_origin_match() {
         port_source: SettingSource::Default,
         data_dir: tmp.clone(),
         password_override: Some("correct-horse-battery".to_string()),
-        no_auth: false,
         trust_proxy: false,
         trusted_proxy_cidrs: Vec::new(),
         tls_cert: None,
@@ -278,6 +273,78 @@ fn csrf_checks_client_header_and_origin_match() {
 
     headers.insert(header::ORIGIN, HeaderValue::from_static("null"));
     assert!(bootstrap.auth.check_csrf(peer, &headers).is_err());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn startup_password_override_updates_hash_and_invalidates_old_sessions() {
+    let tmp = std::env::temp_dir().join(format!(
+        "ecpa-web-startup-override-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&tmp).unwrap();
+    let cfg = WebServerConfig {
+        host: DEFAULT_WEB_HOST.to_string(),
+        port: DEFAULT_WEB_PORT,
+        host_source: SettingSource::Default,
+        port_source: SettingSource::Default,
+        data_dir: tmp.clone(),
+        password_override: None,
+        trust_proxy: false,
+        trusted_proxy_cidrs: Vec::new(),
+        tls_cert: None,
+        tls_key: None,
+        static_dir: None,
+        session_ttl_hours: DEFAULT_SESSION_TTL_HOURS,
+        file_config: WebUiFileConfig::default(),
+    };
+    let first = AuthManager::initialize(&cfg).unwrap();
+    assert!(!first.password_updated);
+    let generated = first.generated_password.clone().unwrap();
+    let (old_token, _) = first.auth.verify_login(&generated, false).unwrap();
+
+    // Restart with a new --password override: updates hash, bumps session_version, invalidates old cookie
+    let reloaded = load_file_config(&cfg.config_path()).unwrap();
+    let cfg_override = WebServerConfig {
+        password_override: Some("new-startup-secret-9999".to_string()),
+        file_config: reloaded,
+        ..cfg.clone()
+    };
+    let second = AuthManager::initialize(&cfg_override).unwrap();
+    assert!(second.generated_password.is_none());
+    assert!(second.password_updated);
+    assert!(second.auth.verify_login(&generated, false).is_err());
+    let (new_token, _) = second
+        .auth
+        .verify_login("new-startup-secret-9999", false)
+        .unwrap();
+
+    let mut old_headers = HeaderMap::new();
+    old_headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{SESSION_COOKIE_NAME}={old_token}")).unwrap(),
+    );
+    assert!(!second.auth.is_authenticated(&old_headers));
+
+    // Restarting again with the same --password is a no-op and preserves active sessions
+    let reloaded_again = load_file_config(&cfg.config_path()).unwrap();
+    let cfg_same = WebServerConfig {
+        password_override: Some("new-startup-secret-9999".to_string()),
+        file_config: reloaded_again,
+        ..cfg
+    };
+    let third = AuthManager::initialize(&cfg_same).unwrap();
+    assert!(!third.password_updated);
+    let mut new_headers = HeaderMap::new();
+    new_headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{SESSION_COOKIE_NAME}={new_token}")).unwrap(),
+    );
+    assert!(third.auth.is_authenticated(&new_headers));
 
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -168,7 +168,6 @@ pub struct CliArgs {
     pub port: Option<u16>,
     pub data_dir: Option<PathBuf>,
     pub password: Option<String>,
-    pub no_auth: bool,
     pub trust_proxy: Option<bool>,
     pub trusted_proxy_cidrs: Option<String>,
     pub tls_cert: Option<PathBuf>,
@@ -186,7 +185,6 @@ pub struct WebServerConfig {
     pub port_source: SettingSource,
     pub data_dir: PathBuf,
     pub password_override: Option<String>,
-    pub no_auth: bool,
     pub trust_proxy: bool,
     pub trusted_proxy_cidrs: Vec<IpCidr>,
     pub tls_cert: Option<PathBuf>,
@@ -273,8 +271,7 @@ pub fn usage_text() -> &'static str {
         "  --host <ADDR>                  Listen IP address (default: 127.0.0.1, env: ECPA_WEB_HOST)\n",
         "  --port <PORT>                  Listen TCP port (default: 9317, env: ECPA_WEB_PORT)\n",
         "  --data-dir <PATH>              Data directory for config/DB/credentials (env: ECPA_DATA_DIR)\n",
-        "  --password <PASS>              Set or reset standalone WebUI login password (env: ECPA_WEB_PASSWORD)\n",
-        "  --no-auth                      Disable WebUI auth (loopback only, env: ECPA_WEB_NO_AUTH=1)\n",
+        "  --password <PASS>              Set or reset standalone WebUI login password on startup (env: ECPA_WEB_PASSWORD)\n",
         "  --trust-proxy                  Trust forwarding headers from loopback/private proxy peers (env: ECPA_WEB_TRUST_PROXY=1)\n",
         "  --trusted-proxy-cidrs <CIDRS>  Comma-separated reverse-proxy IPs/CIDRs trusted for X-Forwarded-* (env: ECPA_WEB_TRUSTED_PROXY_CIDRS)\n",
         "  --tls-cert <PATH>              PEM certificate chain for built-in HTTPS (env: ECPA_WEB_TLS_CERT)\n",
@@ -321,9 +318,18 @@ where
                 args.data_dir = Some(PathBuf::from(next_val("--data-dir", inline_value, &mut it)?));
             }
             "--password" => {
-                args.password = Some(next_val("--password", inline_value, &mut it)?);
+                let value = next_val("--password", inline_value, &mut it)?;
+                if value.trim().is_empty() {
+                    return Err("Option --password cannot be empty or whitespace-only".to_string());
+                }
+                args.password = Some(value);
             }
-            "--no-auth" => args.no_auth = true,
+            "--no-auth" => {
+                return Err(
+                    "Option --no-auth has been removed for security reasons (DNS rebinding protection). WebUI authentication is always enabled; use the auto-generated password or pass --password <PASS> (or ECPA_WEB_PASSWORD) on startup to set or reset it."
+                        .to_string(),
+                );
+            }
             "--trust-proxy" => args.trust_proxy = Some(true),
             "--trusted-proxy-cidrs" => {
                 args.trusted_proxy_cidrs =
@@ -351,13 +357,27 @@ where
     Ok(args)
 }
 
-fn parse_env_bool(key: &str) -> Option<bool> {
-    let raw = env::var(key).ok()?;
+fn parse_bool_str(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
         _ => None,
     }
+}
+
+fn parse_env_bool(key: &str) -> Option<bool> {
+    let raw = env::var(key).ok()?;
+    parse_bool_str(&raw)
+}
+
+fn check_removed_no_auth_env(raw: Option<&str>) -> Result<(), String> {
+    if raw.and_then(parse_bool_str) == Some(true) {
+        return Err(
+            "Environment variable ECPA_WEB_NO_AUTH has been removed for security reasons (DNS rebinding protection). WebUI authentication is always enabled; use the auto-generated password or set --password <PASS> / ECPA_WEB_PASSWORD on startup to set or reset it."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -413,8 +433,8 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         }
         None => None,
     };
+    check_removed_no_auth_env(env::var("ECPA_WEB_NO_AUTH").ok().as_deref())?;
     let env_password = non_empty_env("ECPA_WEB_PASSWORD");
-    let env_no_auth = parse_env_bool("ECPA_WEB_NO_AUTH").unwrap_or(false);
     let env_trust_proxy = parse_env_bool("ECPA_WEB_TRUST_PROXY");
     let env_trusted_proxy_cidrs = non_empty_env("ECPA_WEB_TRUSTED_PROXY_CIDRS");
     let env_tls_cert = non_empty_env("ECPA_WEB_TLS_CERT").map(PathBuf::from);
@@ -443,7 +463,6 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
     } else {
         (DEFAULT_WEB_PORT, SettingSource::Default)
     };
-    let no_auth = cli.no_auth || env_no_auth;
     let raw_trusted_cidrs = cli
         .trusted_proxy_cidrs
         .clone()
@@ -481,7 +500,7 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         .unwrap_or(DEFAULT_SESSION_TTL_HOURS)
         .clamp(1, 24 * 365);
 
-    validate_config(&host, no_auth, tls_cert.as_deref(), tls_key.as_deref())?;
+    validate_config(tls_cert.as_deref(), tls_key.as_deref())?;
 
     let resolved = WebServerConfig {
         host,
@@ -490,7 +509,6 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
         port_source,
         data_dir,
         password_override,
-        no_auth,
         trust_proxy,
         trusted_proxy_cidrs,
         tls_cert,
@@ -503,17 +521,7 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
     Ok(resolved)
 }
 
-pub fn validate_config(
-    host: &str,
-    no_auth: bool,
-    tls_cert: Option<&Path>,
-    tls_key: Option<&Path>,
-) -> Result<(), String> {
-    if no_auth && !is_loopback_host(host) {
-        return Err(format!(
-            "Refusing to start with --no-auth on non-loopback host '{host}'. Authentication is required whenever binding outside 127.0.0.1 / ::1."
-        ));
-    }
+pub fn validate_config(tls_cert: Option<&Path>, tls_key: Option<&Path>) -> Result<(), String> {
     if tls_cert.is_some() != tls_key.is_some() {
         return Err(
             "Both --tls-cert and --tls-key must be specified together to enable built-in HTTPS"
@@ -547,25 +555,27 @@ mod tests {
     }
 
     #[test]
-    fn rejects_no_auth_on_non_loopback_host() {
-        assert!(validate_config("127.0.0.1", true, None, None).is_ok());
-        assert!(validate_config("::1", true, None, None).is_ok());
-        assert!(validate_config("localhost", true, None, None).is_ok());
-        assert!(validate_config("0.0.0.0", true, None, None).is_err());
-        assert!(validate_config("192.168.1.10", true, None, None).is_err());
+    fn rejects_removed_no_auth_flag_and_env() {
+        let cli_err = parse_cli_args(["--no-auth"]).unwrap_err();
+        assert!(cli_err.contains("--no-auth"));
+        assert!(cli_err.contains("--password"));
+
+        let env_err = check_removed_no_auth_env(Some("1")).unwrap_err();
+        assert!(env_err.contains("ECPA_WEB_NO_AUTH"));
+        assert!(env_err.contains("--password"));
+        assert!(check_removed_no_auth_env(Some("true")).is_err());
+        assert!(check_removed_no_auth_env(Some("0")).is_ok());
+        assert!(check_removed_no_auth_env(Some("false")).is_ok());
+        assert!(check_removed_no_auth_env(None).is_ok());
+
+        assert!(parse_cli_args(["--password", "   "]).is_err());
     }
 
     #[test]
     fn rejects_partial_tls_configuration() {
-        assert!(validate_config("127.0.0.1", false, Some(Path::new("cert.pem")), None).is_err());
-        assert!(validate_config("127.0.0.1", false, None, Some(Path::new("key.pem"))).is_err());
-        assert!(validate_config(
-            "127.0.0.1",
-            false,
-            Some(Path::new("cert.pem")),
-            Some(Path::new("key.pem")),
-        )
-        .is_ok());
+        assert!(validate_config(Some(Path::new("cert.pem")), None).is_err());
+        assert!(validate_config(None, Some(Path::new("key.pem"))).is_err());
+        assert!(validate_config(Some(Path::new("cert.pem")), Some(Path::new("key.pem"))).is_ok());
     }
 
     #[test]

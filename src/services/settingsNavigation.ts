@@ -209,12 +209,6 @@ export const settingsMessages = {
     '起動引数・環境変数で上書き中',
     'sobrescrito por argumento / env'
   ),
-  webUiNetworkNoAuthShort: text(
-    '已启用 --no-auth，仅限本机访问',
-    '--no-auth enabled, loopback only',
-    '--no-auth 有効・ローカル限定',
-    '--no-auth ativo, apenas loopback'
-  ),
   webUiNetworkRestartPending: text(
     '已保存的 ECPA WebUI 监听地址与当前运行地址不一致，重启 ecpa-web 后生效。',
     'Saved ECPA WebUI listen address differs from the active server binding; restart ecpa-web to apply.',
@@ -226,12 +220,6 @@ export const settingsMessages = {
     'Current host or port is overridden by CLI flags (--host / --port) or environment variables (ECPA_WEB_HOST / ECPA_WEB_PORT), which take precedence over config.toml [webui] on restart.',
     '現在のアドレスまたはポートは CLI 引数（--host / --port）または環境変数（ECPA_WEB_HOST / ECPA_WEB_PORT）で上書きされており、再起動時も config.toml の [webui] より優先されます。',
     "O endereço ou porta atual está sobrescrito por argumentos de linha de comando (--host / --port) ou variáveis de ambiente (ECPA_WEB_HOST / ECPA_WEB_PORT), que têm prioridade sobre [webui] no config.toml ao reiniciar."
-  ),
-  webUiNetworkNoAuthNotice: text(
-    '当前启用了 --no-auth，出于安全限制 WebUI 仅允许绑定回环地址（127.0.0.1 / ::1）。',
-    'Because --no-auth is enabled, WebUI can only bind to loopback addresses (127.0.0.1 / ::1).',
-    '--no-auth が有効なため、セキュリティ上 WebUI はループバックアドレス（127.0.0.1 / ::1）にのみバインドできます。',
-    "Com --no-auth ativado, o WebUI só pode escutar em endereços de loopback (127.0.0.1 / ::1)."
   ),
   webUiNetworkActivePrefix: text('当前运行', 'Active', '稼働中', "Ativo"),
   webUiNetworkSavedPrefix: text('已保存', 'Saved', '保存済み', "Salvo"),

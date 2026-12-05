@@ -217,7 +217,6 @@ export function installBrowserMock(): InstalledBrowserMock | null {
       hostSource: 'file',
       portSource: 'file',
       allowLan: false,
-      noAuth: false,
       tlsEnabled: false,
       restartRequired: false,
       configPath: 'C:\\EasyCLIProxyAPI\\config.toml',
