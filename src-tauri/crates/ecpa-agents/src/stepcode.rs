@@ -11,13 +11,17 @@ const DEFAULT_FIELDS: [&str; 2] = ["defaultProvider", "defaultModel"];
 pub(crate) fn stepcode_config_paths(home: &Path) -> Vec<PathBuf> {
     let root = agent_config_directory("stepcode").unwrap_or_else(|| {
         agent_configuration_environment("STEP_CODING_AGENT_DIR")
+            .map(|path| expand_home_relative_path(home, &path))
             .filter(|path| path.is_absolute())
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| {
-                home.join(
-                    agent_configuration_environment("STEPCODE_CONFIG_DIR")
-                        .unwrap_or_else(|| ".stepcode".into()),
-                )
+                let configured = agent_configuration_environment("STEPCODE_CONFIG_DIR")
+                    .map(|path| expand_home_relative_path(home, &path));
+                match configured {
+                    Some(path) if path.is_absolute() => path,
+                    Some(path) => home.join(path),
+                    None => home.join(".stepcode"),
+                }
             })
     });
     vec![root.join(SETTINGS_FILE), root.join(MODELS_FILE)]
@@ -53,7 +57,33 @@ pub(crate) fn find_stepcode_desktop_executable(home: &Path) -> Option<PathBuf> {
             .map(|root| root.join("StepCode.app/Contents/MacOS/StepCode"))
             .find(|path| path.is_file())
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let mut direct_candidates = Vec::new();
+        if let Some(root) = agent_lookup_environment_path("STEPCODE_INSTALL_DIR") {
+            direct_candidates.extend([root.join("stepcode"), root.join("StepCode")]);
+        }
+        direct_candidates.extend([
+            PathBuf::from("/opt/StepCode/stepcode"),
+            PathBuf::from("/opt/StepCode/StepCode"),
+            PathBuf::from("/opt/stepcode/stepcode"),
+            PathBuf::from("/usr/lib/stepcode/stepcode"),
+        ]);
+        let executable_directories = agent_executable_directories(home);
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
+        find_linux_desktop_application_in_roots(
+            home,
+            &executable_directories,
+            &["stepcode", "StepCode"],
+            &direct_candidates,
+            &data_directories,
+            &appimage_directories,
+            is_stepcode_desktop_entry,
+            is_stepcode_appimage,
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = home;
         None

@@ -6,7 +6,37 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn resolve_snap_vscode_installation_in_root(
+    executable: &Path,
+    snap_root: &Path,
+) -> Option<(PathBuf, PathBuf, Value)> {
+    let name = executable.file_name()?.to_str()?;
+    let snap_name = if name.eq_ignore_ascii_case("code") {
+        "code"
+    } else if name.eq_ignore_ascii_case("code-insiders") {
+        "code-insiders"
+    } else {
+        return None;
+    };
+    let bin_dir = executable.parent()?;
+    if bin_dir.file_name().and_then(|value| value.to_str()) != Some("bin")
+        || bin_dir.parent() != Some(snap_root)
+    {
+        return None;
+    }
+    let root = snap_root
+        .join(snap_name)
+        .join("current/usr/share")
+        .join(snap_name);
+    installation_at(&root, root.join("resources/app"))
+}
+
 fn installation(executable: &Path) -> Option<(PathBuf, PathBuf, Value)> {
+    #[cfg(target_os = "linux")]
+    if let Some(found) = resolve_snap_vscode_installation_in_root(executable, Path::new("/snap")) {
+        return Some(found);
+    }
     let executable = fs::canonicalize(executable).ok()?;
     // macOS GUI: *.app/Contents/MacOS/Electron
     // macOS CLI: *.app/Contents/Resources/app/bin/code (also via symlinks).
@@ -45,8 +75,8 @@ fn installation(executable: &Path) -> Option<(PathBuf, PathBuf, Value)> {
         Some(captures) => root.join(&captures[1]).join("resources/app"),
         None => root.join("resources/app"),
     };
-    // Linux deb/rpm/tar installations resolve to <root>/bin/code or
-    // <root>/code. Unknown launchers (e.g. /usr/bin/snap) fail closed.
+    // Linux deb/rpm/tar/snap installations resolve to <root>/bin/code or
+    // <root>/code. Unknown launchers fail closed.
     installation_at(root, app)
 }
 
