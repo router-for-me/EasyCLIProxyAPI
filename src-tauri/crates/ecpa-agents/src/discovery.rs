@@ -1,13 +1,45 @@
 use super::*;
 
-const AGENT_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const AGENT_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(all(not(target_os = "windows"), not(test)))]
+const LOGIN_SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(all(not(target_os = "windows"), not(test)))]
+const LOGIN_SHELL_MISS_CACHE_TTL: Duration = Duration::from_secs(60);
 const AGENT_VERSION_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[cfg(not(test))]
+fn trim_os_path(value: std::ffi::OsString) -> Option<PathBuf> {
+    match value.into_string() {
+        Ok(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        }
+        Err(raw) => (!raw.is_empty()).then(|| PathBuf::from(raw)),
+    }
+}
+
+pub(crate) fn expand_home_relative_path(home: &Path, path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(suffix) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return home.join(suffix);
+    }
+    if trimmed.len() != raw.len() {
+        PathBuf::from(trimmed)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(not(test))]
 pub(crate) fn agent_configuration_environment(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
+    agent_lookup_environment_os(name).and_then(trim_os_path)
 }
 
 #[cfg(test)]
@@ -15,11 +47,39 @@ pub(crate) fn agent_configuration_environment(_: &str) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn claude_code_config_directory_from_environment(
+    home: &Path,
+    claude_config_dir: Option<&Path>,
+) -> PathBuf {
+    claude_config_dir
+        .filter(|path| !path.to_string_lossy().trim().is_empty())
+        .map(|path| expand_home_relative_path(home, path))
+        .unwrap_or_else(|| home.join(".claude"))
+}
+
+fn select_existing_yaml_file(directory: &Path, primary: &str, alternate: &str) -> PathBuf {
+    let primary_path = directory.join(primary);
+    let alternate_path = directory.join(alternate);
+    let candidates = [primary_path.clone(), alternate_path];
+    candidates
+        .iter()
+        .find(|path| {
+            agent_state_path(std::slice::from_ref(*path))
+                .map(|state| state.exists())
+                .unwrap_or(false)
+        })
+        .or_else(|| candidates.iter().find(|path| path.is_file()))
+        .cloned()
+        .unwrap_or(primary_path)
+}
+
 pub fn agent_config_paths(client: AgentClient, home: &Path) -> Vec<PathBuf> {
     match client {
         AgentClient::ClaudeCode => {
-            let directory =
-                agent_config_directory("claude-code").unwrap_or_else(|| home.join(".claude"));
+            let directory = agent_config_directory("claude-code").unwrap_or_else(|| {
+                let env_dir = agent_configuration_environment("CLAUDE_CONFIG_DIR");
+                claude_code_config_directory_from_environment(home, env_dir.as_deref())
+            });
             let settings = directory.join("settings.json");
             let legacy = directory.join("claude.json");
             let settings_state_exists = agent_state_path(std::slice::from_ref(&settings))
@@ -52,8 +112,8 @@ pub fn agent_config_paths(client: AgentClient, home: &Path) -> Vec<PathBuf> {
         AgentClient::Omp => {
             let directory = omp_agent_directory(home);
             vec![
-                directory.join(OMP_MODELS_FILE),
-                directory.join(OMP_SETTINGS_FILE),
+                select_existing_yaml_file(&directory, OMP_MODELS_FILE, "models.yaml"),
+                select_existing_yaml_file(&directory, OMP_SETTINGS_FILE, "config.yaml"),
             ]
         }
     }
@@ -63,31 +123,57 @@ pub(crate) fn opencode_config_path(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("opencode") {
         return select_opencode_config(&directory);
     }
-    #[cfg(test)]
-    let (custom_config, xdg_config_home): (Option<PathBuf>, Option<PathBuf>) = (None, None);
-    #[cfg(not(test))]
-    let custom_config = env::var_os("OPENCODE_CONFIG").map(PathBuf::from);
-    #[cfg(not(test))]
-    let xdg_config_home = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    opencode_config_path_from_environment(
+    let custom_config = agent_configuration_environment("OPENCODE_CONFIG");
+    let custom_config_dir = agent_configuration_environment("OPENCODE_CONFIG_DIR");
+    let xdg_config_home = {
+        #[cfg(target_os = "linux")]
+        {
+            if Path::new("/.flatpak-info").is_file() {
+                None
+            } else {
+                agent_configuration_environment("XDG_CONFIG_HOME")
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            agent_configuration_environment("XDG_CONFIG_HOME")
+        }
+    };
+    opencode_config_path_from_environment_with_dir(
         home,
         custom_config.as_deref(),
+        custom_config_dir.as_deref(),
         xdg_config_home.as_deref(),
     )
 }
 
+#[cfg(test)]
 pub(crate) fn opencode_config_path_from_environment(
     home: &Path,
     custom_config: Option<&Path>,
     xdg_config_home: Option<&Path>,
 ) -> PathBuf {
-    if let Some(path) = custom_config.filter(|path| !path.as_os_str().is_empty()) {
-        return path.to_path_buf();
+    opencode_config_path_from_environment_with_dir(home, custom_config, None, xdg_config_home)
+}
+
+pub(crate) fn opencode_config_path_from_environment_with_dir(
+    home: &Path,
+    custom_config: Option<&Path>,
+    custom_config_dir: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+) -> PathBuf {
+    if let Some(path) = custom_config.filter(|path| !path.to_string_lossy().trim().is_empty()) {
+        return expand_home_relative_path(home, path);
+    }
+    if let Some(directory) =
+        custom_config_dir.filter(|path| !path.to_string_lossy().trim().is_empty())
+    {
+        return select_opencode_config(&expand_home_relative_path(home, directory));
     }
 
     let config_directory = xdg_config_home
+        .map(|path| expand_home_relative_path(home, path))
         .filter(|path| path.is_absolute())
-        .map(Path::to_path_buf)
         .unwrap_or_else(|| home.join(".config"))
         .join("opencode");
     select_opencode_config(&config_directory)
@@ -140,48 +226,49 @@ pub(crate) fn openclaw_agent_config_path_from_environment(
     state_directory: Option<&Path>,
     openclaw_home: Option<&Path>,
 ) -> PathBuf {
-    if let Some(path) = custom_config.filter(|path| !path.as_os_str().is_empty()) {
-        return expand_openclaw_path(home, path);
+    if let Some(path) = custom_config.filter(|path| !path.to_string_lossy().trim().is_empty()) {
+        return expand_home_relative_path(home, path);
     }
 
-    if let Some(path) = state_directory.filter(|path| !path.as_os_str().is_empty()) {
-        return expand_openclaw_path(home, path).join("openclaw.json");
+    if let Some(path) = state_directory.filter(|path| !path.to_string_lossy().trim().is_empty()) {
+        return expand_home_relative_path(home, path).join("openclaw.json");
     }
 
     openclaw_home
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| expand_openclaw_path(home, path))
+        .filter(|path| !path.to_string_lossy().trim().is_empty())
+        .map(|path| expand_home_relative_path(home, path))
         .unwrap_or_else(|| home.to_path_buf())
         .join(".openclaw")
         .join("openclaw.json")
-}
-
-fn expand_openclaw_path(home: &Path, path: &Path) -> PathBuf {
-    let value = path.to_string_lossy();
-    if value == "~" {
-        return home.to_path_buf();
-    }
-    if let Some(suffix) = value
-        .strip_prefix("~/")
-        .or_else(|| value.strip_prefix("~\\"))
-    {
-        return home.join(suffix);
-    }
-    path.to_path_buf()
 }
 
 pub(crate) fn kimi_code_home(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("kimi-code") {
         return directory;
     }
-    agent_configuration_environment("KIMI_CODE_HOME").unwrap_or_else(|| home.join(".kimi-code"))
+    if let Some(custom) = agent_configuration_environment("KIMI_CODE_HOME") {
+        return expand_home_relative_path(home, &custom);
+    }
+    let modern = home.join(".kimi-code");
+    if modern.is_dir() {
+        return modern;
+    }
+    let legacy = agent_configuration_environment("KIMI_SHARE_DIR")
+        .map(|path| expand_home_relative_path(home, &path))
+        .unwrap_or_else(|| home.join(".kimi"));
+    if legacy.join(KIMI_CODE_CONFIG_FILE).is_file() {
+        return legacy;
+    }
+    modern
 }
 
 pub(crate) fn grok_build_home(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("grok-build") {
         return directory;
     }
-    agent_configuration_environment("GROK_HOME").unwrap_or_else(|| home.join(".grok"))
+    agent_configuration_environment("GROK_HOME")
+        .map(|path| expand_home_relative_path(home, &path))
+        .unwrap_or_else(|| home.join(".grok"))
 }
 
 pub(crate) fn omp_agent_directory(home: &Path) -> PathBuf {
@@ -264,7 +351,9 @@ pub(crate) fn deepseek_harness_home(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("deepseek-harness") {
         return directory;
     }
-    agent_configuration_environment("DSH_HOME").unwrap_or_else(|| home.join(".dsh"))
+    agent_configuration_environment("DSH_HOME")
+        .map(|path| expand_home_relative_path(home, &path))
+        .unwrap_or_else(|| home.join(".dsh"))
 }
 
 pub(crate) fn deepseek_harness_config_paths(home: &Path) -> Vec<PathBuf> {
@@ -277,15 +366,17 @@ pub(crate) fn deepseek_harness_config_paths(home: &Path) -> Vec<PathBuf> {
     let patch = (managed.len() == 1)
         .then(|| managed[0].clone())
         .or_else(|| {
-            candidates
-                .iter()
-                .find(|path| {
-                    path.parent()
-                        .and_then(Path::file_name)
-                        .and_then(|name| name.to_str())
-                        == Some("desktop")
-                })
-                .cloned()
+            ["desktop", "web"].into_iter().find_map(|preferred| {
+                candidates
+                    .iter()
+                    .find(|path| {
+                        path.parent()
+                            .and_then(Path::file_name)
+                            .and_then(|name| name.to_str())
+                            == Some(preferred)
+                    })
+                    .cloned()
+            })
         })
         .or_else(|| (candidates.len() == 1).then(|| candidates[0].clone()));
     let settings = patch.unwrap_or_else(|| directory.join(DEEPSEEK_HARNESS_SETTINGS_FILE));
@@ -352,7 +443,9 @@ pub(crate) fn pi_agent_directory(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("pi") {
         return directory;
     }
-    agent_configuration_environment("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent"))
+    agent_configuration_environment("PI_CODING_AGENT_DIR")
+        .map(|path| expand_home_relative_path(home, &path))
+        .unwrap_or_else(|| home.join(".pi/agent"))
 }
 
 pub(crate) fn pi_provider_config_path(home: &Path) -> PathBuf {
@@ -560,8 +653,12 @@ pub(crate) fn inspect_pi_provider_status_with_executable(
 ) -> AgentConfigStatus {
     let config_path = pi_provider_config_path(home);
     let settings_path = pi_provider_settings_path(home);
-    let executable = executable_override.filter(|path| path.is_file()).map(Path::to_path_buf)
-        .or_else(|| find_pi_executable(home));
+    let (executable, cli_version) = if let Some(path) = executable_override.filter(|path| path.is_file()) {
+        let version = read_agent_version(path, home);
+        (Some(path.to_path_buf()), version)
+    } else {
+        resolve_cli_executable_and_version(find_pi_executable_candidates(home), home)
+    };
     let mut errors = Vec::new();
     let (plugin_installed, default_provider_matches, current_model) = match read_pi_settings(home) {
         Ok(Some(settings)) => {
@@ -636,9 +733,6 @@ pub(crate) fn inspect_pi_provider_status_with_executable(
         "unconfigured"
     };
     let error = errors.into_iter().next();
-    let cli_version = executable
-        .as_deref()
-        .and_then(|path| read_agent_version(path, home));
     let plugin_version = read_pi_provider_version(home).ok().flatten();
     AgentConfigStatus {
         id: PI_AGENT_ID.to_string(),
@@ -883,7 +977,10 @@ pub(crate) fn configure_agent_command_environment(
     home: &Path,
     executable: &Path,
 ) -> Result<(), String> {
+    sanitize_host_command_environment(command);
     command.env("PATH", agent_command_path(home, executable)?);
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    apply_login_shell_forwarded_vars(command);
     Ok(())
 }
 
@@ -998,7 +1095,9 @@ pub fn codex_configuration_directory(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("codex") {
         return directory;
     }
-    agent_configuration_environment("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))
+    agent_configuration_environment("CODEX_HOME")
+        .map(|path| expand_home_relative_path(home, &path))
+        .unwrap_or_else(|| home.join(".codex"))
 }
 
 // ZCode (v2.x+) lets users move its data directory; the chosen root is recorded
@@ -1010,7 +1109,7 @@ pub(crate) fn zcode_config_directory(home: &Path) -> PathBuf {
         return directory;
     }
     if let Some(custom) = agent_configuration_environment("ZCODE_HOME") {
-        return custom.join(".zcode/v2");
+        return expand_home_relative_path(home, &custom).join(".zcode/v2");
     }
     if let Some(custom) = zcode_data_base_dir(home) {
         return custom.join(".zcode/v2");
@@ -1353,21 +1452,25 @@ pub(crate) fn detect_claude_desktop_data_directory(home: &Path, paths: &[PathBuf
     }
 }
 
-pub(crate) fn hermes_agent_config_path(home: &Path) -> PathBuf {
+pub(crate) fn hermes_home(home: &Path) -> PathBuf {
     if let Some(directory) = agent_config_directory("hermes") {
-        return directory.join("config.yaml");
+        return directory;
     }
     if let Some(directory) = agent_configuration_environment("HERMES_HOME") {
-        return directory.join("config.yaml");
+        return expand_home_relative_path(home, &directory);
     }
     #[cfg(target_os = "windows")]
     {
         agent_configuration_environment("LOCALAPPDATA")
             .unwrap_or_else(|| home.join("AppData/Local"))
-            .join("hermes/config.yaml")
+            .join("hermes")
     }
     #[cfg(not(target_os = "windows"))]
-    home.join(".hermes/config.yaml")
+    home.join(".hermes")
+}
+
+pub(crate) fn hermes_agent_config_path(home: &Path) -> PathBuf {
+    hermes_home(home).join("config.yaml")
 }
 
 fn hermes_managed_provider(root: &serde_norway::Value) -> Option<&serde_norway::Value> {
@@ -1469,29 +1572,36 @@ pub(crate) fn inspect_agent_config_and_executable(
         .then(|| resolve_codex_cli(home, executable_override));
     let codex_error = codex_cli.as_ref().and_then(|result| result.as_ref().err()).cloned();
     let codex_cli = codex_cli.and_then(Result::ok).flatten();
-    let executable = if client == AgentClient::Codex {
-        codex_cli.as_ref().map(|resolved| resolved.path.clone())
+    let (executable, cli_version) = if client == AgentClient::Codex {
+        (
+            codex_cli.as_ref().map(|resolved| resolved.path.clone()),
+            codex_cli.map(|resolved| resolved.version),
+        )
     } else if client == AgentClient::CopilotCli {
-        copilot_cli.as_ref().map(|(path, _)| path.clone())
-    } else { executable_override.filter(|path| path.is_file()
-        || (matches!(client, AgentClient::ClaudeDesktop | AgentClient::ZCode | AgentClient::WorkBuddy | AgentClient::StepCode)
-            && manual_desktop_path(Some(path)).is_some())).map(Path::to_path_buf)
-        .or_else(|| find_agent_executable(client, home)) };
+        (
+            copilot_cli.as_ref().map(|(path, _)| path.clone()),
+            copilot_cli.map(|(_, version)| version),
+        )
+    } else if client == AgentClient::VscodeCopilot {
+        let exe = executable_override
+            .filter(|path| path.is_file())
+            .map(Path::to_path_buf)
+            .or_else(|| find_vscode_executable(home));
+        (exe, None)
+    } else if !should_probe_primary_agent_executable_version(client) {
+        let exe = executable_override
+            .filter(|path| path.is_file() || manual_desktop_path(Some(path)).is_some())
+            .map(Path::to_path_buf)
+            .or_else(|| find_agent_executable(client, home));
+        (exe, None)
+    } else if let Some(override_path) = executable_override.filter(|path| path.is_file()) {
+        let version = read_agent_version(override_path, home);
+        (Some(override_path.to_path_buf()), version)
+    } else {
+        resolve_cli_executable_and_version(find_agent_executable_candidates(client, home), home)
+    };
     let plugin_version = (client == AgentClient::VscodeCopilot).then(||
         executable.as_deref().and_then(|path| read_vscode_copilot_version(path, home))).flatten();
-    let cli_version = if client == AgentClient::Codex {
-        codex_cli.map(|resolved| resolved.version)
-    } else if client == AgentClient::CopilotCli {
-        copilot_cli.map(|(_, version)| version)
-    } else if client == AgentClient::VscodeCopilot {
-        None
-    } else if should_probe_primary_agent_executable_version(client) {
-        executable
-            .as_deref()
-            .and_then(|path| read_agent_version(path, home))
-    } else {
-        None
-    };
     let codex_app_installation = (client == AgentClient::Codex)
         .then(|| manual_desktop_path(desktop_override)
             .map(|path| DesktopAppTarget::Application(path.to_path_buf()))
@@ -2207,32 +2317,8 @@ pub(crate) fn find_opencode_desktop_application(home: &Path) -> Option<PathBuf> 
             }
         }
 
-        let data_home = env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| home.join(".local/share"));
-        let mut data_directories = vec![data_home];
-        let system_data_directories = env::var_os("XDG_DATA_DIRS")
-            .map(|value| env::split_paths(&value).collect::<Vec<_>>())
-            .filter(|directories| !directories.is_empty())
-            .unwrap_or_else(|| {
-                vec![
-                    PathBuf::from("/usr/local/share"),
-                    PathBuf::from("/usr/share"),
-                ]
-            });
-        for directory in system_data_directories {
-            if directory.is_absolute() && !data_directories.contains(&directory) {
-                data_directories.push(directory);
-            }
-        }
-
-        let appimage_directories = [
-            home.join("Applications"),
-            home.join(".local/Applications"),
-            home.join("Downloads"),
-            home.join("Desktop"),
-        ];
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
         find_linux_opencode_desktop_application_in_roots(
             home,
             &executable_directories,
@@ -2287,74 +2373,16 @@ pub(crate) fn find_linux_opencode_desktop_application_in_roots(
         "OpenCode Desktop",
     ];
 
-    for directory in executable_directories {
-        for name in EXECUTABLE_NAMES {
-            let candidate = directory.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    find_linux_opencode_application_from_desktop_entries(
+    find_linux_desktop_application_in_roots(
         home,
         executable_directories,
+        EXECUTABLE_NAMES,
+        &[],
         data_directories,
+        appimage_directories,
+        is_opencode_desktop_entry,
+        is_opencode_desktop_appimage,
     )
-    .or_else(|| {
-        appimage_directories.iter().find_map(|directory| {
-            let mut candidates = fs::read_dir(directory)
-                .ok()?
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_file() && is_opencode_desktop_appimage(path))
-                .collect::<Vec<_>>();
-            candidates.sort();
-            candidates.into_iter().next()
-        })
-    })
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn find_linux_opencode_application_from_desktop_entries(
-    home: &Path,
-    executable_directories: &[PathBuf],
-    data_directories: &[PathBuf],
-) -> Option<PathBuf> {
-    for data_directory in data_directories {
-        let applications = data_directory.join("applications");
-        let mut entries = fs::read_dir(applications)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"))
-            })
-            .collect::<Vec<_>>();
-        entries.sort();
-
-        for entry in entries {
-            let Ok(content) = fs::read_to_string(&entry) else {
-                continue;
-            };
-            if !is_opencode_desktop_entry(&entry, &content) {
-                continue;
-            }
-            let Some(command) = linux_desktop_entry_command(&content) else {
-                continue;
-            };
-            if let Some(application) =
-                resolve_linux_desktop_command(home, executable_directories, command.as_str())
-            {
-                return Some(application);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -2399,57 +2427,7 @@ fn is_opencode_desktop_entry(path: &Path, content: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn linux_desktop_entry_command(content: &str) -> Option<String> {
-    let mut in_desktop_entry = false;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            in_desktop_entry = line.eq_ignore_ascii_case("[Desktop Entry]");
-            continue;
-        }
-        if !in_desktop_entry {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if !key.trim().eq_ignore_ascii_case("Exec") {
-            continue;
-        }
-        let tokens = tokenize_linux_desktop_exec(value.trim());
-        let mut index = 0;
-        if tokens.first().is_some_and(|token| {
-            Path::new(token)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name == "env")
-        }) {
-            index += 1;
-            while tokens.get(index).is_some_and(|token| token.contains('=')) {
-                index += 1;
-            }
-        }
-        let command = tokens.get(index)?.trim();
-        if command.is_empty()
-            || command.starts_with('%')
-            || ["flatpak", "snap", "gtk-launch", "sh", "bash"]
-                .iter()
-                .any(|wrapper| {
-                    Path::new(command)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name == *wrapper)
-                })
-        {
-            return None;
-        }
-        return Some(command.to_string());
-    }
-    None
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn tokenize_linux_desktop_exec(value: &str) -> Vec<String> {
+pub(crate) fn tokenize_linux_desktop_exec(value: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote = None;
@@ -2493,7 +2471,7 @@ fn tokenize_linux_desktop_exec(value: &str) -> Vec<String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn resolve_linux_desktop_command(
+pub(crate) fn resolve_linux_desktop_command(
     home: &Path,
     executable_directories: &[PathBuf],
     command: &str,
@@ -2513,13 +2491,16 @@ fn resolve_linux_desktop_command(
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn is_opencode_desktop_appimage(path: &Path) -> bool {
+pub(crate) fn is_opencode_desktop_appimage(path: &Path) -> bool {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
     let file_name = file_name.to_ascii_lowercase();
     file_name.ends_with(".appimage")
-        && (file_name.starts_with("opencode-desktop") || file_name.starts_with("opencode_"))
+        && (file_name.starts_with("opencode-desktop")
+            || file_name.starts_with("opencode_")
+            || file_name.starts_with("opencode-")
+            || file_name == "opencode.appimage")
 }
 
 pub(crate) fn read_opencode_desktop_version(application: &Path) -> Option<String> {
@@ -2547,93 +2528,18 @@ pub(crate) fn read_opencode_desktop_version(application: &Path) -> Option<String
 
 #[cfg(target_os = "linux")]
 fn read_linux_opencode_desktop_version(application: &Path) -> Option<String> {
-    let path_version = linux_opencode_desktop_version_from_path(application);
-    if application
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("appimage"))
-    {
-        path_version
-    } else {
-        path_version.or_else(read_linux_opencode_package_version)
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-pub(crate) fn linux_opencode_desktop_version_from_path(application: &Path) -> Option<String> {
-    application
-        .components()
-        .rev()
-        .filter_map(|component| component.as_os_str().to_str())
-        .find_map(|component| {
-            let lower = component.to_ascii_lowercase();
-            if !lower.contains("opencode") {
-                return None;
-            }
-            let component = lower
-                .strip_suffix(".appimage")
-                .map(|_| &component[..component.len() - ".appimage".len()])
-                .unwrap_or(component);
-            component.split(['-', '_']).find_map(|token| {
-                let version = token.strip_prefix('v').unwrap_or(token);
-                (version.starts_with(|character: char| character.is_ascii_digit())
-                    && version.contains('.')
-                    && version.chars().all(|character| {
-                        character.is_ascii_alphanumeric() || matches!(character, '.' | '+' | '~')
-                    }))
-                .then(|| version.to_string())
-            })
-        })
-}
-
-#[cfg(target_os = "linux")]
-fn read_linux_opencode_package_version() -> Option<String> {
     const PACKAGE_NAMES: &[&str] = &[
         "opencode",
         "opencode-desktop",
         "opencode-ai-desktop",
         "opencode-aidesktop",
     ];
-
-    let mut dpkg = Command::new("dpkg-query");
-    dpkg.args(["--show", "--showformat=${Package}\\t${Version}\\n"])
-        .args(PACKAGE_NAMES);
-    if let Some(version) = linux_package_version_from_output(&mut dpkg, '\t') {
-        return Some(version);
-    }
-
-    let mut rpm = Command::new("rpm");
-    rpm.args(["--query", "--queryformat", "%{NAME}\\t%{VERSION}\\n"])
-        .args(PACKAGE_NAMES);
-    if let Some(version) = linux_package_version_from_output(&mut rpm, '\t') {
-        return Some(version);
-    }
-
-    let mut pacman = Command::new("pacman");
-    pacman.arg("--query").args(PACKAGE_NAMES);
-    linux_package_version_from_output(&mut pacman, ' ')
+    read_linux_desktop_metadata_version(application, &["opencode"], PACKAGE_NAMES)
 }
 
-#[cfg(target_os = "linux")]
-fn linux_package_version_from_output(command: &mut Command, separator: char) -> Option<String> {
-    configure_background_command(command);
-    let output = command_output_with_timeout(command, AGENT_VERSION_PROBE_TIMEOUT).ok()??;
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| {
-            let (package, version) = line.trim().split_once(separator)?;
-            let package = package.trim();
-            let version = version.trim();
-            ([
-                "opencode",
-                "opencode-desktop",
-                "opencode-ai-desktop",
-                "opencode-aidesktop",
-            ]
-            .contains(&package))
-            .then(|| normalize_detected_agent_version(version))
-            .flatten()
-        })
+#[cfg(test)]
+pub(crate) fn linux_opencode_desktop_version_from_path(application: &Path) -> Option<String> {
+    linux_desktop_version_from_path(application, &["opencode"])
 }
 
 #[cfg(test)]
@@ -2672,7 +2578,18 @@ pub(crate) fn read_claude_desktop_version_with_executable(
         let path = executable
             .map(Path::to_path_buf)
             .or_else(|| find_claude_desktop_executable(home))?;
-        read_agent_version(&path, home)
+        read_linux_desktop_metadata_version(
+            &path,
+            &["claude"],
+            &["claude-desktop", "claude-desktop-native", "claude-desktop-bin"],
+        )
+        .or_else(|| {
+            if is_linux_electron_gui_binary(&path) {
+                None
+            } else {
+                read_agent_version(&path, home)
+            }
+        })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -2716,7 +2633,11 @@ pub(crate) fn read_desktop_executable_version(executable: &Path) -> Option<Strin
             .find(|path| path.extension().and_then(|value| value.to_str()) == Some("app"))?;
         read_macos_app_version(application)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_desktop_metadata_version(executable, &["zcode", "workbuddy", "stepcode"], &[])
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = executable;
         None
@@ -2760,16 +2681,24 @@ pub fn find_zcode_desktop_executable(home: &Path) -> Option<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mut candidates = agent_executable_directories(home)
-            .into_iter()
-            .flat_map(|directory| [directory.join("zcode"), directory.join("ZCode")])
-            .collect::<Vec<_>>();
-        candidates.extend([
+        let executable_directories = agent_executable_directories(home);
+        let direct_candidates = [
             PathBuf::from("/opt/ZCode/zcode"),
             PathBuf::from("/opt/ZCode/ZCode"),
             PathBuf::from("/opt/zcode/zcode"),
-        ]);
-        candidates.into_iter().find(|path| path.is_file())
+        ];
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
+        find_linux_desktop_application_in_roots(
+            home,
+            &executable_directories,
+            &["zcode", "ZCode"],
+            &direct_candidates,
+            &data_directories,
+            &appimage_directories,
+            is_zcode_desktop_entry,
+            is_zcode_appimage,
+        )
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -2855,6 +2784,11 @@ pub(crate) fn parse_codex_owl_app_version(content: &str) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 pub(crate) fn read_codex_asar_version(path: &Path) -> Option<String> {
+    read_electron_asar_version(path)
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
+pub(crate) fn read_electron_asar_version(path: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut file = fs::File::open(path).ok()?;
@@ -2893,7 +2827,6 @@ pub(crate) fn read_codex_asar_version(path: &Path) -> Option<String> {
     normalize_detected_agent_version(package.get("version")?.as_str()?)
 }
 
-#[cfg(any(target_os = "windows", test))]
 #[cfg(target_os = "windows")]
 pub(crate) fn find_windows_codex_app_executable(home: &Path) -> Option<PathBuf> {
     let local = env::var_os("LOCALAPPDATA")
@@ -2925,6 +2858,53 @@ pub(crate) fn find_windows_codex_app_executable(home: &Path) -> Option<PathBuf> 
     candidates.into_iter().find(|path| path.is_file())
 }
 
+const MAX_CLI_PROBE_CANDIDATES: usize = 6;
+
+pub(crate) fn deduplicate_executable_candidates(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = Vec::new();
+    for candidate in candidates {
+        let identity = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+        if seen.insert(identity) {
+            unique.push(candidate);
+        }
+    }
+    unique
+}
+
+pub(crate) fn resolve_cli_executable_and_version(
+    candidates: Vec<PathBuf>,
+    home: &Path,
+) -> (Option<PathBuf>, Option<String>) {
+    let unique = deduplicate_executable_candidates(candidates);
+    let Some(first) = unique.first().cloned() else {
+        return (None, None);
+    };
+    for candidate in unique.into_iter().take(MAX_CLI_PROBE_CANDIDATES) {
+        if let Some(version) = read_agent_version(&candidate, home) {
+            return (Some(candidate), Some(version));
+        }
+    }
+    (Some(first), None)
+}
+
+pub(crate) fn find_agent_executable_candidates(client: AgentClient, home: &Path) -> Vec<PathBuf> {
+    match client {
+        AgentClient::ClaudeCode => find_claude_code_candidates(home),
+        AgentClient::OpenCode => find_opencode_candidates(home),
+        AgentClient::Hermes => find_hermes_candidates(home),
+        AgentClient::DeepSeekHarness => find_deepseek_harness_candidates(home),
+        AgentClient::AntigravityCli => find_antigravity_cli_candidates(home),
+        AgentClient::KimiCode => find_kimi_code_candidates(home),
+        AgentClient::GrokBuild => find_grok_build_candidates(home),
+        AgentClient::Omp => find_omp_candidates(home),
+        _ => find_all_named_agent_executables_in_directories(
+            &agent_executable_directories(home),
+            client.executable_names(),
+        ),
+    }
+}
+
 pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf> {
     if client == AgentClient::ClaudeCode {
         return find_claude_code_executable(home);
@@ -2945,6 +2925,9 @@ pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf
     }
     if client == AgentClient::WorkBuddy {
         return find_workbuddy_desktop_executable(home);
+    }
+    if client == AgentClient::Hermes {
+        return find_hermes_candidates(home).into_iter().next();
     }
     if client == AgentClient::KimiCode {
         return find_kimi_code_executable(home);
@@ -2967,23 +2950,115 @@ pub fn find_agent_executable(client: AgentClient, home: &Path) -> Option<PathBuf
     find_named_agent_executable(home, client.executable_names())
 }
 
-pub(crate) fn find_claude_code_executable(home: &Path) -> Option<PathBuf> {
+pub(crate) fn claude_code_local_directories(home: &Path) -> Vec<PathBuf> {
+    vec![
+        home.join(".claude/local"),
+        home.join(".claude/local/node_modules/.bin"),
+    ]
+}
+
+pub(crate) fn find_claude_code_candidates(home: &Path) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
     #[cfg(target_os = "windows")]
     {
         let local = agent_configuration_environment("LOCALAPPDATA")
             .unwrap_or_else(|| home.join("AppData/Local"));
-        if let Some(native) = find_named_agent_executable_in_directories(
-            &[local.join("Programs/claude")],
-            &["claude"],
-        ) {
-            return Some(native);
+        directories.push(local.join("Programs/claude"));
+    }
+    for dir in agent_executable_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
         }
     }
-    find_named_agent_executable(home, &["claude"])
+    for dir in claude_code_local_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    deduplicate_executable_candidates(find_all_named_agent_executables_in_directories(
+        &directories,
+        &["claude"],
+    ))
+}
+
+pub(crate) fn find_claude_code_executable(home: &Path) -> Option<PathBuf> {
+    find_claude_code_candidates(home).into_iter().next()
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_pathext_prefers_cmd_over_exe(pathext: Option<&str>) -> bool {
+    let Some(pathext) = pathext else {
+        return false;
+    };
+    let position = |ext: &str| {
+        pathext
+            .split(';')
+            .map(str::trim)
+            .position(|entry| entry.eq_ignore_ascii_case(ext))
+    };
+    match (position(".cmd"), position(".exe")) {
+        (Some(cmd), Some(exe)) => cmd < exe,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn hermes_managed_directories(home: &Path) -> Vec<PathBuf> {
+    let hermes_dir = hermes_home(home);
+    let venv_bin = if cfg!(target_os = "windows") {
+        "Scripts"
+    } else {
+        "bin"
+    };
+    let mut directories = Vec::new();
+    for dir in [
+        hermes_dir.join("bin"),
+        hermes_dir.join("hermes-agent/venv").join(venv_bin),
+        hermes_dir.join("venv").join(venv_bin),
+        home.join(".local/pipx/venvs/hermes-agent").join(venv_bin),
+    ] {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    directories
+}
+
+pub(crate) fn find_hermes_candidates(home: &Path) -> Vec<PathBuf> {
+    let mut directories = agent_executable_directories(home);
+    for dir in hermes_managed_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    let candidates = {
+        let prefer_cmd =
+            windows_pathext_prefers_cmd_over_exe(env::var("PATHEXT").ok().as_deref());
+        let extensions: [&str; 4] = if prefer_cmd {
+            ["cmd", "exe", "bat", "com"]
+        } else {
+            ["exe", "cmd", "bat", "com"]
+        };
+        let mut result = Vec::new();
+        for directory in &directories {
+            for ext in extensions {
+                let candidate = directory.join(format!("hermes.{ext}"));
+                if agent_cli_executable(&candidate) && !result.contains(&candidate) {
+                    result.push(candidate);
+                }
+            }
+        }
+        result
+    };
+    #[cfg(not(target_os = "windows"))]
+    let candidates = find_all_named_agent_executables_in_directories(&directories, &["hermes"]);
+    deduplicate_executable_candidates(candidates)
 }
 
 pub(crate) fn find_vscode_executable(home: &Path) -> Option<PathBuf> {
-    find_named_agent_executable(home, &["code"]).or_else(|| find_vscode_standard_executable(home))
+    find_named_agent_executable(home, &["code", "code-insiders"])
+        .or_else(|| find_vscode_standard_executable(home))
 }
 
 fn find_vscode_standard_executable(home: &Path) -> Option<PathBuf> {
@@ -3025,12 +3100,19 @@ fn find_vscode_standard_executable(home: &Path) -> Option<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = home;
         [
             PathBuf::from("/usr/share/code/bin/code"),
             PathBuf::from("/usr/share/code/code"),
+            PathBuf::from("/usr/lib/code/code"),
             PathBuf::from("/opt/visual-studio-code/bin/code"),
+            PathBuf::from("/snap/code/current/usr/share/code/bin/code"),
+            PathBuf::from("/snap/bin/code"),
             PathBuf::from("/usr/share/code-insiders/bin/code-insiders"),
+            PathBuf::from("/usr/share/code-insiders/code-insiders"),
+            PathBuf::from("/snap/code-insiders/current/usr/share/code-insiders/bin/code-insiders"),
+            PathBuf::from("/snap/bin/code-insiders"),
+            home.join(".local/share/flatpak/exports/bin/com.visualstudio.code"),
+            PathBuf::from("/var/lib/flatpak/exports/bin/com.visualstudio.code"),
         ]
         .into_iter()
         .find(|path| path.is_file())
@@ -3092,77 +3174,119 @@ pub(crate) fn opencode_managed_directories_from_environment(
     directories
 }
 
-pub(crate) fn find_opencode_executable(home: &Path) -> Option<PathBuf> {
-    let search_in = |directories: &[PathBuf], names: &[&str]| -> Option<PathBuf> {
-        let candidates = find_all_named_agent_executables_in_directories(directories, names);
-        #[cfg(target_os = "windows")]
-        {
-            candidates
-                .into_iter()
-                .find_map(|path| resolve_windows_opencode_executable(&path))
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            candidates.into_iter().next()
-        }
-    };
-    let directories = agent_executable_directories(home);
-    search_in(&directories, &["opencode"])
-        .or_else(|| find_opencode_managed_executable(home))
-        .or_else(|| search_in(&directories, &["opencode-cli"]))
+fn resolve_platform_opencode_candidates(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        candidates
+            .into_iter()
+            .filter_map(|path| resolve_windows_opencode_executable(&path))
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        candidates
+            .into_iter()
+            .filter_map(|path| resolve_linux_opencode_executable(&path))
+            .collect()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        candidates
+    }
 }
 
-pub(crate) fn find_opencode_managed_executable(home: &Path) -> Option<PathBuf> {
-    let install_dir = agent_configuration_environment("OPENCODE_INSTALL_DIR");
-    let xdg_bin_dir = agent_configuration_environment("XDG_BIN_DIR");
-    let directories = opencode_managed_directories_from_environment(
+pub(crate) fn find_opencode_candidates(home: &Path) -> Vec<PathBuf> {
+    let directories = agent_executable_directories(home);
+    let mut result = resolve_platform_opencode_candidates(
+        find_all_named_agent_executables_in_directories(&directories, &["opencode"]),
+    );
+
+    let install_dir = agent_lookup_environment_path("OPENCODE_INSTALL_DIR")
+        .map(|path| expand_home_relative_path(home, &path));
+    let xdg_bin_dir = agent_lookup_environment_path("XDG_BIN_DIR")
+        .map(|path| expand_home_relative_path(home, &path));
+    let mut managed_dirs = opencode_managed_directories_from_environment(
         home,
         install_dir.as_deref(),
         xdg_bin_dir.as_deref(),
     );
-    let candidates = find_all_named_agent_executables_in_directories(&directories, &["opencode"]);
-    #[cfg(target_os = "windows")]
-    if let Some(resolved) = candidates
-        .into_iter()
-        .find_map(|path| resolve_windows_opencode_executable(&path))
-    {
-        return Some(resolved);
+    let home_bin = home.join("bin");
+    if !managed_dirs.contains(&home_bin) {
+        let insert_at = managed_dirs.len().saturating_sub(1);
+        managed_dirs.insert(insert_at, home_bin);
     }
-    #[cfg(not(target_os = "windows"))]
-    if let Some(found) = candidates.into_iter().next() {
-        return Some(found);
-    }
+    result.extend(resolve_platform_opencode_candidates(
+        find_all_named_agent_executables_in_directories(&managed_dirs, &["opencode"]),
+    ));
     #[cfg(target_os = "macos")]
     {
-        [
+        for bundled in [
             PathBuf::from("/Applications/OpenCode.app/Contents/MacOS/opencode-cli"),
             home.join("Applications/OpenCode.app/Contents/MacOS/opencode-cli"),
-        ]
-        .into_iter()
-        .find(|path| agent_cli_executable(path))
+        ] {
+            if agent_cli_executable(&bundled) {
+                result.push(bundled);
+            }
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
+    result.extend(resolve_platform_opencode_candidates(
+        find_all_named_agent_executables_in_directories(&directories, &["opencode-cli"]),
+    ));
+    deduplicate_executable_candidates(result)
 }
 
-pub(crate) fn find_deepseek_harness_executable(home: &Path) -> Option<PathBuf> {
-    find_named_agent_executable(home, &["dsh"])
-        .or_else(|| find_deepseek_harness_managed_executable(home))
+pub(crate) fn find_opencode_executable(home: &Path) -> Option<PathBuf> {
+    find_opencode_candidates(home).into_iter().next()
 }
 
-pub(crate) fn find_deepseek_harness_managed_executable(home: &Path) -> Option<PathBuf> {
+pub(crate) fn find_deepseek_harness_candidates(home: &Path) -> Vec<PathBuf> {
+    let mut result = find_all_named_agent_executables_in_directories(
+        &agent_executable_directories(home),
+        &["dsh"],
+    );
+    let dsh_home = deepseek_harness_home(home);
+    result.extend(find_all_named_agent_executables_in_directories(
+        &[dsh_home.join("bin"), home.join(".dsh/bin")],
+        &["dsh"],
+    ));
     #[cfg(target_os = "macos")]
     {
         let roots = [home.join("Applications"), PathBuf::from("/Applications")];
-        find_deepseek_harness_managed_executable_in_roots(home, &roots)
+        if let Some(bundled) = find_deepseek_harness_managed_executable_in_roots(home, &roots) {
+            result.push(bundled);
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let dsh_home = deepseek_harness_home(home);
-        find_named_agent_executable_in_directories(&[dsh_home.join("bin"), home.join(".dsh/bin")], &["dsh"])
+    #[cfg(target_os = "linux")]
+    if let Some(desktop) = find_deepseek_harness_desktop_application(home) {
+        let resolved = fs::canonicalize(&desktop).unwrap_or(desktop);
+        if let Some(root) = resolved.parent() {
+            for candidate in [
+                root.join("resources/runtime/cli/bin/dsh"),
+                root.join("resources/app.asar.unpacked/runtime/cli/bin/dsh"),
+            ] {
+                if agent_cli_executable(&candidate) {
+                    result.push(candidate);
+                }
+            }
+        }
     }
+    #[cfg(target_os = "windows")]
+    if let Some(desktop) = find_deepseek_harness_desktop_application(home) {
+        if let Some(root) = desktop.parent() {
+            result.extend(find_all_named_agent_executables_in_directories(
+                &[
+                    root.join("resources/runtime/cli/bin"),
+                    root.join("resources/app.asar.unpacked/runtime/cli/bin"),
+                ],
+                &["dsh"],
+            ));
+        }
+    }
+    deduplicate_executable_candidates(result)
+}
+
+pub(crate) fn find_deepseek_harness_executable(home: &Path) -> Option<PathBuf> {
+    find_deepseek_harness_candidates(home).into_iter().next()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -3197,11 +3321,23 @@ pub(crate) fn kimi_managed_directories_from_environment(
     directories
 }
 
+pub(crate) fn find_kimi_code_candidates(home: &Path) -> Vec<PathBuf> {
+    let install_dir = agent_lookup_environment_path("KIMI_INSTALL_DIR")
+        .map(|path| expand_home_relative_path(home, &path));
+    let mut directories = kimi_managed_directories_from_environment(home, install_dir.as_deref());
+    for dir in agent_executable_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    deduplicate_executable_candidates(find_all_named_agent_executables_in_directories(
+        &directories,
+        &["kimi"],
+    ))
+}
+
 pub(crate) fn find_kimi_code_executable(home: &Path) -> Option<PathBuf> {
-    let install_dir = agent_configuration_environment("KIMI_INSTALL_DIR");
-    let directories = kimi_managed_directories_from_environment(home, install_dir.as_deref());
-    find_named_agent_executable_in_directories(&directories, &["kimi"])
-        .or_else(|| find_named_agent_executable(home, &["kimi"]))
+    find_kimi_code_candidates(home).into_iter().next()
 }
 
 pub(crate) fn grok_managed_directories_from_environment(
@@ -3219,11 +3355,23 @@ pub(crate) fn grok_managed_directories_from_environment(
     directories
 }
 
+pub(crate) fn find_grok_build_candidates(home: &Path) -> Vec<PathBuf> {
+    let bin_dir = agent_lookup_environment_path("GROK_BIN_DIR")
+        .map(|path| expand_home_relative_path(home, &path));
+    let mut directories = grok_managed_directories_from_environment(home, bin_dir.as_deref());
+    for dir in agent_executable_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    deduplicate_executable_candidates(find_all_named_agent_executables_in_directories(
+        &directories,
+        &["grok"],
+    ))
+}
+
 pub(crate) fn find_grok_build_executable(home: &Path) -> Option<PathBuf> {
-    let bin_dir = agent_configuration_environment("GROK_BIN_DIR");
-    let directories = grok_managed_directories_from_environment(home, bin_dir.as_deref());
-    find_named_agent_executable_in_directories(&directories, &["grok"])
-        .or_else(|| find_named_agent_executable(home, &["grok"]))
+    find_grok_build_candidates(home).into_iter().next()
 }
 
 /// Pi ships via npm/managed installer, while PyPI has an unrelated Python package named `pi`
@@ -3236,7 +3384,31 @@ pub(crate) fn is_foreign_pip_pi_launcher(path: &Path) -> bool {
         .ends_with("/scripts/pi.exe")
 }
 
-pub(crate) fn find_pi_executable(home: &Path) -> Option<PathBuf> {
+/// On Unix, PyPI's unrelated Python package `pi` installs a Python console script named `pi`
+/// with a Python shebang importing `pi`. Skip it so it is never mistaken for the Pi coding agent.
+#[cfg(any(unix, test))]
+pub(crate) fn is_foreign_unix_pip_pi_launcher(path: &Path) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 512];
+    let Ok(read) = file.read(&mut buf) else {
+        return false;
+    };
+    let header = String::from_utf8_lossy(&buf[..read]);
+    let Some(first_line) = header.lines().next() else {
+        return false;
+    };
+    if !first_line.starts_with("#!") || !first_line.to_ascii_lowercase().contains("python") {
+        return false;
+    }
+    header.contains("from pi")
+        || header.contains("import pi")
+        || header.contains("load_entry_point('pi'")
+        || header.contains("load_entry_point(\"pi\"")
+}
+
+pub(crate) fn find_pi_executable_candidates(home: &Path) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     let agent_bin = pi_agent_directory(home).join("bin");
     directories.push(agent_bin);
@@ -3250,16 +3422,26 @@ pub(crate) fn find_pi_executable(home: &Path) -> Option<PathBuf> {
         }
     }
     let candidates = find_all_named_agent_executables_in_directories(&directories, &["pi"]);
-    #[cfg(target_os = "windows")]
-    {
-        candidates
-            .into_iter()
-            .find(|path| !is_foreign_pip_pi_launcher(path))
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        candidates.into_iter().next()
-    }
+    let filtered = candidates
+        .into_iter()
+        .filter(|path| {
+            #[cfg(target_os = "windows")]
+            if is_foreign_pip_pi_launcher(path) {
+                return false;
+            }
+            #[cfg(unix)]
+            if is_foreign_unix_pip_pi_launcher(path) {
+                return false;
+            }
+            let _ = path;
+            true
+        })
+        .collect();
+    deduplicate_executable_candidates(filtered)
+}
+
+pub(crate) fn find_pi_executable(home: &Path) -> Option<PathBuf> {
+    find_pi_executable_candidates(home).into_iter().next()
 }
 
 pub(crate) fn find_named_agent_executable(home: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -3340,7 +3522,10 @@ pub(crate) fn resolve_codex_cli(
     executable_override: Option<&Path>,
 ) -> Result<Option<ResolvedCodexCli>, String> {
     let environment_override = env::var_os("CODEX_CLI_PATH")
-        .filter(|path| !path.to_string_lossy().trim().is_empty()).map(PathBuf::from);
+        .filter(|path| !path.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| agent_lookup_environment_path("CODEX_CLI_PATH"))
+        .map(|path| expand_home_relative_path(home, &path));
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut directories = agent_executable_directories(home);
     #[cfg(target_os = "windows")]
@@ -3453,8 +3638,104 @@ pub(crate) fn expand_windows_env_vars_with_lookup(
     out
 }
 
+#[cfg(not(test))]
+pub(crate) fn agent_lookup_environment_os(name: &str) -> Option<std::ffi::OsString> {
+    if let Some(value) = env::var_os(name).filter(|value| !value.is_empty()) {
+        return Some(value);
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Some(value) = cached_login_shell_env().vars.get(name) {
+        if !value.is_empty() {
+            return Some(std::ffi::OsString::from(value));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+pub(crate) fn agent_lookup_environment_os(_: &str) -> Option<std::ffi::OsString> {
+    None
+}
+
+pub(crate) fn agent_lookup_environment_path(name: &str) -> Option<PathBuf> {
+    agent_lookup_environment_os(name)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
 #[cfg(not(target_os = "windows"))]
 pub(crate) const LOGIN_SHELL_PATH_MARKER: &str = "\0__ECPA_LOGIN_PATH__\0";
+
+#[cfg(not(target_os = "windows"))]
+const LOGIN_SHELL_FORWARDED_VARS: &[&str] = &[
+    "VP_HOME",
+    "VP_BIN_DIR",
+    "VP_DATA_DIR",
+    "VP_CACHE_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+];
+
+#[cfg(not(target_os = "windows"))]
+const LOGIN_SHELL_LOOKUP_VARS: &[&str] = &[
+    "NVM_DIR",
+    "FNM_DIR",
+    "MISE_DATA_DIR",
+    "PNPM_HOME",
+    "BUN_INSTALL",
+    "NPM_CONFIG_PREFIX",
+    "npm_config_prefix",
+    "VOLTA_HOME",
+    "UV_TOOL_BIN_DIR",
+    "XDG_BIN_DIR",
+    "XDG_DATA_DIRS",
+    "ASDF_DATA_DIR",
+    "GOPATH",
+    "OPENCODE_INSTALL_DIR",
+    "KIMI_INSTALL_DIR",
+    "GROK_BIN_DIR",
+    "STEPCODE_INSTALL_DIR",
+    "WORKBUDDY_INSTALL_DIR",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CODEX_CLI_PATH",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCLAW_CONFIG_PATH",
+    "OPENCLAW_STATE_DIR",
+    "OPENCLAW_HOME",
+    "HERMES_HOME",
+    "DSH_HOME",
+    "ZCODE_HOME",
+    "WORKBUDDY_CONFIG_DIR",
+    "CODEBUDDY_CONFIG_DIR",
+    "STEP_CODING_AGENT_DIR",
+    "STEPCODE_CONFIG_DIR",
+    "COPILOT_HOME",
+    "KIMI_CODE_HOME",
+    "KIMI_SHARE_DIR",
+    "GROK_HOME",
+    "PI_CONFIG_DIR",
+    "OMP_PROFILE",
+    "PI_PROFILE",
+    "PI_CODING_AGENT_DIR",
+    "VSCODE_PORTABLE",
+    "VSCODE_EXTENSIONS",
+];
+
+#[cfg(not(target_os = "windows"))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoginShellEnvironment {
+    pub(crate) path_directories: Vec<PathBuf>,
+    pub(crate) vars: std::collections::HashMap<String, String>,
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_captured_login_shell_var(key: &str) -> bool {
+    LOGIN_SHELL_FORWARDED_VARS.contains(&key) || LOGIN_SHELL_LOOKUP_VARS.contains(&key)
+}
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn is_valid_login_shell(shell: &str) -> bool {
@@ -3474,50 +3755,236 @@ pub(crate) fn login_shell_flag(shell: &str) -> &'static str {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn parse_login_shell_path_output(raw: &str) -> Vec<PathBuf> {
+pub(crate) fn parse_login_shell_env_output(raw: &str) -> LoginShellEnvironment {
     let Some((_, records)) = raw.split_once(LOGIN_SHELL_PATH_MARKER) else {
-        return Vec::new();
+        return LoginShellEnvironment::default();
     };
+    let mut result = LoginShellEnvironment::default();
+    let mut seen_paths = std::collections::HashSet::new();
     for (key, value) in records
         .split('\0')
         .filter_map(|entry| entry.split_once('='))
     {
-        if key == "PATH" && !value.is_empty() {
-            return env::split_paths(value)
-                .filter(|path| path.is_absolute())
-                .collect();
+        if value.is_empty() {
+            continue;
+        }
+        if key == "PATH" {
+            for path in env::split_paths(value).filter(|path| path.is_absolute()) {
+                if seen_paths.insert(path.clone()) {
+                    result.path_directories.push(path);
+                }
+            }
+        } else if is_captured_login_shell_var(key) {
+            result.vars.insert(key.to_string(), value.to_string());
         }
     }
-    Vec::new()
+    result
+}
+
+#[cfg(all(not(target_os = "windows"), test))]
+pub(crate) fn parse_login_shell_path_output(raw: &str) -> Vec<PathBuf> {
+    parse_login_shell_env_output(raw).path_directories
 }
 
 #[cfg(all(not(target_os = "windows"), not(test)))]
-fn cached_login_shell_path_directories() -> &'static [PathBuf] {
-    static LOGIN_SHELL_PATHS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
-    LOGIN_SHELL_PATHS.get_or_init(|| {
-        let shell = env::var("SHELL")
-            .ok()
-            .filter(|value| is_valid_login_shell(value))
-            .unwrap_or_else(|| "/bin/sh".to_string());
-        let mut command = Command::new(&shell);
-        command.arg(login_shell_flag(&shell)).arg(
-            r#"exec /usr/bin/env awk 'BEGIN {
-            printf "%c__ECPA_LOGIN_PATH__%c", 0, 0
-            if ("PATH" in ENVIRON) printf "PATH=%s%c", ENVIRON["PATH"], 0
-        }'"#,
-        );
-        let Ok(Some(output)) = command_output_with_timeout_and_process_group(
-            &mut command,
-            AGENT_VERSION_PROBE_TIMEOUT,
-            true,
-        ) else {
-            return Vec::new();
+struct LoginShellCacheEntry {
+    env: LoginShellEnvironment,
+    expires_at: Option<Instant>,
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn login_shell_cache() -> &'static std::sync::Mutex<Option<LoginShellCacheEntry>> {
+    static LOGIN_SHELL_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<LoginShellCacheEntry>>> =
+        std::sync::OnceLock::new();
+    LOGIN_SHELL_CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn passwd_login_shell() -> Option<String> {
+    let uid = unsafe { libc::geteuid() };
+    let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let initial = unsafe { libc::sysconf(libc::_SC_GETPW_R_SIZE_MAX) };
+    let mut buf_len = if initial > 0 { initial as usize } else { 4096 };
+    for _ in 0..4 {
+        let mut buf = vec![0u8; buf_len];
+        let rc = unsafe {
+            libc::getpwuid_r(
+                uid,
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+                &mut result,
+            )
         };
-        if !output.status.success() {
-            return Vec::new();
+        if rc == libc::ERANGE {
+            buf_len *= 2;
+            continue;
         }
-        parse_login_shell_path_output(&String::from_utf8_lossy(&output.stdout))
-    })
+        if rc != 0 || result.is_null() {
+            return None;
+        }
+        let pwd = unsafe { pwd.assume_init() };
+        if pwd.pw_shell.is_null() {
+            return None;
+        }
+        let shell = unsafe { std::ffi::CStr::from_ptr(pwd.pw_shell) }
+            .to_string_lossy()
+            .into_owned();
+        return (!shell.is_empty()).then_some(shell);
+    }
+    None
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn resolve_unix_login_shell() -> String {
+    if let Some(shell) = env::var("SHELL")
+        .ok()
+        .filter(|value| is_valid_login_shell(value) && Path::new(value).is_file())
+    {
+        return shell;
+    }
+    if let Some(shell) = passwd_login_shell()
+        .filter(|value| is_valid_login_shell(value) && Path::new(value).is_file())
+    {
+        return shell;
+    }
+    for fallback in [
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/bin/zsh",
+        "/usr/bin/zsh",
+        "/bin/sh",
+    ] {
+        if Path::new(fallback).is_file() {
+            return fallback.to_string();
+        }
+    }
+    "/bin/sh".to_string()
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn run_login_shell_probe(shell: &str, flag: &str, script: &str) -> Option<LoginShellEnvironment> {
+    let mut command = Command::new(shell);
+    command.arg(flag).arg(script);
+    if let Some(home) = env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+    {
+        command.current_dir(home);
+    }
+    sanitize_host_command_environment(&mut command);
+    let output = command_output_with_timeout_and_process_group(
+        &mut command,
+        LOGIN_SHELL_PROBE_TIMEOUT,
+        true,
+    )
+    .ok()??;
+    if !output.status.success() {
+        return None;
+    }
+    #[allow(unused_mut)]
+    let mut parsed = parse_login_shell_env_output(&String::from_utf8_lossy(&output.stdout));
+    #[cfg(target_os = "linux")]
+    if let Some(root) = appimage_mount_root() {
+        parsed
+            .path_directories
+            .retain(|path| !path_within_root(path, &root));
+    }
+    (!parsed.path_directories.is_empty()).then_some(parsed)
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+fn probe_login_shell_environment() -> LoginShellEnvironment {
+    const AWK_DUMP_SCRIPT: &str = r#"exec /usr/bin/env awk 'BEGIN {
+        printf "%c__ECPA_LOGIN_PATH__%c", 0, 0
+        for (k in ENVIRON) printf "%s=%s%c", k, ENVIRON[k], 0
+    }'"#;
+    #[cfg(target_os = "linux")]
+    const ENV_ZERO_DUMP_SCRIPT: &str = r#"printf '\0__ECPA_LOGIN_PATH__\0'; /usr/bin/env -0"#;
+
+    let shell = resolve_unix_login_shell();
+    let primary_flag = login_shell_flag(&shell);
+
+    if let Some(env) = run_login_shell_probe(&shell, primary_flag, AWK_DUMP_SCRIPT) {
+        return env;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(env) = run_login_shell_probe(&shell, primary_flag, ENV_ZERO_DUMP_SCRIPT) {
+        return env;
+    }
+    if primary_flag == "-lic" {
+        if let Some(env) = run_login_shell_probe(&shell, "-lc", AWK_DUMP_SCRIPT) {
+            return env;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(env) = run_login_shell_probe(&shell, "-lc", ENV_ZERO_DUMP_SCRIPT) {
+            return env;
+        }
+    }
+    LoginShellEnvironment::default()
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+pub(crate) fn cached_login_shell_env() -> LoginShellEnvironment {
+    let mut guard = login_shell_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = Instant::now();
+    if let Some(entry) = guard.as_ref() {
+        if entry.expires_at.is_none_or(|deadline| now < deadline) {
+            return entry.env.clone();
+        }
+    }
+    let probed = probe_login_shell_environment();
+    let expires_at = probed
+        .path_directories
+        .is_empty()
+        .then(|| Instant::now() + LOGIN_SHELL_MISS_CACHE_TTL);
+    *guard = Some(LoginShellCacheEntry {
+        env: probed.clone(),
+        expires_at,
+    });
+    probed
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+pub(crate) fn invalidate_login_shell_cache_on_miss() {
+    let mut guard = login_shell_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|entry| entry.expires_at.is_some())
+    {
+        *guard = None;
+    }
+}
+
+#[cfg(all(not(target_os = "windows"), not(test)))]
+pub(crate) fn apply_login_shell_forwarded_vars(command: &mut Command) {
+    let env = cached_login_shell_env();
+    for variable in LOGIN_SHELL_FORWARDED_VARS {
+        if env::var_os(variable).is_none() {
+            if let Some(value) = env.vars.get(*variable) {
+                if !value.is_empty() {
+                    command.env(variable, value);
+                }
+            }
+        }
+    }
+}
+
+fn parse_version_dir_sort_key(name: &str) -> (bool, Vec<u64>) {
+    let stripped = name
+        .strip_prefix('v')
+        .or_else(|| name.strip_prefix('V'))
+        .unwrap_or(name);
+    if stripped.starts_with(|character: char| character.is_ascii_digit()) {
+        (true, parse_dotted_version_sort_key(stripped))
+    } else {
+        (false, Vec::new())
+    }
 }
 
 fn push_sorted_child_directories(
@@ -3533,8 +4000,20 @@ fn push_sorted_child_directories(
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
-    entries.sort();
-    for entry in entries.into_iter().rev() {
+    entries.sort_by(|left, right| {
+        let left_name = left
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let right_name = right
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        parse_version_dir_sort_key(right_name)
+            .cmp(&parse_version_dir_sort_key(left_name))
+            .then_with(|| right.cmp(left))
+    });
+    for entry in entries {
         let mut candidate = entry;
         for component in suffix {
             candidate.push(component);
@@ -3543,6 +4022,108 @@ fn push_sorted_child_directories(
             push(candidate);
         }
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_safe_nvm_alias_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains(['/', '\\', '\0'])
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn resolve_nvm_default_bin(nvm_dir: &Path) -> Option<PathBuf> {
+    let mut target = fs::read_to_string(nvm_dir.join("alias/default"))
+        .ok()?
+        .trim()
+        .to_string();
+    for _ in 0..8 {
+        if target.is_empty()
+            || matches!(
+                target.to_ascii_lowercase().as_str(),
+                "node" | "stable" | "system" | "default"
+            )
+        {
+            return None;
+        }
+        let next = if let Some(rest) = target.strip_prefix("lts/") {
+            is_safe_nvm_alias_segment(rest)
+                .then(|| fs::read_to_string(nvm_dir.join("alias/lts").join(rest)).ok())
+                .flatten()
+        } else if is_safe_nvm_alias_segment(&target) {
+            fs::read_to_string(nvm_dir.join("alias").join(&target)).ok()
+        } else {
+            None
+        };
+        match next.map(|value| value.trim().to_string()) {
+            Some(resolved) if !resolved.is_empty() && resolved != target => target = resolved,
+            _ => break,
+        }
+    }
+
+    let versions_root = nvm_dir.join("versions/node");
+    let normalized = target
+        .strip_prefix('v')
+        .or_else(|| target.strip_prefix('V'))
+        .unwrap_or(&target);
+    let prefixed = format!("v{normalized}");
+
+    for exact in [&target, &prefixed] {
+        if is_safe_nvm_alias_segment(exact) {
+            let candidate = versions_root.join(exact).join("bin");
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let prefix_with_dot = format!("{prefixed}.");
+    let mut matches = fs::read_dir(&versions_root)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == prefixed || name.starts_with(&prefix_with_dot))
+                && path.join("bin").is_dir()
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by(|left, right| {
+        let left_name = left
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let right_name = right
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        parse_version_dir_sort_key(right_name)
+            .cmp(&parse_version_dir_sort_key(left_name))
+            .then_with(|| right.cmp(left))
+    });
+    matches.into_iter().next().map(|dir| dir.join("bin"))
+}
+
+#[cfg(unix)]
+fn is_unix_system_path_dir(path: &Path) -> bool {
+    let trimmed = path.to_str().map(|value| value.trim_end_matches('/'));
+    matches!(
+        trimmed,
+        Some(
+            "/usr/local/bin"
+                | "/usr/local/sbin"
+                | "/usr/bin"
+                | "/usr/sbin"
+                | "/bin"
+                | "/sbin"
+                | "/usr/games"
+                | "/usr/local/games"
+        )
+    )
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -3618,10 +4199,32 @@ pub(crate) fn agent_executable_directories(home: &Path) -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     let registered = windows_registered_path_directories();
     #[cfg(all(not(target_os = "windows"), not(test)))]
-    let registered = cached_login_shell_path_directories().to_vec();
+    let login_env = cached_login_shell_env();
+    #[cfg(all(not(target_os = "windows"), not(test)))]
+    let registered = login_env.path_directories.as_slice();
     #[cfg(all(not(target_os = "windows"), test))]
-    let registered = Vec::new();
-    agent_executable_directories_from_environment(home, |name| env::var_os(name), &registered)
+    let registered: &[PathBuf] = &[];
+    agent_executable_directories_from_environment(
+        home,
+        |name| {
+            let direct = env::var_os(name).filter(|value| !value.is_empty());
+            #[cfg(all(not(target_os = "windows"), not(test)))]
+            {
+                direct.or_else(|| {
+                    login_env
+                        .vars
+                        .get(name)
+                        .filter(|value| !value.is_empty())
+                        .map(std::ffi::OsString::from)
+                })
+            }
+            #[cfg(any(target_os = "windows", test))]
+            {
+                direct
+            }
+        },
+        &registered,
+    )
 }
 
 pub(crate) fn agent_executable_directories_from_environment(
@@ -3629,6 +4232,9 @@ pub(crate) fn agent_executable_directories_from_environment(
     environment: impl Fn(&str) -> Option<std::ffi::OsString>,
     registered: &[PathBuf],
 ) -> Vec<PathBuf> {
+    #[cfg(any(target_os = "linux", test))]
+    let appimage_root = appimage_mount_root_from(environment("APPIMAGE"), environment("APPDIR"));
+
     let mut directories = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut push = |path: PathBuf| {
@@ -3639,27 +4245,66 @@ pub(crate) fn agent_executable_directories_from_environment(
         if is_windows_app_execution_alias_dir(&path) {
             return;
         }
+        #[cfg(any(target_os = "linux", test))]
+        if appimage_root
+            .as_deref()
+            .is_some_and(|root| path_within_root(&path, root))
+        {
+            return;
+        }
         if seen.insert(path.clone()) {
             directories.push(path);
         }
     };
 
+    #[cfg(unix)]
+    let mut deferred_system_paths = Vec::new();
+
     if let Some(path) = environment("PATH") {
-        env::split_paths(&path).for_each(&mut push);
+        for segment in env::split_paths(&path) {
+            #[cfg(unix)]
+            if is_unix_system_path_dir(&segment) {
+                deferred_system_paths.push(segment);
+                continue;
+            }
+            push(segment);
+        }
     }
     registered.iter().cloned().for_each(&mut push);
+
+    #[cfg(not(target_os = "windows"))]
+    let xdg_data_home = environment("XDG_DATA_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    #[cfg(not(target_os = "windows"))]
+    let xdg_config_home = environment("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+    #[cfg(not(target_os = "windows"))]
+    let xdg_state_home = environment("XDG_STATE_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
+
     [
         home.join(".local/bin"),
         home.join(".npm-global/bin"),
         home.join(".npm-packages/bin"),
         home.join("n/bin"),
         home.join(".bun/bin"),
+        home.join(".deno/bin"),
+        home.join(".yarn/bin"),
+        home.join(".config/yarn/global/node_modules/.bin"),
         home.join(".cargo/bin"),
         home.join(".volta/bin"),
         home.join(".asdf/shims"),
         home.join(".local/share/mise/shims"),
         home.join(".config/mise/shims"),
         home.join(".nvm/current/bin"),
+        home.join(".local/share/fnm/aliases/default/bin"),
+        home.join(".fnm/aliases/default/bin"),
         home.join(".local/share/pnpm/bin"),
         home.join(".local/share/pnpm"),
         home.join(".pyenv/shims"),
@@ -3668,6 +4313,21 @@ pub(crate) fn agent_executable_directories_from_environment(
     ]
     .into_iter()
     .for_each(&mut push);
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(data_home) = xdg_data_home.as_deref() {
+            push(data_home.join("mise/shims"));
+            push(data_home.join("fnm/aliases/default/bin"));
+            push(data_home.join("pnpm/bin"));
+            push(data_home.join("pnpm"));
+        }
+        if let Some(config_home) = xdg_config_home.as_deref() {
+            push(config_home.join("mise/shims"));
+            push(config_home.join("yarn/global/node_modules/.bin"));
+        }
+    }
+
     for variable in [
         "PNPM_HOME",
         "BUN_INSTALL",
@@ -3708,12 +4368,18 @@ pub(crate) fn agent_executable_directories_from_environment(
     if let Some(nvm_dir) = environment("NVM_DIR").filter(|path| !path.is_empty()) {
         let nvm_dir = PathBuf::from(nvm_dir);
         push(nvm_dir.join("current/bin"));
+        #[cfg(not(target_os = "windows"))]
+        if let Some(default_bin) = resolve_nvm_default_bin(&nvm_dir) {
+            push(default_bin);
+        }
         push_sorted_child_directories(&nvm_dir.join("versions/node"), &["bin"], &mut push);
     }
     #[cfg(not(target_os = "windows"))]
     if let Some(fnm_dir) = environment("FNM_DIR").filter(|path| !path.is_empty()) {
+        let fnm_dir = PathBuf::from(fnm_dir);
+        push(fnm_dir.join("aliases/default/bin"));
         push_sorted_child_directories(
-            &PathBuf::from(fnm_dir).join("node-versions"),
+            &fnm_dir.join("node-versions"),
             &["installation", "bin"],
             &mut push,
         );
@@ -3726,6 +4392,11 @@ pub(crate) fn agent_executable_directories_from_environment(
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
+    if let Some(default_bin) = resolve_nvm_default_bin(&home.join(".nvm")) {
+        push(default_bin);
+    }
+
     for root in [
         home.join(".local/share/mise/installs/node"),
         home.join(".nvm/versions/node"),
@@ -3733,11 +4404,34 @@ pub(crate) fn agent_executable_directories_from_environment(
     ] {
         push_sorted_child_directories(&root, &["bin"], &mut push);
     }
-    push_sorted_child_directories(
-        &home.join(".local/share/fnm/node-versions"),
-        &["installation", "bin"],
-        &mut push,
-    );
+    for root in [
+        home.join(".local/share/fnm/node-versions"),
+        home.join(".fnm/node-versions"),
+    ] {
+        push_sorted_child_directories(&root, &["installation", "bin"], &mut push);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(data_home) = xdg_data_home.as_deref() {
+            push_sorted_child_directories(
+                &data_home.join("mise/installs/node"),
+                &["bin"],
+                &mut push,
+            );
+            push_sorted_child_directories(
+                &data_home.join("fnm/node-versions"),
+                &["installation", "bin"],
+                &mut push,
+            );
+        }
+        if let Some(state_home) = xdg_state_home.as_deref() {
+            push_sorted_child_directories(
+                &state_home.join("fnm_multishells"),
+                &["bin"],
+                &mut push,
+            );
+        }
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -3752,9 +4446,29 @@ pub(crate) fn agent_executable_directories_from_environment(
         push_sorted_child_directories(&home.join("Library/Python"), &["bin"], &mut push);
     }
 
+    #[cfg(target_os = "linux")]
+    for path in [
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/sbin"),
+        home.join(".linuxbrew/bin"),
+        home.join(".nix-profile/bin"),
+        PathBuf::from("/nix/var/nix/profiles/default/bin"),
+        PathBuf::from("/run/current-system/sw/bin"),
+        home.join(".local/share/flatpak/exports/bin"),
+        PathBuf::from("/var/lib/flatpak/exports/bin"),
+        PathBuf::from("/snap/bin"),
+    ] {
+        push(path);
+    }
+
     #[cfg(unix)]
-    for path in ["/usr/local/bin", "/usr/bin", "/bin"] {
-        push(PathBuf::from(path));
+    {
+        for path in deferred_system_paths {
+            push(path);
+        }
+        for path in ["/usr/local/bin", "/usr/bin", "/bin"] {
+            push(PathBuf::from(path));
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -3788,7 +4502,6 @@ pub(crate) fn windows_display_name_matches_claude_desktop(name: &str) -> bool {
     false
 }
 
-#[cfg(any(target_os = "windows", test))]
 fn parse_dotted_version_sort_key(version: &str) -> Vec<u64> {
     version
         .split('.')
@@ -3922,16 +4635,27 @@ pub(crate) fn find_claude_desktop_executable(home: &Path) -> Option<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mut candidates = agent_executable_directories(home)
-            .into_iter()
-            .map(|directory| directory.join("claude-desktop"))
-            .collect::<Vec<_>>();
-        candidates.extend([
+        let executable_directories = agent_executable_directories(home);
+        let direct_candidates = [
             PathBuf::from("/opt/Claude/claude-desktop"),
             PathBuf::from("/opt/Claude/claude"),
             PathBuf::from("/opt/claude-desktop/claude-desktop"),
-        ]);
-        candidates.into_iter().find(|path| path.is_file())
+            PathBuf::from("/usr/lib/claude-desktop/claude-desktop"),
+            PathBuf::from("/usr/share/claude-desktop/claude-desktop"),
+            PathBuf::from("/opt/AnthropicClaude/claude-desktop"),
+        ];
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
+        find_linux_desktop_application_in_roots(
+            home,
+            &executable_directories,
+            &["claude-desktop", "claude-desktop-native"],
+            &direct_candidates,
+            &data_directories,
+            &appimage_directories,
+            is_claude_desktop_linux_entry,
+            is_claude_desktop_appimage,
+        )
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
@@ -3977,7 +4701,7 @@ pub(crate) fn command_output_with_timeout(
     command_output_with_timeout_and_process_group(command, timeout, false)
 }
 
-fn command_output_with_timeout_and_process_group(
+pub(crate) fn command_output_with_timeout_and_process_group(
     command: &mut Command,
     timeout: Duration,
     isolate_process_group: bool,
@@ -3985,7 +4709,17 @@ fn command_output_with_timeout_and_process_group(
     #[cfg(unix)]
     if isolate_process_group {
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        // Start a new session and process group so interactive shells detach from
+        // any controlling TTY (avoiding SIGTTIN/SIGTTOU stops) and timeout cleanup
+        // can reliably terminate the entire process group.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     #[cfg(not(unix))]
     let _ = isolate_process_group;
@@ -3994,6 +4728,8 @@ fn command_output_with_timeout_and_process_group(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn()?;
+    #[cfg(unix)]
+    let child_pid = child.id() as libc::pid_t;
     let mut stdout = child
         .stdout
         .take()
@@ -4002,42 +4738,51 @@ fn command_output_with_timeout_and_process_group(
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("Unable to read agent detection error output"))?;
-    thread::scope(|scope| {
-        let stdout_reader = scope.spawn(move || {
-            let mut output = Vec::new();
-            stdout.read_to_end(&mut output).map(|_| output)
-        });
-        let stderr_reader = scope.spawn(move || {
-            let mut output = Vec::new();
-            stderr.read_to_end(&mut output).map(|_| output)
-        });
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break Some(status);
-            }
-            if Instant::now() >= deadline {
-                terminate_agent_probe_process(&mut child);
-                break None;
-            }
-            thread::sleep(AGENT_VERSION_PROBE_POLL_INTERVAL);
-        };
-        #[cfg(unix)]
-        if isolate_process_group {
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+
+    let stdout_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).map(|_| output)
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        stderr.read_to_end(&mut output).map(|_| output)
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
         }
-        let stdout = stdout_reader
-            .join()
-            .map_err(|_| io::Error::other("Agent detection output thread exited unexpectedly"))??;
-        let stderr = stderr_reader
-            .join()
-            .map_err(|_| io::Error::other("Agent detection error thread exited unexpectedly"))??;
-        Ok(status.map(|status| std::process::Output {
-            status,
-            stdout,
-            stderr,
-        }))
-    })
+        if Instant::now() >= deadline {
+            #[cfg(unix)]
+            if isolate_process_group {
+                unsafe {
+                    libc::kill(-child_pid, libc::SIGKILL);
+                }
+            }
+            terminate_agent_probe_process(&mut child);
+            return Ok(None);
+        }
+        thread::sleep(AGENT_VERSION_PROBE_POLL_INTERVAL);
+    };
+
+    #[cfg(unix)]
+    if isolate_process_group {
+        unsafe {
+            libc::kill(-child_pid, libc::SIGKILL);
+        }
+    }
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| io::Error::other("Agent detection output thread exited unexpectedly"))??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| io::Error::other("Agent detection error thread exited unexpectedly"))??;
+    Ok(status.map(|status| std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
 }
 
 fn terminate_agent_probe_process(child: &mut Child) {
@@ -4058,7 +4803,7 @@ fn terminate_agent_probe_process(child: &mut Child) {
 }
 
 pub(crate) fn read_agent_version(path: &Path, home: &Path) -> Option<String> {
-    read_agent_version_with_process_group(path, home, false)
+    read_agent_version_with_process_group(path, home, true)
 }
 
 fn read_agent_version_with_process_group(
@@ -4073,6 +4818,9 @@ fn read_agent_version_with_process_group(
     let mut command = Command::new(path);
 
     command.arg("--version");
+    if home.is_dir() {
+        command.current_dir(home);
+    }
     configure_background_command(&mut command);
     configure_agent_command_environment(&mut command, home, path).ok()?;
     let output = command_output_with_timeout_and_process_group(
@@ -4853,16 +5601,31 @@ pub(crate) fn omp_has_managed_marker(paths: &[PathBuf]) -> Result<bool, String> 
     Ok(omp_provider_mapping(&models).is_some())
 }
 
+pub(crate) fn find_omp_candidates(home: &Path) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(bun_install) = agent_lookup_environment_path("BUN_INSTALL") {
+        let bun_bin = expand_home_relative_path(home, &bun_install).join("bin");
+        if !directories.contains(&bun_bin) {
+            directories.push(bun_bin);
+        }
+    }
+    let default_bun = home.join(".bun/bin");
+    if !directories.contains(&default_bun) {
+        directories.push(default_bun);
+    }
+    for dir in agent_executable_directories(home) {
+        if !directories.contains(&dir) {
+            directories.push(dir);
+        }
+    }
+    deduplicate_executable_candidates(find_all_named_agent_executables_in_directories(
+        &directories,
+        &["omp"],
+    ))
+}
+
 pub(crate) fn find_omp_executable(home: &Path) -> Option<PathBuf> {
-    let bun = home.join(".bun/bin");
-    #[cfg(target_os = "windows")]
-    let managed = [bun.join("omp.exe"), bun.join("omp.cmd")];
-    #[cfg(not(target_os = "windows"))]
-    let managed = [bun.join("omp")];
-    managed
-        .into_iter()
-        .find(|path| agent_cli_executable(path))
-        .or_else(|| find_named_agent_executable(home, &["omp"]))
+    find_omp_candidates(home).into_iter().next()
 }
 
 pub(crate) fn inspect_kimi_code_agent_config(

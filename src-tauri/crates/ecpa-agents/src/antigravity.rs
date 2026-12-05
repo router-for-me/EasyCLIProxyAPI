@@ -16,11 +16,22 @@ pub(crate) fn antigravity_config_paths(_client: AgentClient, home: &Path) -> Vec
     ]
 }
 
-pub fn find_antigravity_cli(home: &Path) -> Option<PathBuf> {
+pub(crate) fn find_antigravity_cli_candidates(home: &Path) -> Vec<PathBuf> {
     let local_app_data = agent_configuration_environment("LOCALAPPDATA")
         .unwrap_or_else(|| home.join("AppData/Local"));
-    find_antigravity_cli_in_native_dirs(home, &local_app_data)
-        .or_else(|| find_named_agent_executable(home, &["agy"]))
+    let mut candidates = Vec::new();
+    if let Some(native) = find_antigravity_cli_in_native_dirs(home, &local_app_data) {
+        candidates.push(native);
+    }
+    candidates.extend(find_all_named_agent_executables_in_directories(
+        &agent_executable_directories(home),
+        &["agy"],
+    ));
+    deduplicate_executable_candidates(candidates)
+}
+
+pub fn find_antigravity_cli(home: &Path) -> Option<PathBuf> {
+    find_antigravity_cli_candidates(home).into_iter().next()
 }
 
 pub(crate) fn find_antigravity_cli_in_native_dirs(

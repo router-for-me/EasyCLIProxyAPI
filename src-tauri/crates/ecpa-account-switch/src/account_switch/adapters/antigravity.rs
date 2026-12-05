@@ -52,7 +52,7 @@ fn legacy_state_db_path(#[allow(unused_variables)] home: &Path) -> Option<PathBu
     #[cfg(target_os = "linux")]
     {
         Some(
-            home.join(".config")
+            super::common::linux_config_dir(home)
                 .join("Antigravity")
                 .join("User")
                 .join("globalStorage")
@@ -61,10 +61,87 @@ fn legacy_state_db_path(#[allow(unused_variables)] home: &Path) -> Option<PathBu
     }
 }
 
+#[cfg(target_os = "linux")]
+fn desktop_app_storage_path(home: &Path) -> PathBuf {
+    super::common::linux_config_dir(home)
+        .join("Antigravity")
+        .join("app_storage.json")
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_linux_antigravity_desktop_binary(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Some(parent) = resolved.parent() else {
+        return false;
+    };
+    let mut roots = vec![parent.to_path_buf()];
+    if parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+    {
+        if let Some(grandparent) = parent.parent() {
+            roots.push(grandparent.to_path_buf());
+        }
+    }
+    for root in roots {
+        let resources = root.join("resources");
+        if resources.join("app.asar").is_file() || resources.join("app-update.yml").is_file() {
+            return true;
+        }
+        let product_path = resources.join("app/product.json");
+        if let Ok(raw) = fs::read_to_string(&product_path) {
+            if let Ok(product) = serde_json::from_str::<Value>(&raw) {
+                if product
+                    .get("applicationName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.to_ascii_lowercase().contains("antigravity"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn find_linux_antigravity_desktop_in_candidates(
+    candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|path| is_linux_antigravity_desktop_binary(path))
+        .cloned()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn find_linux_antigravity_desktop_executable(home: &Path) -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from("/opt/Antigravity/antigravity"),
+        PathBuf::from("/opt/antigravity/antigravity"),
+        PathBuf::from("/usr/bin/antigravity"),
+        PathBuf::from("/usr/local/bin/antigravity"),
+        home.join(".local/bin/antigravity"),
+        home.join(".local/share/antigravity/antigravity"),
+    ];
+    find_linux_antigravity_desktop_in_candidates(&candidates)
+}
+
 pub(crate) fn is_installed(home: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    let linux_desktop_detected =
+        desktop_app_storage_path(home).is_file() || find_linux_antigravity_desktop_executable(home).is_some();
+    #[cfg(not(target_os = "linux"))]
+    let linux_desktop_detected = false;
+
     jetski_token_path(home).is_file()
         || agy_cli_token_path(home).is_file()
         || legacy_state_db_path(home).is_some_and(|p| p.is_file())
+        || linux_desktop_detected
         || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::AntigravityCli, home)
             .is_some()
 }

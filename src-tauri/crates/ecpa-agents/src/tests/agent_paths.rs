@@ -215,15 +215,22 @@ fn configuration_paths_ignore_inherited_environment() {
             "LOCALAPPDATA",
             "APPDATA",
             "XDG_CONFIG_HOME",
+            "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
             "HERMES_HOME",
             "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
             "KIMI_CODE_HOME",
+            "KIMI_SHARE_DIR",
             "GROK_HOME",
             "DSH_HOME",
+            "ZCODE_HOME",
+            "COPILOT_HOME",
             "WORKBUDDY_CONFIG_DIR",
             "CODEBUDDY_CONFIG_DIR",
             "WORKBUDDY_INSTALL_DIR",
+            "STEP_CODING_AGENT_DIR",
+            "STEPCODE_CONFIG_DIR",
             "PI_CODING_AGENT_DIR",
             "PI_CONFIG_DIR",
             "OMP_PROFILE",
@@ -811,6 +818,573 @@ fn claude_desktop_detection_covers_squirrel_msix_data_dir_and_flatpak() {
         None,
         Some(&msix_local),
     ));
+
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn unix_login_shell_env_parser_extracts_path_and_allowlisted_vars() {
+    let output = format!(
+        "motd banner\n{LOGIN_SHELL_PATH_MARKER}\
+         UNRELATED=ignored\0\
+         PATH=/opt/tool/bin:relative/dir:/opt/tool/bin:/usr/bin\0\
+         VP_HOME=/home/alice/.vp\0\
+         XDG_DATA_HOME=/home/alice/.local/share\0\
+         NVM_DIR=/home/alice/.nvm\0\
+         OPENCODE_INSTALL_DIR=/home/alice/opencode\0"
+    );
+    let parsed = parse_login_shell_env_output(&output);
+    assert_eq!(
+        parsed.path_directories,
+        vec![PathBuf::from("/opt/tool/bin"), PathBuf::from("/usr/bin")]
+    );
+    assert_eq!(parsed.vars.get("VP_HOME").map(String::as_str), Some("/home/alice/.vp"));
+    assert_eq!(
+        parsed.vars.get("XDG_DATA_HOME").map(String::as_str),
+        Some("/home/alice/.local/share")
+    );
+    assert_eq!(parsed.vars.get("NVM_DIR").map(String::as_str), Some("/home/alice/.nvm"));
+    assert_eq!(
+        parsed.vars.get("OPENCODE_INSTALL_DIR").map(String::as_str),
+        Some("/home/alice/opencode")
+    );
+    assert!(!parsed.vars.contains_key("UNRELATED"));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_isolated_probe_completes_interactive_shell_and_cleans_up_timeout_group() {
+    let shell = ["/bin/bash", "/usr/bin/bash", "/bin/sh"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    let flag = login_shell_flag(shell);
+    let mut interactive = Command::new(shell);
+    interactive.arg(flag).arg("printf 'ISOLATED_OK'");
+    let output = command_output_with_timeout_and_process_group(
+        &mut interactive,
+        Duration::from_secs(5),
+        true,
+    )
+    .unwrap()
+    .expect("interactive shell with setsid isolation must not stop on TTY signals");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ISOLATED_OK"));
+
+    let mut slow = Command::new("/bin/sh");
+    slow.args(["-c", "(sleep 30) & sleep 30"]);
+    let started = Instant::now();
+    let timed_out = command_output_with_timeout_and_process_group(
+        &mut slow,
+        Duration::from_millis(200),
+        true,
+    )
+    .unwrap();
+    assert!(timed_out.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "timed out isolated probe must return promptly without blocking on child pipes"
+    );
+}
+
+#[test]
+fn linux_appimage_environment_sanitization_strips_mount_root() {
+    let home = agent_test_home("appimage-sanitize");
+    let mount_root = home.join(".mount_ECPA_1234");
+    assert_eq!(
+        appimage_mount_root_from(
+            Some(std::ffi::OsString::from("/opt/ECPA.AppImage")),
+            Some(mount_root.clone().into_os_string()),
+        ),
+        Some(mount_root.clone())
+    );
+    assert_eq!(
+        appimage_mount_root_from(
+            Some(std::ffi::OsString::from("/opt/ECPA.AppImage")),
+            Some(std::ffi::OsString::from("relative/mount")),
+        ),
+        None
+    );
+
+    let host_bin = home.join("host-bin");
+    let host_python = home.join("host-python");
+    let host_share = home.join("host-share");
+    let mut command = Command::new("true");
+    let env_map: HashMap<&str, std::ffi::OsString> = HashMap::from([
+        (
+            "LD_LIBRARY_PATH",
+            env::join_paths([mount_root.join("usr/lib")]).unwrap(),
+        ),
+        (
+            "PATH",
+            env::join_paths([mount_root.join("usr/bin"), host_bin.clone()]).unwrap(),
+        ),
+        (
+            "XDG_DATA_DIRS",
+            env::join_paths([mount_root.join("usr/share"), host_share.clone()]).unwrap(),
+        ),
+        ("PYTHONHOME", mount_root.join("usr").into_os_string()),
+        ("PYTHONPATH", env::join_paths([&host_python]).unwrap()),
+        ("GDK_BACKEND", std::ffi::OsString::from("x11")),
+        ("GTK_THEME", std::ffi::OsString::from("Adwaita")),
+    ]);
+    sanitize_appimage_environment_on_command(&mut command, &mount_root, &|name| {
+        env_map.get(name).cloned()
+    });
+    let envs: HashMap<_, _> = command.get_envs().collect();
+    assert_eq!(envs.get(std::ffi::OsStr::new("LD_LIBRARY_PATH")), Some(&None));
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("PATH")),
+        Some(&Some(host_bin.as_os_str()))
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("XDG_DATA_DIRS")),
+        Some(&Some(host_share.as_os_str()))
+    );
+    assert_eq!(envs.get(std::ffi::OsStr::new("PYTHONHOME")), Some(&None));
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("PYTHONPATH")),
+        Some(&Some(host_python.as_os_str()))
+    );
+    assert_eq!(envs.get(std::ffi::OsStr::new("GDK_BACKEND")), Some(&None));
+    assert_eq!(envs.get(std::ffi::OsStr::new("GTK_THEME")), Some(&None));
+
+    // Executable search directories must also drop AppImage mount-root entries.
+    let directories = agent_executable_directories_from_environment(
+        &home,
+        |name| match name {
+            "APPIMAGE" => Some(std::ffi::OsString::from("/opt/ECPA.AppImage")),
+            "APPDIR" => Some(mount_root.clone().into_os_string()),
+            "PATH" => Some(env::join_paths([mount_root.join("usr/bin"), host_bin.clone()]).unwrap()),
+            _ => None,
+        },
+        &[mount_root.join("usr/sbin")],
+    );
+    assert!(directories.contains(&host_bin));
+    assert!(!directories.iter().any(|dir| dir.starts_with(&mount_root)));
+
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_path_precedence_defers_bare_system_dirs_and_sorts_versions_naturally() {
+    let home = agent_test_home("unix-path-precedence");
+    let nvm_root = home.join(".nvm");
+    let v8 = nvm_root.join("versions/node/v8.17.0/bin");
+    let v18 = nvm_root.join("versions/node/v18.20.0/bin");
+    let v22 = nvm_root.join("versions/node/v22.14.0/bin");
+    let v24 = nvm_root.join("versions/node/v24.0.0/bin");
+    for dir in [&v8, &v18, &v22, &v24] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::create_dir_all(nvm_root.join("alias/lts")).unwrap();
+    fs::write(nvm_root.join("alias/default"), "lts/*\n").unwrap();
+    fs::write(nvm_root.join("alias/lts/*"), "lts/jod\n").unwrap();
+    fs::write(nvm_root.join("alias/lts/jod"), "v22.14.0\n").unwrap();
+
+    assert_eq!(resolve_nvm_default_bin(&nvm_root), Some(v22.clone()));
+
+    // Bare GUI system PATH must not shadow login-shell or user manager directories.
+    let login_tool = home.join("login-shell-bin");
+    let directories = agent_executable_directories_from_environment(
+        &home,
+        |name| match name {
+            "PATH" => Some(std::ffi::OsString::from("/usr/local/bin:/usr/bin:/bin")),
+            _ => None,
+        },
+        &[login_tool.clone(), PathBuf::from("/usr/bin")],
+    );
+    let pos = |target: &Path| {
+        directories
+            .iter()
+            .position(|dir| dir == target)
+            .unwrap_or_else(|| panic!("missing {}", target.display()))
+    };
+    assert!(pos(&login_tool) < pos(Path::new("/usr/bin")));
+    assert!(pos(&v22) < pos(&v24), "NVM default alias must precede other installed versions");
+    assert!(pos(&v24) < pos(&v18));
+    assert!(pos(&v18) < pos(&v8), "natural version sort must rank v18 above v8");
+
+    // When login-shell probe returns empty, user/manager dirs still precede bare /usr/bin.
+    let fallback_dirs = agent_executable_directories_from_environment(
+        &home,
+        |name| match name {
+            "PATH" => Some(std::ffi::OsString::from("/usr/local/bin:/usr/bin:/bin")),
+            "XDG_DATA_HOME" => Some(home.join("xdg-data").into_os_string()),
+            _ => None,
+        },
+        &[],
+    );
+    let fpos = |target: &Path| {
+        fallback_dirs
+            .iter()
+            .position(|dir| dir == target)
+            .unwrap_or_else(|| panic!("missing {}", target.display()))
+    };
+    assert!(fpos(&home.join(".local/bin")) < fpos(Path::new("/usr/bin")));
+    assert!(fpos(&v22) < fpos(Path::new("/usr/bin")));
+    assert!(fallback_dirs.contains(&home.join("xdg-data/mise/shims")));
+    assert!(fallback_dirs.contains(&home.join(".deno/bin")));
+    assert!(fallback_dirs.contains(&home.join(".yarn/bin")));
+    #[cfg(target_os = "linux")]
+    {
+        assert!(fallback_dirs.contains(&PathBuf::from("/home/linuxbrew/.linuxbrew/bin")));
+        assert!(fallback_dirs.contains(&home.join(".nix-profile/bin")));
+        assert!(fallback_dirs.contains(&home.join(".local/share/flatpak/exports/bin")));
+        assert!(fallback_dirs.contains(&PathBuf::from("/snap/bin")));
+    }
+
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn linux_opencode_cli_guard_and_desktop_entry_resolution() {
+    let home = agent_test_home("linux-opencode-desktop-exec");
+
+    // 1. OpenCode Electron GUI guard prefers sidecar and skips GUI-only bundles.
+    let sidecar_root = home.join("opencode-sidecar");
+    fs::create_dir_all(&sidecar_root).unwrap();
+    let gui_bin = sidecar_root.join("opencode");
+    let sidecar_bin = sidecar_root.join("opencode-cli");
+    fs::write(&gui_bin, "#!/bin/sh\n").unwrap();
+    fs::write(&sidecar_bin, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&gui_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&sidecar_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(
+        resolve_linux_opencode_executable(&gui_bin),
+        Some(fs::canonicalize(&sidecar_bin).unwrap_or(sidecar_bin))
+    );
+
+    let gui_only_root = home.join("opencode-gui-only");
+    fs::create_dir_all(gui_only_root.join("resources")).unwrap();
+    let gui_only_bin = gui_only_root.join("opencode");
+    fs::write(&gui_only_bin, "#!/bin/sh\n").unwrap();
+    fs::write(gui_only_root.join("resources/app.asar"), []).unwrap();
+    assert_eq!(resolve_linux_opencode_executable(&gui_only_bin), None);
+
+    let standalone_root = home.join("opencode-standalone");
+    fs::create_dir_all(&standalone_root).unwrap();
+    let standalone_bin = standalone_root.join("opencode");
+    fs::write(&standalone_bin, "#!/bin/sh\n").unwrap();
+    assert_eq!(
+        resolve_linux_opencode_executable(&standalone_bin),
+        Some(standalone_bin)
+    );
+
+    // 2. Flatpak and Snap .desktop Exec parsing & resolution.
+    let flatpak_export = home.join(".local/share/flatpak/exports/bin/ai.opencode.Desktop");
+    fs::create_dir_all(flatpak_export.parent().unwrap()).unwrap();
+    fs::write(&flatpak_export, "#!/bin/sh\n").unwrap();
+    let flatpak_target = parse_linux_desktop_exec(
+        "[Desktop Entry]\nName=OpenCode\nExec=env GTK_THEME=Adwaita /usr/bin/flatpak run ai.opencode.Desktop %U\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_linux_desktop_exec_target(&home, &[], flatpak_target),
+        Some(flatpak_export)
+    );
+
+    let snap_bin_dir = home.join("snap-bin");
+    fs::create_dir_all(&snap_bin_dir).unwrap();
+    let snap_workbuddy = snap_bin_dir.join("workbuddy");
+    fs::write(&snap_workbuddy, "#!/bin/sh\n").unwrap();
+    let snap_target =
+        parse_linux_desktop_exec("[Desktop Entry]\nName=WorkBuddy\nExec=snap run workbuddy %U\n")
+            .unwrap();
+    assert_eq!(
+        resolve_linux_desktop_exec_target(&home, &[snap_bin_dir], snap_target),
+        Some(snap_workbuddy)
+    );
+
+    // 3. Broadened OpenCode AppImage names and version extraction.
+    assert!(is_opencode_desktop_appimage(Path::new("OpenCode-1.2.3.AppImage")));
+    assert!(is_opencode_desktop_appimage(Path::new(
+        "opencode-desktop-2.0.1-x86_64.AppImage"
+    )));
+    assert_eq!(
+        linux_opencode_desktop_version_from_path(Path::new("/home/u/Applications/OpenCode-1.2.3.AppImage")),
+        Some("1.2.3".to_string())
+    );
+
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn linux_desktop_discovery_and_metadata_version_never_execute_gui_binary() {
+    let home = agent_test_home("linux-desktop-metadata");
+
+    // Build a valid minimal Electron ASAR containing package.json with version "1.9.4".
+    let app_dir = home.join("opt/Claude");
+    let resources = app_dir.join("resources");
+    fs::create_dir_all(&resources).unwrap();
+    let marker = home.join("gui-was-executed");
+    let gui_binary = app_dir.join("claude-desktop");
+    fs::write(
+        &gui_binary,
+        format!("#!/bin/sh\ntouch \"{}\"\necho 9.9.9\n", marker.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&gui_binary, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let pkg = br#"{"name":"claude-desktop","version":"1.9.4"}"#;
+    let header_json = format!(
+        r#"{{"files":{{"package.json":{{"size":{},"offset":"0"}}}}}}"#,
+        pkg.len()
+    );
+    let header_bytes = header_json.as_bytes();
+    let padded_len = (header_bytes.len() + 3) & !3;
+    let string_size = header_bytes.len() as u32;
+    let pickle_size = (4 + padded_len) as u32;
+    let header_size = pickle_size + 4;
+    let mut asar = Vec::new();
+    asar.extend_from_slice(&4u32.to_le_bytes());
+    asar.extend_from_slice(&header_size.to_le_bytes());
+    asar.extend_from_slice(&pickle_size.to_le_bytes());
+    asar.extend_from_slice(&string_size.to_le_bytes());
+    asar.extend_from_slice(header_bytes);
+    asar.resize(16 + padded_len, 0);
+    asar.extend_from_slice(pkg);
+    fs::write(resources.join("app.asar"), asar).unwrap();
+
+    assert_eq!(
+        read_linux_desktop_metadata_version(&gui_binary, &["claude"], &[]),
+        Some("1.9.4".to_string())
+    );
+    assert!(
+        !marker.exists(),
+        "Linux desktop version detection must read metadata only and never execute GUI binaries"
+    );
+
+    // Even when metadata is unreadable, an Electron GUI binary must never be executed.
+    let no_meta_dir = home.join("opt/ClaudeUnreadable");
+    fs::create_dir_all(no_meta_dir.join("resources")).unwrap();
+    let no_meta_marker = home.join("unreadable-gui-was-executed");
+    let no_meta_gui = no_meta_dir.join("claude-desktop");
+    fs::write(
+        &no_meta_gui,
+        format!(
+            "#!/bin/sh\ntouch \"{}\"\necho 9.9.9\n",
+            no_meta_marker.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&no_meta_gui, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(no_meta_dir.join("resources/app.asar"), b"not-valid-asar").unwrap();
+    assert!(is_linux_electron_gui_binary(&no_meta_gui));
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            read_claude_desktop_version_with_executable(&home, Some(&no_meta_gui)),
+            None
+        );
+        assert!(!no_meta_marker.exists());
+    }
+
+    // Claude Desktop matchers must reject Claude Code CLI entries.
+    assert!(is_claude_desktop_linux_entry(
+        Path::new("claude-desktop.desktop"),
+        "[Desktop Entry]\nName=Claude\n"
+    ));
+    assert!(!is_claude_desktop_linux_entry(
+        Path::new("claude-code.desktop"),
+        "[Desktop Entry]\nName=Claude Code\n"
+    ));
+    assert!(is_claude_desktop_appimage(Path::new(
+        "Claude-Desktop-0.12.3.AppImage"
+    )));
+    assert!(!is_claude_desktop_appimage(Path::new(
+        "claude-code-1.0.0.AppImage"
+    )));
+
+    // DeepSeek Harness Desktop AppImage & .desktop discovery.
+    let appimages = home.join("Applications");
+    fs::create_dir_all(&appimages).unwrap();
+    let dsh_appimage = appimages.join("DeepSeek-Harness-1.4.0-x86_64.AppImage");
+    fs::write(&dsh_appimage, b"appimage").unwrap();
+    let found_dsh = find_linux_deepseek_harness_desktop_in_roots(
+        &home,
+        &[],
+        &[],
+        &[],
+        &[appimages.clone()],
+    );
+    assert_eq!(found_dsh, Some(dsh_appimage.clone()));
+    assert_eq!(
+        read_linux_desktop_metadata_version(&dsh_appimage, &["deepseek-harness"], &[]),
+        Some("1.4.0".to_string())
+    );
+
+    // StepCode & WorkBuddy & ZCode AppImage discovery.
+    for (filename, matcher) in [
+        ("StepCode-0.8.2.AppImage", is_stepcode_appimage as fn(&Path) -> bool),
+        ("WorkBuddy-5.5.0.AppImage", is_workbuddy_appimage as fn(&Path) -> bool),
+        ("ZCode-2.1.0.AppImage", is_zcode_appimage as fn(&Path) -> bool),
+    ] {
+        let candidate = appimages.join(filename);
+        fs::write(&candidate, b"appimage").unwrap();
+        assert!(matcher(&candidate), "matcher must accept {filename}");
+    }
+
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn per_agent_config_paths_cover_env_tilde_yaml_profiles_and_legacy_fallbacks() {
+    let home = agent_test_home("per-agent-path-enhancements");
+
+    // 1. Tilde expansion & whitespace trimming.
+    assert_eq!(expand_home_relative_path(&home, Path::new("~")), home);
+    assert_eq!(
+        expand_home_relative_path(&home, Path::new("  ~/custom-dir  ")),
+        home.join("custom-dir")
+    );
+
+    // 2. Claude Code CLAUDE_CONFIG_DIR & local migration install dir.
+    assert_eq!(
+        claude_code_config_directory_from_environment(&home, Some(Path::new("~/claude-work"))),
+        home.join("claude-work")
+    );
+    assert_eq!(
+        claude_code_config_directory_from_environment(&home, Some(Path::new("   "))),
+        home.join(".claude")
+    );
+    assert!(claude_code_local_directories(&home).contains(&home.join(".claude/local")));
+
+    // 3. OpenCode OPENCODE_CONFIG & OPENCODE_CONFIG_DIR with jsonc and tilde.
+    let oc_dir = home.join("custom-opencode-dir");
+    fs::create_dir_all(&oc_dir).unwrap();
+    fs::write(oc_dir.join("opencode.jsonc"), "{}").unwrap();
+    assert_eq!(
+        opencode_config_path_from_environment_with_dir(
+            &home,
+            None,
+            Some(Path::new("~/custom-opencode-dir")),
+            None,
+        ),
+        oc_dir.join("opencode.jsonc")
+    );
+    assert_eq!(
+        opencode_config_path_from_environment_with_dir(
+            &home,
+            Some(Path::new("~/explicit-opencode.json")),
+            Some(&oc_dir),
+            None,
+        ),
+        home.join("explicit-opencode.json")
+    );
+
+    // 4. OMP selects existing .yaml files when .yml is absent.
+    let omp_dir = home.join(".omp/agent");
+    fs::create_dir_all(&omp_dir).unwrap();
+    fs::write(omp_dir.join("models.yaml"), "providers: {}\n").unwrap();
+    fs::write(omp_dir.join("config.yaml"), "model: test\n").unwrap();
+    assert_eq!(
+        agent_config_paths(AgentClient::Omp, &home),
+        vec![omp_dir.join("models.yaml"), omp_dir.join("config.yaml")]
+    );
+
+    // 5. DeepSeek Harness selects profiles/web when multiple profiles exist without desktop.
+    let dsh_web = home.join(".dsh/profiles/web/cordis.patch.yml");
+    let dsh_headless = home.join(".dsh/profiles/headless/cordis.patch.yml");
+    fs::create_dir_all(dsh_web.parent().unwrap()).unwrap();
+    fs::create_dir_all(dsh_headless.parent().unwrap()).unwrap();
+    fs::write(&dsh_web, "[]\n").unwrap();
+    fs::write(&dsh_headless, "[]\n").unwrap();
+    assert_eq!(deepseek_harness_config_paths(&home)[0], dsh_web);
+
+    // 6. Kimi Code falls back to legacy ~/.kimi when ~/.kimi/config.toml exists.
+    let legacy_kimi = home.join(".kimi");
+    fs::create_dir_all(&legacy_kimi).unwrap();
+    fs::write(legacy_kimi.join("config.toml"), "").unwrap();
+    assert_eq!(kimi_code_home(&home), legacy_kimi);
+
+    // 7. WorkBuddy trims/expands env overrides and falls back to legacy ~/.workbuddy/models.json.
+    assert_eq!(
+        workbuddy_home_from_environment(&home, Some(Path::new("  ~/wb-custom  ")), None, None),
+        home.join("wb-custom")
+    );
+    let legacy_wb = home.join(".workbuddy");
+    fs::create_dir_all(&legacy_wb).unwrap();
+    fs::write(legacy_wb.join("models.json"), "{}").unwrap();
+    assert_eq!(
+        workbuddy_home_from_environment(&home, None, None, None),
+        legacy_wb
+    );
+
+    // 8. Hermes managed venv/pipx dirs & Windows PATHEXT ordering.
+    let hermes_dirs = hermes_managed_directories(&home);
+    assert!(hermes_dirs.iter().any(|dir| {
+        dir.to_string_lossy()
+            .replace('\\', "/")
+            .contains("/hermes-agent/venv/")
+    }));
+    assert!(hermes_dirs.iter().any(|dir| {
+        dir.to_string_lossy()
+            .replace('\\', "/")
+            .contains("/.local/pipx/venvs/hermes-agent/")
+    }));
+    assert!(windows_pathext_prefers_cmd_over_exe(Some(".CMD;.EXE;.BAT")));
+    assert!(!windows_pathext_prefers_cmd_over_exe(Some(".COM;.EXE;.BAT;.CMD")));
+    assert!(!windows_pathext_prefers_cmd_over_exe(None));
+
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_candidate_probe_skips_broken_shims_and_filters_foreign_unix_pip_pi() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = agent_test_home("cli-fallback-and-unix-pi");
+    let broken = home.join("shims/tool");
+    let healthy = home.join("real/tool");
+    fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    fs::create_dir_all(healthy.parent().unwrap()).unwrap();
+    fs::write(&broken, "#!/bin/sh\necho 'mise ERROR broken shim' >&2\nexit 1\n").unwrap();
+    fs::write(&healthy, "#!/bin/sh\necho '2.5.0'\n").unwrap();
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&healthy, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Skips broken shim and picks the first working installation.
+    assert_eq!(
+        resolve_cli_executable_and_version(vec![broken.clone(), healthy.clone()], &home),
+        (Some(healthy), Some("2.5.0".to_string()))
+    );
+    // When only a broken candidate exists, keep it without discarding detection.
+    assert_eq!(
+        resolve_cli_executable_and_version(vec![broken.clone()], &home),
+        (Some(broken), None)
+    );
+
+    // Foreign Python PyPI `pi` launcher is skipped on Unix; real Node/CLI launcher is kept.
+    let pip_pi = home.join("pip-bin/pi");
+    let real_pi = home.join("npm-bin/pi");
+    fs::create_dir_all(pip_pi.parent().unwrap()).unwrap();
+    fs::create_dir_all(real_pi.parent().unwrap()).unwrap();
+    fs::write(
+        &pip_pi,
+        "#!/usr/bin/env python3\nfrom pi.cli import main\nmain()\n",
+    )
+    .unwrap();
+    fs::write(&real_pi, "#!/usr/bin/env node\nconsole.log('1.0.0')\n").unwrap();
+    fs::set_permissions(&pip_pi, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&real_pi, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(is_foreign_unix_pip_pi_launcher(&pip_pi));
+    assert!(!is_foreign_unix_pip_pi_launcher(&real_pi));
 
     fs::remove_dir_all(home).unwrap();
 }

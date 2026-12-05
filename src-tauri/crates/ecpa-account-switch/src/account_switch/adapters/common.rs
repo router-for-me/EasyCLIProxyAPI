@@ -1,5 +1,28 @@
 use super::super::types::{now_secs, AccountRecord, LocalCredentialPreview};
+#[cfg(any(target_os = "linux", test))]
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_config_dir_from(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    in_flatpak: bool,
+) -> PathBuf {
+    if !in_flatpak {
+        if let Some(dir) = xdg_config_home.filter(|path| path.is_absolute()) {
+            return dir.to_path_buf();
+        }
+    }
+    home.join(".config")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_config_dir(home: &Path) -> PathBuf {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let in_flatpak = Path::new("/.flatpak-info").is_file();
+    linux_config_dir_from(home, xdg.as_deref(), in_flatpak)
+}
 
 pub(crate) fn build_http_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()

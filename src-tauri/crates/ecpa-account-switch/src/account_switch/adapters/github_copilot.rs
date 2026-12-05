@@ -46,7 +46,7 @@ pub(crate) fn vscode_data_root(home: &Path) -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        home.join(".config").join("Code")
+        super::common::linux_config_dir(home).join("Code")
     }
 }
 
@@ -66,7 +66,13 @@ fn copilot_hosts_path(home: &Path) -> PathBuf {
             .join("github-copilot")
             .join("hosts.json")
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        super::common::linux_config_dir(home)
+            .join("github-copilot")
+            .join("hosts.json")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         home.join(".config")
             .join("github-copilot")

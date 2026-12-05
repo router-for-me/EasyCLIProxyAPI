@@ -23,11 +23,54 @@ pub(crate) fn find_deepseek_harness_desktop_application(home: &Path) -> Option<P
     {
         find_macos_deepseek_harness_desktop(home)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let executable_directories = agent_executable_directories(home);
+        let direct_candidates = [
+            PathBuf::from("/opt/DeepSeek Harness/deepseek-harness"),
+            PathBuf::from("/opt/DeepSeek Harness/DeepSeek Harness"),
+            PathBuf::from("/opt/deepseek-harness/deepseek-harness"),
+            PathBuf::from("/usr/lib/deepseek-harness/deepseek-harness"),
+        ];
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
+        find_linux_deepseek_harness_desktop_in_roots(
+            home,
+            &executable_directories,
+            &direct_candidates,
+            &data_directories,
+            &appimage_directories,
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = home;
         None
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn find_linux_deepseek_harness_desktop_in_roots(
+    home: &Path,
+    executable_directories: &[PathBuf],
+    direct_candidates: &[PathBuf],
+    data_directories: &[PathBuf],
+    appimage_directories: &[PathBuf],
+) -> Option<PathBuf> {
+    find_linux_desktop_application_in_roots(
+        home,
+        executable_directories,
+        &[
+            "deepseek-harness",
+            "deepseek-harness-desktop",
+            "DeepSeek-Harness",
+        ],
+        direct_candidates,
+        data_directories,
+        appimage_directories,
+        is_deepseek_harness_desktop_entry,
+        is_deepseek_harness_appimage,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -71,7 +114,20 @@ pub(crate) fn read_deepseek_harness_desktop_version(application: &Path) -> Optio
     {
         read_macos_app_version(application)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_desktop_metadata_version(
+            application,
+            &[
+                "deepseek-harness",
+                "deepseek_harness",
+                "deepseek harness",
+                "dsh-desktop",
+            ],
+            &["deepseek-harness", "deepseek-harness-desktop"],
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = application;
         None

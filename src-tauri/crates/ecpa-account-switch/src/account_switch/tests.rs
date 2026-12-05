@@ -624,3 +624,43 @@ fn vault_list_records_order_stays_stable_after_account_switch() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn linux_desktop_config_and_antigravity_binary_detection() {
+    let home = unique_test_temp_path("ecpa-as-linux-desktop");
+    let custom_xdg = home.join("custom-xdg");
+    assert_eq!(
+        adapters::common::linux_config_dir_from(&home, Some(&custom_xdg), false),
+        custom_xdg
+    );
+    assert_eq!(
+        adapters::common::linux_config_dir_from(&home, Some(&custom_xdg), true),
+        home.join(".config")
+    );
+
+    let agy_dir = home.join("opt/antigravity");
+    fs::create_dir_all(agy_dir.join("resources")).unwrap();
+    let agy_bin = agy_dir.join("antigravity");
+    fs::write(&agy_bin, b"binary").unwrap();
+    fs::write(agy_dir.join("resources/app.asar"), b"asar").unwrap();
+
+    let unrelated_bin = home.join("usr/bin/antigravity");
+    fs::create_dir_all(unrelated_bin.parent().unwrap()).unwrap();
+    fs::write(&unrelated_bin, b"plain-script").unwrap();
+
+    assert!(!adapters::antigravity::is_linux_antigravity_desktop_binary(
+        &unrelated_bin
+    ));
+    assert!(adapters::antigravity::is_linux_antigravity_desktop_binary(
+        &agy_bin
+    ));
+    assert_eq!(
+        adapters::antigravity::find_linux_antigravity_desktop_in_candidates(&[
+            unrelated_bin,
+            agy_bin.clone(),
+        ]),
+        Some(agy_bin)
+    );
+
+    let _ = fs::remove_dir_all(&home);
+}

@@ -52,7 +52,9 @@ pub(crate) fn info_file_path(platform: SwitchPlatformId, home: &Path) -> PathBuf
     }
     #[cfg(target_os = "linux")]
     {
-        let candidate = home.join(".config").join(folder).join(file_name);
+        let candidate = super::common::linux_config_dir(home)
+            .join(folder)
+            .join(file_name);
         if candidate.is_file() {
             return candidate;
         }

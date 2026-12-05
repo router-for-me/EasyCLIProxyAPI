@@ -577,6 +577,7 @@ fn spawn_managed_deepseek_harness(
             .args(arguments)
             .current_dir(working_directory)
             .process_group(0);
+        sanitize_host_command_environment(&mut command);
         return command
             .spawn()
             .map_err(|error| format!("Failed to start DeepSeek Harness: {error}"));
@@ -1317,6 +1318,7 @@ fn launch_vscode_directory(executable: &Path, directory: &Path) -> Result<(), St
     command.arg(directory).current_dir(directory)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     configure_background_command(&mut command);
+    sanitize_host_command_environment(&mut command);
     command.spawn().map(|_| ())
         .map_err(|error| format!("Failed to start VSCode Copilot: {error}"))
 }
@@ -1349,6 +1351,7 @@ fn launch_desktop_agent(executable: &Path, label: &str) -> Result<(), String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         configure_background_command(&mut command);
+        sanitize_host_command_environment(&mut command);
         command
             .spawn()
             .map(|_| ())
@@ -1463,6 +1466,7 @@ fn linux_cli_terminal_command(
     command.args(terminal_arguments).arg(executable).args(arguments)
         .current_dir(working_directory).stdin(Stdio::null())
         .stdout(Stdio::null()).stderr(Stdio::null());
+    sanitize_host_command_environment(&mut command);
     for key in environment_to_remove {
         command.env_remove(key);
     }

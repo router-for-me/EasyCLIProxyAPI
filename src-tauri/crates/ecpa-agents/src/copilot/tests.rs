@@ -556,3 +556,81 @@ fn copilot_vscode_uses_codex_context_parameters_and_reserves_output_budget() {
         assert!(output > 0 && output < expected);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn linux_copilot_shim_symlink_and_snap_vscode_detection() {
+    use std::os::unix::fs::symlink;
+
+    let home = Home::new();
+    let shim_target = home.0.join("code/bin/copilot-shim/copilot");
+    fs::create_dir_all(shim_target.parent().unwrap()).unwrap();
+    fs::write(&shim_target, "#!/bin/sh\n").unwrap();
+    let symlink_path = home.0.join("usr-bin/copilot");
+    fs::create_dir_all(symlink_path.parent().unwrap()).unwrap();
+    symlink(&shim_target, &symlink_path).unwrap();
+    assert!(
+        is_vscode_copilot_shim(&symlink_path),
+        "symlink pointing into copilot-shim must be recognized as a VS Code shim"
+    );
+
+    let snap_root = home.0.join("snap");
+    let snap_bin = snap_root.join("bin/code");
+    fs::create_dir_all(snap_bin.parent().unwrap()).unwrap();
+    fs::write(&snap_bin, "#!/bin/sh\n").unwrap();
+    let snap_app = snap_root.join("code/current/usr/share/code/resources/app");
+    fs::create_dir_all(&snap_app).unwrap();
+    fs::write(
+        snap_app.join("product.json"),
+        json!({"applicationName": "code"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        snap_app.join("package.json"),
+        json!({"version": "1.99.2"}).to_string(),
+    )
+    .unwrap();
+    let (root, app, product) =
+        detection::resolve_snap_vscode_installation_in_root(&snap_bin, &snap_root)
+            .expect("Snap VS Code launcher must resolve to snap current app directory");
+    assert_eq!(root, snap_root.join("code/current/usr/share/code"));
+    assert_eq!(app, snap_app);
+    assert_eq!(product["applicationName"], "code");
+}
+
+#[test]
+fn vscode_copilot_config_path_falls_back_to_insiders_and_linux_flatpak() {
+    let home = Home::new();
+    let config_base = home.0.join("cfg");
+    fs::create_dir_all(&config_base).unwrap();
+
+    // Greenfield defaults to Stable Code/User.
+    assert_eq!(
+        vscode_copilot_config_path_in_base(&home.0, &config_base),
+        config_base.join("Code/User/chatLanguageModels.json")
+    );
+
+    // Linux Flatpak VS Code directory is used when neither native Stable nor Insiders exists.
+    let flatpak_user = home.0.join(".var/app/com.visualstudio.code/config/Code/User");
+    fs::create_dir_all(&flatpak_user).unwrap();
+    assert_eq!(
+        vscode_copilot_config_path_in_base(&home.0, &config_base),
+        flatpak_user.join("chatLanguageModels.json")
+    );
+
+    // Native Insiders beats Flatpak when Stable does not exist.
+    let insiders_user = config_base.join("Code - Insiders/User");
+    fs::create_dir_all(&insiders_user).unwrap();
+    assert_eq!(
+        vscode_copilot_config_path_in_base(&home.0, &config_base),
+        insiders_user.join("chatLanguageModels.json")
+    );
+
+    // Native Stable always wins when present.
+    let stable_user = config_base.join("Code/User");
+    fs::create_dir_all(&stable_user).unwrap();
+    assert_eq!(
+        vscode_copilot_config_path_in_base(&home.0, &config_base),
+        stable_user.join("chatLanguageModels.json")
+    );
+}

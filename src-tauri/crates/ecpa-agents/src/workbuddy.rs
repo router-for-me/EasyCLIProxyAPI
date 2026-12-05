@@ -24,8 +24,11 @@ pub(crate) fn workbuddy_home_from_environment(
     codebuddy_dir: Option<&Path>,
     executable: Option<&Path>,
 ) -> PathBuf {
-    if let Some(directory) = workbuddy_dir.or(codebuddy_dir) {
-        return directory.to_path_buf();
+    if let Some(directory) = workbuddy_dir
+        .filter(|path| !path.to_string_lossy().trim().is_empty())
+        .or_else(|| codebuddy_dir.filter(|path| !path.to_string_lossy().trim().is_empty()))
+    {
+        return expand_home_relative_path(home, directory);
     }
     if let Some(executable) = executable {
         let resources = workbuddy_resources(executable);
@@ -44,7 +47,7 @@ pub(crate) fn workbuddy_home_from_environment(
     }
     let ai = home.join(".workbuddy-ai");
     let legacy = home.join(".workbuddy");
-    if !ai.exists() && legacy.join("settings.json").is_file() {
+    if !ai.exists() && (legacy.join("settings.json").is_file() || legacy.join("models.json").is_file()) {
         legacy
     } else {
         ai
@@ -52,21 +55,34 @@ pub(crate) fn workbuddy_home_from_environment(
 }
 
 fn workbuddy_resources(executable: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     #[cfg(target_os = "macos")]
     {
-        Some(executable.parent()?.parent()?.join("Resources"))
+        Some(resolved.parent()?.parent()?.join("Resources"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Some(executable.parent()?.join("resources"))
+        let parent = resolved.parent()?;
+        if parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+        {
+            if let Some(grandparent) = parent.parent() {
+                let resources = grandparent.join("resources");
+                if resources.is_dir() {
+                    return Some(resources);
+                }
+            }
+        }
+        Some(parent.join("resources"))
     }
 }
 
 pub fn find_workbuddy_desktop_executable(home: &Path) -> Option<PathBuf> {
-    #[cfg(not(target_os = "macos"))]
-    let mut candidates = Vec::new();
     #[cfg(target_os = "windows")]
     {
+        let mut candidates = Vec::new();
         let local = agent_configuration_environment("LOCALAPPDATA")
             .unwrap_or_else(|| home.join("AppData/Local"));
         let mut roots = vec![local.join("Programs"), local];
@@ -87,25 +103,62 @@ pub fn find_workbuddy_desktop_executable(home: &Path) -> Option<PathBuf> {
                 candidates.push(root.join(directory).join(executable));
             }
         }
+        let found = candidates.into_iter().find(|path| path.is_file());
+        #[cfg(not(test))]
+        let found = found.or_else(find_windows_registered_workbuddy_executable);
+        found
     }
     #[cfg(target_os = "macos")]
-    let found = find_workbuddy_macos_executable_in_roots(
-        &[PathBuf::from("/Applications"), home.join("Applications")],
-        read_workbuddy_bundle_executable,
-    );
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        candidates.extend([
+        find_workbuddy_macos_executable_in_roots(
+            &[PathBuf::from("/Applications"), home.join("Applications")],
+            read_workbuddy_bundle_executable,
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut direct_candidates = Vec::new();
+        if let Some(root) = agent_lookup_environment_path("WORKBUDDY_INSTALL_DIR") {
+            direct_candidates.extend([
+                root.join("workbuddy"),
+                root.join("workbuddy-ai"),
+                root.join("WorkBuddy"),
+                root.join("WorkBuddyAI"),
+            ]);
+        }
+        direct_candidates.extend([
+            home.join(".local/bin/workbuddy"),
+            PathBuf::from("/opt/WorkBuddy/workbuddy"),
+            PathBuf::from("/opt/WorkBuddy/WorkBuddy"),
+            PathBuf::from("/opt/WorkBuddyAI/workbuddy"),
+            PathBuf::from("/opt/WorkBuddyAI/WorkBuddyAI"),
+            PathBuf::from("/opt/WorkBuddy AI/workbuddy"),
+            PathBuf::from("/opt/workbuddy/workbuddy"),
+        ]);
+        let executable_directories = agent_executable_directories(home);
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
+        find_linux_desktop_application_in_roots(
+            home,
+            &executable_directories,
+            &["workbuddy", "workbuddy-ai", "WorkBuddy", "WorkBuddyAI"],
+            &direct_candidates,
+            &data_directories,
+            &appimage_directories,
+            is_workbuddy_desktop_entry,
+            is_workbuddy_appimage,
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        [
             home.join(".local/bin/workbuddy"),
             PathBuf::from("/opt/WorkBuddy/workbuddy"),
             PathBuf::from("/opt/WorkBuddyAI/workbuddy"),
-        ]);
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
     }
-    #[cfg(not(target_os = "macos"))]
-    let found = candidates.into_iter().find(|path| path.is_file());
-    #[cfg(all(target_os = "windows", not(test)))]
-    let found = found.or_else(find_windows_registered_workbuddy_executable);
-    found
 }
 
 #[cfg(any(target_os = "macos", test))]

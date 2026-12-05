@@ -39,12 +39,14 @@ pub(crate) fn claude_desktop_dir(home: &Path) -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        home.join(".config").join("Claude")
+        super::common::linux_config_dir(home).join("Claude")
     }
 }
 
 pub(crate) fn is_installed(home: &Path) -> bool {
     claude_desktop_dir(home).is_dir()
+        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::ClaudeDesktop, home)
+            .is_some()
 }
 
 fn is_login_config_key(key: &str) -> bool {

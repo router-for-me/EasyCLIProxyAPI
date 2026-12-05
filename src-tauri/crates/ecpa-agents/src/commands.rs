@@ -282,6 +282,8 @@ pub(crate) async fn refresh_agent_config_statuses(
 ) -> Result<Vec<AgentConfigStatus>, String> {
     if target_revision.is_some() || remote.is_remote().await {
         return remote.agent_operation(target_revision, None, async {
+            #[cfg(all(not(target_os = "windows"), not(test)))]
+            invalidate_login_shell_cache_on_miss();
             let config = crate::remote_cpa::AGENT_CONFIG.with(Clone::clone);
             let directories = validate_agent_config_directories(config_directories)?;
             inspect_agent_config_statuses_with_overrides(&app, &config, &executable_overrides.unwrap_or_default(), &directories)
@@ -293,6 +295,8 @@ pub(crate) async fn refresh_agent_config_statuses(
             .as_ref()
             .is_some_and(|paths| !paths.is_empty());
     crate::runtime::async_runtime::spawn_blocking(move || {
+        #[cfg(all(not(target_os = "windows"), not(test)))]
+        invalidate_login_shell_cache_on_miss();
         let gui_config_state = app.state::<GuiConfigState>();
         let cache = app.state::<AgentConfigStatusCache>();
         let config = gui_config_state.snapshot()?;
