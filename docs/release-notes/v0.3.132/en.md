@@ -1,0 +1,13 @@
+- If you have any issues or suggestions regarding the software, please share them via [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues) or [Discord](https://discord.gg/PxvX4D9kgs), and we will address them as soon as possible.
+
+## Fixed
+
+- **Linux login shell probe hangs and permanent empty cache**: Fixed interactive login shell probing on Linux hanging on TTY job-control signals and permanently caching an empty result. Probes now run in an isolated session with a 10-second timeout and shell/output fallbacks, and manual refresh retries previously failed probes.
+- **Linux AppImage environment polluting host clients**: External client detection and launches now strip AppImage mount-root entries from `LD_LIBRARY_PATH`, `PATH`, `PYTHONHOME`, `XDG_DATA_DIRS`, and forced GTK overrides so bundled libraries do not break host shells, CLI tools, or desktop apps.
+- **Linux desktop version probes launching Electron GUIs and missed installs**: Claude Desktop, OpenCode Desktop, DeepSeek Harness Desktop, StepCode, WorkBuddy, and ZCode now read Linux metadata (`package.json`, `app.asar`, path, or distro package info) without executing Electron GUI binaries; added `.desktop` (including Flatpak and Snap launchers) and AppImage discovery, prevented OpenCode CLI from picking desktop GUI binaries, followed symlinks when skipping VS Code Copilot shims, and added Snap VS Code detection.
+
+## Changed
+
+- **Unix toolchain PATH precedence and Linux account-switch alignment**: Inherited bare system `PATH` entries from GUI launches no longer shadow login-shell or version-manager directories, version folders now sort naturally with NVM default alias resolution, and Linuxbrew, Nix, Flatpak, Snap, Yarn, Deno, and XDG directories are included. Account switching on Linux now also detects and restarts Antigravity Desktop, Claude Desktop, and Windsurf/Devin while honoring `XDG_CONFIG_HOME` outside Flatpak.
+- **Cross-agent environment lookup and broken-shim fallback**: Supported syncing and `~/` expansion for agent config environment variables from the login shell (including `CLAUDE_CONFIG_DIR` for Claude Code and `OPENCODE_CONFIG_DIR` for OpenCode), and automatically fell back to the next working CLI installation when the first candidate is a broken shim.
+- **Per-agent path compatibility**: Added detection for Claude Code local installs (`~/.claude/local`), Hermes virtualenv/pipx locations, OMP `.yaml` configs and custom `BUN_INSTALL`, DeepSeek Harness multi-profile fallback, legacy Kimi Code (`~/.kimi`), legacy WorkBuddy `models.json`, VS Code Insiders and Linux Flatpak config directories, and Unix filtering of unrelated Python `pi` scripts.
