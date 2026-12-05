@@ -329,7 +329,6 @@ function UsageEventCell({
         `${t('usage.model.request')}: ${model.requested}`,
         model.showResolved ? `${t('usage.model.upstream')}: ${model.resolved}` : '',
         model.showResponseInTooltip ? `${t('usage.model.response')}: ${model.response}` : '',
-        model.mismatch ? t('usage.model.mismatch') : '',
         model.showResponseInTooltip ? t('usage.model.responseHint') : '',
         `${t('usage.column.effort')}: ${effort}`,
       ].filter(Boolean).join('\n');
@@ -346,7 +345,6 @@ function UsageEventCell({
               {t('usage.model.response')}: {model.response}
             </small>
           ) : null}
-          {model.mismatch ? <span className="usage-model-mismatch">{t('usage.model.mismatch')}</span> : null}
         </td>
       );
     }
@@ -1196,10 +1194,7 @@ function UsageEventDetailDrawer({
             {record.response_model ? (
               <div>
                 <dt>{t('usage.model.response')}</dt>
-                <dd>
-                  <code>{record.response_model}</code>
-                  {model.mismatch ? <span className="usage-model-mismatch">{t('usage.model.mismatch')}</span> : null}
-                </dd>
+                <dd><code>{record.response_model}</code></dd>
               </div>
             ) : null}
             <div>

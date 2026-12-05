@@ -1200,7 +1200,6 @@ export const en: Record<MessageKey, string> = {
   'usage.cost.estimate': 'Estimated · USD',
   'usage.cost.unpriced': 'Unpriced',
   'usage.cost.hint': 'Estimated USD using current pricing. Pricing model: {model}; includes input, output, cache reads and writes, service tier and long-context rules. Not an invoice.',
-  'usage.model.mismatch': 'Model mismatch',
   'usage.model.responseHint': 'From usage API response_model: the model name declared upstream, not a verified model identity.',
   'usage.provider.hint': 'From usage API provider and auth_type: the route and authentication method, not a vendor inferred from the model name.',
   'usage.provider.unknownAccess': 'Access type unrecorded',

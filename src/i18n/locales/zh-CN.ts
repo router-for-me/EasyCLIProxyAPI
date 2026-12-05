@@ -1185,7 +1185,6 @@ export const zhCN: Record<string, string> = {
   'usage.cost.estimate': '估算 · USD',
   'usage.cost.unpriced': '未定价',
   'usage.cost.hint': '按当前价格统计配置估算（USD）。计价模型：{model}；包含输入、输出、缓存读取及写入，应用服务层级与长上下文规则，非实际账单。',
-  'usage.model.mismatch': '模型不一致',
   'usage.model.responseHint': '来自用量 API 的 response_model（上游声明的模型名，不代表已验证模型身份）。',
   'usage.provider.hint': '来自用量 API 的 provider 与 auth_type，表示接入通道和认证方式，不按模型名推断厂商。',
   'usage.provider.unknownAccess': '未记录接入方式',
