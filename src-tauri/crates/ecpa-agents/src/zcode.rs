@@ -97,10 +97,10 @@ use crate::GuiConfigState;
 // rejected request does not establish a model's context limit or capabilities.
 pub(crate) fn infer_zcode_model_knowledge_with_catalog(
     model_id: &str,
-    catalog: &[crate::usage::ModelCapabilities],
+    catalog: &[ecpa_model_catalog::ModelCapabilities],
 ) -> (Option<u64>, Option<u64>, bool, bool, Vec<String>) {
     let (mut cw, mut mot, img, pdf, rl) = infer_zcode_model_knowledge(model_id);
-    if let Some(capabilities) = crate::usage::find_model_capabilities(catalog, model_id) {
+    if let Some(capabilities) = ecpa_model_catalog::find_model_capabilities(catalog, model_id) {
         // A context/output limit of 0 means "unknown". Never propagate a
         // non-positive value: ZCode validates both fields as positive integers and
         // discards the whole personal provider config when one rule is invalid.
@@ -144,7 +144,7 @@ pub(crate) fn sanitize_reasoning_levels(levels: &[String]) -> Vec<String> {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ZCodeModelConfig {
+pub struct ZCodeModelConfig {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u64>,
     pub supports_image: bool,
@@ -162,7 +162,7 @@ pub(crate) struct ZCodeModelConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ZCodeCatalogEditorModel {
+pub struct ZCodeCatalogEditorModel {
     pub id: String,
     pub enabled: bool,
     pub configuration: ZCodeModelConfig,
@@ -171,7 +171,7 @@ pub(crate) struct ZCodeCatalogEditorModel {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ZCodeCatalogEditorSnapshot {
+pub struct ZCodeCatalogEditorSnapshot {
     pub models: Vec<ZCodeCatalogEditorModel>,
     pub model_order: Vec<String>,
     pub default_model: Option<String>,
@@ -318,7 +318,7 @@ fn build_zcode_rule_object(model_id: &str, config: &ZCodeModelConfig, existing: 
     rule
 }
 
-pub(crate) fn zcode_editor_snapshot(
+pub fn zcode_editor_snapshot(
     home: &Path,
     available_models: &[AgentModelOption],
 ) -> Result<ZCodeCatalogEditorSnapshot, String> {
@@ -392,7 +392,7 @@ pub(crate) fn zcode_editor_snapshot(
     let mut seen_ids = std::collections::HashSet::new();
     let (default_system_prompt, model_prompt_overrides) = zcode_model_system_prompts_for_editor(home);
 
-    let catalog = crate::usage::load_model_capabilities_snapshot();
+    let catalog = ecpa_model_catalog::load_model_capabilities_snapshot();
     for option in available_models {
         seen_ids.insert(option.name.clone());
         let (inferred_cw, inferred_mot, inferred_img, inferred_pdf, inferred_rl) = infer_zcode_model_knowledge_with_catalog(&option.name, &catalog);

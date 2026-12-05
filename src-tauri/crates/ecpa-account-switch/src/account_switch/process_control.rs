@@ -167,7 +167,7 @@ pub(crate) fn restart_platform_client(
     }
 
     let mut command = std::process::Command::new(&exe);
-    ecpa_agents::sanitize_host_command_environment(&mut command);
+    ecpa_core::runtime::agent_bridge::sanitize_host_command_environment(&mut command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -188,14 +188,14 @@ fn find_default_desktop_executable(
 ) -> Option<std::path::PathBuf> {
     match platform {
         SwitchPlatformId::Workbuddy | SwitchPlatformId::WorkbuddyAi => {
-            ecpa_agents::find_workbuddy_desktop_executable(home)
+            ecpa_core::runtime::agent_bridge::find_workbuddy_desktop_executable(home)
         }
-        SwitchPlatformId::Zcode => ecpa_agents::find_zcode_desktop_executable(home),
+        SwitchPlatformId::Zcode => ecpa_core::runtime::agent_bridge::find_zcode_desktop_executable(home),
         SwitchPlatformId::GithubCopilot => {
-            ecpa_agents::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
+            ecpa_core::runtime::agent_bridge::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
         }
         SwitchPlatformId::ClaudeDesktop => {
-            ecpa_agents::find_agent_executable(ecpa_core::AgentClient::ClaudeDesktop, home)
+            ecpa_core::runtime::agent_bridge::find_agent_executable(ecpa_core::AgentClient::ClaudeDesktop, home)
         }
         #[cfg(target_os = "windows")]
         SwitchPlatformId::WindsurfDevin => {

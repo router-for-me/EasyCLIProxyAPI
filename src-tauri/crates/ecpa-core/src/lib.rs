@@ -4,50 +4,53 @@ pub mod agent_shared;
 pub mod app_settings;
 pub mod app_version_series;
 pub mod auto_update_settings;
-pub mod build_info;
-pub mod configuration_watcher;
+pub mod build_info {
+    pub use ecpa_runtime::build_info::*;
+}
 pub mod core_config;
 pub mod core_recovery;
 pub mod core_runtime;
 pub mod filesystem;
 pub mod instance_lock;
 pub mod management_api;
+pub use ecpa_runtime::model_capabilities;
 pub mod network_proxy;
 pub mod oauth_browser;
 pub mod plugins;
 pub mod privacy_mode;
 pub mod progress;
-pub mod provider_health;
 pub mod remote_cpa;
 pub mod reverse_proxy;
 pub mod runtime;
 pub mod sensitive_words;
 
-#[cfg(test)]
-use configuration_watcher::nearest_existing_watch_directory;
 use management_api::{
     format_management_request_error, management_authorization, management_endpoint,
     management_http_client, read_management_text, read_management_value,
 };
 pub use management_api::{management_plaintext_key, open_directory_in_file_manager};
 use oauth_browser::*;
-#[cfg(test)]
-use provider_health::{
-    provider_health_content_type_is_streaming, provider_health_stream_has_terminal_success,
-    provider_health_stream_has_text,
-};
 
 pub use agent_shared::*;
 pub use app_settings::*;
 pub use auto_update_settings::*;
-pub use build_info::{app_user_agent, app_version, build_info, init_build_info, AppBuildInfo};
-use build_info::cpa_user_agent;
+pub use ecpa_runtime::build_info::{
+    app_user_agent, app_version, build_info, init_build_info, AppBuildInfo,
+};
+use ecpa_runtime::build_info::cpa_user_agent;
+pub use ecpa_runtime::{
+    AgentModelOption, CoreStatus, AGENT_CONFIG_FILE_LOCK, MAX_CODEX_MODEL_CATALOG_BYTES,
+    MODEL_ALIAS_CONFIG_SECTIONS,
+};
 pub use core_config::*;
 pub use core_runtime::*;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 pub use instance_lock::*;
-pub use runtime::{AppEvent, AppHandle, HostPlatform, OpenUrlOutcome, RuntimeCapabilities, State};
+pub use runtime::{
+    AcpLinkCallback, AppEvent, AppHandle, AppShellServices, HostPlatform, OpenUrlOutcome,
+    RuntimeCapabilities, State,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +79,6 @@ const CORE_RELEASES_API_URL: &str =
 pub const CODEX_MODEL_CATALOG_URL: &str = "https://raw.githubusercontent.com/router-for-me/EasyCLIProxyAPI/main/src-tauri/resources/codex_models/model-catalog.json";
 pub const CODEX_MODEL_CATALOG_OVERRIDE_DIR: &str = "codex_models";
 pub const CODEX_MODEL_CATALOG_SOURCE_FILE: &str = "model-catalog.json";
-pub const MAX_CODEX_MODEL_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const CORE_INSTALL_PROGRESS_EVENT: &str = "core-install-progress";
 const CORE_STATUS_EVENT: &str = "core-status-changed";
 pub const CONFIG_FILES_CHANGED_EVENT: &str = "config-files-changed";
@@ -128,16 +130,7 @@ pub const MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME: &str =
 pub const DEFAULT_CLAUDE_CONTEXT_WINDOW: u64 = 200_000;
 pub const CLAUDE_DESKTOP_EXTENDED_CONTEXT_WINDOW: u64 = 1_000_000;
 pub const DEFAULT_CLAUDE_AUTO_COMPACT_PCT: u8 = 90;
-pub const MODEL_ALIAS_CONFIG_SECTIONS: &[&str] = &[
-    "codex-api-key",
-    "openai-compatibility",
-    "claude-api-key",
-    "gemini-api-key",
-];
 pub static CORE_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
-pub static AGENT_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
-static CONFIG_WRITE_HASHES: LazyLock<Mutex<std::collections::HashMap<PathBuf, String>>> =
-    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 pub fn normalize_app_locale(locale: &str) -> &'static str {
     let normalized = locale.trim().to_ascii_lowercase();
@@ -272,23 +265,6 @@ pub struct CorePlatform {
     pub asset_os: String,
     pub asset_arch: String,
     pub archive_kind: String,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CoreStatus {
-    pub installed: bool,
-    pub running: bool,
-    pub ready: bool,
-    pub starting: bool,
-    pub managed: bool,
-    pub process_id: Option<u32>,
-    pub current_version: Option<String>,
-    pub install_dir: String,
-    pub binary_path: Option<String>,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovery: Option<core_recovery::RecoveryStatus>,
 }
 
 #[derive(Serialize)]
@@ -757,6 +733,12 @@ struct GuiConfigPresence {
     reverse_proxy: Option<crate::reverse_proxy::ReverseProxyConfig>,
 }
 
+pub fn parse_gui_config_host_presence(content: &str) -> Result<(bool, bool), String> {
+    let presence = toml::from_str::<GuiConfigPresence>(content)
+        .map_err(|error| format!("Failed to parse GUI configuration field: {error}"))?;
+    Ok((presence.host.is_some(), presence.allow_lan.is_some()))
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GuiSettings {
@@ -838,23 +820,6 @@ pub struct AgentLaunchTarget {
     pub id: String,
     pub label: String,
     pub detail: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentModelOption {
-    pub name: String,
-    pub alias: Option<String>,
-    #[serde(default)]
-    pub is_alias: bool,
-    #[serde(default)]
-    pub context_window: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_modalities: Option<Vec<String>>,
-    #[serde(skip)]
-    pub harness_metadata: Option<serde_json::Value>,
-    #[serde(skip)]
-    pub reasoning_levels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -1271,7 +1236,7 @@ pub struct CoreConfigSettings {
     #[serde(skip_serializing)]
     pub host: String,
     #[serde(skip_serializing)]
-    port: u16,
+    pub port: u16,
     #[serde(skip_serializing)]
     auth_dir: String,
     api_keys: Vec<String>,
@@ -1511,7 +1476,7 @@ impl CoreProcessState {
         }
     }
 
-    fn active_endpoint(&self) -> Option<(String, u16)> {
+    pub fn active_endpoint(&self) -> Option<(String, u16)> {
         self.active_endpoint
             .lock()
             .ok()
@@ -1528,7 +1493,7 @@ impl CoreProcessState {
         self.shutting_down.load(Ordering::Acquire)
     }
 
-    fn ensure_active(&self) -> Result<(), String> {
+    pub fn ensure_active(&self) -> Result<(), String> {
         if self.remote_selected.load(Ordering::Acquire) { return Err("Remote CPA selected".into()); }
         if self.is_shutting_down() || self.preserve_on_exit.load(Ordering::Acquire) {
             Err("Application is exiting; kernel operation canceled".to_string())
@@ -1545,7 +1510,7 @@ impl CoreProcessState {
         self.starting.store(starting, Ordering::Release);
     }
 
-    fn managed_pid(&self) -> Option<u32> {
+    pub fn managed_pid(&self) -> Option<u32> {
         if let Ok(mut child) = self.child.lock() {
             if let Some(process) = child.as_mut() {
                 match process.try_wait() {
@@ -1657,7 +1622,7 @@ impl GuiConfigState {
         Ok(())
     }
 
-    fn replace_core_settings_external(
+    pub fn replace_core_settings_external(
         &self,
         settings: &CoreConfigSettings,
     ) -> Result<GuiConfigFile, String> {
@@ -1732,7 +1697,7 @@ impl GuiConfigState {
         })
     }
 
-    fn set_run_on_startup(&self, run_on_startup: bool) -> Result<GuiConfigFile, String> {
+    pub fn set_run_on_startup(&self, run_on_startup: bool) -> Result<GuiConfigFile, String> {
         let mut current = self
             .inner
             .lock()
@@ -1884,7 +1849,7 @@ impl GuiConfigState {
         self.sync_core_settings_internal(settings, None, false, true, None)
     }
 
-    fn sync_core_settings_external(
+    pub fn sync_core_settings_external(
         &self,
         settings: &CoreConfigSettings,
     ) -> Result<GuiConfigFile, String> {
@@ -2074,12 +2039,6 @@ pub struct GithubAsset {
     pub digest: Option<String>,
 }
 
-/// Executes internal helper CLI subcommands. Currently handled at the
-/// `ecpa-app` layer for domain crates (`ecpa-acp`, `ecpa-agents`, `ecpa-updater`).
-pub fn try_run_helper_subcommand() -> Option<i32> {
-    None
-}
-
 pub struct CoreBootstrap {
     pub remote_launch: bool,
     pub switch_start: bool,
@@ -2138,7 +2097,6 @@ pub fn bootstrap_core_states(
     ));
     app.manage(GuiConfigState::new(gui_config.clone()));
     app.manage(AgentConfigStatusCache::default());
-    app.manage(reverse_proxy::ReverseProxyManagerState::default());
 
     Ok(CoreBootstrap {
         remote_launch,
@@ -2159,10 +2117,6 @@ pub fn start_local_background_services(
 ) {
     if let Err(error) = network_proxy::refresh(app.state::<GuiConfigState>().inner()) {
         eprintln!("Failed to read startup proxy settings: {error}");
-    }
-
-    if let Err(error) = configuration_watcher::start_configuration_file_watcher(app.clone()) {
-        eprintln!("Failed to start configuration file watcher: {error}");
     }
 
     network_proxy::start_monitor(app.clone());
@@ -2293,13 +2247,9 @@ pub fn start_local_background_services(
             hooks.0.restore(core_app.clone());
         }
 
-        let proxy_app = core_app.clone();
-        runtime::async_runtime::spawn(async move {
-            let manager = proxy_app.state::<reverse_proxy::ReverseProxyManagerState>();
-            if let Err(error) = manager.restore(proxy_app.clone()).await {
-                eprintln!("Failed to restore reverse proxy listener: {error}");
-            }
-        });
+        if let Some(hooks) = core_app.try_state::<runtime::RegisteredReverseProxyHooks>() {
+            hooks.0.restore(core_app.clone());
+        }
 
         if let Ok(status) =
             current_core_status(Some(process_state.inner()), Some(config.port))
@@ -2377,21 +2327,7 @@ pub fn local_core_proxy_target(app: &AppHandle) -> Result<(String, Option<String
     Ok((origin, auth, tls_enabled))
 }
 
-/// Returns a path under the system temporary directory that is unique for the
-/// lifetime of the test process.
-#[doc(hidden)]
-pub fn unique_test_temp_path(prefix: &str) -> PathBuf {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
-        "{prefix}-{}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ))
-}
+pub use ecpa_runtime::unique_test_temp_path;
 
 #[cfg(test)]
 mod tests;

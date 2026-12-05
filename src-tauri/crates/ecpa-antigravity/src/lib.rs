@@ -459,8 +459,8 @@ fn read_gui_snapshot(gui_state: &ecpa_core::runtime::State<'_, GuiConfigState>) 
 }
 
 fn history_dirs_for(root: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| "Unable to determine user home directory for history sync".to_string())?;
+    let home = ecpa_core::runtime::resolve_home_dir()
+        .map_err(|_| "Unable to determine user home directory for history sync".to_string())?;
     let copy_app_dir = profile_dir_path(root)
         .join("gemini")
         .join("ecpa-antigravity");

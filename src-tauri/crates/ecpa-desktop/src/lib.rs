@@ -14,16 +14,12 @@ mod window_material;
 #[cfg(target_os = "windows")]
 mod windows_frame;
 
-use ecpa_app::{
-    bootstrap_core_states, shutdown_core_services, start_local_background_services,
-    try_run_helper_subcommand,
-};
 use ecpa_core::{
     acquire_app_instance_guard, configured_window_size, core_base_dir, current_core_status,
     emit_core_status, lock_core_operation, normalize_app_locale, open_directory_in_file_manager,
     path_to_string, restart_core_process_with_state, should_start_hidden,
     start_core_process_with_state, stop_core_process_with_state, AppHandle as CoreAppHandle,
-    CoreProcessState, CoreStatus, GuiConfigState, HostPlatform, OpenUrlOutcome,
+    AppShellServices, CoreProcessState, CoreStatus, GuiConfigState, HostPlatform, OpenUrlOutcome,
     RuntimeCapabilities, WindowsCloseAction, WindowsCloseBehavior,
 };
 #[cfg(target_os = "macos")]
@@ -211,21 +207,72 @@ fn resolve_windows_close_request(
 #[tauri::command]
 async fn add_acp_account(
     core_app: tauri::State<'_, CoreAppHandle>,
+    services: tauri::State<'_, Arc<dyn AppShellServices>>,
     label: String,
     replace: Option<String>,
-    on_link: tauri::ipc::Channel<ecpa_app::acp::manual_auth::ManualLink>,
-) -> Result<ecpa_app::acp::AcpStatus, String> {
-    ecpa_app::acp::add_acp_account_with_callback(
-        core_app.inner().clone(),
-        label,
-        replace,
-        move |link| {
-            on_link
-                .send(link)
-                .map_err(|_| "Antigravity terminal sign-in did not complete".to_string())
-        },
-    )
-    .await
+    on_link: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    services
+        .add_acp_account_with_callback(
+            core_app.inner().clone(),
+            label,
+            replace,
+            Box::new(move |link| {
+                on_link
+                    .send(link)
+                    .map_err(|_| "Antigravity terminal sign-in did not complete".to_string())
+            }),
+        )
+        .await
+        .map_err(|error| match error {
+            serde_json::Value::String(text) => text,
+            other => other.to_string(),
+        })
+}
+
+macro_rules! define_desktop_commands {
+    (
+        remote_allowed { $($remote_name:literal => $remote_fn:path,)* }
+        local_only { $($local_name:literal => $local_fn:path,)* }
+    ) => {
+        fn desktop_local_handler() -> fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+            tauri::generate_handler![
+                $($local_fn,)*
+                $($remote_fn,)*
+            ]
+        }
+
+        fn desktop_remote_handler() -> fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
+            tauri::generate_handler![
+                $($remote_fn,)*
+            ]
+        }
+
+        fn is_desktop_command(command: &str) -> bool {
+            matches!(command, $($local_name |)* $($remote_name)|*)
+        }
+
+        fn is_remote_desktop_command(command: &str) -> bool {
+            matches!(command, $($remote_name)|*)
+        }
+    };
+}
+
+define_desktop_commands! {
+    remote_allowed {
+        "close_plugin_webview" => plugin_webview::close_plugin_webview,
+        "hide_plugin_webview" => plugin_webview::hide_plugin_webview,
+        "detect_window_material" => window_material::detect_window_material,
+        "set_window_material" => window_material::set_window_material,
+        "main_window_active" => window_activity::main_window_active,
+        "get_linux_system_theme" => linux_theme::get_linux_system_theme,
+    }
+    local_only {
+        "add_acp_account" => add_acp_account,
+        "resolve_windows_close_request" => resolve_windows_close_request,
+        "show_plugin_webview" => plugin_webview::show_plugin_webview,
+        "set_plugin_webview_bounds" => plugin_webview::set_plugin_webview_bounds,
+    }
 }
 
 fn start_linux_activation_for_main_window(_app: &tauri::AppHandle) {
@@ -266,11 +313,12 @@ fn spawn_event_bridge(core_app: &CoreAppHandle, tauri_app: tauri::AppHandle) {
 
 pub fn run(
     build_info: ecpa_core::AppBuildInfo,
+    services: Arc<dyn AppShellServices>,
     build_context: fn() -> tauri::Context<tauri::Wry>,
 ) {
     ecpa_core::init_build_info(build_info);
 
-    if let Some(code) = try_run_helper_subcommand() {
+    if let Some(code) = services.try_run_helper_subcommand() {
         if code != 0 {
             std::process::exit(code);
         }
@@ -302,7 +350,7 @@ pub fn run(
         .unwrap_or_default();
     let host = Arc::new(DesktopHostPlatform::new(data_dir));
     let core_app = CoreAppHandle::new(host.clone());
-    let bootstrap = match bootstrap_core_states(&core_app, instance_guard) {
+    let bootstrap = match services.bootstrap_core_states(&core_app, instance_guard) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
             eprintln!("{error}");
@@ -339,6 +387,7 @@ pub fn run(
                 .build(),
         )
         .manage(core_app.clone())
+        .manage(services.clone())
         .manage(window_activity::WindowActivity::default())
         .manage(plugin_webview::PluginWebviewState::default())
         .manage(MainWindowState::new(
@@ -440,6 +489,7 @@ pub fn run(
 
     let setup_core = core_app.clone();
     let setup_host = host.clone();
+    let setup_services = services.clone();
     let app = app.setup(move |app| {
         setup_host.attach(app.handle().clone());
         if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
@@ -457,17 +507,10 @@ pub fn run(
             window.set_background_color(Some(tauri::window::Color(255, 255, 255, 255)))?;
         }
         if remote_launch {
-            ecpa_app::usage::start_usage_collector(setup_core.clone());
-            ecpa_app::ranking::start_ranking_sync(setup_core.clone());
             start_linux_activation_for_main_window(app.handle());
             configure_initial_main_window(app.handle(), false)?;
-            if let Some(ack_path) = portable_update_ack.as_ref() {
-                ecpa_app::updater::acknowledge_update_runtime_with_probe(
-                    ack_path,
-                    false,
-                    || Err("Unexpected core acceptance in Remote mode".into()),
-                )?;
-            }
+            setup_services
+                .start_remote_background_services(&setup_core, portable_update_ack.as_deref())?;
             return Ok(());
         }
 
@@ -494,33 +537,18 @@ pub fn run(
         }
 
         start_linux_activation_for_main_window(app.handle());
-        start_local_background_services(&setup_core, switch_start, portable_update_ack);
+        setup_services.start_local_background_services(
+            &setup_core,
+            switch_start,
+            portable_update_ack,
+        );
 
         Ok(())
     });
 
-    let desktop_local_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
-        tauri::generate_handler![
-            add_acp_account,
-            resolve_windows_close_request,
-            plugin_webview::show_plugin_webview,
-            plugin_webview::set_plugin_webview_bounds,
-            plugin_webview::hide_plugin_webview,
-            plugin_webview::close_plugin_webview,
-            window_material::detect_window_material,
-            window_material::set_window_material,
-            window_activity::main_window_active,
-            linux_theme::get_linux_system_theme,
-        ];
-    let desktop_remote_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool =
-        tauri::generate_handler![
-            plugin_webview::close_plugin_webview,
-            plugin_webview::hide_plugin_webview,
-            window_material::detect_window_material,
-            window_material::set_window_material,
-            window_activity::main_window_active,
-            linux_theme::get_linux_system_theme,
-        ];
+    let desktop_local = desktop_local_handler();
+    let desktop_remote = desktop_remote_handler();
+    let invoke_services = services.clone();
 
     let app = app.invoke_handler(move |invoke| {
         let command = invoke.message.command().to_string();
@@ -534,39 +562,17 @@ pub fn run(
             .state::<ecpa_core::remote_cpa::RemoteCpaState>()
             .uses_external_dispatch();
 
-        let is_desktop_cmd = matches!(
-            command.as_str(),
-            "add_acp_account"
-                | "resolve_windows_close_request"
-                | "show_plugin_webview"
-                | "set_plugin_webview_bounds"
-                | "hide_plugin_webview"
-                | "close_plugin_webview"
-                | "detect_window_material"
-                | "set_window_material"
-                | "main_window_active"
-                | "get_linux_system_theme"
-        );
-        if is_desktop_cmd {
+        if is_desktop_command(&command) {
             if remote {
-                let allowed_remote_desktop = matches!(
-                    command.as_str(),
-                    "close_plugin_webview"
-                        | "hide_plugin_webview"
-                        | "detect_window_material"
-                        | "set_window_material"
-                        | "main_window_active"
-                        | "get_linux_system_theme"
-                );
-                if allowed_remote_desktop {
-                    return desktop_remote_handler(invoke);
+                if is_remote_desktop_command(&command) {
+                    return desktop_remote(invoke);
                 }
                 invoke.resolver.reject(format!(
                     "Built-in CPA operation unavailable for the selected external instance: {command}"
                 ));
                 return true;
             }
-            return desktop_local_handler(invoke);
+            return desktop_local(invoke);
         }
 
         let payload = match invoke.message.payload() {
@@ -574,8 +580,9 @@ pub fn run(
             tauri::ipc::InvokeBody::Raw(_) => serde_json::Value::Null,
         };
         let resolver = invoke.resolver;
+        let dispatch_services = invoke_services.clone();
         tauri::async_runtime::spawn(async move {
-            match ecpa_app::rpc::dispatch(core_app, &command, payload).await {
+            match dispatch_services.dispatch_rpc(core_app, command, payload).await {
                 Ok(value) => resolver.resolve(value),
                 Err(error) => resolver.reject(error),
             }
@@ -584,6 +591,7 @@ pub fn run(
     });
 
     let app = app.build(context).expect("failed to build app");
+    let run_services = services;
 
     app.run(move |app_handle, event| match event {
         #[cfg(target_os = "macos")]
@@ -599,7 +607,7 @@ pub fn run(
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
             let core_app = app_handle.state::<CoreAppHandle>();
-            shutdown_core_services(core_app.inner(), true);
+            run_services.shutdown_core_services(core_app.inner(), true);
         }
         tauri::RunEvent::ExitRequested { api, code, .. } => {
             #[cfg(windows)]
@@ -617,8 +625,9 @@ pub fn run(
                 eprintln!("Failed to save main window geometry: {error}");
             }
             let app_handle = app_handle.clone();
+            let shutdown_services = run_services.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                shutdown_core_services(&core_app, false);
+                shutdown_services.shutdown_core_services(&core_app, false);
                 app_handle.exit(code.unwrap_or(0));
             });
         }
@@ -626,7 +635,7 @@ pub fn run(
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
             let core_app = app_handle.state::<CoreAppHandle>();
-            shutdown_core_services(core_app.inner(), false);
+            run_services.shutdown_core_services(core_app.inner(), false);
         }
         _ => {}
     });

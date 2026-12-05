@@ -16,7 +16,6 @@ use crate::{
 #[cfg(not(test))]
 use crate::core_config::{core_connect_host, read_installed_core_config_settings};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
@@ -26,9 +25,7 @@ use std::{
 #[cfg(windows)]
 use std::process::Command;
 
-pub fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+pub use ecpa_runtime::sha256_bytes;
 
 pub fn ensure_json_object_entry<'a>(
     root: &'a mut serde_json::Map<String, serde_json::Value>,

@@ -306,7 +306,7 @@ pub(crate) fn build_copilot_updates(
         .collect()
 }
 
-pub(crate) fn copilot_has_marker(client: AgentClient, paths: &[PathBuf]) -> Result<bool, String> {
+pub fn copilot_has_marker(client: AgentClient, paths: &[PathBuf]) -> Result<bool, String> {
     let content = read_optional_text(&paths[0])?;
     if client == AgentClient::CopilotCli {
         Ok(parse(&paths[0], content.as_deref())?

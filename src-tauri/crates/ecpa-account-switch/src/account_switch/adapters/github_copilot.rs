@@ -83,9 +83,9 @@ fn copilot_hosts_path(home: &Path) -> PathBuf {
 pub(crate) fn is_installed(home: &Path) -> bool {
     vscode_state_db(&vscode_data_root(home)).is_file()
         || copilot_hosts_path(home).is_file()
-        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
+        || ecpa_core::runtime::agent_bridge::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
             .is_some()
-        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::CopilotCli, home)
+        || ecpa_core::runtime::agent_bridge::find_agent_executable(ecpa_core::AgentClient::CopilotCli, home)
             .is_some()
 }
 

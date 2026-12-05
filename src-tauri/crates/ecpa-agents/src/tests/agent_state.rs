@@ -1457,7 +1457,7 @@ fn direct_agent_apply_preserves_unrelated_fields_and_default_reset_removes_them(
         .exists());
     assert_eq!(test_backup_count(AgentClient::Codex, &home), 0);
 
-    let mut document = applied.parse::<toml_edit::Document>().unwrap();
+    let mut document = applied.parse::<toml_edit::DocumentMut>().unwrap();
     document["user_setting"] = toml_edit::value("changed-externally");
     fs::write(&path, document.to_string()).unwrap();
     assert_eq!(test_backup_count(AgentClient::Codex, &home), 0);

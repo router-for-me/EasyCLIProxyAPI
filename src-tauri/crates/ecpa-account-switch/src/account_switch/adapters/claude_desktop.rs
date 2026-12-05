@@ -45,7 +45,7 @@ pub(crate) fn claude_desktop_dir(home: &Path) -> PathBuf {
 
 pub(crate) fn is_installed(home: &Path) -> bool {
     claude_desktop_dir(home).is_dir()
-        || ecpa_agents::find_agent_executable(ecpa_core::AgentClient::ClaudeDesktop, home)
+        || ecpa_core::runtime::agent_bridge::find_agent_executable(ecpa_core::AgentClient::ClaudeDesktop, home)
             .is_some()
 }
 

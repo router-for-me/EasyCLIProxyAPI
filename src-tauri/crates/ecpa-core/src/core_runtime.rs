@@ -138,11 +138,8 @@ pub async fn run_core_command(
 ) -> Result<CoreStatus, String> {
     let status = run_core_command_without_proxy(app.clone(), operation).await?;
     if status.running {
-        if let Some(manager) = app.try_state::<crate::reverse_proxy::ReverseProxyManagerState>() {
-            if let Err(error) = manager
-                .restore_after_core_start(&app, app.state::<CoreProcessState>().inner())
-                .await
-            {
+        if let Some(hooks) = app.try_state::<crate::runtime::RegisteredReverseProxyHooks>() {
+            if let Err(error) = hooks.0.restore_after_core_start(app.clone()).await {
                 eprintln!("Failed to restore reverse proxy after kernel start: {error}");
             }
         }
@@ -798,7 +795,7 @@ pub(crate) async fn restart_core_process(app: crate::runtime::AppHandle) -> Resu
     Ok(status)
 }
 
-pub(crate) async fn restart_core_for_proxy(app: crate::runtime::AppHandle) -> Result<CoreStatus, String> {
+pub async fn restart_core_for_proxy(app: crate::runtime::AppHandle) -> Result<CoreStatus, String> {
     let status = run_core_command_without_proxy(app.clone(), restart_core_process_with_state).await?;
     emit_core_status(&app, &status);
     Ok(status)
@@ -1706,7 +1703,7 @@ impl std::fmt::Display for CoreStartupFailure {
     }
 }
 
-pub(crate) fn core_start_log_path(install_dir: &Path, auth_dir: &str) -> Result<PathBuf, String> {
+pub fn core_start_log_path(install_dir: &Path, auth_dir: &str) -> Result<PathBuf, String> {
     Ok(core_logs_dir_path(auth_dir, install_dir)?.join("core-start-output.log"))
 }
 
@@ -2110,7 +2107,7 @@ pub fn configure_networked_command(command: &mut Command, proxy_url: &str) {
         .env("no_proxy", "localhost,127.0.0.1,::1");
 }
 
-pub(crate) fn stop_core_process_inner(process_state: &CoreProcessState) -> Result<(), String> {
+pub fn stop_core_process_inner(process_state: &CoreProcessState) -> Result<(), String> {
     stop_core_processes(process_state, true)
 }
 
@@ -2168,52 +2165,9 @@ pub fn core_install_dir() -> Result<PathBuf, String> {
     Ok(core_base_dir()?.join("cpa-core"))
 }
 
-pub fn executable_dir() -> Result<PathBuf, String> {
-    let exe_path = env::current_exe().map_err(|err| format!("Failed to read current executable path: {err}"))?;
-    exe_path
-        .parent()
-        .map(|path| path.to_path_buf())
-        .ok_or_else(|| format!("Current executable path has no parent directory: {}", path_to_string(&exe_path)))
-}
-
-pub fn macos_app_resources_dir(executable_dir: &Path) -> Option<PathBuf> {
-    if executable_dir.file_name().and_then(|name| name.to_str()) != Some("MacOS") {
-        return None;
-    }
-    let contents_dir = executable_dir.parent()?;
-    if contents_dir.file_name().and_then(|name| name.to_str()) != Some("Contents") {
-        return None;
-    }
-    let app_dir = contents_dir.parent()?;
-    if app_dir.extension().and_then(|extension| extension.to_str()) != Some("app") {
-        return None;
-    }
-    Some(contents_dir.join("Resources"))
-}
-
-static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-pub fn set_data_dir_override(path: PathBuf) {
-    let _ = DATA_DIR_OVERRIDE.set(path);
-}
-
-pub fn core_base_dir() -> Result<PathBuf, String> {
-    if let Some(dir) = DATA_DIR_OVERRIDE.get() {
-        return Ok(dir.clone());
-    }
-    let executable_dir = executable_dir()?;
-    #[cfg(target_os = "macos")]
-    if macos_app_resources_dir(&executable_dir).is_some() {
-        let home_dir = env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "Unable to determine macOS user directory".to_string())?;
-        return Ok(home_dir
-            .join("Library")
-            .join("Application Support")
-            .join("com.cpa.gui"));
-    }
-    Ok(executable_dir)
-}
+pub use ecpa_runtime::{
+    core_base_dir, executable_dir, macos_app_resources_dir, path_to_string, set_data_dir_override,
+};
 
 pub(crate) fn bundled_core_locations(
     base_dir: &Path,
@@ -3611,8 +3565,4 @@ fn launched_by_session_autostart() -> bool {
 
 pub fn should_start_core_on_launch(config: &GuiConfigFile) -> bool {
     config.start_core_on_launch || config.run_on_startup
-}
-
-pub fn path_to_string(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
 }

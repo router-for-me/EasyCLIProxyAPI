@@ -10,27 +10,7 @@ name = "ecpa-web"
 path = "src/main.rs"
 
 [dependencies]
-axum = { version = "0.8", features = ["http1", "json", "multipart", "tokio"] }
-base64.workspace = true
 ecpa-app = { path = "../ecpa-app" }
 ecpa-core = { path = "../ecpa-core" }
-futures-util.workspace = true
-getrandom.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-mime_guess.workspace = true
-reqwest.workspace = true
+ecpa-web-server = { path = "../ecpa-web-server" }
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
-rustls.workspace = true
-rustls-pemfile.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-sha2.workspace = true
-tokio.workspace = true
-tokio-rustls.workspace = true
-tokio-util.workspace = true
-toml.workspace = true
-tower.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true

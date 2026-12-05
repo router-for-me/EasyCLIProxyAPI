@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { readFileSync } from 'node:fs';
 
-const source = readFileSync(new URL('../src-tauri/src/usage.rs', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../src-tauri/crates/ecpa-usage/src/usage.rs', import.meta.url), 'utf8');
 function sqlForFunction(name: string) {
   const start = source.indexOf('fn ' + name + '(');
   if (start < 0) throw new Error('Missing function: ' + name);

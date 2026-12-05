@@ -27,11 +27,29 @@ const EXCLUDED_SHELL_CRATES = new Set(['cpa-gui', 'ecpa-web']);
  * Non-`src-tauri/` tracked files embedded at compile time via `include_str!` /
  * `include_bytes!` by internal library crates.
  */
-const EXTRA_EMBEDDED_INPUTS = [
+export const EXTRA_EMBEDDED_INPUTS = [
   'plugins/acp-responses/codex-acp-instructions.md',
   'src/services/deepSeekHarnessSchema.json',
   'src/services/claudeDesktopModelRules.json',
 ];
+
+/**
+ * Returns true for crate-internal paths that only participate in `cargo test`
+ * and never affect `cargo build --release` library artifacts.
+ */
+export function isTestOnlyCrateRelativePath(crateRelativePath) {
+  const normalized = crateRelativePath.replaceAll('\\', '/');
+  return (
+    normalized.startsWith('tests/') ||
+    normalized.startsWith('src/tests/') ||
+    normalized === 'src/tests.rs' ||
+    normalized === 'src/test_state.rs' ||
+    normalized.includes('/tests/') ||
+    normalized.includes('/fixtures/') ||
+    normalized.endsWith('/tests.rs') ||
+    normalized.endsWith('_tests.rs')
+  );
+}
 
 export function discoverInternalLibraryCrates(rootDir = defaultRoot) {
   const cratesDir = join(rootDir, 'src-tauri', 'crates');
@@ -135,7 +153,13 @@ export function computeWorkspaceCacheKey({
 
   const inputFiles = [];
   for (const crateName of discoverInternalLibraryCrates(rootDir)) {
-    collectFilesRecursively(join(rootDir, 'src-tauri', 'crates', crateName), inputFiles);
+    const crateDir = join(rootDir, 'src-tauri', 'crates', crateName);
+    const crateFiles = collectFilesRecursively(crateDir, []);
+    for (const filePath of crateFiles) {
+      const crateRel = relative(crateDir, filePath);
+      if (isTestOnlyCrateRelativePath(crateRel)) continue;
+      inputFiles.push(filePath);
+    }
   }
   collectFilesRecursively(join(rootDir, 'src-tauri', 'resources'), inputFiles);
   for (const rel of EXTRA_EMBEDDED_INPUTS) {
@@ -177,27 +201,45 @@ function newestFileMtimeMs(dirPath) {
   return latest;
 }
 
+function fingerprintArtifactKind(fpEntryDir) {
+  try {
+    const files = readdirSync(fpEntryDir);
+    if (files.some((file) => file.startsWith('run-build-script-'))) return 'run-build-script';
+    if (files.some((file) => file.startsWith('build-script-'))) return 'build-script';
+    if (files.some((file) => file.startsWith('bin-'))) return 'bin';
+    if (files.some((file) => file.startsWith('lib-'))) return 'lib';
+  } catch {
+    return 'unknown';
+  }
+  return 'unknown';
+}
+
 function selectActiveCrateFingerprints(fpDir, crateNames) {
-  // For each internal crate in a profile dir, keep only the newest active Cargo
-  // metadata hash so stale hashes restored from partial cache hits never accumulate.
+  // For each internal crate and artifact kind (e.g. `lib`, `build-script`,
+  // `run-build-script`) in a profile dir, keep only the newest active Cargo
+  // metadata hash so stale hashes restored from partial cache hits never
+  // accumulate while build-script crates remain fully staged if ever added.
   const active = new Map();
   if (!existsSync(fpDir)) return active;
   const entries = readdirSync(fpDir);
   for (const name of crateNames) {
     const underscored = name.replaceAll('-', '_');
     const pattern = new RegExp(`^(?:${escapeRegExp(name)}|${escapeRegExp(underscored)})-([0-9a-f]+)$`);
-    let best = null;
+    const bestByKind = new Map();
     for (const entry of entries) {
       const match = entry.match(pattern);
       if (!match) continue;
       const hash = match[1];
-      const mtimeMs = newestFileMtimeMs(join(fpDir, entry));
-      if (!best || mtimeMs > best.mtimeMs) {
-        best = { entry, hash, underscored, mtimeMs };
+      const fullEntry = join(fpDir, entry);
+      const kind = fingerprintArtifactKind(fullEntry);
+      const mtimeMs = newestFileMtimeMs(fullEntry);
+      const prev = bestByKind.get(kind);
+      if (!prev || mtimeMs > prev.mtimeMs) {
+        bestByKind.set(kind, { entry, hash, underscored, kind, mtimeMs });
       }
     }
-    if (best) {
-      active.set(name, best);
+    for (const [kind, record] of bestByKind.entries()) {
+      active.set(`${name}:${kind}`, record);
     }
   }
   return active;
@@ -255,7 +297,8 @@ export function stageWorkspaceArtifacts({
     const activeByCrate = selectActiveCrateFingerprints(fpDir, crateNames);
 
     const depMatchers = [];
-    for (const { entry, hash, underscored } of activeByCrate.values()) {
+    const buildDirNames = new Set();
+    for (const { entry, hash, underscored, kind } of activeByCrate.values()) {
       copyPreservingMtime(
         join(fpDir, entry),
         join(stagingDir, label, '.fingerprint', entry),
@@ -264,6 +307,22 @@ export function stageWorkspaceArtifacts({
       depMatchers.push(
         new RegExp(`^(?:lib)?${escapeRegExp(underscored)}-${escapeRegExp(hash)}(?:\\.|$)`),
       );
+      if (kind === 'build-script' || kind === 'run-build-script') {
+        buildDirNames.add(entry);
+      }
+    }
+
+    const buildDir = join(profileDir, 'build');
+    if (existsSync(buildDir) && buildDirNames.size > 0) {
+      for (const entry of buildDirNames) {
+        const srcBuildEntry = join(buildDir, entry);
+        if (existsSync(srcBuildEntry)) {
+          copyPreservingMtime(
+            srcBuildEntry,
+            join(stagingDir, label, 'build', entry),
+          );
+        }
+      }
     }
 
     const depsDir = join(profileDir, 'deps');
@@ -325,6 +384,16 @@ export function restoreWorkspaceArtifacts({
           join(profileDir, 'deps', entry),
         );
         restoredDeps += 1;
+      }
+    }
+
+    const stagedBuildDir = join(stagingDir, label, 'build');
+    if (existsSync(stagedBuildDir)) {
+      for (const entry of readdirSync(stagedBuildDir)) {
+        copyPreservingMtime(
+          join(stagedBuildDir, entry),
+          join(profileDir, 'build', entry),
+        );
       }
     }
   }

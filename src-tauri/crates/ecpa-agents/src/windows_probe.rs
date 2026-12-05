@@ -709,7 +709,7 @@ pub(crate) fn find_windows_appx_app_id(prefixes: &[&str]) -> Option<String> {
         .find_map(|package| windows_appx_app_id(&package))
 }
 
-pub(crate) fn find_windows_claude_app_id() -> Option<String> {
+pub fn find_windows_claude_app_id() -> Option<String> {
     find_windows_appx_app_id(CLAUDE_DESKTOP_APPX_PREFIXES)
 }
 
@@ -763,7 +763,7 @@ pub(crate) fn windows_path_key(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-pub(crate) fn windows_process_matches_stop_target(
+pub fn windows_process_matches_stop_target(
     process_path: &Path,
     executable: Option<&Path>,
     install_root: Option<&Path>,
@@ -798,7 +798,7 @@ pub(crate) fn windows_process_matches_stop_target(
     false
 }
 
-pub(crate) fn windows_desktop_stop_target(
+pub fn windows_desktop_stop_target(
     target: &DesktopAppTarget,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
     match target {
@@ -872,7 +872,7 @@ fn terminate_windows_process(process_id: u32) {
     }
 }
 
-pub(crate) fn stop_windows_matching_processes(
+pub fn stop_windows_matching_processes(
     executable: Option<&Path>,
     install_root: Option<&Path>,
     image_names: &[&str],

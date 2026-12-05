@@ -1737,7 +1737,7 @@ pub(crate) fn prepare_claude_code_managed_removal(
 }
 
 pub(crate) fn prepare_codex_managed_removal(paths: &[PathBuf]) -> Result<Images, String> {
-    use toml_edit::{Document, Item};
+    use toml_edit::{DocumentMut as Document, Item};
 
     let Some(path) = paths.first() else {
         return Err("Codex configuration path is unavailable on the current platform".to_string());
@@ -1888,7 +1888,7 @@ pub(crate) fn prepare_managed_toml_client_removal(
     default_section: Option<&str>,
     default_key: &str,
 ) -> Result<Images, String> {
-    use toml_edit::{Document, Item};
+    use toml_edit::{DocumentMut as Document, Item};
 
     let Some(path) = paths.first() else {
         return Err(format!("{label} configuration path is unavailable on the current platform"));
@@ -3468,7 +3468,7 @@ pub(crate) fn build_codex_agent_config_with_oauth(
     model: &str,
     oauth_configuration: bool,
 ) -> Result<String, String> {
-    use toml_edit::{value, Document, Item, Table};
+    use toml_edit::{value, DocumentMut as Document, Item, Table};
 
     let mut document = match existing.filter(|value| !value.trim().is_empty()) {
         Some(value) => value
@@ -3587,13 +3587,15 @@ pub(crate) fn restore_codex_table_item(
     let original_item = original.and_then(|table| table.get(key)).cloned();
     if let Some(item) = original_item {
         let existed = current.contains_key(key);
-        let original_key_decor = original.and_then(|table| table.key_decor(key)).cloned();
+        let original_key_decor = original
+            .and_then(|table| table.key(key))
+            .map(|k| k.leaf_decor().clone());
         set_codex_table_item(current, key, item);
         if !existed {
-            if let (Some(current_decor), Some(original_decor)) =
-                (current.key_decor_mut(key), original_key_decor)
+            if let (Some(mut current_key), Some(original_decor)) =
+                (current.key_mut(key), original_key_decor)
             {
-                *current_decor = original_decor;
+                *current_key.leaf_decor_mut() = original_decor;
             }
         }
     } else {
@@ -3604,8 +3606,8 @@ pub(crate) fn restore_codex_table_item(
 pub(crate) fn parse_codex_document(
     content: Option<&str>,
     label: &str,
-) -> Result<toml_edit::Document, String> {
-    use toml_edit::Document;
+) -> Result<toml_edit::DocumentMut, String> {
+    use toml_edit::DocumentMut as Document;
 
     match content.filter(|value| !value.trim().is_empty()) {
         Some(value) => value
@@ -3615,7 +3617,7 @@ pub(crate) fn parse_codex_document(
     }
 }
 
-pub(crate) fn codex_provider_table(document: &toml_edit::Document) -> Option<&toml_edit::Table> {
+pub(crate) fn codex_provider_table(document: &toml_edit::DocumentMut) -> Option<&toml_edit::Table> {
     document
         .as_table()
         .get("model_providers")
@@ -3625,7 +3627,7 @@ pub(crate) fn codex_provider_table(document: &toml_edit::Document) -> Option<&to
 }
 
 pub(crate) fn ensure_codex_provider_table(
-    document: &mut toml_edit::Document,
+    document: &mut toml_edit::DocumentMut,
 ) -> Result<&mut toml_edit::Table, String> {
     use toml_edit::{Item, Table};
 
@@ -3665,11 +3667,11 @@ pub(crate) fn merge_missing_codex_table_items(
 }
 
 pub(crate) fn codex_selected_profile_settings(
-    document: &toml_edit::Document,
-) -> Option<toml_edit::Document> {
+    document: &toml_edit::DocumentMut,
+) -> Option<toml_edit::DocumentMut> {
     let name = document.get("profile")?.as_str()?;
     let profile = document.get("profiles")?.as_table()?.get(name)?.as_table()?;
-    let mut settings = toml_edit::Document::new();
+    let mut settings = toml_edit::DocumentMut::new();
     for (key, item) in profile.iter() {
         let mut item = item.clone();
         if let (Some(selected), Some(root)) = (
@@ -4109,7 +4111,7 @@ pub(crate) fn build_zcode_agent_config(
         rule.get("providerId").and_then(serde_json::Value::as_str)
             != Some(MANAGED_AGENT_PROVIDER_ID)
     });
-    let catalog = crate::usage::load_model_capabilities_snapshot();
+    let catalog = ecpa_model_catalog::load_model_capabilities_snapshot();
     let mut manual_updates = Vec::new();
     for option in ordered {
         let manual = existing_manual_rules.get(&option.name);

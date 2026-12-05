@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::{json, Map, Value};
-use toml_edit::{value, Document};
+use toml_edit::{value, DocumentMut as Document};
 
 const SETTINGS_FILE: &str = "config.toml";
 const MODELS_FILE: &str = "models.json";
@@ -27,7 +27,7 @@ pub(crate) fn stepcode_config_paths(home: &Path) -> Vec<PathBuf> {
     vec![root.join(SETTINGS_FILE), root.join(MODELS_FILE)]
 }
 
-pub(crate) fn find_stepcode_desktop_executable(home: &Path) -> Option<PathBuf> {
+pub fn find_stepcode_desktop_executable(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let executable = "StepCode.exe";

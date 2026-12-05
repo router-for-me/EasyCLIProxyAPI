@@ -116,6 +116,7 @@ test('service IPC commands are registered and have browser mock contracts', () =
   const registered = new Set([
     ...[...desktopBackend.matchAll(/generate_handler!\[([\s\S]*?)\]/g)]
       .flatMap(match => match[1].match(/\b\w+\b/g) ?? []),
+    ...[...desktopBackend.matchAll(/"([a-z0-9_]+)"\s*=>/g)].map(match => match[1]),
     ...[...coreRpc.matchAll(/"([a-z0-9_]+)"\s*=>/g)].map(match => match[1]),
   ]);
   const mocked = new Set<string>();

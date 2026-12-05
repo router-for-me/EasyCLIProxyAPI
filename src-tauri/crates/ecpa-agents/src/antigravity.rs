@@ -201,7 +201,7 @@ pub(crate) fn restore_antigravity_config(
     }
 }
 
-pub(crate) fn antigravity_has_marker(
+pub fn antigravity_has_marker(
     _client: AgentClient,
     paths: &[PathBuf],
 ) -> Result<bool, String> {
@@ -264,7 +264,7 @@ pub(crate) fn prepare_antigravity_removal(
         .collect()
 }
 
-pub(crate) fn antigravity_cli_helper_arguments(home: &Path) -> Vec<String> {
+pub fn antigravity_cli_helper_arguments(home: &Path) -> Vec<String> {
     vec!["--cpa-antigravity-cli".into(), path_to_string(home)]
 }
 
@@ -272,7 +272,7 @@ pub(crate) fn antigravity_helper_requested(args: &[std::ffi::OsString]) -> bool 
     args.get(1).is_some_and(|a| a == "--cpa-antigravity-cli")
 }
 
-pub(super) fn validate_managed_antigravity_arguments(arguments: &[String]) -> Result<(), String> {
+pub fn validate_managed_antigravity_arguments(arguments: &[String]) -> Result<(), String> {
     if arguments.iter().any(|argument| {
         matches!(argument.split('=').next(), Some("--model" | "--gemini_dir"))
     }) {

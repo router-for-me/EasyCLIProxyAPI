@@ -9,6 +9,7 @@ description = "Antigravity ACP bridge and account pool for EasyCLIProxyAPI"
 base64.workspace = true
 ecpa-core = { path = "../ecpa-core" }
 ecpa-macros = { path = "../ecpa-macros" }
+ecpa-runtime = { path = "../ecpa-runtime" }
 futures-util.workspace = true
 getrandom.workspace = true
 http-body-util.workspace = true

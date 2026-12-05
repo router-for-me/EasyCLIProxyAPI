@@ -11,12 +11,10 @@ base64.workspace = true
 chrono.workspace = true
 ecpa-core = { path = "../ecpa-core" }
 ecpa-macros = { path = "../ecpa-macros" }
+ecpa-runtime = { path = "../ecpa-runtime" }
 ecpa-usage = { path = "../ecpa-usage" }
 flate2.workspace = true
 getrandom.workspace = true
-http-body-util.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
@@ -27,3 +25,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true

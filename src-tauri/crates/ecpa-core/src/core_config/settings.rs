@@ -914,67 +914,12 @@ fn write_bytes_directly_inner(
     Ok(())
 }
 
-pub fn write_bytes_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("Failed to create configuration directory {}: {error}", path_to_string(directory)))?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("config.yaml");
-    let temporary_path = directory.join(format!(
-        ".{file_name}.tmp.{}.{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-
-    let write_result = (|| -> io::Result<()> {
-        let mut file = File::create(&temporary_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-        drop(file);
-        replace_file_atomically(&temporary_path, path)
-    })();
-
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temporary_path);
-        return Err(format!(
-            "Failed to write configuration atomically {}: {error}",
-            path_to_string(path)
-        ));
-    }
-
-    remember_software_write(path, content);
-
-    Ok(())
-}
-
-pub fn normalized_config_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-pub fn remember_software_write(path: &Path, content: &[u8]) {
-    if let Ok(mut hashes) = CONFIG_WRITE_HASHES.lock() {
-        hashes.insert(normalized_config_path(path), sha256_bytes(content));
-    }
-}
-
-pub fn consume_software_write(path: &Path) -> bool {
-    let Ok(content) = fs::read(path) else {
-        return false;
-    };
-    let key = normalized_config_path(path);
-    let hash = sha256_bytes(&content);
-    let Ok(mut hashes) = CONFIG_WRITE_HASHES.lock() else {
-        return false;
-    };
-    hashes
-        .remove(&key)
-        .is_some_and(|expected_hash| expected_hash == hash)
-}
+pub use ecpa_runtime::{
+    consume_software_write, is_wsl_path, normalized_config_path, remember_software_write,
+    replace_file_atomically, write_bytes_atomically,
+};
+#[cfg(windows)]
+pub use ecpa_runtime::retry_windows_file_replace;
 
 #[doc(hidden)]
 pub fn write_yaml_if_changed(path: &Path, content: &str) -> Result<bool, String> {
@@ -993,111 +938,6 @@ pub fn write_core_config_if_changed(path: &Path, content: &str) -> Result<bool, 
     }
     write_bytes_directly(path, content.as_bytes())?;
     Ok(true)
-}
-
-#[cfg(not(windows))]
-pub fn replace_file_atomically(
-    temporary_path: &Path,
-    destination_path: &Path,
-) -> io::Result<()> {
-    fs::rename(temporary_path, destination_path)
-}
-
-#[cfg(windows)]
-pub fn retry_windows_file_replace(
-    mut replace: impl FnMut() -> io::Result<()>,
-    mut wait: impl FnMut(Duration),
-) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-        ERROR_UNABLE_TO_REMOVE_REPLACED,
-    };
-
-    let mut delays = [50, 100, 200, 400, 800].into_iter();
-    loop {
-        match replace() {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                let retryable = matches!(
-                    error.raw_os_error().map(|code| code as u32),
-                    Some(
-                        ERROR_ACCESS_DENIED
-                            | ERROR_LOCK_VIOLATION
-                            | ERROR_SHARING_VIOLATION
-                            | ERROR_UNABLE_TO_REMOVE_REPLACED
-                    )
-                );
-                if retryable {
-                    if let Some(delay) = delays.next() {
-                        wait(Duration::from_millis(delay));
-                        continue;
-                    }
-                }
-                return Err(error);
-            }
-        }
-    }
-}
-
-pub fn is_wsl_path(path: &Path) -> bool {
-    let normalized = path
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
-    let unc = normalized
-        .strip_prefix("\\\\?\\unc\\")
-        .or_else(|| normalized.strip_prefix("\\\\"));
-    unc.and_then(|value| value.split_once('\\'))
-        .is_some_and(|(server, share)| {
-            (server.eq_ignore_ascii_case("wsl$") || server.eq_ignore_ascii_case("wsl.localhost"))
-                && !share.split('\\').next().unwrap_or_default().is_empty()
-        })
-}
-
-#[cfg(windows)]
-pub fn replace_file_atomically(
-    temporary_path: &Path,
-    destination_path: &Path,
-) -> io::Result<()> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::{Foundation::ERROR_NOT_SUPPORTED, Storage::FileSystem::ReplaceFileW};
-
-    let destination = destination_path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let replacement = temporary_path
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    retry_windows_file_replace(
-        || {
-            if is_wsl_path(destination_path) || !destination_path.exists() {
-                return fs::rename(temporary_path, destination_path);
-            }
-            let replaced = unsafe {
-                ReplaceFileW(
-                    destination.as_ptr(),
-                    replacement.as_ptr(),
-                    ptr::null(),
-                    0,
-                    ptr::null(),
-                    ptr::null(),
-                )
-            };
-            if replaced == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(ERROR_NOT_SUPPORTED as i32) {
-                    return fs::rename(temporary_path, destination_path);
-                }
-                return Err(error);
-            }
-            Ok(())
-        },
-        thread::sleep,
-    )
 }
 
 pub fn fixed_oauth_dir() -> Result<PathBuf, String> {
@@ -2381,7 +2221,7 @@ pub fn write_webui_config_to_path(
     config_path: &Path,
     webui: &WebUiFileConfig,
 ) -> Result<(), String> {
-    use toml_edit::{value, Document, Item, Table};
+    use toml_edit::{value, DocumentMut as Document, Item, Table};
 
     let _guard = GUI_CONFIG_FILE_LOCK
         .lock()
@@ -2559,7 +2399,7 @@ pub fn patch_gui_config_fields_at<F>(
 where
     F: FnOnce(&mut toml_edit::Table),
 {
-    use toml_edit::Document;
+    use toml_edit::DocumentMut as Document;
 
     let _guard = GUI_CONFIG_FILE_LOCK
         .lock()
@@ -2614,7 +2454,7 @@ fn write_gui_config_to_path_unlocked(
     config_path: &Path,
     record_software_write: bool,
 ) -> Result<(), String> {
-    use toml_edit::{value, Array, Document, InlineTable, Item, Value};
+    use toml_edit::{value, Array, DocumentMut as Document, InlineTable, Item, Value};
 
     validate_gui_config(config)?;
     let existing = fs::read_to_string(config_path).ok();

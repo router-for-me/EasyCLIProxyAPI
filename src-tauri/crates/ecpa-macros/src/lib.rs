@@ -175,9 +175,9 @@ pub fn ecpa_command(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
         #[doc(hidden)]
         pub fn #rpc_ident(
-            __ecpa_app: ::ecpa_core::runtime::AppHandle,
+            __ecpa_app: ::ecpa_runtime::AppHandle,
             __ecpa_raw_args: serde_json::Value,
-        ) -> ::ecpa_core::runtime::RpcFuture {
+        ) -> ::ecpa_runtime::RpcFuture {
             Box::pin(async move {
                 #deserialize_block
                 #(#state_bindings)*

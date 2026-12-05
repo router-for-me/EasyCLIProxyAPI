@@ -1,6 +1,6 @@
 use super::*;
 
-pub(crate) fn find_deepseek_harness_desktop_application(home: &Path) -> Option<PathBuf> {
+pub fn find_deepseek_harness_desktop_application(home: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let local = agent_configuration_environment("LOCALAPPDATA")
