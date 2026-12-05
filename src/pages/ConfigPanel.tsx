@@ -383,7 +383,7 @@ export function ConfigPanelPage() {
   const [webUiConfirmPassword, setWebUiConfirmPassword] = useState('');
   const [showWebUiPassword, setShowWebUiPassword] = useState(false);
   const [webUiPasswordError, setWebUiPasswordError] = useState('');
-  const webUiPasswordSupported = webUiNetworkSupported && webAuthStatus.authRequired && !webUiNetwork?.noAuth;
+  const webUiPasswordSupported = webUiNetworkSupported && webAuthStatus.authRequired;
 
   const discardWebUiPasswordDraft = () => {
     setWebUiCurrentPassword('');
@@ -2109,7 +2109,7 @@ export function ConfigPanelPage() {
                         </SettingsHelp>
                       </div>
                       <p className="config-service-row-desc">{st('webUiNetworkSubtitle')}</p>
-                      {webUiNetwork && (webUiNetworkOverridden || webUiNetwork.restartRequired || webUiNetwork.noAuth) ? (
+                      {webUiNetwork && (webUiNetworkOverridden || webUiNetwork.restartRequired) ? (
                         <div className="config-service-row-meta">
                           {webUiNetworkOverridden ? (
                             <span className="config-service-meta-item is-warn" title={st('webUiNetworkOverrideNotice')}>
@@ -2128,25 +2128,19 @@ export function ConfigPanelPage() {
                               <span>{st('webUiNetworkRestartPendingShort')}</span>
                             </span>
                           ) : null}
-                          {webUiNetwork.noAuth ? (
-                            <span className="config-service-meta-item" title={st('webUiNetworkNoAuthNotice')}>
-                              <span className="config-service-meta-dot" aria-hidden="true" />
-                              <span>{st('webUiNetworkNoAuthShort')}</span>
-                            </span>
-                          ) : null}
                         </div>
                       ) : null}
                     </div>
                     <div className="config-service-row-controls">
                       <label
                         className="config-proxy-system-toggle"
-                        title={webUiNetwork?.noAuth ? st('webUiNetworkNoAuthNotice') : st('webUiNetworkRestartHint')}
+                        title={st('webUiNetworkRestartHint')}
                       >
                         <span>{t('kernel.control.allowLan')}</span>
                         <Switch
                           aria-label={`${st('webUiNetworkTitle')} ${t('kernel.control.allowLanAria')}`}
                           checked={webUiAllowLanDraft}
-                          disabled={webUiNetworkLoading || busyAction !== null || Boolean(webUiNetwork?.noAuth)}
+                          disabled={webUiNetworkLoading || busyAction !== null}
                           onChange={(event) => {
                             setWebUiHostDraft(event.currentTarget.checked ? '0.0.0.0' : '127.0.0.1');
                             setWebUiHostError('');

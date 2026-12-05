@@ -83,7 +83,6 @@ fn shared_test_core_dir() -> PathBuf {
 
 fn test_state_with_host_and_gui(
     host_addr: &str,
-    no_auth: bool,
     file_config: WebUiFileConfig,
     gui_config: ecpa_core::GuiConfigFile,
 ) -> (AppState, PathBuf) {
@@ -107,7 +106,6 @@ fn test_state_with_host_and_gui(
         } else {
             Some("test-pass-1234".to_string())
         },
-        no_auth,
         trust_proxy: false,
         trusted_proxy_cidrs: Vec::new(),
         tls_cert: None,
@@ -140,30 +138,21 @@ fn test_state_with_host_and_gui(
     (state, dir)
 }
 
-fn test_state_with_host(
-    host_addr: &str,
-    no_auth: bool,
-    file_config: WebUiFileConfig,
-) -> (AppState, PathBuf) {
-    test_state_with_host_and_gui(
-        host_addr,
-        no_auth,
-        file_config,
-        ecpa_core::GuiConfigFile::default(),
-    )
+fn test_state_with_host(host_addr: &str, file_config: WebUiFileConfig) -> (AppState, PathBuf) {
+    test_state_with_host_and_gui(host_addr, file_config, ecpa_core::GuiConfigFile::default())
 }
 
-fn test_state_with(no_auth: bool, file_config: WebUiFileConfig) -> (AppState, PathBuf) {
-    test_state_with_host(DEFAULT_WEB_HOST, no_auth, file_config)
+fn test_state_with(file_config: WebUiFileConfig) -> (AppState, PathBuf) {
+    test_state_with_host(DEFAULT_WEB_HOST, file_config)
 }
 
-fn test_state(no_auth: bool) -> (AppState, PathBuf) {
-    test_state_with(no_auth, WebUiFileConfig::default())
+fn test_state() -> (AppState, PathBuf) {
+    test_state_with(WebUiFileConfig::default())
 }
 
 #[tokio::test]
 async fn auth_login_rpc_rotation_and_csrf_flow_end_to_end() {
-    let (state, dir) = test_state(false);
+    let (state, dir) = test_state();
     let router = build_router(state);
 
     // Auth status reports standalone password mode with Cache-Control: no-store
@@ -424,7 +413,7 @@ async fn auth_login_rpc_rotation_and_csrf_flow_end_to_end() {
 async fn standalone_webui_password_is_independent_from_cpa_management_key() {
     let mut file_cfg = WebUiFileConfig::default();
     file_cfg.password_hash = Some(hash_password("standalone-strong-password-42").unwrap());
-    let (state, dir) = test_state_with(false, file_cfg);
+    let (state, dir) = test_state_with(file_cfg);
     assert_eq!(state.auth.auth_mode_str(), "password");
     let router = build_router(state);
 
@@ -464,7 +453,7 @@ async fn standalone_webui_password_is_independent_from_cpa_management_key() {
 
 #[tokio::test]
 async fn non_loopback_webui_allows_changing_cpa_management_key_freely() {
-    let (state, dir) = test_state_with_host("0.0.0.0", false, WebUiFileConfig::default());
+    let (state, dir) = test_state_with_host("0.0.0.0", WebUiFileConfig::default());
     let router = build_router(state);
 
     let login = router
@@ -513,7 +502,7 @@ async fn non_loopback_webui_allows_changing_cpa_management_key_freely() {
 
 #[tokio::test]
 async fn webui_network_endpoints_persist_to_config_toml_webui_section() {
-    let (state, dir) = test_state(false);
+    let (state, dir) = test_state();
     let router = build_router(state);
 
     let login = router
@@ -598,23 +587,37 @@ async fn webui_network_endpoints_persist_to_config_toml_webui_section() {
 }
 
 #[tokio::test]
-async fn webui_network_rejects_non_loopback_when_no_auth_enabled() {
-    let (state, dir) = test_state(true);
+async fn dns_rebinding_requests_without_session_cookie_are_rejected() {
+    let (state, dir) = test_state();
     let router = build_router(state);
 
-    let resp = router
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/webui/network")
-                .header("x-ecpa-client", "webui")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"host":"0.0.0.0","port":9317}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    for (method, uri, body) in [
+        (Method::POST, "/api/rpc/get_runtime_capabilities", ""),
+        (Method::GET, "/api/webui/network", ""),
+        (
+            Method::POST,
+            "/api/webui/network",
+            r#"{"host":"0.0.0.0","port":9317}"#,
+        ),
+        (Method::GET, "/api/events", ""),
+        (Method::GET, "/v0/management/config", ""),
+    ] {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "rebind.attacker.test:9317")
+            .header(header::ORIGIN, "http://rebind.attacker.test:9317")
+            .header("x-ecpa-client", "webui");
+        if !body.is_empty() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        let resp = router
+            .clone()
+            .oneshot(builder.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "uri={uri}");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -637,7 +640,6 @@ async fn first_run_auto_generates_password_for_login() {
         port_source: crate::config::SettingSource::Default,
         data_dir: dir.clone(),
         password_override: None,
-        no_auth: false,
         trust_proxy: false,
         trusted_proxy_cidrs: Vec::new(),
         tls_cert: None,
@@ -806,7 +808,7 @@ async fn plugin_management_and_core_api_proxy_routes_forward_auth_and_stream_cor
     ))
     .unwrap();
     let (state, dir) =
-        test_state_with_host_and_gui(DEFAULT_WEB_HOST, false, WebUiFileConfig::default(), gui_cfg);
+        test_state_with_host_and_gui(DEFAULT_WEB_HOST, WebUiFileConfig::default(), gui_cfg);
     let router = build_router(state);
 
     // Unauthenticated /v1/models must be rejected with 401 (never SPA index.html)

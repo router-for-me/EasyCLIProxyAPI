@@ -29,14 +29,12 @@ const LOGIN_IDLE_RESET: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthMode {
-    None,
     PasswordHash,
 }
 
 impl AuthMode {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::None => "none",
             Self::PasswordHash => "password",
         }
     }
@@ -51,6 +49,7 @@ pub struct VerifiedSession {
 pub struct AuthBootstrap {
     pub auth: AuthManager,
     pub generated_password: Option<String>,
+    pub password_updated: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -59,7 +58,6 @@ pub struct WebServerRuntimeInfo {
     pub active_port: u16,
     pub host_source: SettingSource,
     pub port_source: SettingSource,
-    pub no_auth: bool,
     pub tls_enabled: bool,
 }
 
@@ -70,7 +68,6 @@ impl From<&WebServerConfig> for WebServerRuntimeInfo {
             active_port: config.port,
             host_source: config.host_source,
             port_source: config.port_source,
-            no_auth: config.no_auth,
             tls_enabled: config.tls_enabled(),
         }
     }
@@ -86,7 +83,6 @@ pub struct WebUiNetworkSettings {
     pub host_source: SettingSource,
     pub port_source: SettingSource,
     pub allow_lan: bool,
-    pub no_auth: bool,
     pub tls_enabled: bool,
     pub restart_required: bool,
     pub config_path: String,
@@ -142,6 +138,7 @@ impl AuthManager {
         let mut file_config = config.file_config.clone();
         let mut dirty = false;
         let mut generated_password = None;
+        let mut password_updated = false;
 
         if file_config.host.is_none() {
             file_config.host = Some(DEFAULT_WEB_HOST.to_string());
@@ -166,46 +163,43 @@ impl AuthManager {
             .max(REMEMBERED_SESSION_TTL_HOURS)
             .saturating_mul(3600);
 
-        let (mode, session_secret, session_version) = if config.no_auth {
-            (AuthMode::None, Vec::new(), 1)
-        } else {
-            let session_secret = match file_config
-                .session_secret
-                .as_deref()
-                .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
-                .filter(|bytes| bytes.len() >= 32)
-            {
-                Some(bytes) => bytes,
-                None => {
-                    let bytes = random_bytes(32)?;
-                    file_config.session_secret = Some(URL_SAFE_NO_PAD.encode(&bytes));
-                    dirty = true;
-                    bytes
-                }
-            };
-            let mut session_version = file_config.session_version.unwrap_or(1).max(1);
+        let session_secret = match file_config
+            .session_secret
+            .as_deref()
+            .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
+            .filter(|bytes| bytes.len() >= 32)
+        {
+            Some(bytes) => bytes,
+            None => {
+                let bytes = random_bytes(32)?;
+                file_config.session_secret = Some(URL_SAFE_NO_PAD.encode(&bytes));
+                dirty = true;
+                bytes
+            }
+        };
+        let mut session_version = file_config.session_version.unwrap_or(1).max(1);
 
-            if let Some(override_password) = config.password_override.as_deref() {
-                let needs_update = file_config
-                    .password_hash
-                    .as_deref()
-                    .is_none_or(|hash| !verify_password(override_password, hash));
-                if needs_update {
-                    file_config.password_hash = Some(hash_password(override_password)?);
-                    session_version = session_version.saturating_add(1);
-                    file_config.session_version = Some(session_version);
-                    dirty = true;
-                }
-            } else if file_config.password_hash.is_none() {
-                let generated = generate_webui_password()?;
-                file_config.password_hash = Some(hash_password(&generated)?);
+        if let Some(override_password) = config.password_override.as_deref() {
+            let needs_update = file_config
+                .password_hash
+                .as_deref()
+                .is_none_or(|hash| !verify_password(override_password, hash));
+            if needs_update {
+                file_config.password_hash = Some(hash_password(override_password)?);
+                session_version = session_version.saturating_add(1);
                 file_config.session_version = Some(session_version);
-                generated_password = Some(generated);
+                password_updated = true;
                 dirty = true;
             }
+        } else if file_config.password_hash.is_none() {
+            let generated = generate_webui_password()?;
+            file_config.password_hash = Some(hash_password(&generated)?);
+            file_config.session_version = Some(session_version);
+            generated_password = Some(generated);
+            dirty = true;
+        }
 
-            (AuthMode::PasswordHash, session_secret, session_version)
-        };
+        let mode = AuthMode::PasswordHash;
 
         if dirty {
             save_file_config(&config.config_path(), &file_config)?;
@@ -231,6 +225,7 @@ impl AuthManager {
         Ok(AuthBootstrap {
             auth,
             generated_password,
+            password_updated,
         })
     }
 
@@ -243,21 +238,16 @@ impl AuthManager {
     }
 
     pub fn auth_required(&self) -> bool {
-        self.mode != AuthMode::None
+        true
     }
 
     pub fn verify_session(&self, headers: &HeaderMap) -> Option<VerifiedSession> {
-        match self.mode {
-            AuthMode::None => Some(VerifiedSession { remembered: false }),
-            AuthMode::PasswordHash => {
-                let token = extract_session_cookie(headers)?;
-                let inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                verify_session_token(&token, &inner.session_secret, inner.session_version)
-            }
-        }
+        let token = extract_session_cookie(headers)?;
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        verify_session_token(&token, &inner.session_secret, inner.session_version)
     }
 
     pub fn is_authenticated(&self, headers: &HeaderMap) -> bool {
@@ -448,30 +438,25 @@ impl AuthManager {
         remember: bool,
     ) -> Result<(String, u64), &'static str> {
         let ttl_secs = self.ttl_for(remember);
-        match self.mode {
-            AuthMode::None => Ok((String::new(), ttl_secs)),
-            AuthMode::PasswordHash => {
-                let inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                let hash = inner
-                    .password_hash
-                    .as_deref()
-                    .ok_or("WebUI password is not configured")?;
-                if !verify_password(password, hash) {
-                    return Err("Invalid password");
-                }
-                let token = sign_session_token(
-                    &inner.session_secret,
-                    inner.session_version,
-                    ttl_secs,
-                    remember,
-                )
-                .map_err(|_| "Failed to create session")?;
-                Ok((token, ttl_secs))
-            }
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let hash = inner
+            .password_hash
+            .as_deref()
+            .ok_or("WebUI password is not configured")?;
+        if !verify_password(password, hash) {
+            return Err("Invalid password");
         }
+        let token = sign_session_token(
+            &inner.session_secret,
+            inner.session_version,
+            ttl_secs,
+            remember,
+        )
+        .map_err(|_| "Failed to create session")?;
+        Ok((token, ttl_secs))
     }
 
     pub fn change_password(
@@ -481,48 +466,41 @@ impl AuthManager {
         remember: bool,
     ) -> Result<(String, u64), String> {
         let ttl_secs = self.ttl_for(remember);
-        match self.mode {
-            AuthMode::None => {
-                Err("Cannot change credentials when --no-auth is enabled".to_string())
-            }
-            AuthMode::PasswordHash => {
-                if new_password.chars().count() < MIN_PASSWORD_LEN {
-                    return Err(format!(
-                        "New password must be at least {MIN_PASSWORD_LEN} characters long"
-                    ));
-                }
-                let new_hash = hash_password(new_password)?;
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                let existing_hash = inner
-                    .password_hash
-                    .as_deref()
-                    .ok_or_else(|| "WebUI password is not configured".to_string())?;
-                if !verify_password(current_password, existing_hash) {
-                    return Err("Current password is incorrect".to_string());
-                }
-
-                let next_version = inner.session_version.saturating_add(1);
-                let mut next_file_config = inner.file_config.clone();
-                next_file_config.password_hash = Some(new_hash.clone());
-                next_file_config.session_version = Some(next_version);
-                save_file_config(&self.config_path, &next_file_config)?;
-
-                inner.password_hash = Some(new_hash);
-                inner.session_version = next_version;
-                inner.file_config = next_file_config;
-
-                let token = sign_session_token(
-                    &inner.session_secret,
-                    inner.session_version,
-                    ttl_secs,
-                    remember,
-                )?;
-                Ok((token, ttl_secs))
-            }
+        if new_password.chars().count() < MIN_PASSWORD_LEN {
+            return Err(format!(
+                "New password must be at least {MIN_PASSWORD_LEN} characters long"
+            ));
         }
+        let new_hash = hash_password(new_password)?;
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let existing_hash = inner
+            .password_hash
+            .as_deref()
+            .ok_or_else(|| "WebUI password is not configured".to_string())?;
+        if !verify_password(current_password, existing_hash) {
+            return Err("Current password is incorrect".to_string());
+        }
+
+        let next_version = inner.session_version.saturating_add(1);
+        let mut next_file_config = inner.file_config.clone();
+        next_file_config.password_hash = Some(new_hash.clone());
+        next_file_config.session_version = Some(next_version);
+        save_file_config(&self.config_path, &next_file_config)?;
+
+        inner.password_hash = Some(new_hash);
+        inner.session_version = next_version;
+        inner.file_config = next_file_config;
+
+        let token = sign_session_token(
+            &inner.session_secret,
+            inner.session_version,
+            ttl_secs,
+            remember,
+        )?;
+        Ok((token, ttl_secs))
     }
 
     pub fn network_settings(&self, runtime: &WebServerRuntimeInfo) -> WebUiNetworkSettings {
@@ -542,11 +520,6 @@ impl AuthManager {
         let normalized_host = normalize_listen_host(host)?;
         if port == 0 {
             return Err("Listen port must be between 1 and 65535".to_string());
-        }
-        if self.mode == AuthMode::None && !is_loopback_host(&normalized_host) {
-            return Err(format!(
-                "Refusing to bind outside 127.0.0.1 / ::1 while --no-auth is enabled (requested '{normalized_host}')."
-            ));
         }
         let mut inner = self
             .inner
@@ -584,7 +557,6 @@ impl AuthManager {
             saved_port,
             host_source: runtime.host_source,
             port_source: runtime.port_source,
-            no_auth: runtime.no_auth,
             tls_enabled: runtime.tls_enabled,
             restart_required,
             config_path: ecpa_core::path_to_string(&self.config_path),
