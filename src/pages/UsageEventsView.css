@@ -170,17 +170,6 @@
   color: var(--usage-log-response-model);
 }
 
-.usage-request-log .usage-model-mismatch {
-  display: inline-block;
-  margin-top: 3px;
-  padding: 1px 5px;
-  border: 1px solid color-mix(in srgb, var(--usage-log-response-model) 30%, transparent);
-  border-radius: var(--radius-sm);
-  color: var(--usage-log-response-model);
-  font-size: var(--font-size-caption);
-  line-height: 1.4;
-}
-
 .usage-request-log .usage-td-cost strong {
   font-variant-numeric: tabular-nums;
 }
