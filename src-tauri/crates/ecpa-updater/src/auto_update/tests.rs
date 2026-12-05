@@ -38,7 +38,7 @@ fn saved_policy_round_trips_and_preserves_unrelated_fields() {
 
 #[test]
 fn saving_canonicalizes_accepted_config_aliases_without_duplicate_fields() {
-    let mut document: toml_edit::Document =
+    let mut document: toml_edit::DocumentMut =
         "[auto-update]\nenabled = true\nupdateApp = true\nwindow-enabled = true\nstartTime = \"02:00\"\nend-time = \"05:00\"\ninstall-on-startup = false\nidleMinutes = 45\ncustom-option = 7\n"
             .parse()
             .unwrap();
@@ -267,7 +267,7 @@ fn a_selection_without_a_target_downloads_nothing() {
 
 #[test]
 fn saving_settings_never_panics_on_a_hand_edited_section() {
-    let mut document: toml_edit::Document = "auto-update = 5\nport = 8317\n".parse().unwrap();
+    let mut document: toml_edit::DocumentMut = "auto-update = 5\nport = 8317\n".parse().unwrap();
     let settings = AutoUpdateSettings {
         enabled: true,
         update_app: true,

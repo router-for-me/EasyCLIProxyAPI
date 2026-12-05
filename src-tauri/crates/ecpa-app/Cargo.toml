@@ -8,13 +8,19 @@ description = "Unified RPC dispatcher and lifecycle coordinator for EasyCLIProxy
 [dependencies]
 ecpa-account-switch = { path = "../ecpa-account-switch" }
 ecpa-acp = { path = "../ecpa-acp" }
+ecpa-agent-launch = { path = "../ecpa-agent-launch" }
+ecpa-agent-prompts = { path = "../ecpa-agent-prompts" }
 ecpa-agent-usage = { path = "../ecpa-agent-usage" }
 ecpa-agents = { path = "../ecpa-agents" }
 ecpa-antigravity = { path = "../ecpa-antigravity" }
 ecpa-codex-sessions = { path = "../ecpa-codex-sessions" }
 ecpa-core = { path = "../ecpa-core" }
+ecpa-model-catalog = { path = "../ecpa-model-catalog" }
+ecpa-provider-health = { path = "../ecpa-provider-health" }
+ecpa-reverse-proxy = { path = "../ecpa-reverse-proxy" }
 ecpa-ranking = { path = "../ecpa-ranking" }
 ecpa-tools = { path = "../ecpa-tools" }
 ecpa-updater = { path = "../ecpa-updater" }
 ecpa-usage = { path = "../ecpa-usage" }
+ecpa-watcher = { path = "../ecpa-watcher" }
 serde_json.workspace = true

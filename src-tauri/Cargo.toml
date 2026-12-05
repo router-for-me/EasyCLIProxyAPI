@@ -2,9 +2,16 @@
 resolver = "2"
 members = [
     "crates/ecpa-macros",
+    "crates/ecpa-runtime",
     "crates/ecpa-core",
+    "crates/ecpa-model-catalog",
+    "crates/ecpa-provider-health",
+    "crates/ecpa-reverse-proxy",
+    "crates/ecpa-watcher",
     "crates/ecpa-usage",
     "crates/ecpa-agents",
+    "crates/ecpa-agent-launch",
+    "crates/ecpa-agent-prompts",
     "crates/ecpa-ranking",
     "crates/ecpa-updater",
     "crates/ecpa-acp",
@@ -15,6 +22,7 @@ members = [
     "crates/ecpa-tools",
     "crates/ecpa-app",
     "crates/ecpa-desktop",
+    "crates/ecpa-web-server",
     "crates/ecpa-web",
 ]
 default-members = ["."]
@@ -31,7 +39,6 @@ aes-gcm = "0.10"
 base64 = "0.22"
 cbc = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "5.0"
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.3"
@@ -62,8 +69,8 @@ tar = "0.4"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
 tokio-util = "0.7"
-toml = "0.8"
-toml_edit = "0.20"
+toml = "1"
+toml_edit = "0.25"
 tower = { version = "0.5", features = ["log", "make", "tracing", "util"] }
 url = { version = "2.5", features = ["serde"] }
 uuid = { version = "1.10", features = ["v4", "serde"] }
@@ -108,12 +115,6 @@ strip = "symbols"
 # Optimize brotli used inside tauri::generate_context!() proc-macro so dist/ asset compression is fast on every cpa-gui rebuild.
 opt-level = 3
 
-[profile.fast-release]
-inherits = "release"
-opt-level = 1
-incremental = true
-codegen-units = 256
-
 [package]
 name = "cpa-gui"
 version.workspace = true
@@ -132,6 +133,7 @@ tauri-build = { version = "2", features = [] }
 typenum = { version = "1", features = ["const-generics"] }
 
 [dependencies]
+ecpa-app = { path = "crates/ecpa-app" }
 ecpa-core = { path = "crates/ecpa-core" }
 ecpa-desktop = { path = "crates/ecpa-desktop" }
 # Feature-unification pins: align shared crates with `ecpa-web` (`axum` / `rust-embed`)

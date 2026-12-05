@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "windows")]
+use super::support::agent_test_home;
 
 #[test]
 fn deepseek_desktop_launch_targets_are_independent_of_cli_and_version() {

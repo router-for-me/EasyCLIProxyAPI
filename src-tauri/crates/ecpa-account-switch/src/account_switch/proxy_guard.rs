@@ -1,6 +1,6 @@
 use super::crypto::write_atomic_secure;
 use super::types::{ProxyInspection, ProxyMode, SwitchPlatformId};
-use ecpa_agents::{
+use ecpa_core::runtime::agent_bridge::{
     agent_config_paths, clear_agent_managed_configuration, close_codex_configuration,
     codex_configuration_directory, codex_uses_openai_proxy, inspect_agent_managed_config,
 };
@@ -52,7 +52,7 @@ pub(crate) fn inspect_platform_proxy(
         SwitchPlatformId::Codex => {
             let config_path = codex_configuration_directory(home).join("config.toml");
             if let Ok(raw) = fs::read_to_string(&config_path) {
-                if let Ok(doc) = raw.parse::<toml_edit::Document>() {
+                if let Ok(doc) = raw.parse::<toml_edit::DocumentMut>() {
                     let provider = doc
                         .get("model_provider")
                         .and_then(toml_edit::Item::as_str)
@@ -62,7 +62,7 @@ pub(crate) fn inspect_platform_proxy(
                         .and_then(toml_edit::Item::as_str)
                         .unwrap_or_default();
                     if provider == ecpa_core::MANAGED_AGENT_PROVIDER_ID
-                        || codex_uses_openai_proxy(&doc)
+                        || codex_uses_openai_proxy(&raw)
                         || is_loopback_proxy_url(openai_base, cpa_port)
                     {
                         return ProxyInspection {
@@ -184,20 +184,16 @@ pub(crate) fn inspect_platform_proxy(
     // 2. Fallback to existing ECPA managed-agent inspection.
     for &client in mapped_agent_clients(platform) {
         let paths = agent_config_paths(client, home);
-        if let Ok((configured, _, _)) =
-            inspect_agent_managed_config(client, &paths, cpa_port, cpa_api_key)
-        {
-            if configured {
-                return ProxyInspection {
-                    mode: ProxyMode::CpaProxy,
-                    detail: Some(format!(
-                        "{} is currently configured to route through CPA reverse proxy",
-                        client.name()
-                    )),
-                    can_decouple: true,
-                    config_paths,
-                };
-            }
+        if let Ok(true) = inspect_agent_managed_config(client, &paths, cpa_port, cpa_api_key) {
+            return ProxyInspection {
+                mode: ProxyMode::CpaProxy,
+                detail: Some(format!(
+                    "{} is currently configured to route through CPA reverse proxy",
+                    client.name()
+                )),
+                can_decouple: true,
+                config_paths,
+            };
         }
     }
 
@@ -224,15 +220,15 @@ pub(crate) fn decouple_platform_proxy(
 
     match platform {
         SwitchPlatformId::Codex => {
-            if let Ok(result) = close_codex_configuration(home) {
-                if !result.changed_files.is_empty() {
+            if let Ok(changed_files) = close_codex_configuration(home) {
+                if !changed_files.is_empty() {
                     changed = true;
                 }
             }
             // Ensure no leftover CPA proxy routing remains in ~/.codex/config.toml.
             let config_path = codex_configuration_directory(home).join("config.toml");
             if let Ok(raw) = fs::read_to_string(&config_path) {
-                if let Ok(mut doc) = raw.parse::<toml_edit::Document>() {
+                if let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() {
                     let mut dirty = false;
                     let provider = doc
                         .get("model_provider")
@@ -272,10 +268,10 @@ pub(crate) fn decouple_platform_proxy(
             }
         }
         SwitchPlatformId::ClaudeCode => {
-            if let Ok(result) =
+            if let Ok(changed_files) =
                 clear_agent_managed_configuration(AgentClient::ClaudeCode, home, cpa_port)
             {
-                if !result.changed_files.is_empty() {
+                if !changed_files.is_empty() {
                     changed = true;
                 }
             }
@@ -309,16 +305,16 @@ pub(crate) fn decouple_platform_proxy(
             }
         }
         SwitchPlatformId::Grok => {
-            if let Ok(result) =
+            if let Ok(changed_files) =
                 clear_agent_managed_configuration(AgentClient::GrokBuild, home, cpa_port)
             {
-                if !result.changed_files.is_empty() {
+                if !changed_files.is_empty() {
                     changed = true;
                 }
             }
             let config_path = home.join(".grok").join("config.toml");
             if let Ok(raw) = fs::read_to_string(&config_path) {
-                if let Ok(mut doc) = raw.parse::<toml_edit::Document>() {
+                if let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() {
                     let prefix = format!("{}/", ecpa_core::MANAGED_AGENT_PROVIDER_ID);
                     let mut dirty = false;
                     if let Some(models) = doc
@@ -342,10 +338,10 @@ pub(crate) fn decouple_platform_proxy(
             }
         }
         SwitchPlatformId::Kimi => {
-            if let Ok(result) =
+            if let Ok(changed_files) =
                 clear_agent_managed_configuration(AgentClient::KimiCode, home, cpa_port)
             {
-                if !result.changed_files.is_empty() {
+                if !changed_files.is_empty() {
                     changed = true;
                 }
             }
@@ -354,7 +350,7 @@ pub(crate) fn decouple_platform_proxy(
                 .unwrap_or_else(|| home.join(".kimi-code"))
                 .join("config.toml");
             if let Ok(raw) = fs::read_to_string(&config_path) {
-                if let Ok(mut doc) = raw.parse::<toml_edit::Document>() {
+                if let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() {
                     let prefix = format!("{}/", ecpa_core::MANAGED_AGENT_PROVIDER_ID);
                     let mut dirty = false;
                     if doc
@@ -382,8 +378,9 @@ pub(crate) fn decouple_platform_proxy(
         }
         _ => {
             for &client in mapped_agent_clients(platform) {
-                if let Ok(result) = clear_agent_managed_configuration(client, home, cpa_port) {
-                    if !result.changed_files.is_empty() {
+                if let Ok(changed_files) = clear_agent_managed_configuration(client, home, cpa_port)
+                {
+                    if !changed_files.is_empty() {
                         changed = true;
                     }
                 }

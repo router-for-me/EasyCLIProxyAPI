@@ -7,9 +7,9 @@ description = "Antigravity CPA bridge runtime and copy builder for EasyCLIProxyA
 
 [dependencies]
 chrono.workspace = true
-dirs.workspace = true
 ecpa-core = { path = "../ecpa-core" }
 ecpa-macros = { path = "../ecpa-macros" }
+ecpa-runtime = { path = "../ecpa-runtime" }
 flate2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

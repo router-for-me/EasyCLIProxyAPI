@@ -52,7 +52,7 @@ custom_option = "keep-original"
 
     let mut externally_edited = fs::read_to_string(&path)
         .unwrap()
-        .parse::<toml_edit::Document>()
+        .parse::<toml_edit::DocumentMut>()
         .unwrap();
     externally_edited["approval_policy"] = toml_edit::value("never");
     externally_edited["custom_after_enable"] = toml_edit::value(true);
@@ -171,7 +171,7 @@ fn codex_disable_keeps_user_configuration_added_after_enable() {
     .unwrap();
     let mut edited = fs::read_to_string(&path)
         .unwrap()
-        .parse::<toml_edit::Document>()
+        .parse::<toml_edit::DocumentMut>()
         .unwrap();
     edited["approval_policy"] = toml_edit::value("never");
     fs::write(&path, edited.to_string()).unwrap();

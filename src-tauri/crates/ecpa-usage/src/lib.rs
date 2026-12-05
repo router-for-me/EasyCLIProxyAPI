@@ -1,23 +1,18 @@
-pub mod claude_catalog;
-pub mod codex_catalog;
 pub mod usage;
 
 pub use usage::*;
 
 use ecpa_core::{
     app_settings,
-    core_config::{
-        configured_model_identity, usage_provider_section, write_bytes_atomically,
-        yaml_mapping_value,
-    },
+    core_config::usage_provider_section,
     core_runtime::{apply_configured_proxy, core_base_dir, current_core_status},
     management_api::{
         format_management_request_error, management_authorization, management_endpoint,
         management_http_client,
     },
-    remote_cpa, runtime, AgentModelOption, ApiAccessRemarkLocator, ApiAccessRemarkQuery,
-    CoreProcessState, GuiConfigFile, GuiConfigState, MAX_CODEX_MODEL_CATALOG_BYTES,
-    MODEL_ALIAS_CONFIG_SECTIONS,
+    model_capabilities::{CapabilitiesEnsureFuture, ModelCapabilitiesProvider},
+    remote_cpa, runtime, ApiAccessRemarkLocator, ApiAccessRemarkQuery, CoreProcessState,
+    GuiConfigFile, GuiConfigState,
 };
 #[cfg(target_os = "macos")]
 use ecpa_core::core_runtime::executable_dir;
@@ -57,7 +52,22 @@ impl runtime::UsageHooks for UsageLifecycleHooks {
     }
 }
 
+struct UsageCapabilitiesProvider;
+
+impl ModelCapabilitiesProvider for UsageCapabilitiesProvider {
+    fn load_snapshot(&self) -> Vec<ModelCapabilities> {
+        usage::load_model_capabilities_snapshot()
+    }
+
+    fn ensure_catalog(&self) -> CapabilitiesEnsureFuture {
+        Box::pin(async { usage::ensure_model_capabilities_catalog().await })
+    }
+}
+
 pub fn register_lifecycle_hooks(app: &runtime::AppHandle) {
+    ecpa_core::model_capabilities::register_model_capabilities_provider(Arc::new(
+        UsageCapabilitiesProvider,
+    ));
     app.manage(runtime::RegisteredUsageHooks(Arc::new(
         UsageLifecycleHooks,
     )));

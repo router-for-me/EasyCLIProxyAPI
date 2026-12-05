@@ -1,16 +1,30 @@
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { restoreGitMtimes } from '../scripts/restore-git-mtime.mjs';
 import {
   computeWorkspaceCacheKey,
   discoverInternalLibraryCrates,
+  EXTRA_EMBEDDED_INPUTS,
+  isTestOnlyCrateRelativePath,
   restoreWorkspaceArtifacts,
   stageWorkspaceArtifacts,
 } from '../scripts/workspace-cache.mjs';
 import { classifyCacheBucket, selectCachesToPrune } from '../scripts/prune-ci-caches.mjs';
+
+const REPO_ROOT = resolve(import.meta.dir, '..');
 
 describe('restore-git-mtime script', () => {
   it('restores deterministic UTC commit timestamps for tracked files', () => {
@@ -89,9 +103,152 @@ describe('workspace-cache script', () => {
       writeFileSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'src', 'lib.rs'), 'pub fn x() -> u32 { 42 }\n');
       const key3 = computeWorkspaceCacheKey({ rootDir: dir, rustcVersion: 'rustc 1.97.0', rustTarget: '', rustFlags: '' });
       expect(key3).not.toBe(key1);
+
+      // Editing test-only files inside an internal library crate must NOT invalidate the release cache key.
+      mkdirSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'src', 'tests'), { recursive: true });
+      mkdirSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'src', 'sub'), { recursive: true });
+      writeFileSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'src', 'tests', 'unit.rs'), '#[test] fn t() {}\n');
+      writeFileSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'src', 'sub', 'tests.rs'), '#[test] fn t2() {}\n');
+      writeFileSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'src', 'real_kernel_tests.rs'), '#[test] fn t3() {}\n');
+      const key4 = computeWorkspaceCacheKey({ rootDir: dir, rustcVersion: 'rustc 1.97.0', rustTarget: '', rustFlags: '' });
+      expect(key4).toBe(key3);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('stages and restores both lib and build-script artifacts per crate while pruning stale hashes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-cache-build-script-'));
+    try {
+      mkdirSync(join(dir, 'src-tauri', 'crates', 'ecpa-core'), { recursive: true });
+      writeFileSync(join(dir, 'src-tauri', 'crates', 'ecpa-core', 'Cargo.toml'), '[package]\nname = "ecpa-core"\n');
+
+      const targetDir = join(dir, 'src-tauri', 'target');
+      const fpLib = join(targetDir, 'release', '.fingerprint', 'ecpa-core-111111');
+      const fpBuildOld = join(targetDir, 'release', '.fingerprint', 'ecpa-core-222222');
+      const fpBuildNew = join(targetDir, 'release', '.fingerprint', 'ecpa-core-333333');
+      const buildOutNew = join(targetDir, 'release', 'build', 'ecpa-core-333333');
+      const depsDir = join(targetDir, 'release', 'deps');
+      for (const p of [fpLib, fpBuildOld, fpBuildNew, buildOutNew, depsDir]) {
+        mkdirSync(p, { recursive: true });
+      }
+      writeFileSync(join(fpLib, 'lib-ecpa_core'), 'lib-fp');
+      writeFileSync(join(depsDir, 'libecpa_core-111111.rlib'), 'lib-rlib');
+      writeFileSync(join(fpBuildOld, 'run-build-script-build-script-build'), 'old-build-fp');
+      writeFileSync(join(fpBuildNew, 'run-build-script-build-script-build'), 'new-build-fp');
+      writeFileSync(join(buildOutNew, 'output'), 'cargo:rerun-if-changed=build.rs\n');
+      utimesSync(join(fpBuildOld, 'run-build-script-build-script-build'), 1700000100, 1700000100);
+      utimesSync(join(fpBuildNew, 'run-build-script-build-script-build'), 1700000200, 1700000200);
+
+      const stagingDir = join(dir, 'src-tauri', '.ws-cache');
+      const staged = stageWorkspaceArtifacts({ rootDir: dir, targetDir, stagingDir, rustTarget: '' });
+      expect(staged).toEqual({ stagedFingerprints: 2, stagedDeps: 1, crateCount: 1 });
+
+      const freshTarget = join(dir, 'fresh-target');
+      restoreWorkspaceArtifacts({ rootDir: dir, targetDir: freshTarget, stagingDir, rustTarget: '' });
+      expect(existsSync(join(freshTarget, 'release', '.fingerprint', 'ecpa-core-111111', 'lib-ecpa_core'))).toBe(true);
+      expect(existsSync(join(freshTarget, 'release', '.fingerprint', 'ecpa-core-333333', 'run-build-script-build-script-build'))).toBe(true);
+      expect(existsSync(join(freshTarget, 'release', '.fingerprint', 'ecpa-core-222222'))).toBe(false);
+      expect(existsSync(join(freshTarget, 'release', 'build', 'ecpa-core-333333', 'output'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks every non-test external include_str!/include_bytes! in EXTRA_EMBEDDED_INPUTS', () => {
+    for (const rel of EXTRA_EMBEDDED_INPUTS) {
+      expect(existsSync(join(REPO_ROOT, rel))).toBe(true);
+    }
+
+    const collectRs = (dir: string, out: string[] = []): string[] => {
+      if (!existsSync(dir)) return out;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) collectRs(full, out);
+        else if (entry.isFile() && entry.name.endsWith('.rs')) out.push(full);
+      }
+      return out;
+    };
+
+    const stripCfgTestTail = (source: string) => {
+      const idx = source.search(/^#\[cfg\(test\)\]\r?\nmod\s+\w+\s*\{/m);
+      return idx >= 0 ? source.slice(0, idx) : source;
+    };
+
+    const trackedExtras = new Set(EXTRA_EMBEDDED_INPUTS);
+    const missing: string[] = [];
+
+    for (const crateName of discoverInternalLibraryCrates(REPO_ROOT)) {
+      const crateDir = join(REPO_ROOT, 'src-tauri', 'crates', crateName);
+      for (const filePath of collectRs(join(crateDir, 'src'))) {
+        const crateRel = relative(crateDir, filePath);
+        if (isTestOnlyCrateRelativePath(crateRel)) continue;
+        const prodSource = stripCfgTestTail(readFileSync(filePath, 'utf8'));
+        for (const match of prodSource.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)/g)) {
+          const resolved = resolve(dirname(filePath), match[1]!);
+          const repoRel = relative(REPO_ROOT, resolved).replaceAll('\\', '/');
+          const coveredByCrate = repoRel.startsWith(`src-tauri/crates/${crateName}/`);
+          const coveredByResources = repoRel.startsWith('src-tauri/resources/');
+          if (!coveredByCrate && !coveredByResources && !trackedExtras.has(repoRel)) {
+            missing.push(`${relative(REPO_ROOT, filePath)} -> ${repoRel}`);
+          }
+        }
+      }
+    }
+
+    expect(missing).toEqual([]);
+  });
+
+  it('keeps zero cargo feature unification diffs between preview (cpa-gui) and full (cpa-gui + ecpa-web) builds', () => {
+    const parseTree = (extraArgs: string[]) => {
+      const res = spawnSync(
+        'cargo',
+        [
+          'tree',
+          '--manifest-path',
+          join(REPO_ROOT, 'src-tauri', 'Cargo.toml'),
+          '--edges',
+          'normal',
+          '--prefix',
+          'none',
+          '-f',
+          '{p} | {f}',
+          ...extraArgs,
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      if (res.status !== 0) {
+        throw new Error(`cargo tree failed: ${res.stderr}`);
+      }
+      const map = new Map<string, Set<string>>();
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const sep = line.indexOf(' | ');
+        if (sep < 0) continue;
+        const pkg = line.slice(0, sep).trim();
+        const feat = line.slice(sep + 3).replace(/\(\*\)/g, '').trim();
+        let set = map.get(pkg);
+        if (!set) {
+          set = new Set();
+          map.set(pkg, set);
+        }
+        set.add(feat);
+      }
+      return map;
+    };
+
+    const preview = parseTree(['-p', 'cpa-gui', '-F', 'cpa-gui/custom-protocol']);
+    const full = parseTree(['-p', 'cpa-gui', '-F', 'cpa-gui/custom-protocol', '-p', 'ecpa-web']);
+    const diffs: string[] = [];
+    for (const [pkg, previewFeats] of preview.entries()) {
+      const fullFeats = full.get(pkg);
+      if (!fullFeats) continue;
+      const a = [...previewFeats].sort().join(';');
+      const b = [...fullFeats].sort().join(';');
+      if (a !== b) {
+        diffs.push(`${pkg}: preview=[${a}] vs full=[${b}]`);
+      }
+    }
+    expect(diffs).toEqual([]);
   });
 
   it('stages and restores only internal library crate artifacts while preserving mtimes', () => {

@@ -1,0 +1,12 @@
+[package]
+name = "ecpa-watcher"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+description = "Configuration file watcher for EasyCLIProxyAPI"
+
+[dependencies]
+ecpa-core = { path = "../ecpa-core" }
+notify.workspace = true
+serde_norway.workspace = true
+toml.workspace = true

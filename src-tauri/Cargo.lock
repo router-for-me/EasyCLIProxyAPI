@@ -895,6 +895,7 @@ checksum = "7704b5fdd17b18ae31c4c1da5a2e0305a2bf17b5249300a9ee9ed7b72114c636"
 name = "cpa-gui"
 version = "0.3.132"
 dependencies = [
+ "ecpa-app",
  "ecpa-core",
  "ecpa-desktop",
  "mime_guess",
@@ -1185,20 +1186,11 @@ dependencies = [
 
 [[package]]
 name = "dirs"
-version = "5.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44c45a9d03d6676652bcb5e724c7e988de1acad23a711b5217ab9cbecbec2225"
-dependencies = [
- "dirs-sys 0.4.1",
-]
-
-[[package]]
-name = "dirs"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3e8aa94d75141228480295a7d0e7feb620b1a5ad9f12bc40be62411e38cce4e"
 dependencies = [
- "dirs-sys 0.5.0",
+ "dirs-sys",
 ]
 
 [[package]]
@@ -1207,19 +1199,7 @@ version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d57d423b3c82e89b9a24ca3091fee61f456a26edbd28d26c65906f4bc1dcd8f"
 dependencies = [
- "dirs-sys 0.5.0",
-]
-
-[[package]]
-name = "dirs-sys"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "520f05a5cbd335fae5a99ff7a6ab8627577660ee5cfd6a94a6a929b52ff0321c"
-dependencies = [
- "libc",
- "option-ext",
- "redox_users 0.4.6",
- "windows-sys 0.48.0",
+ "dirs-sys",
 ]
 
 [[package]]
@@ -1230,7 +1210,7 @@ checksum = "e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab"
 dependencies = [
  "libc",
  "option-ext",
- "redox_users 0.5.3",
+ "redox_users",
  "windows-sys 0.61.2",
 ]
 
@@ -1341,9 +1321,9 @@ dependencies = [
  "base64 0.22.1",
  "cbc",
  "chrono",
- "ecpa-agents",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "getrandom 0.3.4",
  "http-body-util",
  "hyper",
@@ -1360,8 +1340,8 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tokio-util",
- "toml 0.8.2",
- "toml_edit 0.20.2",
+ "toml 1.1.3+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
  "url",
  "uuid",
  "windows-sys 0.59.0",
@@ -1374,6 +1354,7 @@ dependencies = [
  "base64 0.22.1",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "futures-util",
  "getrandom 0.3.4",
  "http-body-util",
@@ -1390,18 +1371,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecpa-agent-launch"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ecpa-agents",
+ "ecpa-core",
+ "ecpa-macros",
+ "ecpa-runtime",
+ "libc",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tokio",
+]
+
+[[package]]
+name = "ecpa-agent-prompts"
+version = "0.1.0"
+dependencies = [
+ "ecpa-agents",
+ "ecpa-core",
+ "ecpa-macros",
+ "ecpa-runtime",
+ "flate2",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "reqwest 0.12.28",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ecpa-agent-usage"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "ecpa-usage",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "toml 0.8.2",
+ "toml 1.1.3+spec-1.1.0",
  "zstd",
 ]
 
@@ -1409,32 +1428,23 @@ dependencies = [
 name = "ecpa-agents"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "chrono",
  "ecpa-core",
  "ecpa-macros",
- "ecpa-usage",
- "flate2",
+ "ecpa-model-catalog",
+ "ecpa-runtime",
  "futures-util",
- "http-body-util",
- "hyper",
- "hyper-rustls",
- "hyper-util",
  "json5",
  "libc",
  "regex",
  "reqwest 0.12.28",
- "rustls",
- "rustls-pemfile",
  "semver",
  "serde",
  "serde_json",
  "serde_norway",
- "sha2 0.10.9",
- "shlex",
  "tokio",
- "toml 0.8.2",
- "toml_edit 0.20.2",
+ "toml 1.1.3+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
  "url",
  "windows-sys 0.59.0",
  "yaml-edit",
@@ -1445,9 +1455,9 @@ name = "ecpa-antigravity"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "dirs 5.0.1",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
@@ -1472,15 +1482,21 @@ version = "0.1.0"
 dependencies = [
  "ecpa-account-switch",
  "ecpa-acp",
+ "ecpa-agent-launch",
+ "ecpa-agent-prompts",
  "ecpa-agent-usage",
  "ecpa-agents",
  "ecpa-antigravity",
  "ecpa-codex-sessions",
  "ecpa-core",
+ "ecpa-model-catalog",
+ "ecpa-provider-health",
  "ecpa-ranking",
+ "ecpa-reverse-proxy",
  "ecpa-tools",
  "ecpa-updater",
  "ecpa-usage",
+ "ecpa-watcher",
  "serde_json",
 ]
 
@@ -1490,13 +1506,13 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "toml 0.8.2",
+ "toml 1.1.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -1506,19 +1522,14 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "ecpa-macros",
+ "ecpa-runtime",
  "flate2",
  "futures-util",
  "getrandom 0.3.4",
- "http-body-util",
  "hyper",
- "hyper-rustls",
- "hyper-util",
  "libc",
- "notify",
  "regex",
  "reqwest 0.12.28",
- "rustls",
- "rustls-pemfile",
  "semver",
  "serde",
  "serde_json",
@@ -1526,10 +1537,9 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tokio",
- "tokio-rustls",
  "tokio-util",
- "toml 0.8.2",
- "toml_edit 0.20.2",
+ "toml 1.1.3+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
  "url",
  "windows-sys 0.59.0",
  "yaml-edit",
@@ -1540,8 +1550,6 @@ dependencies = [
 name = "ecpa-desktop"
 version = "0.1.0"
 dependencies = [
- "dbus",
- "ecpa-app",
  "ecpa-core",
  "objc2",
  "objc2-app-kit",
@@ -1558,6 +1566,7 @@ dependencies = [
  "window-vibrancy",
  "windows 0.62.2",
  "windows-sys 0.59.0",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1570,6 +1579,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecpa-model-catalog"
+version = "0.1.0"
+dependencies = [
+ "ecpa-runtime",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "ecpa-provider-health"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ecpa-core",
+ "ecpa-macros",
+ "ecpa-runtime",
+ "futures-util",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ecpa-ranking"
 version = "0.1.0"
 dependencies = [
@@ -1578,6 +1613,7 @@ dependencies = [
  "chrono",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "ecpa-usage",
  "flate2",
  "getrandom 0.3.4",
@@ -1597,12 +1633,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecpa-reverse-proxy"
+version = "0.1.0"
+dependencies = [
+ "ecpa-core",
+ "ecpa-macros",
+ "ecpa-runtime",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "libc",
+ "reqwest 0.12.28",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tokio",
+ "tokio-rustls",
+ "toml 1.1.3+spec-1.1.0",
+]
+
+[[package]]
+name = "ecpa-runtime"
+version = "0.1.0"
+dependencies = [
+ "ecpa-macros",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "ecpa-tools"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "json5",
  "serde",
  "serde_json",
@@ -1616,6 +1689,7 @@ dependencies = [
  "chrono",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "flate2",
  "futures-util",
  "libc",
@@ -1628,8 +1702,8 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-util",
- "toml 0.8.2",
- "toml_edit 0.20.2",
+ "toml 1.1.3+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
  "url",
  "windows-sys 0.59.0",
  "zip",
@@ -1642,33 +1716,50 @@ dependencies = [
  "chrono",
  "ecpa-core",
  "ecpa-macros",
+ "ecpa-runtime",
  "flate2",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
- "serde_norway",
  "sha2 0.10.9",
  "tokio",
  "tokio-util",
 ]
 
 [[package]]
+name = "ecpa-watcher"
+version = "0.1.0"
+dependencies = [
+ "ecpa-core",
+ "notify",
+ "serde_norway",
+ "toml 1.1.3+spec-1.1.0",
+]
+
+[[package]]
 name = "ecpa-web"
 version = "0.3.132"
 dependencies = [
+ "ecpa-app",
+ "ecpa-core",
+ "ecpa-web-server",
+ "rust-embed",
+]
+
+[[package]]
+name = "ecpa-web-server"
+version = "0.1.0"
+dependencies = [
  "axum",
  "base64 0.22.1",
- "ecpa-app",
  "ecpa-core",
  "futures-util",
  "getrandom 0.3.4",
  "hyper",
  "hyper-util",
- "libc",
  "mime_guess",
  "reqwest 0.12.28",
- "rust-embed",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -1677,7 +1768,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "toml 0.8.2",
+ "toml 1.1.3+spec-1.1.0",
  "tower",
 ]
 
@@ -4425,17 +4516,6 @@ dependencies = [
 
 [[package]]
 name = "redox_users"
-version = "0.4.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba009ff324d1fc1b900bd1fdb31564febe58a8ccc8a6fdbb93b543d33b13ca43"
-dependencies = [
- "getrandom 0.2.17",
- "libredox",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "redox_users"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
@@ -6147,6 +6227,7 @@ dependencies = [
  "indexmap 2.14.0",
  "toml_datetime 1.1.2+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 
@@ -6161,9 +6242,9 @@ dependencies = [
 
 [[package]]
 name = "toml_writer"
-version = "1.1.2+spec-1.1.0"
+version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -6912,15 +6993,6 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
-version = "0.48.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "677d2418bec65e3338edb076e806bc1ec15693c5d0104683f2efe857f61056a9"
-dependencies = [
- "windows-targets 0.48.5",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
@@ -6968,21 +7040,6 @@ dependencies = [
  "windows_x86_64_gnu 0.42.2",
  "windows_x86_64_gnullvm 0.42.2",
  "windows_x86_64_msvc 0.42.2",
-]
-
-[[package]]
-name = "windows-targets"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a2fa6e2155d7247be68c096456083145c183cbbbc2764150dda45a87197940c"
-dependencies = [
- "windows_aarch64_gnullvm 0.48.5",
- "windows_aarch64_msvc 0.48.5",
- "windows_i686_gnu 0.48.5",
- "windows_i686_msvc 0.48.5",
- "windows_x86_64_gnu 0.48.5",
- "windows_x86_64_gnullvm 0.48.5",
- "windows_x86_64_msvc 0.48.5",
 ]
 
 [[package]]
@@ -7044,12 +7101,6 @@ checksum = "597a5118570b68bc08d8d59125332c54f1ba9d9adeedeef5b99b02ba2b0698f8"
 
 [[package]]
 name = "windows_aarch64_gnullvm"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b38e32f0abccf9987a4e3079dfb67dcd799fb61361e53e2882c3cbaf0d905d8"
-
-[[package]]
-name = "windows_aarch64_gnullvm"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
@@ -7068,12 +7119,6 @@ checksum = "e08e8864a60f06ef0d0ff4ba04124db8b0fb3be5776a5cd47641e942e58c4d43"
 
 [[package]]
 name = "windows_aarch64_msvc"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc35310971f3b2dbbf3f0690a219f40e2d9afcf64f9ab7cc1be722937c26b4bc"
-
-[[package]]
-name = "windows_aarch64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
@@ -7089,12 +7134,6 @@ name = "windows_i686_gnu"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c61d927d8da41da96a81f029489353e68739737d3beca43145c8afec9a31a84f"
-
-[[package]]
-name = "windows_i686_gnu"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a75915e7def60c94dcef72200b9a8e58e5091744960da64ec734a6c6e9b3743e"
 
 [[package]]
 name = "windows_i686_gnu"
@@ -7128,12 +7167,6 @@ checksum = "44d840b6ec649f480a41c8d80f9c65108b92d89345dd94027bfe06ac444d1060"
 
 [[package]]
 name = "windows_i686_msvc"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f55c233f70c4b27f66c523580f78f1004e8b5a8b659e05a4eb49d4166cca406"
-
-[[package]]
-name = "windows_i686_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
@@ -7149,12 +7182,6 @@ name = "windows_x86_64_gnu"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8de912b8b8feb55c064867cf047dda097f92d51efad5b491dfb98f6bbb70cb36"
-
-[[package]]
-name = "windows_x86_64_gnu"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53d40abd2583d23e4718fddf1ebec84dbff8381c07cae67ff7768bbf19c6718e"
 
 [[package]]
 name = "windows_x86_64_gnu"
@@ -7176,12 +7203,6 @@ checksum = "26d41b46a36d453748aedef1486d5c7a85db22e56aff34643984ea85514e94a3"
 
 [[package]]
 name = "windows_x86_64_gnullvm"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b7b52767868a23d5bab768e390dc5f5c55825b6d30b86c844ff2dc7414044cc"
-
-[[package]]
-name = "windows_x86_64_gnullvm"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
@@ -7197,12 +7218,6 @@ name = "windows_x86_64_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9aec5da331524158c6d1a4ac0ab1541149c0b9505fde06423b02f5ef0106b9f0"
-
-[[package]]
-name = "windows_x86_64_msvc"
-version = "0.48.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed94fce61571a4006852b7389a063ab983c02eb1bb37b47f8272ce92d06d9538"
 
 [[package]]
 name = "windows_x86_64_msvc"

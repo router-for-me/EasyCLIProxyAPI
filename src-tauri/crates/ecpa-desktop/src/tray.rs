@@ -7,7 +7,7 @@ use objc2_app_kit::NSStatusItemBehavior;
 use objc2_foundation::NSString;
 #[cfg(target_os = "macos")]
 use std::thread;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
@@ -215,29 +215,35 @@ const WINDOWS_TRAY_QUIT_MENU_ID: &str = "windows-tray-quit";
 
 #[cfg(target_os = "linux")]
 pub(crate) fn linux_tray_available(app_handle: &tauri::AppHandle) -> bool {
-    use dbus::{arg::Variant, blocking::Connection};
+    use zbus::blocking::{proxy::Builder, Connection, Proxy};
 
     if app_handle.tray_by_id(WINDOWS_TRAY_ID).is_none() {
         return false;
     }
 
-    let Ok(connection) = Connection::new_session() else {
+    let Ok(connection) = Connection::session() else {
         return false;
     };
-    let proxy = connection.with_proxy(
-        "org.kde.StatusNotifierWatcher",
-        "/StatusNotifierWatcher",
-        Duration::from_millis(500),
-    );
-    let host_registered: Result<(Variant<bool>,), _> = proxy.method_call(
-        "org.freedesktop.DBus.Properties",
+    let Ok(proxy) = Builder::<Proxy<'_>>::new(&connection)
+        .destination("org.kde.StatusNotifierWatcher")
+        .and_then(|b| b.path("/StatusNotifierWatcher"))
+        .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
+        .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
+        .and_then(|b| b.build())
+    else {
+        return false;
+    };
+    let host_registered: Result<zbus::zvariant::OwnedValue, _> = proxy.call(
         "Get",
-        (
+        &(
             "org.kde.StatusNotifierWatcher",
             "IsStatusNotifierHostRegistered",
         ),
     );
-    matches!(host_registered, Ok((Variant(true),)))
+    host_registered
+        .ok()
+        .and_then(|v| bool::try_from(v).ok())
+        .unwrap_or(false)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

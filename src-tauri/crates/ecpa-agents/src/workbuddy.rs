@@ -267,7 +267,7 @@ fn workbuddy_models(value: &Value) -> &[Value] {
         .unwrap_or_default()
 }
 
-pub(crate) fn workbuddy_managed_model(value: &Value) -> bool {
+pub fn workbuddy_managed_model(value: &Value) -> bool {
     value.get("vendor").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)
 }
 

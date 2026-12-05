@@ -11,5 +11,4 @@ mod core_v8_contract;
 mod file_replace;
 mod instance_lock;
 mod model_aliases;
-mod provider_health;
 mod support;

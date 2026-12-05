@@ -6,14 +6,7 @@ use tokio::sync::Notify;
 const RETRY_DELAYS: [u64; 3] = [2, 5, 15];
 const RETRY_WINDOW: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecoveryStatus {
-    pub phase: &'static str,
-    pub attempt: usize,
-    pub delay_seconds: u64,
-    pub detail: String,
-}
+pub use ecpa_runtime::RecoveryStatus;
 
 #[derive(Default)]
 struct Policy {
