@@ -61,7 +61,10 @@ fn matches_platform_process(platform: SwitchPlatformId, name: &str, exe: Option<
         }
         SwitchPlatformId::Zcode => lower_name == "zcode.exe" || lower_name == "zcode",
         SwitchPlatformId::ClaudeDesktop => {
-            (lower_name == "claude.exe" || lower_name == "claude")
+            (lower_name == "claude.exe"
+                || lower_name == "claude"
+                || lower_name == "claude-desktop"
+                || lower_name == "claude-desktop-native")
                 && !lower_exe.contains("claude-code")
         }
         _ => {
@@ -164,6 +167,7 @@ pub(crate) fn restart_platform_client(
     }
 
     let mut command = std::process::Command::new(&exe);
+    ecpa_agents::sanitize_host_command_environment(&mut command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -189,6 +193,9 @@ fn find_default_desktop_executable(
         SwitchPlatformId::Zcode => ecpa_agents::find_zcode_desktop_executable(home),
         SwitchPlatformId::GithubCopilot => {
             ecpa_agents::find_agent_executable(ecpa_core::AgentClient::VscodeCopilot, home)
+        }
+        SwitchPlatformId::ClaudeDesktop => {
+            ecpa_agents::find_agent_executable(ecpa_core::AgentClient::ClaudeDesktop, home)
         }
         #[cfg(target_os = "windows")]
         SwitchPlatformId::WindsurfDevin => {
@@ -222,6 +229,14 @@ fn find_default_desktop_executable(
         SwitchPlatformId::Antigravity => [std::path::PathBuf::from("/Applications/Antigravity.app")]
             .into_iter()
             .find(|p| p.exists()),
+        #[cfg(target_os = "linux")]
+        SwitchPlatformId::WindsurfDevin => {
+            super::adapters::windsurf_devin::find_linux_windsurf_devin_executable(home)
+        }
+        #[cfg(target_os = "linux")]
+        SwitchPlatformId::Antigravity => {
+            super::adapters::antigravity::find_linux_antigravity_desktop_executable(home)
+        }
         _ => None,
     }
 }

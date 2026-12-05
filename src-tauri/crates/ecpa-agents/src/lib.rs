@@ -6,6 +6,7 @@ mod deepseek_desktop;
 mod discovery;
 pub mod environments;
 pub mod launch;
+mod linux_discovery;
 pub mod native_oauth;
 pub(crate) mod state;
 pub mod system_prompts;
@@ -38,6 +39,8 @@ pub use ecpa_core::agent_shared::{
 #[cfg(windows)]
 pub use ecpa_core::agent_shared::windows_literal_cli_command;
 pub(crate) use launch::*;
+pub use linux_discovery::sanitize_host_command_environment;
+pub(crate) use linux_discovery::*;
 pub use native_oauth::{close_codex_configuration, codex_uses_openai_proxy};
 pub(crate) use native_oauth::*;
 pub(crate) use state::*;

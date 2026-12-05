@@ -51,7 +51,7 @@ fn candidate_data_dirs(home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let base = home.join(".config");
+        let base = super::common::linux_config_dir(home);
         vec![base.join("Devin"), base.join("Windsurf")]
     }
 }
@@ -109,10 +109,36 @@ pub(crate) fn preferred_data_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| candidates[0].clone())
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn find_linux_windsurf_devin_executable(home: &Path) -> Option<PathBuf> {
+    [
+        PathBuf::from("/opt/Devin/devin"),
+        PathBuf::from("/opt/devin/devin"),
+        PathBuf::from("/usr/bin/devin"),
+        PathBuf::from("/usr/local/bin/devin"),
+        home.join(".local/bin/devin"),
+        PathBuf::from("/usr/share/windsurf/windsurf"),
+        PathBuf::from("/usr/share/windsurf/bin/windsurf"),
+        PathBuf::from("/opt/Windsurf/windsurf"),
+        PathBuf::from("/opt/windsurf/windsurf"),
+        PathBuf::from("/usr/bin/windsurf"),
+        PathBuf::from("/usr/local/bin/windsurf"),
+        home.join(".local/bin/windsurf"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
 pub(crate) fn is_installed(home: &Path) -> bool {
-    candidate_data_dirs(home)
-        .iter()
-        .any(|dir| state_db_under(dir).is_file() || dir.is_dir())
+    #[cfg(target_os = "linux")]
+    let has_binary = find_linux_windsurf_devin_executable(home).is_some();
+    #[cfg(not(target_os = "linux"))]
+    let has_binary = false;
+
+    has_binary
+        || candidate_data_dirs(home)
+            .iter()
+            .any(|dir| state_db_under(dir).is_file() || dir.is_dir())
 }
 
 pub(crate) fn read_local_account(home: &Path) -> Result<Option<AccountRecord>, String> {

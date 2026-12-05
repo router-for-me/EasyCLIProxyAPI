@@ -35,11 +35,19 @@ fn copilot_probe_output(executable: &Path, home: &Path, args: &[&str]) -> Option
     #[cfg(not(target_os = "windows"))]
     let mut command = Command::new(executable);
     command.args(args);
+    if home.is_dir() {
+        command.current_dir(home);
+    }
     configure_background_command(&mut command);
     configure_agent_command_environment(&mut command, home, executable).ok()?;
     // No input is provided to installation shims; only a successful, explicit
     // identity response counts. Do not accept prompts, generic versions or stderr.
-    let output = command_output_with_timeout(&mut command, Duration::from_secs(5)).ok()??;
+    let output = command_output_with_timeout_and_process_group(
+        &mut command,
+        Duration::from_secs(5),
+        true,
+    )
+    .ok()??;
     output
         .status
         .success()
@@ -47,10 +55,21 @@ fn copilot_probe_output(executable: &Path, home: &Path, args: &[&str]) -> Option
 }
 
 pub(crate) fn is_vscode_copilot_shim(path: &Path) -> bool {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .contains("/copilot-shim/")
+    let matches_shim = |candidate: &Path| {
+        candidate
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+            .contains("/copilot-shim/")
+    };
+    if matches_shim(path) {
+        return true;
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return matches_shim(&resolved);
+    }
+    false
 }
 
 pub(crate) fn detect_copilot_cli(
@@ -69,7 +88,12 @@ pub(crate) fn detect_copilot_cli(
         return probe(path);
     }
     // A shim earlier on PATH must not hide a real CLI further down PATH.
-    for directory in agent_executable_directories(home) {
+    let mut directories = agent_executable_directories(home);
+    let copilot_bin = copilot_home_dir(home).join("bin");
+    if !directories.contains(&copilot_bin) {
+        directories.push(copilot_bin);
+    }
+    for directory in directories {
         #[cfg(target_os = "windows")]
         let names = ["copilot.exe", "copilot.cmd", "copilot.bat", "copilot.com"];
         #[cfg(not(target_os = "windows"))]
@@ -87,6 +111,38 @@ pub(crate) fn detect_copilot_cli(
     None
 }
 
+fn copilot_home_dir(home: &Path) -> PathBuf {
+    agent_configuration_environment("COPILOT_HOME")
+        .map(|path| expand_home_relative_path(home, &path))
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".copilot"))
+}
+
+pub(crate) fn vscode_copilot_config_path_in_base(home: &Path, base_config_dir: &Path) -> PathBuf {
+    let stable_user = base_config_dir.join("Code/User");
+    let stable_config = stable_user.join("chatLanguageModels.json");
+    if stable_user.is_dir()
+        || agent_state_path(std::slice::from_ref(&stable_config))
+            .map(|state| state.exists())
+            .unwrap_or(false)
+    {
+        return stable_config;
+    }
+    let insiders_user = base_config_dir.join("Code - Insiders/User");
+    if insiders_user.is_dir() {
+        return insiders_user.join("chatLanguageModels.json");
+    }
+    #[cfg(any(target_os = "linux", test))]
+    {
+        let flatpak_user = home.join(".var/app/com.visualstudio.code/config/Code/User");
+        if flatpak_user.is_dir() {
+            return flatpak_user.join("chatLanguageModels.json");
+        }
+    }
+    let _ = home;
+    stable_config
+}
+
 pub(crate) fn copilot_config_paths(client: AgentClient, home: &Path) -> Vec<PathBuf> {
     if let Some(directory) = agent_config_directory(client.id()) {
         return vec![directory.join(if client == AgentClient::CopilotCli {
@@ -96,21 +152,27 @@ pub(crate) fn copilot_config_paths(client: AgentClient, home: &Path) -> Vec<Path
         })];
     }
     if client == AgentClient::CopilotCli {
-        let directory = agent_configuration_environment("COPILOT_HOME")
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(".copilot"));
-        return vec![directory.join(CONNECTION_FILE)];
+        return vec![copilot_home_dir(home).join(CONNECTION_FILE)];
     }
     #[cfg(target_os = "windows")]
     let directory =
         agent_configuration_environment("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming"));
     #[cfg(target_os = "macos")]
     let directory = home.join("Library/Application Support");
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    let directory = {
+        let xdg = agent_configuration_environment("XDG_CONFIG_HOME");
+        linux_claude_desktop_config_dir_from_home(
+            home,
+            xdg.as_deref(),
+            Path::new("/.flatpak-info").is_file(),
+        )
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     let directory = agent_configuration_environment("XDG_CONFIG_HOME")
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    vec![directory.join("Code/User/chatLanguageModels.json")]
+    vec![vscode_copilot_config_path_in_base(home, &directory)]
 }
 
 fn managed_group(value: &Value) -> bool {
