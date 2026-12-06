@@ -2388,3 +2388,367 @@ fn webui_portable_update_tar_gz_stages_replaces_and_rolls_back() {
     let _ = fs::remove_dir_all(&work_dir);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(target_os = "linux")]
+struct TestReexecWebHost {
+    capabilities: ecpa_core::RuntimeCapabilities,
+    scheduled: Mutex<Vec<ecpa_core::ReexecRequest>>,
+}
+
+#[cfg(target_os = "linux")]
+impl TestReexecWebHost {
+    fn new(data_dir: &Path) -> Self {
+        Self {
+            capabilities: ecpa_core::RuntimeCapabilities::webui(path_to_string(data_dir)),
+            scheduled: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_scheduled(&self) -> Vec<ecpa_core::ReexecRequest> {
+        std::mem::take(&mut *self.scheduled.lock().unwrap())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ecpa_core::HostPlatform for TestReexecWebHost {
+    fn capabilities(&self) -> ecpa_core::RuntimeCapabilities {
+        self.capabilities.clone()
+    }
+
+    fn supports_reexec(&self) -> bool {
+        true
+    }
+
+    fn schedule_reexec(&self, request: ecpa_core::ReexecRequest) -> bool {
+        self.scheduled.lock().unwrap().push(request);
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn build_linux_webui_update_fixture(
+    name: &str,
+    new_binary_contents: &[u8],
+) -> (PathBuf, PathBuf, PathBuf, PortableUpdateDescriptor) {
+    use flate2::{write::GzEncoder, Compression};
+    use std::os::unix::fs::PermissionsExt;
+    use tar::{Builder, Header};
+
+    let root = agent_test_home(name);
+    let app_dir = root.join("app");
+    fs::create_dir_all(app_dir.join("cpa-core")).unwrap();
+    let current_exe = app_dir.join(PORTABLE_WEB_BINARY);
+    fs::write(&current_exe, b"#!/bin/sh\necho 'ecpa-web 1.2.2'\n").unwrap();
+    fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        app_dir.join(PORTABLE_APP_MANIFEST_FILE),
+        br#"{"schemaVersion":1,"application":"EasyCLIProxyAPI-web","version":"1.2.2","platform":"linux","arch":"amd64","autoUpdate":true}"#,
+    )
+    .unwrap();
+    fs::write(app_dir.join(CORE_VERSION_FILE), b"7.2.100\n").unwrap();
+    fs::write(
+        app_dir.join("cpa-core/CLIProxyAPI_7.2.100_linux_amd64.tar.gz"),
+        b"old core archive",
+    )
+    .unwrap();
+
+    let archive_path = root.join("update.tar.gz");
+    let file = File::create(&archive_path).unwrap();
+    let encoder = GzEncoder::new(file, Compression::default());
+    let mut archive = Builder::new(encoder);
+    let package_root = "EasyCLIProxyAPI-web-v1.2.3-Linux-amd64";
+    let new_manifest = br#"{"schemaVersion":1,"application":"EasyCLIProxyAPI-web","variant":"webui","version":"1.2.3","platform":"linux","arch":"amd64","autoUpdate":true}"#;
+    for (path, contents, mode) in [
+        (format!("{package_root}/EasyCLIProxyAPI-web"), new_binary_contents, 0o755),
+        (format!("{package_root}/portable-app.json"), new_manifest.as_slice(), 0o644),
+        (format!("{package_root}/core-version.txt"), b"7.2.109\n".as_slice(), 0o644),
+        (
+            format!("{package_root}/cpa-core/CLIProxyAPI_7.2.109_linux_amd64.tar.gz"),
+            b"new core archive".as_slice(),
+            0o644,
+        ),
+    ] {
+        let mut header = Header::new_gnu();
+        header.set_size(contents.len() as u64);
+        header.set_mode(mode);
+        header.set_cksum();
+        archive.append_data(&mut header, path, contents).unwrap();
+    }
+    archive.into_inner().unwrap().finish().unwrap();
+
+    let work_dir = env::temp_dir().join(format!(
+        "EasyCLIProxyAPI-update-{}-{}-{}",
+        name,
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).unwrap();
+    let pending = PendingAppUpdate {
+        version: "1.2.3".to_string(),
+        asset: PortableUpdateAsset {
+            url: "https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v1.2.3/EasyCLIProxyAPI-web-v1.2.3-Linux-amd64.tar.gz".to_string(),
+            fallback_urls: Vec::new(),
+            sha256: "ef".repeat(32),
+            size_bytes: 1024,
+        },
+        arch: "amd64".to_string(),
+        variant: AppUpdateVariant::WebUi,
+    };
+    let mut descriptor = crate::app_update::stage_portable_file_update(
+        &work_dir,
+        &archive_path,
+        &pending,
+        current_exe,
+        false,
+    )
+    .unwrap();
+    descriptor.relaunch_args = vec![
+        "--host".into(),
+        "127.0.0.1".into(),
+        "--port".into(),
+        "9317".into(),
+    ];
+    (root, app_dir, work_dir, descriptor)
+}
+
+#[cfg(unix)]
+#[test]
+fn webui_replacement_binary_probe_verifies_version_and_rejects_bad_binaries() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = agent_test_home("webui-replacement-probe");
+    let make_script = |name: &str, body: &str| {
+        let path = root.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+
+    let good = make_script("good", "#!/bin/sh\necho 'ecpa-web 1.2.3'\n");
+    crate::app_update::probe_webui_replacement_binary(&good, "v1.2.3").unwrap();
+
+    let wrong_version = make_script("wrong-ver", "#!/bin/sh\necho 'ecpa-web 1.2.2'\n");
+    let err = crate::app_update::probe_webui_replacement_binary(&wrong_version, "1.2.3").unwrap_err();
+    assert!(err.contains("version mismatch"), "{err}");
+
+    let failing = make_script("failing", "#!/bin/sh\necho 'missing libc' >&2\nexit 127\n");
+    let err = crate::app_update::probe_webui_replacement_binary(&failing, "1.2.3").unwrap_err();
+    assert!(err.contains("failed verification"), "{err}");
+    assert!(err.contains("missing libc"), "{err}");
+
+    let hanging = make_script("hanging", "#!/bin/sh\nexec /bin/sleep 30\n");
+    let err = crate::app_update::probe_webui_replacement_binary_with_timeout(
+        &hanging,
+        "1.2.3",
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(err.contains("timed out"), "{err}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn webui_in_place_update_schedules_reexec_and_finalizes_cleanly() {
+    let new_bin = b"#!/bin/sh\necho 'ecpa-web 1.2.3'\n";
+    let (root, app_dir, work_dir, descriptor) =
+        build_linux_webui_update_fixture("webui-inplace-finalize", new_bin);
+    let host = Arc::new(TestReexecWebHost::new(&app_dir));
+    let app = AppHandle::new(host.clone());
+    app.manage(AppUpdateState::default());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(crate::app_update::launch_prepared_portable_update(
+        &app,
+        &descriptor,
+    ))
+    .unwrap();
+
+    // Live files are swapped atomically and backups are retained pending acceptance.
+    assert_eq!(fs::read(&descriptor.current_exe).unwrap(), new_bin);
+    assert!(descriptor.backup_exe.is_file());
+    assert!(descriptor.backup_manifest.is_file());
+    assert!(descriptor.backup_core_version.is_file());
+    assert!(descriptor.target_core_archive.is_file());
+
+    let scheduled = host.take_scheduled();
+    assert_eq!(scheduled.len(), 1);
+    let request = &scheduled[0];
+    assert_eq!(request.executable, descriptor.current_exe);
+    assert_eq!(request.args, descriptor.relaunch_args);
+    let descriptor_path = work_dir.join("update-descriptor.json");
+    assert_eq!(
+        request.env_set,
+        vec![(
+            ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string(),
+            path_to_string(&descriptor_path),
+        )]
+    );
+    assert_eq!(request.rollback_descriptor, Some(descriptor_path.clone()));
+
+    // Unmatched PID must be ignored without deleting backups or failing.
+    crate::app_update::finalize_in_place_update_for_process_with_probe(
+        &descriptor_path,
+        std::process::id().wrapping_add(999),
+        &descriptor.current_exe,
+        "1.2.3",
+        true,
+        || Err("probe must not run for wrong PID".into()),
+    )
+    .unwrap();
+    assert!(descriptor_path.is_file());
+    assert!(descriptor.backup_exe.is_file());
+
+    // Failed readiness probe returns Err and keeps backups intact for rollback.
+    let probe_err = crate::app_update::finalize_in_place_update_for_process_with_probe(
+        &descriptor_path,
+        std::process::id(),
+        &descriptor.current_exe,
+        "1.2.3",
+        true,
+        || Err("core not ready".into()),
+    )
+    .unwrap_err();
+    assert!(probe_err.contains("core not ready"), "{probe_err}");
+    assert!(descriptor_path.is_file());
+    assert!(descriptor.backup_exe.is_file());
+
+    // Successful acceptance cleans backups, old bundled core archive, and work_dir.
+    crate::app_update::finalize_in_place_update_for_process_with_probe(
+        &descriptor_path,
+        std::process::id(),
+        &descriptor.current_exe,
+        "1.2.3",
+        true,
+        || Ok((4242, 3)),
+    )
+    .unwrap();
+    assert!(!descriptor.backup_exe.exists());
+    assert!(!descriptor.backup_manifest.exists());
+    assert!(!descriptor.backup_core_version.exists());
+    assert!(!app_dir.join("cpa-core/CLIProxyAPI_7.2.100_linux_amd64.tar.gz").exists());
+    assert!(descriptor.target_core_archive.is_file());
+    assert!(!work_dir.exists());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn webui_in_place_update_rolls_back_from_new_and_pre_exec_states() {
+    let new_bin = b"#!/bin/sh\necho 'ecpa-web 1.2.3'\n";
+    let old_bin = b"#!/bin/sh\necho 'ecpa-web 1.2.2'\n";
+
+    // Case 1: Rollback inside the newly exec'd process (startup/probe failed).
+    let (root1, app_dir1, work_dir1, descriptor1) =
+        build_linux_webui_update_fixture("webui-inplace-rollback-new", new_bin);
+    let host1 = Arc::new(TestReexecWebHost::new(&app_dir1));
+    let app1 = AppHandle::new(host1.clone());
+    app1.manage(AppUpdateState::default());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(crate::app_update::launch_prepared_portable_update(
+        &app1,
+        &descriptor1,
+    ))
+    .unwrap();
+    let descriptor_path1 = work_dir1.join("update-descriptor.json");
+
+    let rollback = crate::app_update::rollback_in_place_update_for_process(
+        &descriptor_path1,
+        std::process::id(),
+        &descriptor1.current_exe,
+        "1.2.3",
+        "startup failed",
+    )
+    .expect("rollback request expected");
+    assert_eq!(rollback.executable, descriptor1.current_exe);
+    assert_eq!(rollback.args, descriptor1.relaunch_args);
+    assert!(rollback.env_set.is_empty());
+    assert_eq!(
+        rollback.env_remove,
+        vec![ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string()]
+    );
+    assert!(rollback.rollback_descriptor.is_none());
+    assert_eq!(fs::read(&descriptor1.current_exe).unwrap(), old_bin);
+    assert!(!descriptor1.target_core_archive.exists());
+    assert!(!work_dir1.exists());
+
+    // Second rollback call is idempotent.
+    assert!(crate::app_update::rollback_in_place_update_for_process(
+        &descriptor_path1,
+        std::process::id(),
+        &descriptor1.current_exe,
+        "1.2.3",
+        "duplicate rollback",
+    )
+    .is_none());
+    let _ = fs::remove_dir_all(&root1);
+
+    // Case 2: Rollback inside the old process when execve itself failed
+    // (/proc/self/exe resolves to backup_exe and app_version is still old).
+    let (root2, app_dir2, work_dir2, descriptor2) =
+        build_linux_webui_update_fixture("webui-inplace-rollback-preexec", new_bin);
+    let host2 = Arc::new(TestReexecWebHost::new(&app_dir2));
+    let app2 = AppHandle::new(host2.clone());
+    app2.manage(AppUpdateState::default());
+    rt.block_on(crate::app_update::launch_prepared_portable_update(
+        &app2,
+        &descriptor2,
+    ))
+    .unwrap();
+    let descriptor_path2 = work_dir2.join("update-descriptor.json");
+
+    let rollback2 = crate::app_update::rollback_in_place_update_for_process(
+        &descriptor_path2,
+        std::process::id(),
+        &descriptor2.backup_exe,
+        "1.2.2",
+        "execve failed",
+    )
+    .expect("pre-exec rollback request expected");
+    assert_eq!(rollback2.executable, descriptor2.current_exe);
+    assert_eq!(fs::read(&descriptor2.current_exe).unwrap(), old_bin);
+    assert!(!work_dir2.exists());
+    let _ = fs::remove_dir_all(&root2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn webui_in_place_update_probe_failure_leaves_live_files_untouched() {
+    let broken_bin = b"#!/bin/sh\necho 'ecpa-web 9.9.9'\n";
+    let old_bin = b"#!/bin/sh\necho 'ecpa-web 1.2.2'\n";
+    let (root, app_dir, work_dir, descriptor) =
+        build_linux_webui_update_fixture("webui-inplace-probe-fail", broken_bin);
+    let host = Arc::new(TestReexecWebHost::new(&app_dir));
+    let app = AppHandle::new(host.clone());
+    app.manage(AppUpdateState::default());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let err = rt
+        .block_on(crate::app_update::launch_prepared_portable_update(
+            &app,
+            &descriptor,
+        ))
+        .unwrap_err();
+    assert!(err.contains("version mismatch"), "{err}");
+    assert_eq!(fs::read(&descriptor.current_exe).unwrap(), old_bin);
+    assert!(!descriptor.backup_exe.exists());
+    assert!(host.take_scheduled().is_empty());
+
+    let _ = fs::remove_dir_all(&work_dir);
+    let _ = fs::remove_dir_all(&root);
+}

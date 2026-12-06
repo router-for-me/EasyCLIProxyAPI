@@ -192,6 +192,7 @@ impl PreparedUpdate {
                 // The newly launched app must leave the acknowledgement and
                 // rollback payload to the updater that is still accepting it.
                 if portable_update_ack_argument().is_none()
+                    && ecpa_core::in_place_update_finalize_argument().is_none()
                     && env::current_exe()
                         .is_ok_and(|executable| descriptor.validate_cached(&executable).is_ok())
                 {
