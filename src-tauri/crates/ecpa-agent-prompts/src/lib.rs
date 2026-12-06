@@ -5,7 +5,8 @@ pub use system_prompts::*;
 use ecpa_agents::{
     agent_config_paths, agent_has_managed_marker, commit_config, config_images, config_paths,
     fetch_agent_models, fetch_prepared_agent_models, find_zcode_desktop_executable,
-    parse_json_or_json5, workbuddy_managed_model, zcode_editor_snapshot,
+    parse_json_or_json5, sync_stepcode_managed_origin, workbuddy_managed_model,
+    zcode_editor_snapshot,
 };
 use ecpa_core::{
     agent_shared::{

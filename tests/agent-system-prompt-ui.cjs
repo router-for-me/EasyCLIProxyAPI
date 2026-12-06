@@ -35,7 +35,7 @@ const saveCommand = 'save_agent_system_prompt_editor';
     const confirm = () => page.getByRole('alertdialog');
 
     // One entry in normal and embedded agent configuration, including special clients.
-    for (const client of ['claude-code', 'claude-desktop', 'deepseek-harness', 'opencode']) {
+    for (const client of ['claude-code', 'claude-desktop', 'deepseek-harness', 'opencode', 'stepcode']) {
       for (const query of ['', 'embedded']) {
         await openEntry(client, query);
         await prompt().waitFor();

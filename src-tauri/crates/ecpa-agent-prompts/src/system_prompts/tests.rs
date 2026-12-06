@@ -483,3 +483,133 @@ async fn loopback_proxy_decompresses_gzip_rewrites_prompt_and_streams_sse() {
         guard.active_ports.remove("zcode-test-isolated");
     }
 }
+
+#[test]
+fn stepcode_is_registered_and_rewrites_prompt_while_preserving_dynamic_sections() {
+    assert_eq!(normalize_prompt_client_id("stepcode").unwrap(), "stepcode");
+    assert!(builtin_template_for_client("stepcode").contains("You are StepCode"));
+
+    let raw_prompt = "\
+You are StepCode, an interactive terminal coding agent developed by StepFun.
+
+Available tools:
+- read: Read files
+
+Guidelines:
+- Be concise in your responses
+
+<project_context>
+
+Project-specific instructions and guidelines:
+
+<project_instructions path=\"D:/repo/AGENTS.md\">
+Always run tests.
+</project_instructions>
+
+</project_context>
+
+The following skills provide specialized instructions for specific tasks.
+<available_skills>
+  <skill><name>demo</name></skill>
+</available_skills>
+
+# StepCode operating contract
+Use the structured tools exposed by the model API.
+<env>
+Working directory: D:/repo
+Platform: win32
+Today's date: 2026-12-06
+Operating mode: all-tools
+</env>
+Inspect before mutating, preserve unrelated user changes, and use the runtime's approval result.
+Current working directory: D:/repo";
+
+    let body = serde_json::to_vec(&json!({
+        "model": "step-5",
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+        "messages": [
+            { "role": "system", "content": raw_prompt },
+            { "role": "user", "content": "fix bug" }
+        ]
+    }))
+    .unwrap();
+
+    let keep_cfg = sample_cfg(
+        Some(("Custom StepCode Prompt", PromptRewriteMode::Replace, true)),
+        &[],
+    );
+    let (rewritten, observed) = rewrite_inference_body_with_config(
+        "stepcode",
+        InferenceWireKind::OpenAiChatCompletions,
+        "/v1/chat/completions",
+        &keep_cfg,
+        &body,
+    )
+    .unwrap();
+
+    let obs = observed.unwrap();
+    assert!(obs.contains("You are StepCode"));
+    assert!(obs.contains("# StepCode operating contract"));
+    assert!(obs.contains("Inspect before mutating"));
+    assert!(!obs.contains("<project_context>"));
+    assert!(!obs.contains("<available_skills>"));
+    assert!(!obs.contains("Working directory: D:/repo"));
+    assert!(!obs.contains("Current working directory: D:/repo"));
+
+    let parsed: Value = serde_json::from_slice(&rewritten).unwrap();
+    let content = parsed["messages"][0]["content"].as_str().unwrap();
+    assert!(content.starts_with("Custom StepCode Prompt\n\n<project_context>"));
+    assert!(content.contains("<available_skills>"));
+    assert!(content.contains("<env>\nWorking directory: D:/repo"));
+    assert!(content.ends_with("Current working directory: D:/repo"));
+    assert!(!content.contains("# StepCode operating contract"));
+
+    let drop_cfg = sample_cfg(
+        Some(("Custom StepCode Prompt", PromptRewriteMode::Replace, false)),
+        &[],
+    );
+    let (rewritten_drop, _) = rewrite_inference_body_with_config(
+        "stepcode",
+        InferenceWireKind::OpenAiChatCompletions,
+        "/v1/chat/completions",
+        &drop_cfg,
+        &body,
+    )
+    .unwrap();
+    let parsed_drop: Value = serde_json::from_slice(&rewritten_drop).unwrap();
+    assert_eq!(
+        parsed_drop["messages"][0]["content"],
+        "Custom StepCode Prompt"
+    );
+}
+
+#[test]
+fn skips_stepcode_compaction_and_prompt_optimizer_helpers() {
+    let cfg = sample_cfg(
+        Some(("Custom StepCode Prompt", PromptRewriteMode::Replace, true)),
+        &[],
+    );
+    for helper_prompt in [
+        "You are a context summarization assistant. Your task is to read a conversation between a user and an AI coding assistant.",
+        "You are a Prompt Engineering Expert specializing in improving user prompts for StepCode.",
+        "Generate a concise title for this coding session.",
+    ] {
+        let body = serde_json::to_vec(&json!({
+            "model": "step-5",
+            "max_tokens": 512,
+            "messages": [
+                { "role": "system", "content": helper_prompt },
+                { "role": "user", "content": "input" }
+            ]
+        }))
+        .unwrap();
+        assert!(rewrite_inference_body_with_config(
+            "stepcode",
+            InferenceWireKind::OpenAiChatCompletions,
+            "/v1/chat/completions",
+            &cfg,
+            &body,
+        )
+        .is_none());
+    }
+}
