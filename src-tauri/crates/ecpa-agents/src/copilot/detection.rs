@@ -76,8 +76,29 @@ fn installation(executable: &Path) -> Option<(PathBuf, PathBuf, Value)> {
         None => root.join("resources/app"),
     };
     // Linux deb/rpm/tar/snap installations resolve to <root>/bin/code or
-    // <root>/code. Unknown launchers fail closed.
-    installation_at(root, app)
+    // <root>/code. Wrapper scripts (e.g. /usr/bin/code exec'ing /opt/.../code)
+    // are followed safely without executing them; unknown launchers fail closed.
+    if let Some(found) = installation_at(root, app) {
+        return Some(found);
+    }
+    #[cfg(target_os = "linux")]
+    for target in resolve_linux_wrapper_targets(&executable) {
+        if let Some(parent) = target.parent() {
+            let target_root = if parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+            {
+                parent.parent().unwrap_or(parent)
+            } else {
+                parent
+            };
+            if let Some(found) = installation_at(target_root, target_root.join("resources/app")) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 fn installation_at(root: &Path, app: PathBuf) -> Option<(PathBuf, PathBuf, Value)> {

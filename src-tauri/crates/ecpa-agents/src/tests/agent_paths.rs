@@ -1388,3 +1388,181 @@ fn cli_candidate_probe_skips_broken_shims_and_filters_foreign_unix_pip_pi() {
 
     fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(any(target_os = "linux", test))]
+fn write_minimal_test_asar(path: &Path, package_json: &[u8]) {
+    let header_json = format!(
+        r#"{{"files":{{"package.json":{{"size":{},"offset":"0"}}}}}}"#,
+        package_json.len()
+    );
+    let header_bytes = header_json.as_bytes();
+    let padded_len = (header_bytes.len() + 3) & !3;
+    let string_size = header_bytes.len() as u32;
+    let pickle_size = (4 + padded_len) as u32;
+    let header_size = pickle_size + 4;
+    let mut asar = Vec::new();
+    asar.extend_from_slice(&4u32.to_le_bytes());
+    asar.extend_from_slice(&header_size.to_le_bytes());
+    asar.extend_from_slice(&pickle_size.to_le_bytes());
+    asar.extend_from_slice(&string_size.to_le_bytes());
+    asar.extend_from_slice(header_bytes);
+    asar.resize(16 + padded_len, 0);
+    asar.extend_from_slice(package_json);
+    fs::write(path, asar).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_codex_desktop_discovery_wrapper_version_and_false_positive_guards() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let home = agent_test_home("linux-codex-desktop");
+
+    // 1. Wrapper script installation (e.g. /usr/bin/chatgpt -> exec /usr/lib/chatgpt/ChatGPT,
+    //    /usr/bin/codex-desktop -> chatgpt) reads version from app.asar / owl-app.ini without executing GUI.
+    let bin_dir = home.join("usr/bin");
+    let lib_dir = home.join("usr/lib/chatgpt");
+    let resources_dir = lib_dir.join("resources");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&resources_dir).unwrap();
+
+    let marker = home.join("chatgpt-gui-executed");
+    let gui_binary = lib_dir.join("ChatGPT");
+    fs::write(
+        &gui_binary,
+        format!("#!/bin/sh\ntouch \"{}\"\necho 9.9.9\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&gui_binary, fs::Permissions::from_mode(0o755)).unwrap();
+
+    write_minimal_test_asar(
+        &resources_dir.join("app.asar"),
+        br#"{"name":"openai-codex-electron","productName":"Codex","version":"26.1123.101703","codexBuildNumber":"33106"}"#,
+    );
+
+    let wrapper = bin_dir.join("chatgpt");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/bash\nexec \"{}\" --ozone-platform=wayland \"$@\"\n",
+            gui_binary.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let codex_link = bin_dir.join("codex-desktop");
+    symlink(&wrapper, &codex_link).unwrap();
+
+    // Unrelated chatgpt CLI earlier on PATH must be ignored in favor of the desktop wrapper.
+    let unrelated_bin = home.join("local-bin");
+    fs::create_dir_all(&unrelated_bin).unwrap();
+    let unrelated_cli = unrelated_bin.join("chatgpt");
+    fs::write(&unrelated_cli, "#!/usr/bin/env python3\nprint('cli')\n").unwrap();
+    fs::set_permissions(&unrelated_cli, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!is_linux_codex_desktop_executable(&unrelated_cli));
+
+    let found = find_linux_codex_app_installation_in_roots(
+        &home,
+        &[unrelated_bin, bin_dir.clone()],
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(found, Some(wrapper.clone()));
+    assert_eq!(
+        read_linux_codex_desktop_version(&wrapper),
+        Some("26.1123.101703".to_string())
+    );
+    assert_eq!(
+        read_linux_codex_desktop_version(&codex_link),
+        Some("26.1123.101703".to_string())
+    );
+    assert!(
+        !marker.exists(),
+        "Codex Desktop Linux version reading must never execute GUI binaries"
+    );
+
+    // owl-app.ini takes precedence over app.asar when present (matching Windows behavior).
+    fs::write(
+        resources_dir.join("owl-app.ini"),
+        "[Owl]\nAppVersion=26.1201.41126\n",
+    )
+    .unwrap();
+    assert_eq!(
+        read_linux_codex_desktop_version(&wrapper),
+        Some("26.1201.41126".to_string())
+    );
+
+    // 2. Official symlink layout (/usr/bin/chatgpt -> ../lib/chatgpt/codex-launcher using relative exec).
+    let official_bin = home.join("official/bin");
+    let official_lib = home.join("official/lib/chatgpt");
+    let official_res = official_lib.join("resources");
+    fs::create_dir_all(&official_bin).unwrap();
+    fs::create_dir_all(&official_res).unwrap();
+    let official_gui = official_lib.join("ChatGPT");
+    fs::write(&official_gui, b"ELF-stub").unwrap();
+    write_minimal_test_asar(
+        &official_res.join("app.asar"),
+        br#"{"name":"openai-codex-electron","version":"26.1123.101703"}"#,
+    );
+    let codex_launcher = official_lib.join("codex-launcher");
+    fs::write(
+        &codex_launcher,
+        "#!/bin/sh\nlauncher_dir=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"${launcher_dir}/ChatGPT\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&codex_launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let official_entry = official_bin.join("chatgpt");
+    symlink(&codex_launcher, &official_entry).unwrap();
+
+    assert_eq!(
+        resolve_linux_wrapper_targets(&official_entry),
+        vec![fs::canonicalize(&official_gui).unwrap()]
+    );
+    assert_eq!(
+        read_linux_codex_desktop_version(&official_entry),
+        Some("26.1123.101703".to_string())
+    );
+
+    // 3. Desktop entry & AppImage matchers reject browser webapps and codex-cli.
+    assert!(is_codex_desktop_linux_entry(
+        Path::new("chatgpt.desktop"),
+        "[Desktop Entry]\nName=ChatGPT\nExec=chatgpt %U\n"
+    ));
+    assert!(!is_codex_desktop_linux_entry(
+        Path::new("chatgpt.desktop"),
+        "[Desktop Entry]\nName=ChatGPT\nExec=chromium --app=https://chatgpt.com\n"
+    ));
+    assert!(!is_codex_desktop_linux_entry(
+        Path::new("chatgpt.desktop"),
+        "[Desktop Entry]\nName=ChatGPT\nExec=omarchy-launch-webapp https://chatgpt.com\n"
+    ));
+    assert!(!is_codex_desktop_linux_entry(
+        Path::new("codex-cli.desktop"),
+        "[Desktop Entry]\nName=Codex CLI\nExec=codex\n"
+    ));
+    assert!(is_codex_desktop_appimage(Path::new(
+        "Codex-Desktop-26.1123.101703.AppImage"
+    )));
+    assert!(!is_codex_desktop_appimage(Path::new(
+        "codex-cli-1.0.0.AppImage"
+    )));
+
+    // 4. System-Electron wrapper referencing a direct app.asar reads metadata version cleanly.
+    let claude_lib = home.join("usr/lib/claude-desktop");
+    fs::create_dir_all(&claude_lib).unwrap();
+    let claude_asar = claude_lib.join("app.asar");
+    write_minimal_test_asar(&claude_asar, br#"{"name":"claude-desktop","version":"0.14.2"}"#);
+    let claude_wrapper = bin_dir.join("claude-desktop");
+    fs::write(
+        &claude_wrapper,
+        format!("#!/bin/sh\nexec /usr/bin/electron34 \"{}\" \"$@\"\n", claude_asar.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        read_linux_desktop_metadata_version(&claude_wrapper, &["claude"], &[]),
+        Some("0.14.2".to_string())
+    );
+
+    fs::remove_dir_all(home).unwrap();
+}

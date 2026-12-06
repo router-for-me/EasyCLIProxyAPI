@@ -190,6 +190,8 @@ pub mod launch_support {
         read_agent_version, resolve_codex_cli, resolve_codex_cli_in_directories,
         windows_batch_command_arguments, windows_batch_executable_argument,
     };
+    #[cfg(any(target_os = "linux", test))]
+    pub use crate::linux_discovery::{is_safe_linux_package_id, resolve_linux_wrapper_targets};
     pub use crate::linux_discovery::sanitize_host_command_environment;
     pub use crate::stepcode::find_stepcode_desktop_executable;
     #[cfg(target_os = "windows")]
@@ -332,6 +334,16 @@ impl runtime::AgentBridge for AgentsBridge {
 
     fn find_agent_executable(&self, client: AgentClient, home: &Path) -> Option<PathBuf> {
         discovery::find_agent_executable(client, home)
+    }
+
+    fn find_codex_desktop_executable(&self, home: &Path) -> Option<PathBuf> {
+        discovery::find_codex_app_installation(home).and_then(|target| match target {
+            DesktopAppTarget::Application(path) => Some(path),
+            #[cfg(target_os = "windows")]
+            DesktopAppTarget::WindowsAppId(app_id) => {
+                windows_probe::find_windows_codex_store_executable(&app_id)
+            }
+        })
     }
 
     fn find_workbuddy_desktop_executable(&self, home: &Path) -> Option<PathBuf> {

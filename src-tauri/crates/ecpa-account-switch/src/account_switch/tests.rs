@@ -664,3 +664,38 @@ fn linux_desktop_config_and_antigravity_binary_detection() {
 
     let _ = fs::remove_dir_all(&home);
 }
+
+#[test]
+fn codex_desktop_process_matching_covers_linux_macos_and_windows() {
+    use super::process_control::matches_platform_process;
+
+    assert!(matches_platform_process(
+        SwitchPlatformId::Codex,
+        "ChatGPT",
+        Some(std::path::Path::new("/usr/lib/chatgpt/ChatGPT")),
+    ));
+    assert!(matches_platform_process(
+        SwitchPlatformId::Codex,
+        "codex-desktop",
+        Some(std::path::Path::new("/usr/bin/codex-desktop")),
+    ));
+    assert!(matches_platform_process(
+        SwitchPlatformId::Codex,
+        "ChatGPT",
+        Some(std::path::Path::new(
+            "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+        )),
+    ));
+    assert!(matches_platform_process(
+        SwitchPlatformId::Codex,
+        "ChatGPT.exe",
+        Some(std::path::Path::new(
+            r"C:\Users\alice\AppData\Local\Programs\OpenAI\ChatGPT\ChatGPT.exe"
+        )),
+    ));
+    assert!(!matches_platform_process(
+        SwitchPlatformId::Codex,
+        "EasyCLIProxyAPI",
+        Some(std::path::Path::new("/usr/bin/easycliproxyapi")),
+    ));
+}

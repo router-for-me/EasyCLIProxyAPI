@@ -1112,14 +1112,185 @@ fn stop_macos_desktop_application(application: &Path, label: &str) -> Result<(),
 }
 
 #[cfg(target_os = "linux")]
+fn stop_codex_desktop(target: &DesktopAppTarget) -> Result<(), String> {
+    let DesktopAppTarget::Application(application) = target;
+    stop_linux_desktop_application(application, "Codex App")
+}
+
+#[cfg(target_os = "linux")]
 fn stop_opencode_desktop(application: &Path) -> Result<(), String> {
     stop_linux_desktop_application(application, "OpenCode Desktop")
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default)]
+struct LinuxDesktopStopSpec {
+    executables: Vec<PathBuf>,
+    payload_paths: Vec<PathBuf>,
+    nix_roots: Vec<PathBuf>,
+    flatpak_app_id: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl LinuxDesktopStopSpec {
+    fn for_application(application: &Path) -> Self {
+        let mut spec = Self {
+            flatpak_app_id: linux_flatpak_app_id_for_executable(application),
+            ..Self::default()
+        };
+        let canonical = fs::canonicalize(application).unwrap_or_else(|_| application.to_path_buf());
+        spec.push_executable(canonical.clone());
+        if application != canonical {
+            spec.push_executable(application.to_path_buf());
+        }
+
+        for target in resolve_linux_wrapper_targets(&canonical) {
+            if target
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("asar"))
+            {
+                spec.push_payload(target);
+            } else {
+                spec.push_executable(target);
+            }
+        }
+
+        if canonical
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "codex-launcher" | "chatgpt-launcher.sh"
+                )
+            })
+        {
+            if let Some(parent) = canonical.parent() {
+                for sibling in ["ChatGPT", "Codex"] {
+                    let candidate = parent.join(sibling);
+                    if candidate.is_file() {
+                        spec.push_executable(
+                            fs::canonicalize(&candidate).unwrap_or(candidate),
+                        );
+                    }
+                }
+            }
+        }
+
+        spec
+    }
+
+    fn push_executable(&mut self, path: PathBuf) {
+        if let Some(root) = linux_nix_desktop_installation_root(&path) {
+            if !self.nix_roots.contains(&root) {
+                self.nix_roots.push(root);
+            }
+        }
+        if !self.executables.contains(&path) {
+            self.executables.push(path);
+        }
+    }
+
+    fn push_payload(&mut self, path: PathBuf) {
+        if let Some(root) = linux_nix_desktop_installation_root(&path) {
+            if !self.nix_roots.contains(&root) {
+                self.nix_roots.push(root);
+            }
+        }
+        if !self.payload_paths.contains(&path) {
+            self.payload_paths.push(path);
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_flatpak_app_id_for_executable(application: &Path) -> Option<String> {
+    let bin_dir = application.parent()?;
+    if bin_dir.file_name().and_then(|name| name.to_str()) != Some("bin") {
+        return None;
+    }
+    let exports_dir = bin_dir.parent()?;
+    if exports_dir.file_name().and_then(|name| name.to_str()) != Some("exports") {
+        return None;
+    }
+    let flatpak_dir = exports_dir.parent()?;
+    if flatpak_dir.file_name().and_then(|name| name.to_str()) != Some("flatpak") {
+        return None;
+    }
+    let app_id = application.file_name()?.to_str()?;
+    is_safe_linux_package_id(app_id).then(|| app_id.to_string())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn strip_linux_deleted_suffix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    match raw.strip_suffix(" (deleted)") {
+        Some(stripped) if !stripped.is_empty() => PathBuf::from(stripped),
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_path_matches_any(candidate: &Path, targets: &[PathBuf]) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let normalized = strip_linux_deleted_suffix(candidate);
+    if targets.iter().any(|target| target == candidate || target == &normalized) {
+        return true;
+    }
+    fs::canonicalize(&normalized)
+        .ok()
+        .is_some_and(|resolved| targets.iter().any(|target| target == &resolved))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_process_matches_spec_parts(
+    exe: Option<&Path>,
+    cmdline: &[&Path],
+    appimage_env: Option<&Path>,
+    spec: &LinuxDesktopStopSpec,
+) -> bool {
+    if exe.is_some_and(|path| linux_path_matches_any(path, &spec.executables)) {
+        return true;
+    }
+
+    if cmdline
+        .iter()
+        .enumerate()
+        .any(|(index, argument)| {
+            (index == 0 && linux_path_matches_any(argument, &spec.executables))
+                || linux_path_matches_any(argument, &spec.payload_paths)
+                || spec.nix_roots.iter().any(|root| {
+                    argument.starts_with(root)
+                        || fs::canonicalize(argument)
+                            .ok()
+                            .is_some_and(|resolved| resolved.starts_with(root))
+                })
+        })
+    {
+        return true;
+    }
+
+    appimage_env.is_some_and(|path| linux_path_matches_any(path, &spec.executables))
+}
+
 #[cfg(target_os = "linux")]
 fn stop_linux_desktop_application(application: &Path, label: &str) -> Result<(), String> {
-    let application = fs::canonicalize(application).unwrap_or_else(|_| application.to_path_buf());
-    let processes = linux_processes_for_application(&application);
+    let spec = LinuxDesktopStopSpec::for_application(application);
+    if let Some(app_id) = spec.flatpak_app_id.as_deref() {
+        let mut kill = Command::new("flatpak");
+        kill.args(["kill", app_id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_background_command(&mut kill);
+        sanitize_host_command_environment(&mut kill);
+        let _ = command_output_with_timeout(&mut kill, Duration::from_secs(5));
+    }
+
+    let processes = linux_processes_for_spec(&spec);
     let mut signal_error = None;
     for process_id in processes {
         if let Err(error) = signal_linux_process(process_id, libc::SIGTERM) {
@@ -1128,26 +1299,26 @@ fn stop_linux_desktop_application(application: &Path, label: &str) -> Result<(),
     }
 
     for _ in 0..50 {
-        if linux_processes_for_application(&application).is_empty() {
+        if linux_processes_for_spec(&spec).is_empty() {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
 
-    let remaining = linux_processes_for_application(&application);
+    let remaining = linux_processes_for_spec(&spec);
     for process_id in &remaining {
         if let Err(error) = signal_linux_process(*process_id, libc::SIGKILL) {
             signal_error.get_or_insert(error);
         }
     }
     for _ in 0..10 {
-        if linux_processes_for_application(&application).is_empty() {
+        if linux_processes_for_spec(&spec).is_empty() {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
 
-    let remaining = linux_processes_for_application(&application);
+    let remaining = linux_processes_for_spec(&spec);
     if remaining.is_empty() {
         Ok(())
     } else if let Some(error) = signal_error {
@@ -1165,7 +1336,7 @@ fn stop_linux_desktop_application(application: &Path, label: &str) -> Result<(),
 }
 
 #[cfg(target_os = "linux")]
-fn linux_processes_for_application(application: &Path) -> Vec<i32> {
+fn linux_processes_for_spec(spec: &LinuxDesktopStopSpec) -> Vec<i32> {
     let current_process = std::process::id() as i32;
     let Ok(entries) = fs::read_dir("/proc") else {
         return Vec::new();
@@ -1174,78 +1345,64 @@ fn linux_processes_for_application(application: &Path) -> Vec<i32> {
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
         .filter(|process_id| *process_id != current_process)
-        .filter(|process_id| linux_process_matches_application(*process_id, application))
+        .filter(|process_id| linux_process_matches_spec(*process_id, spec))
         .collect::<Vec<_>>();
     process_ids.sort_unstable();
     process_ids
 }
 
 #[cfg(target_os = "linux")]
-fn linux_process_matches_application(process_id: i32, application: &Path) -> bool {
+fn linux_process_matches_spec(process_id: i32, spec: &LinuxDesktopStopSpec) -> bool {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
     let process_directory = PathBuf::from(format!("/proc/{process_id}"));
-    if fs::read_link(process_directory.join("exe"))
-        .ok()
-        .is_some_and(|path| linux_process_path_matches(&path, application))
-    {
-        return true;
-    }
-
-    if let Ok(command_line) = fs::read(process_directory.join("cmdline")) {
-        let installation_root = linux_opencode_nix_installation_root(application);
-        if command_line
-            .split(|byte| *byte == 0)
-            .filter(|argument| !argument.is_empty())
-            .map(|argument| Path::new(OsStr::from_bytes(argument)))
-            .enumerate()
-            .any(|(index, argument)| {
-                (index == 0 && linux_process_path_matches(argument, application))
-                    || installation_root.is_some_and(|root| {
-                        fs::canonicalize(argument)
-                            .ok()
-                            .is_some_and(|argument| argument.starts_with(root))
-                    })
-            })
-        {
-            return true;
-        }
-    }
-
-    fs::read(process_directory.join("environ"))
-        .ok()
-        .is_some_and(|environment| {
-            environment
+    let exe = fs::read_link(process_directory.join("exe")).ok();
+    let command_line = fs::read(process_directory.join("cmdline")).ok();
+    let cmdline_args = command_line
+        .as_deref()
+        .map(|bytes| {
+            bytes
                 .split(|byte| *byte == 0)
-                .filter_map(|entry| entry.strip_prefix(b"APPIMAGE="))
-                .any(|path| {
-                    !path.is_empty()
-                        && linux_process_path_matches(
-                            Path::new(OsStr::from_bytes(path)),
-                            application,
-                        )
-                })
+                .filter(|argument| !argument.is_empty())
+                .map(|argument| Path::new(OsStr::from_bytes(argument)))
+                .collect::<Vec<_>>()
         })
+        .unwrap_or_default();
+    let environment = fs::read(process_directory.join("environ")).ok();
+    let appimage_env = environment.as_deref().and_then(|bytes| {
+        bytes
+            .split(|byte| *byte == 0)
+            .filter_map(|entry| entry.strip_prefix(b"APPIMAGE="))
+            .find(|path| !path.is_empty())
+            .map(|path| Path::new(OsStr::from_bytes(path)))
+    });
+
+    linux_process_matches_spec_parts(exe.as_deref(), &cmdline_args, appimage_env, spec)
 }
 
-#[cfg(target_os = "linux")]
-fn linux_process_path_matches(candidate: &Path, application: &Path) -> bool {
-    candidate == application
-        || fs::canonicalize(candidate)
-            .ok()
-            .is_some_and(|candidate| candidate == application)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_opencode_nix_installation_root(application: &Path) -> Option<&Path> {
-    application.ancestors().find(|ancestor| {
-        ancestor.parent() == Some(Path::new("/nix/store"))
-            && ancestor
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.to_ascii_lowercase().contains("opencode"))
-    })
+#[cfg(any(target_os = "linux", test))]
+fn linux_nix_desktop_installation_root(application: &Path) -> Option<PathBuf> {
+    application
+        .ancestors()
+        .find(|ancestor| {
+            ancestor.parent() == Some(Path::new("/nix/store"))
+                && ancestor
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        let lower = name.to_ascii_lowercase();
+                        lower.contains("opencode")
+                            || lower.contains("chatgpt")
+                            || lower.contains("codex")
+                            || lower.contains("claude")
+                            || lower.contains("deepseek-harness")
+                            || lower.contains("zcode")
+                            || lower.contains("workbuddy")
+                            || lower.contains("stepcode")
+                    })
+        })
+        .map(Path::to_path_buf)
 }
 
 #[cfg(target_os = "linux")]
@@ -1261,7 +1418,7 @@ fn signal_linux_process(process_id: i32, signal: i32) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn stop_codex_desktop(_target: &DesktopAppTarget) -> Result<(), String> {
     Err("The current platform does not support restarting Codex App".to_string())
 }

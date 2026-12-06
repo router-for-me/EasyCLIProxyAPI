@@ -175,7 +175,7 @@ pub(crate) fn linux_desktop_appimage_directories(home: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn is_safe_linux_package_id(value: &str) -> bool {
+pub fn is_safe_linux_package_id(value: &str) -> bool {
     !value.is_empty()
         && value != "."
         && value != ".."
@@ -569,6 +569,583 @@ pub(crate) fn is_zcode_appimage(path: &Path) -> bool {
             || lower == "zcode.appimage")
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn is_linux_browser_or_webapp_launcher(command: &str) -> bool {
+    let basename = Path::new(command)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(command)
+        .to_ascii_lowercase();
+    matches!(
+        basename.as_str(),
+        "chromium"
+            | "chromium-browser"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "google-chrome-beta"
+            | "google-chrome-unstable"
+            | "brave"
+            | "brave-browser"
+            | "firefox"
+            | "firefox-esr"
+            | "microsoft-edge"
+            | "microsoft-edge-stable"
+            | "vivaldi"
+            | "vivaldi-stable"
+            | "opera"
+            | "zen"
+            | "zen-browser"
+            | "librewolf"
+            | "floorp"
+            | "epiphany"
+            | "falkon"
+            | "qutebrowser"
+            | "xdg-open"
+            | "omarchy-launch-webapp"
+    ) || basename.ends_with("-webapp")
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_codex_desktop_linux_entry(path: &Path, content: &str) -> bool {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if file_name.contains("codex-cli") || file_name.contains("codex_cli") {
+        return false;
+    }
+    if let Some(LinuxDesktopExecTarget::Command(command)) = parse_linux_desktop_exec(content) {
+        if is_linux_browser_or_webapp_launcher(&command) {
+            return false;
+        }
+    }
+    if file_name == "chatgpt.desktop"
+        || file_name == "com.openai.chatgpt.desktop"
+        || file_name == "codex.desktop"
+        || file_name.contains("codex-desktop")
+        || file_name.contains("codex_desktop")
+        || file_name.contains("openai-codex")
+    {
+        return true;
+    }
+    desktop_entry_fields(content)
+        .into_iter()
+        .any(|(key, value)| match key.as_str() {
+            "Name" => {
+                value == "chatgpt"
+                    || value.starts_with("chatgpt ")
+                    || value == "codex"
+                    || value == "codex desktop"
+                    || value.starts_with("codex desktop ")
+                    || value == "openai codex"
+            }
+            "Icon" | "StartupWMClass" => {
+                value == "chatgpt"
+                    || value == "com.openai.chatgpt"
+                    || value == "codex"
+                    || value == "codex-desktop"
+                    || value == "openai-codex-electron"
+                    || value.contains("codex-desktop")
+            }
+            _ => false,
+        })
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_codex_desktop_appimage(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = file_name.to_ascii_lowercase();
+    lower.ends_with(".appimage")
+        && !lower.contains("codex-cli")
+        && !lower.contains("codex_cli")
+        && (lower == "chatgpt.appimage"
+            || lower.starts_with("chatgpt-")
+            || lower.starts_with("chatgpt_")
+            || lower == "codex.appimage"
+            || lower.starts_with("codex-desktop")
+            || lower.starts_with("codex_desktop")
+            || lower.starts_with("openai-codex")
+            || lower.starts_with("codex-")
+            || lower.starts_with("codex_"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_linux_system_helper_executable(path: &Path) -> bool {
+    let path_str = path.to_string_lossy();
+    if [
+        "/dev/", "/proc/", "/sys/", "/etc/", "/run/",
+    ]
+    .iter()
+    .any(|prefix| path_str.starts_with(prefix))
+    {
+        return true;
+    }
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "conf"
+                    | "cfg"
+                    | "ini"
+                    | "env"
+                    | "log"
+                    | "txt"
+                    | "md"
+                    | "lock"
+                    | "pid"
+                    | "sock"
+                    | "png"
+                    | "svg"
+                    | "ico"
+                    | "desktop"
+                    | "wav"
+                    | "xml"
+            )
+        })
+    {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return true;
+    };
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "sh"
+            | "bash"
+            | "dash"
+            | "zsh"
+            | "fish"
+            | "env"
+            | "dirname"
+            | "basename"
+            | "readlink"
+            | "realpath"
+            | "printf"
+            | "echo"
+            | "cat"
+            | "grep"
+            | "sed"
+            | "awk"
+            | "tr"
+            | "cut"
+            | "head"
+            | "tail"
+            | "sort"
+            | "uniq"
+            | "wc"
+            | "test"
+            | "true"
+            | "false"
+            | "id"
+            | "uname"
+            | "mkdir"
+            | "rm"
+            | "cp"
+            | "mv"
+            | "ln"
+            | "chmod"
+            | "chown"
+            | "touch"
+            | "sleep"
+            | "kill"
+            | "pgrep"
+            | "pkill"
+            | "which"
+            | "command"
+            | "nohup"
+            | "setsid"
+            | "dbus-run-session"
+            | "xdg-open"
+            | "notify-send"
+            | "zenity"
+            | "kdialog"
+            | "node"
+            | "nodejs"
+            | "electron"
+            | "flatpak"
+            | "snap"
+            | "bwrap"
+    ) {
+        return true;
+    }
+    lower
+        .strip_prefix("electron")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        || lower
+            .strip_prefix("python")
+            .is_some_and(|suffix| suffix.is_empty() || suffix.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_safe_relative_wrapper_suffix(suffix: &str) -> bool {
+    !suffix.is_empty()
+        && !suffix.contains(['$', '{', '}', '(', ')', '*', '?', ';', '|', '&', '<', '>', '`', '\0'])
+        && Path::new(suffix)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_shell_wrapper_targets(script_path: &Path) -> Vec<PathBuf> {
+    let Ok(metadata) = fs::metadata(script_path) else {
+        return Vec::new();
+    };
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 32 * 1024 {
+        return Vec::new();
+    }
+    let Ok(bytes) = fs::read(script_path) else {
+        return Vec::new();
+    };
+    if !bytes.starts_with(b"#!") || bytes.contains(&0) {
+        return Vec::new();
+    }
+    let Ok(content) = std::str::from_utf8(&bytes) else {
+        return Vec::new();
+    };
+    let script_parent = script_path.parent();
+    let mut dir_vars: Vec<(String, PathBuf)> = Vec::new();
+    let mut targets = Vec::new();
+    let mut push_target = |candidate: PathBuf| {
+        if !candidate.is_file() {
+            return;
+        }
+        let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+        if resolved != script_path
+            && !is_linux_system_helper_executable(&resolved)
+            && !targets.contains(&resolved)
+        {
+            targets.push(resolved);
+        }
+    };
+
+    for line in content.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let tokens = tokenize_linux_desktop_exec(trimmed);
+        if let Some(first) = tokens.first() {
+            if let Some((var, value)) = first.split_once('=') {
+                let var = var.trim();
+                let value = value.trim();
+                if !var.is_empty()
+                    && var
+                        .chars()
+                        .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                    && value.starts_with('/')
+                {
+                    let dir = PathBuf::from(value);
+                    if dir.is_dir() {
+                        dir_vars.push((var.to_string(), dir));
+                    }
+                }
+            }
+        }
+
+        for raw_token in tokens {
+            let token = raw_token.trim();
+            if token.is_empty() || token.starts_with('#') {
+                continue;
+            }
+            let value = token
+                .split_once('=')
+                .filter(|(key, _)| {
+                    !key.is_empty()
+                        && key
+                            .chars()
+                            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+                })
+                .map(|(_, val)| val)
+                .unwrap_or(token);
+
+            if value.starts_with('/') && !value.contains(['$', '`', '*', '?']) {
+                push_target(PathBuf::from(value));
+                continue;
+            }
+
+            let mut expanded = false;
+            for (var, dir) in &dir_vars {
+                for prefix in [format!("${{{var}}}/"), format!("${var}/")] {
+                    if let Some(suffix) = value.strip_prefix(&prefix) {
+                        if is_safe_relative_wrapper_suffix(suffix) {
+                            push_target(dir.join(suffix));
+                            expanded = true;
+                        }
+                    }
+                }
+            }
+            if expanded {
+                continue;
+            }
+
+            if let Some(parent) = script_parent {
+                let relative = value
+                    .rsplit_once(")/")
+                    .map(|(_, suffix)| suffix)
+                    .or_else(|| value.rsplit_once("}/").map(|(_, suffix)| suffix))
+                    .or_else(|| {
+                        value
+                            .starts_with('$')
+                            .then(|| value.split_once('/').map(|(_, suffix)| suffix))
+                            .flatten()
+                    });
+                if let Some(suffix) = relative.filter(|suffix| is_safe_relative_wrapper_suffix(suffix))
+                {
+                    push_target(parent.join(suffix));
+                }
+            }
+        }
+    }
+
+    targets
+}
+
+/// Follows small POSIX `#!` wrapper scripts (up to 3 hops, never executing
+/// them) to discover underlying Linux desktop binaries and `.asar` payloads.
+#[cfg(any(target_os = "linux", test))]
+pub fn resolve_linux_wrapper_targets(executable: &Path) -> Vec<PathBuf> {
+    let start = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+    let mut visited = vec![start.clone()];
+    let mut frontier = vec![start];
+    let mut targets = Vec::new();
+
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for current in frontier {
+            for target in parse_linux_shell_wrapper_targets(&current) {
+                if !targets.contains(&target) {
+                    targets.push(target.clone());
+                }
+                if !visited.contains(&target) {
+                    visited.push(target.clone());
+                    next.push(target);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+
+    targets
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_desktop_installation_roots(executable: &Path) -> Vec<PathBuf> {
+    let resolved = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+    let mut roots = Vec::new();
+    let mut push_from_path = |path: &Path| {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let parent_buf = parent.to_path_buf();
+        if !roots.contains(&parent_buf) {
+            roots.push(parent_buf);
+        }
+        if parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("bin") || name.eq_ignore_ascii_case("resources")
+            })
+        {
+            if let Some(grandparent) = parent.parent() {
+                let grandparent_buf = grandparent.to_path_buf();
+                if !roots.contains(&grandparent_buf) {
+                    roots.push(grandparent_buf);
+                }
+            }
+        }
+    };
+
+    for target in resolve_linux_wrapper_targets(&resolved) {
+        push_from_path(&target);
+    }
+    push_from_path(&resolved);
+    roots
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_root_has_electron_markers(root: &Path) -> bool {
+    let resources = root.join("resources");
+    resources.join("app.asar").is_file()
+        || resources.join("app/package.json").is_file()
+        || resources.join("owl-app.ini").is_file()
+        || resources.join("owl-electron-app.json").is_file()
+        || root.join("app.asar").is_file()
+        || root.join("chrome-sandbox").is_file()
+        || root.join("icudtl.dat").is_file()
+        || root.join("resources.pak").is_file()
+        || root.join("libffmpeg.so").is_file()
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_linux_codex_desktop_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("appimage"))
+    {
+        return true;
+    }
+    let path_str = path.to_string_lossy();
+    if path_str.contains("/flatpak/exports/bin/") || path_str.starts_with("/snap/bin/") {
+        return true;
+    }
+    if is_linux_electron_gui_binary(path) {
+        return true;
+    }
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if resolved
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "codex-desktop" | "codex-launcher"
+            )
+        })
+    {
+        return true;
+    }
+    if let Some(parent) = resolved.parent() {
+        let same_case_insensitive_chatgpt = resolved
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("chatgpt"));
+        if (!same_case_insensitive_chatgpt && parent.join("ChatGPT").is_file())
+            || parent.join("resources/owl-app.ini").is_file()
+            || parent.join("resources/owl-electron-app.json").is_file()
+            || parent.join("resources/linux-package-metadata.json").is_file()
+        {
+            return true;
+        }
+    }
+    resolve_linux_wrapper_targets(&resolved).into_iter().any(|target| {
+        target
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("asar"))
+            || target
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "chatgpt" | "codex-desktop" | "codex-launcher"
+                    )
+                })
+            || target.parent().is_some_and(linux_root_has_electron_markers)
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn find_linux_codex_app_installation_in_roots(
+    home: &Path,
+    executable_directories: &[PathBuf],
+    direct_candidates: &[PathBuf],
+    data_directories: &[PathBuf],
+    appimage_directories: &[PathBuf],
+) -> Option<PathBuf> {
+    for directory in executable_directories {
+        for name in ["chatgpt", "codex-desktop"] {
+            let candidate = directory.join(name);
+            if is_linux_codex_desktop_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    if let Some(direct) = direct_candidates
+        .iter()
+        .find(|path| is_linux_codex_desktop_executable(path))
+    {
+        return Some(direct.clone());
+    }
+
+    for data_directory in data_directories {
+        let applications = data_directory.join("applications");
+        let mut entries = fs::read_dir(applications)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"))
+            })
+            .collect::<Vec<_>>();
+        entries.sort();
+
+        for entry in entries {
+            let Ok(content) = fs::read_to_string(&entry) else {
+                continue;
+            };
+            if !is_codex_desktop_linux_entry(&entry, &content) {
+                continue;
+            }
+            let Some(target) = parse_linux_desktop_exec(&content) else {
+                continue;
+            };
+            if let Some(application) =
+                resolve_linux_desktop_exec_target(home, executable_directories, target)
+            {
+                if is_linux_codex_desktop_executable(&application) {
+                    return Some(application);
+                }
+            }
+        }
+    }
+
+    appimage_directories.iter().find_map(|directory| {
+        let mut candidates = fs::read_dir(directory)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file() && is_codex_desktop_appimage(path))
+            .collect::<Vec<_>>();
+        candidates.sort();
+        candidates.into_iter().next()
+    })
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn read_linux_codex_desktop_version(executable: &Path) -> Option<String> {
+    for root in linux_desktop_installation_roots(executable) {
+        let owl_ini = root.join("resources/owl-app.ini");
+        if let Some(version) = fs::read_to_string(&owl_ini)
+            .ok()
+            .and_then(|content| parse_codex_owl_app_version(&content))
+        {
+            return Some(version);
+        }
+    }
+    read_linux_desktop_metadata_version(
+        executable,
+        &["chatgpt", "codex"],
+        &[
+            "chatgpt",
+            "chatgpt-bin",
+            "chatgpt-desktop",
+            "openai-codex-desktop",
+            "codex-desktop",
+            "codex-desktop-linux",
+        ],
+    )
+}
+
 /// On Linux, avoid selecting an Electron OpenCode Desktop binary as the CLI
 /// executable. Prefer a bundled `opencode-cli` sidecar when present; otherwise
 /// skip the GUI binary if `resources/app.asar` marks a desktop bundle.
@@ -580,12 +1157,12 @@ pub(crate) fn resolve_linux_opencode_executable(path: &Path) -> Option<PathBuf> 
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.eq_ignore_ascii_case("opencode"))
     {
-        if let Some(parent) = resolved.parent() {
-            let sidecar = parent.join("opencode-cli");
+        for root in linux_desktop_installation_roots(&resolved) {
+            let sidecar = root.join("opencode-cli");
             if agent_cli_executable(&sidecar) {
                 return Some(sidecar);
             }
-            let resources = parent.join("resources");
+            let resources = root.join("resources");
             let bundled_sidecar = resources.join("opencode-cli");
             if agent_cli_executable(&bundled_sidecar) {
                 return Some(bundled_sidecar);
@@ -607,29 +1184,9 @@ pub(crate) fn is_linux_electron_gui_binary(executable: &Path) -> bool {
     {
         return true;
     }
-    let resolved = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
-    let Some(parent) = resolved.parent() else {
-        return false;
-    };
-    let mut roots = vec![parent.to_path_buf()];
-    if parent
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
-    {
-        if let Some(grandparent) = parent.parent() {
-            roots.push(grandparent.to_path_buf());
-        }
-    }
-    roots.into_iter().any(|root| {
-        let resources = root.join("resources");
-        resources.join("app.asar").is_file()
-            || resources.join("app/package.json").is_file()
-            || root.join("chrome-sandbox").is_file()
-            || root.join("icudtl.dat").is_file()
-            || root.join("resources.pak").is_file()
-            || root.join("libffmpeg.so").is_file()
-    })
+    linux_desktop_installation_roots(executable)
+        .into_iter()
+        .any(|root| linux_root_has_electron_markers(&root))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -687,21 +1244,19 @@ pub(crate) fn read_linux_desktop_metadata_version(
     package_names: &[&str],
 ) -> Option<String> {
     let resolved = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
-    let mut roots = Vec::new();
-    if let Some(parent) = resolved.parent() {
-        roots.push(parent.to_path_buf());
-        if parent
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.eq_ignore_ascii_case("bin"))
+    for target in resolve_linux_wrapper_targets(&resolved) {
+        if target
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("asar"))
         {
-            if let Some(grandparent) = parent.parent() {
-                roots.push(grandparent.to_path_buf());
+            if let Some(version) = read_electron_asar_version(&target) {
+                return Some(version);
             }
         }
     }
 
-    for root in roots {
+    for root in linux_desktop_installation_roots(&resolved) {
         let resources = root.join("resources");
         if let Some(version) = read_package_json_version(&resources.join("app/package.json"))
             .and_then(|value| normalize_detected_agent_version(&value))
@@ -709,6 +1264,9 @@ pub(crate) fn read_linux_desktop_metadata_version(
             return Some(version);
         }
         if let Some(version) = read_electron_asar_version(&resources.join("app.asar")) {
+            return Some(version);
+        }
+        if let Some(version) = read_electron_asar_version(&root.join("app.asar")) {
             return Some(version);
         }
         if let Some(version) =

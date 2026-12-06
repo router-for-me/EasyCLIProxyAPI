@@ -1140,3 +1140,143 @@ fn opencode_restart_matching_is_scoped_to_the_detected_installation() {
         &["OpenCode.exe"],
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_desktop_stop_spec_resolves_wrappers_asar_payloads_deleted_exe_and_flatpak() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let root = unique_test_temp_path("linux-stop-spec");
+    let bin_dir = root.join("usr/bin");
+    let lib_dir = root.join("usr/lib/chatgpt");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&lib_dir).unwrap();
+
+    let gui_binary = lib_dir.join("ChatGPT");
+    fs::write(&gui_binary, b"stub").unwrap();
+    let canonical_gui = fs::canonicalize(&gui_binary).unwrap();
+
+    // Case 1: Bash wrapper /usr/bin/chatgpt -> exec /usr/lib/chatgpt/ChatGPT
+    let wrapper = bin_dir.join("chatgpt");
+    fs::write(
+        &wrapper,
+        format!("#!/bin/bash\nexec \"{}\" --ozone-platform=wayland \"$@\"\n", gui_binary.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let spec = LinuxDesktopStopSpec::for_application(&wrapper);
+    assert!(linux_process_matches_spec_parts(
+        Some(&canonical_gui),
+        &[canonical_gui.as_path()],
+        None,
+        &spec,
+    ));
+    // Upgraded package leaves " (deleted)" suffix on /proc/<pid>/exe.
+    let deleted_exe = PathBuf::from(format!("{} (deleted)", canonical_gui.display()));
+    assert!(linux_process_matches_spec_parts(
+        Some(&deleted_exe),
+        &[],
+        None,
+        &spec,
+    ));
+    assert!(!linux_process_matches_spec_parts(
+        Some(Path::new("/usr/bin/codex")),
+        &[Path::new("/usr/bin/codex")],
+        None,
+        &spec,
+    ));
+
+    // Case 2: Official symlink /usr/bin/chatgpt-official -> /usr/lib/chatgpt/codex-launcher
+    let launcher = lib_dir.join("codex-launcher");
+    fs::write(
+        &launcher,
+        "#!/bin/sh\nlauncher_dir=\"$(dirname \"$(readlink -f \"$0\")\")\"\nexec \"${launcher_dir}/ChatGPT\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let official_link = bin_dir.join("chatgpt-official");
+    symlink(&launcher, &official_link).unwrap();
+    let official_spec = LinuxDesktopStopSpec::for_application(&official_link);
+    assert!(linux_process_matches_spec_parts(
+        Some(&canonical_gui),
+        &[],
+        None,
+        &official_spec,
+    ));
+
+    // Case 3: System-Electron wrapper matches only processes carrying its app.asar payload.
+    let claude_dir = root.join("usr/lib/claude-desktop");
+    fs::create_dir_all(&claude_dir).unwrap();
+    let claude_asar = claude_dir.join("app.asar");
+    fs::write(&claude_asar, b"asar").unwrap();
+    let canonical_asar = fs::canonicalize(&claude_asar).unwrap();
+    let claude_wrapper = bin_dir.join("claude-desktop");
+    fs::write(
+        &claude_wrapper,
+        format!("#!/bin/sh\nexec /usr/bin/electron34 \"{}\" \"$@\"\n", claude_asar.display()),
+    )
+    .unwrap();
+    let claude_spec = LinuxDesktopStopSpec::for_application(&claude_wrapper);
+    assert!(linux_process_matches_spec_parts(
+        Some(Path::new("/usr/bin/electron34")),
+        &[Path::new("/usr/bin/electron34"), canonical_asar.as_path()],
+        None,
+        &claude_spec,
+    ));
+    assert!(!linux_process_matches_spec_parts(
+        Some(Path::new("/usr/bin/electron34")),
+        &[Path::new("/usr/bin/electron34"), Path::new("/usr/lib/other-app/app.asar")],
+        None,
+        &claude_spec,
+    ));
+
+    // Case 4: Flatpak export binary extracts app ID.
+    let flatpak_bin = root.join("flatpak/exports/bin/com.openai.chatgpt");
+    fs::create_dir_all(flatpak_bin.parent().unwrap()).unwrap();
+    fs::write(&flatpak_bin, b"#!/bin/sh\n").unwrap();
+    let flatpak_spec = LinuxDesktopStopSpec::for_application(&flatpak_bin);
+    assert_eq!(
+        flatpak_spec.flatpak_app_id.as_deref(),
+        Some("com.openai.chatgpt")
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn codex_linux_stop_terminates_process_launched_through_wrapper_script() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = unique_test_temp_path("codex-linux-stop-wrapper");
+    let bin_dir = root.join("usr/bin");
+    let lib_dir = root.join("usr/lib/chatgpt");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&lib_dir).unwrap();
+
+    let sleep_path = Path::new("/bin/sleep")
+        .is_file()
+        .then(|| PathBuf::from("/bin/sleep"))
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/sleep"));
+    let fake_chatgpt = lib_dir.join("ChatGPT");
+    fs::copy(&sleep_path, &fake_chatgpt).unwrap();
+    fs::set_permissions(&fake_chatgpt, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wrapper = bin_dir.join("chatgpt");
+    fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", fake_chatgpt.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut child = Command::new(&wrapper).arg("30").spawn().unwrap();
+    thread::sleep(Duration::from_millis(120));
+
+    stop_codex_desktop(&DesktopAppTarget::Application(wrapper)).unwrap();
+    child.wait().unwrap();
+    assert!(child.try_wait().unwrap().is_some());
+
+    let _ = fs::remove_dir_all(&root);
+}
