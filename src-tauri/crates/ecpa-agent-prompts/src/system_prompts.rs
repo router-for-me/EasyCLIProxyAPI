@@ -755,8 +755,17 @@ pub(crate) async fn sync_zcode_catalog_model_prompts(
     Ok(())
 }
 
+fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 fn record_observed_prompt(client_id: &str, observed: &str) {
-    let trimmed = observed.trim();
+    let normalized = normalize_line_endings(observed);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PROMPT_BYTES {
         return;
     }
@@ -808,29 +817,64 @@ fn split_inline_dynamic_tail(text: &str) -> (&str, Option<&str>) {
     (text, None)
 }
 
-// Extracts the first block bounded by `start_marker` and `end_marker`, returning the remaining text and the extracted block.
-fn take_marked_section(
+// Extracts a block bounded by full-line opening and closing markers in LF-normalized text.
+fn take_line_bounded_section(
     text: &str,
-    start_marker: &str,
-    end_marker: &str,
+    start_line: &str,
+    end_line: &str,
+    stop_before_line: Option<&str>,
+    match_last_end: bool,
+    join_with_single_newline: bool,
 ) -> (String, Option<String>) {
-    let Some(start) = text.find(start_marker) else {
+    let mut line_spans: Vec<(usize, usize, &str)> = Vec::new();
+    let mut offset = 0;
+    for raw_line in text.split('\n') {
+        let start = offset;
+        let end = start + raw_line.len();
+        line_spans.push((start, end, raw_line.trim()));
+        offset = end + 1;
+    }
+
+    let search_limit = stop_before_line
+        .and_then(|stop| {
+            line_spans
+                .iter()
+                .position(|(_, _, trimmed)| *trimmed == stop)
+        })
+        .unwrap_or(line_spans.len());
+    let slice = &line_spans[..search_limit];
+
+    let Some(open_idx) = slice
+        .iter()
+        .position(|(_, _, trimmed)| *trimmed == start_line)
+    else {
         return (text.to_string(), None);
     };
-    let search_from = start + start_marker.len();
-    let Some(rel_end) = text[search_from..].find(end_marker) else {
+    let rel_close = if match_last_end {
+        slice[open_idx + 1..]
+            .iter()
+            .rposition(|(_, _, trimmed)| *trimmed == end_line)
+    } else {
+        slice[open_idx + 1..]
+            .iter()
+            .position(|(_, _, trimmed)| *trimmed == end_line)
+    };
+    let Some(rel_close) = rel_close else {
         return (text.to_string(), None);
     };
-    let end = search_from + rel_end + end_marker.len();
-    let extracted = text[start..end].trim().to_string();
-    let before = text[..start].trim_end_matches(['\r', '\n']);
-    let after = text[end..].trim_start_matches(['\r', '\n']);
+    let close_idx = open_idx + 1 + rel_close;
+
+    let byte_start = slice[open_idx].0;
+    let byte_end = slice[close_idx].1;
+    let extracted = text[byte_start..byte_end].trim().to_string();
+    let before = text[..byte_start].trim_end_matches('\n');
+    let after = text[byte_end..].trim_start_matches('\n');
     let joined = match (before.is_empty(), after.is_empty()) {
         (true, true) => String::new(),
         (true, false) => after.to_string(),
         (false, true) => before.to_string(),
         (false, false) => {
-            let sep = if start_marker == "<env>\n" {
+            let sep = if join_with_single_newline {
                 "\n"
             } else {
                 "\n\n"
@@ -842,43 +886,59 @@ fn take_marked_section(
 }
 
 // Splits StepCode's static operating contract from dynamic workspace instructions, skills, environment, and cwd.
-fn split_stepcode_system_prompt(text: &str) -> Option<(String, Option<String>)> {
-    let has_stepcode_markers = text.contains("# StepCode operating contract")
-        || text.contains("<project_context>")
-        || text.contains("\nCurrent working directory: ");
+fn split_stepcode_system_prompt(normalized: &str) -> Option<(String, Option<String>)> {
+    let trimmed = normalized.trim_end_matches('\n');
+    let last_line = trimmed.rsplit('\n').next().unwrap_or(trimmed).trim();
+    let has_trailing_cwd = last_line.starts_with("Current working directory: ");
+    let has_stepcode_markers = trimmed.contains("# StepCode operating contract")
+        || trimmed
+            .lines()
+            .any(|line| line.trim() == "<project_context>")
+        || has_trailing_cwd;
     if !has_stepcode_markers {
         return None;
     }
 
-    let mut remaining = text.trim_end().to_string();
+    let mut remaining = trimmed.to_string();
     let mut trailing_cwd: Option<String> = None;
-    if let Some(idx) = remaining.rfind("\nCurrent working directory: ") {
-        let candidate = &remaining[idx + 1..];
-        if !candidate.contains('\n') {
-            trailing_cwd = Some(candidate.trim().to_string());
+    if has_trailing_cwd {
+        trailing_cwd = Some(last_line.to_string());
+        if let Some(idx) = remaining.rfind('\n') {
             remaining.truncate(idx);
+        } else {
+            remaining.clear();
         }
     }
 
     let mut dynamic_parts: Vec<String> = Vec::new();
-    let (next, project_ctx) =
-        take_marked_section(&remaining, "<project_context>", "</project_context>");
+    let (next, project_ctx) = take_line_bounded_section(
+        &remaining,
+        "<project_context>",
+        "</project_context>",
+        Some("# StepCode operating contract"),
+        true,
+        false,
+    );
     remaining = next;
     if let Some(part) = project_ctx {
         dynamic_parts.push(part);
     }
 
-    let (next, skills_ctx) = take_marked_section(
+    let (next, skills_ctx) = take_line_bounded_section(
         &remaining,
         "The following skills provide specialized instructions for specific tasks.",
         "</available_skills>",
+        Some("# StepCode operating contract"),
+        false,
+        false,
     );
     remaining = next;
     if let Some(part) = skills_ctx {
         dynamic_parts.push(part);
     }
 
-    let (next, env_ctx) = take_marked_section(&remaining, "<env>\n", "</env>");
+    let (next, env_ctx) =
+        take_line_bounded_section(&remaining, "<env>", "</env>", None, false, true);
     remaining = next;
     if let Some(part) = env_ctx {
         dynamic_parts.push(part);
@@ -894,12 +954,13 @@ fn split_stepcode_system_prompt(text: &str) -> Option<(String, Option<String>)> 
 }
 
 fn split_client_inline_dynamic(client_id: &str, text: &str) -> (String, Option<String>) {
+    let normalized = normalize_line_endings(text);
     if client_id == "stepcode" {
-        if let Some(split) = split_stepcode_system_prompt(text) {
+        if let Some(split) = split_stepcode_system_prompt(&normalized) {
             return split;
         }
     }
-    let (base, tail) = split_inline_dynamic_tail(text);
+    let (base, tail) = split_inline_dynamic_tail(&normalized);
     (base.to_string(), tail.map(str::to_string))
 }
 
@@ -1342,7 +1403,8 @@ fn rewrite_gemini_json(
     }
 
     let rule = cfg.resolve_rule(model.as_deref())?;
-    let (base, tail) = split_inline_dynamic_tail(&existing);
+    let normalized_existing = normalize_line_endings(&existing);
+    let (base, tail) = split_inline_dynamic_tail(&normalized_existing);
     let mut rewritten = apply_rule_text(base, rule);
     if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context) && tail.is_some()
     {

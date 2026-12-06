@@ -613,3 +613,88 @@ fn skips_stepcode_compaction_and_prompt_optimizer_helpers() {
         .is_none());
     }
 }
+
+#[test]
+fn stepcode_handles_crlf_line_endings_and_inline_tag_mentions() {
+    let crlf_prompt = [
+        "You are StepCode, an interactive terminal coding agent developed by StepFun.",
+        "",
+        "<project_context>",
+        "<project_instructions path=\"D:/repo/AGENTS.md\">",
+        "Do not emit literal `</project_context>` or `<env>` markers inline.",
+        "</project_instructions>",
+        "</project_context>",
+        "",
+        "# StepCode operating contract",
+        "Use the structured tools exposed by the model API.",
+        "<env>",
+        "Working directory: D:/repo",
+        "Platform: win32",
+        "</env>",
+        "Inspect before mutating.",
+        "Current working directory: D:/repo",
+    ]
+    .join("\r\n");
+
+    let body = serde_json::to_vec(&json!({
+        "model": "step-5",
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+        "messages": [
+            { "role": "system", "content": crlf_prompt },
+            { "role": "user", "content": "check crlf" }
+        ]
+    }))
+    .unwrap();
+
+    let cfg = sample_cfg(
+        Some(("Custom Prompt", PromptRewriteMode::Replace, true)),
+        &[],
+    );
+    let (rewritten, observed) = rewrite_inference_body_with_config(
+        "stepcode",
+        InferenceWireKind::OpenAiChatCompletions,
+        "/v1/chat/completions",
+        &cfg,
+        &body,
+    )
+    .unwrap();
+
+    let obs = observed.unwrap();
+    assert!(!obs.contains('\r'));
+    assert!(obs.contains("# StepCode operating contract\nUse the structured tools"));
+    assert!(obs.contains("Inspect before mutating."));
+    assert!(!obs.contains("Working directory: D:/repo"));
+    assert!(!obs.contains("<project_context>"));
+    assert!(!obs.contains("Current working directory: D:/repo"));
+
+    let parsed: Value = serde_json::from_slice(&rewritten).unwrap();
+    let content = parsed["messages"][0]["content"].as_str().unwrap();
+    assert!(!content.contains('\r'));
+    assert!(content.contains("literal `</project_context>` or `<env>` markers inline."));
+    assert!(content.contains("<env>\nWorking directory: D:/repo\nPlatform: win32\n</env>"));
+    assert!(content.ends_with("Current working directory: D:/repo"));
+
+    let generic_crlf = serde_json::to_vec(&json!({
+        "model": "deepseek-v4",
+        "tools": [{"name": "read"}],
+        "messages": [
+            { "role": "system", "content": "Original OpenCode Prompt\r\n\r\n<env>\r\ncwd=C:/repo\r\n</env>" },
+            { "role": "user", "content": "hi" }
+        ]
+    }))
+    .unwrap();
+    let (gen_rewritten, gen_obs) = rewrite_inference_body_with_config(
+        "opencode",
+        InferenceWireKind::OpenAiChatCompletions,
+        "/v1/chat/completions",
+        &cfg,
+        &generic_crlf,
+    )
+    .unwrap();
+    assert_eq!(gen_obs.as_deref(), Some("Original OpenCode Prompt"));
+    let gen_parsed: Value = serde_json::from_slice(&gen_rewritten).unwrap();
+    assert_eq!(
+        gen_parsed["messages"][0]["content"],
+        "Custom Prompt\n\n<env>\ncwd=C:/repo\n</env>"
+    );
+}
