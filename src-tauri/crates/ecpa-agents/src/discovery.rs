@@ -2274,7 +2274,34 @@ pub fn find_codex_app_installation(home: &Path) -> Option<DesktopAppTarget> {
         find_windows_codex_app_installation(home)
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let executable_directories = agent_executable_directories(home);
+        let direct_candidates = [
+            PathBuf::from("/usr/bin/chatgpt"),
+            PathBuf::from("/usr/bin/codex-desktop"),
+            PathBuf::from("/usr/lib/chatgpt/codex-launcher"),
+            PathBuf::from("/usr/lib/chatgpt/ChatGPT"),
+            PathBuf::from("/opt/ChatGPT/ChatGPT"),
+            PathBuf::from("/opt/chatgpt/ChatGPT"),
+            PathBuf::from("/opt/chatgpt/chatgpt"),
+            PathBuf::from("/opt/Codex/Codex"),
+            PathBuf::from("/opt/codex-desktop/codex-desktop"),
+            PathBuf::from("/usr/lib/codex-desktop/codex-desktop"),
+        ];
+        let data_directories = linux_desktop_data_directories(home);
+        let appimage_directories = linux_desktop_appimage_directories(home);
+        find_linux_codex_app_installation_in_roots(
+            home,
+            &executable_directories,
+            &direct_candidates,
+            &data_directories,
+            &appimage_directories,
+        )
+        .map(DesktopAppTarget::Application)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = home;
         None
@@ -2614,7 +2641,12 @@ pub(crate) fn read_codex_app_installation_version(
         let DesktopAppTarget::Application(path) = installation;
         read_macos_app_version(path)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        let DesktopAppTarget::Application(path) = installation;
+        read_linux_codex_desktop_version(path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = installation;
         None
@@ -2761,7 +2793,7 @@ pub(crate) fn read_windows_codex_desktop_version(executable: &Path) -> Option<St
         })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub(crate) fn parse_codex_owl_app_version(content: &str) -> Option<String> {
     let mut in_owl_section = false;
     for line in content
@@ -3258,8 +3290,7 @@ pub(crate) fn find_deepseek_harness_candidates(home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     if let Some(desktop) = find_deepseek_harness_desktop_application(home) {
-        let resolved = fs::canonicalize(&desktop).unwrap_or(desktop);
-        if let Some(root) = resolved.parent() {
+        for root in linux_desktop_installation_roots(&desktop) {
             for candidate in [
                 root.join("resources/runtime/cli/bin/dsh"),
                 root.join("resources/app.asar.unpacked/runtime/cli/bin/dsh"),

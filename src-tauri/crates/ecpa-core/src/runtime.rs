@@ -137,6 +137,7 @@ pub trait AgentBridge: Send + Sync + 'static {
     fn agent_config_paths(&self, client: crate::AgentClient, home: &Path) -> Vec<PathBuf>;
     fn codex_configuration_directory(&self, home: &Path) -> PathBuf;
     fn find_agent_executable(&self, client: crate::AgentClient, home: &Path) -> Option<PathBuf>;
+    fn find_codex_desktop_executable(&self, home: &Path) -> Option<PathBuf>;
     fn find_workbuddy_desktop_executable(&self, home: &Path) -> Option<PathBuf>;
     fn find_zcode_desktop_executable(&self, home: &Path) -> Option<PathBuf>;
     fn sanitize_host_command_environment(&self, command: &mut std::process::Command);
@@ -195,6 +196,12 @@ pub mod agent_bridge {
         AGENT_BRIDGE
             .get()
             .and_then(|bridge| bridge.find_agent_executable(client, home))
+    }
+
+    pub fn find_codex_desktop_executable(home: &Path) -> Option<PathBuf> {
+        AGENT_BRIDGE
+            .get()
+            .and_then(|bridge| bridge.find_codex_desktop_executable(home))
     }
 
     pub fn find_workbuddy_desktop_executable(home: &Path) -> Option<PathBuf> {
