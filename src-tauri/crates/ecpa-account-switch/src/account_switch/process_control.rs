@@ -17,7 +17,11 @@ fn process_name_patterns(platform: SwitchPlatformId) -> &'static [&'static str] 
     }
 }
 
-fn matches_platform_process(platform: SwitchPlatformId, name: &str, exe: Option<&Path>) -> bool {
+pub(crate) fn matches_platform_process(
+    platform: SwitchPlatformId,
+    name: &str,
+    exe: Option<&Path>,
+) -> bool {
     let lower_name = name.to_ascii_lowercase();
     let lower_exe = exe
         .map(|p| p.to_string_lossy().to_ascii_lowercase())
@@ -32,7 +36,17 @@ fn matches_platform_process(platform: SwitchPlatformId, name: &str, exe: Option<
         SwitchPlatformId::Codex => {
             lower_name == "codex.exe"
                 || lower_name == "codex"
-                || (lower_name == "chatgpt.exe" && lower_exe.contains("openai.codex"))
+                || lower_name == "codex-desktop"
+                || (lower_name == "chatgpt.exe"
+                    && (lower_exe.is_empty()
+                        || lower_exe.contains("openai")
+                        || lower_exe.contains("chatgpt")
+                        || lower_exe.contains("codex")))
+                || (lower_name == "chatgpt"
+                    && (lower_exe.is_empty()
+                        || lower_exe.contains("chatgpt")
+                        || lower_exe.contains("codex")
+                        || lower_exe.contains("openai")))
         }
         SwitchPlatformId::Antigravity => {
             lower_name == "antigravity.exe"
@@ -156,12 +170,15 @@ pub(crate) fn restart_platform_client(
 
     #[cfg(target_os = "macos")]
     {
-        if exe.extension().and_then(|v| v.to_str()) == Some("app") {
+        if let Some(bundle) = exe
+            .ancestors()
+            .find(|path| path.extension().and_then(|v| v.to_str()) == Some("app"))
+        {
             std::process::Command::new("open")
                 .arg("-a")
-                .arg(&exe)
+                .arg(bundle)
                 .spawn()
-                .map_err(|error| format!("Failed to launch {}: {error}", exe.display()))?;
+                .map_err(|error| format!("Failed to launch {}: {error}", bundle.display()))?;
             return Ok(true);
         }
     }
@@ -187,6 +204,9 @@ fn find_default_desktop_executable(
     home: &Path,
 ) -> Option<std::path::PathBuf> {
     match platform {
+        SwitchPlatformId::Codex => {
+            ecpa_core::runtime::agent_bridge::find_codex_desktop_executable(home)
+        }
         SwitchPlatformId::Workbuddy | SwitchPlatformId::WorkbuddyAi => {
             ecpa_core::runtime::agent_bridge::find_workbuddy_desktop_executable(home)
         }

@@ -278,6 +278,8 @@ pub fn linux_terminal_definitions() -> &'static [(
         ("kitty", "kitty", &["-e"], "Kitty"),
         ("alacritty", "alacritty", &["-e"], "Alacritty"),
         ("ghostty", "ghostty", &["-e"], "Ghostty"),
+        ("ptyxis", "ptyxis", &["--"], "Ptyxis"),
+        ("foot", "foot", &["--"], "Foot"),
         ("xterm", "xterm", &["-e"], "XTerm"),
     ]
 }

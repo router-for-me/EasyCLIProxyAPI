@@ -29,6 +29,7 @@ pub(crate) fn codex_dir(home: &Path) -> PathBuf {
 pub(crate) fn is_installed(home: &Path) -> bool {
     codex_dir(home).is_dir()
         || ecpa_core::runtime::agent_bridge::find_agent_executable(ecpa_core::AgentClient::Codex, home).is_some()
+        || ecpa_core::runtime::agent_bridge::find_codex_desktop_executable(home).is_some()
 }
 
 pub(crate) fn read_local_account(home: &Path) -> Result<Option<AccountRecord>, String> {
