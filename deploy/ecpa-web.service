@@ -14,11 +14,13 @@ Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30
 
-# Security hardening (keeps /var/lib/ecpa writable for CPA core, SQLite, config & credentials)
+# Security hardening (keeps /var/lib/ecpa writable for CPA core, SQLite, config & credentials,
+# and /opt/ecpa writable so in-panel self-updates can atomically swap and re-exec in-place;
+# remove /opt/ecpa from ReadWritePaths if you prefer to disable in-panel self-updates)
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/ecpa
+ReadWritePaths=/opt/ecpa /var/lib/ecpa
 
 [Install]
 WantedBy=multi-user.target

@@ -2,7 +2,10 @@ pub mod app_update;
 pub mod auto_update;
 use ecpa_core::app_version_series;
 
-pub use app_update::{acknowledge_update_runtime_with_probe, run_portable_update_helper};
+pub use app_update::{
+    acknowledge_update_runtime_with_probe, finalize_in_place_update_with_probe,
+    rollback_in_place_update, rollback_in_place_update_for_reexec, run_portable_update_helper,
+};
 pub(crate) use app_update::*;
 pub use auto_update::AutoUpdateState;
 
@@ -489,6 +492,21 @@ impl runtime::UpdaterHooks for UpdaterLifecycleHooks {
         core_expected: bool,
     ) -> Result<(), String> {
         app_update::acknowledge_update_runtime(ack_path, process_state, config, core_expected)
+    }
+
+    fn finalize_in_place_update(
+        &self,
+        _app: &AppHandle,
+        descriptor_path: &Path,
+        process_state: &CoreProcessState,
+        config: &GuiConfigFile,
+        core_expected: bool,
+    ) -> Result<(), String> {
+        app_update::finalize_in_place_update(descriptor_path, process_state, config, core_expected)
+    }
+
+    fn rollback_in_place_update(&self, app: &AppHandle, descriptor_path: &Path, reason: &str) {
+        app_update::rollback_in_place_update(app, descriptor_path, reason);
     }
 
     fn spawn_background(&self, app: AppHandle) {

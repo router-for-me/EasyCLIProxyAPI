@@ -64,6 +64,8 @@ sudo systemctl enable --now ecpa-web
 sudo journalctl -u ecpa-web -f
 ```
 
+> 面板内一键自更新说明：在 Linux / macOS 下，`ecpa-web` 采用**原地原子替换 + 同 PID `execve` 热重载**完成自更新，无需修改 `KillMode=process`，更新后 `systemctl status ecpa-web` 仍保持 `active (running)` 且 `journalctl -u ecpa-web` 日志不断流。官方模板默认将 `/opt/ecpa` 加入 `ReadWritePaths` 以支持面板自更新；如需禁止面板内修改程序目录，只需将 `ReadWritePaths` 改为 `/var/lib/ecpa` 即可。
+
 ---
 
 ## 4. Docker / Docker Compose 部署
