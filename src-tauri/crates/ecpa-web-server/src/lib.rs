@@ -7,14 +7,18 @@ pub mod upload;
 use auth::{AuthManager, WebServerRuntimeInfo};
 use config::{parse_cli_args, resolve_config, usage_text};
 use ecpa_core::{
-    acquire_app_instance_guard, set_data_dir_override, AppBuildInfo, AppHandle as CoreAppHandle,
-    AppShellServices,
+    acquire_app_instance_guard, in_place_update_finalize_argument, set_data_dir_override,
+    AppBuildInfo, AppHandle as CoreAppHandle, AppShellServices, ReexecRequest,
 };
-use server::{build_router, serve, AppState, EmbeddedAssetLookup, WebHostPlatform};
+use server::{bind_server, build_router, serve_bound, AppState, EmbeddedAssetLookup, WebHostPlatform};
 use std::{
     env,
+    path::Path,
     sync::{atomic::AtomicUsize, Arc},
+    time::Duration,
 };
+#[cfg(unix)]
+use std::process::Command;
 use tokio_util::sync::CancellationToken;
 
 /// Runs the headless WebUI server using application services and embedded static
@@ -30,10 +34,13 @@ pub fn run(
         std::process::exit(code);
     }
 
+    let in_place_finalize = in_place_update_finalize_argument();
+
     let cli = match parse_cli_args(env::args().skip(1)) {
         Ok(args) => args,
         Err(error) => {
             eprintln!("{error}");
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &error);
             std::process::exit(2);
         }
     };
@@ -50,7 +57,9 @@ pub fn run(
     let web_config = match resolve_config(&cli) {
         Ok(cfg) => cfg,
         Err(error) => {
-            eprintln!("Configuration error: {error}");
+            let message = format!("Configuration error: {error}");
+            eprintln!("{message}");
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &message);
             std::process::exit(2);
         }
     };
@@ -62,6 +71,7 @@ pub fn run(
         Ok(guard) => guard,
         Err(error) => {
             eprintln!("{error}");
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &error);
             std::process::exit(1);
         }
     };
@@ -72,7 +82,10 @@ pub fn run(
     {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("Failed to initialize async runtime: {error}");
+            let message = format!("Failed to initialize async runtime: {error}");
+            eprintln!("{message}");
+            drop(instance_guard);
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &message);
             std::process::exit(1);
         }
     };
@@ -86,12 +99,16 @@ pub fn run(
         Arc::clone(&active_sse_clients),
         shutdown.clone(),
     ));
-    let core_app = CoreAppHandle::new(host);
+    let core_app = CoreAppHandle::new(Arc::clone(&host) as Arc<dyn ecpa_core::HostPlatform>);
 
     let bootstrap = match services.bootstrap_core_states(&core_app, instance_guard) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
-            eprintln!("Failed to bootstrap core runtime: {error}");
+            let message = format!("Failed to bootstrap core runtime: {error}");
+            eprintln!("{message}");
+            drop(core_app);
+            rt.shutdown_timeout(Duration::from_secs(2));
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &message);
             std::process::exit(1);
         }
     };
@@ -100,17 +117,52 @@ pub fn run(
     let auth_bootstrap = match AuthManager::initialize(&web_config) {
         Ok(bootstrap) => bootstrap,
         Err(error) => {
-            eprintln!("Failed to initialize WebUI authentication: {error}");
+            let message = format!("Failed to initialize WebUI authentication: {error}");
+            eprintln!("{message}");
             services.shutdown_core_services(&core_app, remote_launch);
+            drop(core_app);
+            rt.shutdown_timeout(Duration::from_secs(2));
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &message);
             std::process::exit(1);
         }
     };
 
+    let bound_server = match rt.block_on(bind_server(&web_config)) {
+        Ok(bound) => bound,
+        Err(error) => {
+            eprintln!("{error}");
+            services.shutdown_core_services(&core_app, remote_launch);
+            drop(core_app);
+            rt.shutdown_timeout(Duration::from_secs(2));
+            maybe_rollback_and_reexec(&services, in_place_finalize.as_deref(), &error);
+            std::process::exit(1);
+        }
+    };
+
+    let in_place_finalize = bootstrap.in_place_update_finalize.or(in_place_finalize);
     if remote_launch {
         if let Err(error) = services
             .start_remote_background_services(&core_app, bootstrap.portable_update_ack.as_deref())
         {
             eprintln!("Application update runtime acceptance failed: {error}");
+            if let Some(finalize_path) = in_place_finalize.as_deref() {
+                drop(bound_server);
+                services.shutdown_core_services(&core_app, remote_launch);
+                drop(core_app);
+                rt.shutdown_timeout(Duration::from_secs(2));
+                maybe_rollback_and_reexec(&services, Some(finalize_path), &error);
+                std::process::exit(1);
+            }
+        } else if let Some(finalize_path) = in_place_finalize.as_deref() {
+            if let Err(error) = services.finalize_remote_in_place_update(&core_app, finalize_path) {
+                eprintln!("Application update runtime acceptance failed: {error}");
+                drop(bound_server);
+                services.shutdown_core_services(&core_app, remote_launch);
+                drop(core_app);
+                rt.shutdown_timeout(Duration::from_secs(2));
+                maybe_rollback_and_reexec(&services, Some(finalize_path), &error);
+                std::process::exit(1);
+            }
         }
     } else {
         services.start_local_background_services(
@@ -118,6 +170,23 @@ pub fn run(
             bootstrap.switch_start,
             bootstrap.portable_update_ack,
         );
+        if let Some(finalize_path) = in_place_finalize.clone() {
+            let watchdog_app = core_app.clone();
+            let watchdog_shutdown = shutdown.clone();
+            let watchdog_services = Arc::clone(&services);
+            rt.spawn(async move {
+                tokio::select! {
+                    _ = watchdog_shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                }
+                if let Some(rollback) = watchdog_services.rollback_in_place_update_for_reexec(
+                    &finalize_path,
+                    "Updated WebUI did not confirm startup within 60 seconds; rolling back",
+                ) {
+                    let _ = watchdog_app.schedule_reexec(rollback);
+                }
+            });
+        }
     }
 
     let app_state = AppState {
@@ -160,15 +229,85 @@ pub fn run(
     let signal_shutdown = shutdown.clone();
     let result = rt.block_on(async move {
         tokio::spawn(wait_for_shutdown_signal(signal_shutdown));
-        serve(&web_config, router, shutdown).await
+        serve_bound(bound_server, router, shutdown).await
     });
 
     eprintln!("Shutting down EasyCLIProxyAPI Headless WebUI...");
     services.shutdown_core_services(&core_app, remote_launch);
+    let pending_reexec = host.take_pending_reexec();
+    drop(core_app);
+    rt.shutdown_timeout(Duration::from_secs(2));
+
+    if let Some(reexec) = pending_reexec {
+        execute_in_place_reexec(&services, reexec);
+    }
 
     if let Err(error) = result {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn build_reexec_command(reexec: &ReexecRequest) -> Command {
+    let mut command = Command::new(&reexec.executable);
+    command.args(&reexec.args);
+    for key in &reexec.env_remove {
+        command.env_remove(key);
+    }
+    for (key, value) in &reexec.env_set {
+        command.env(key, value);
+    }
+    command
+}
+
+#[cfg(unix)]
+fn exec_reexec_request(reexec: &ReexecRequest) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+
+    build_reexec_command(reexec).exec()
+}
+
+#[cfg(unix)]
+fn execute_in_place_reexec(services: &Arc<dyn AppShellServices>, reexec: ReexecRequest) -> ! {
+    eprintln!(
+        "Re-executing EasyCLIProxyAPI Headless WebUI in-place ({})...",
+        reexec.executable.display()
+    );
+    let error = exec_reexec_request(&reexec);
+    eprintln!(
+        "In-place re-exec failed ({}): {error}",
+        reexec.executable.display()
+    );
+    if let Some(descriptor_path) = reexec.rollback_descriptor.as_deref() {
+        if let Some(rollback) = services.rollback_in_place_update_for_reexec(
+            descriptor_path,
+            &format!("Failed to exec updated binary: {error}"),
+        ) {
+            eprintln!(
+                "Rolling back EasyCLIProxyAPI Headless WebUI in-place ({})...",
+                rollback.executable.display()
+            );
+            let rollback_error = exec_reexec_request(&rollback);
+            eprintln!("Rollback re-exec failed: {rollback_error}");
+        }
+    }
+    std::process::exit(1);
+}
+
+#[cfg(not(unix))]
+fn execute_in_place_reexec(_services: &Arc<dyn AppShellServices>, _reexec: ReexecRequest) {}
+
+fn maybe_rollback_and_reexec(
+    services: &Arc<dyn AppShellServices>,
+    descriptor_path: Option<&Path>,
+    reason: &str,
+) {
+    let Some(descriptor_path) = descriptor_path else {
+        return;
+    };
+    if let Some(rollback) = services.rollback_in_place_update_for_reexec(descriptor_path, reason) {
+        execute_in_place_reexec(services, rollback);
     }
 }
 

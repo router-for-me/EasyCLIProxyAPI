@@ -20,7 +20,7 @@ pub use fs_utils::{
 pub use fs_utils::retry_windows_file_replace;
 pub use runtime::{
     async_runtime, default_app_data_dir, get_runtime_capabilities, resolve_home_dir, AppEvent,
-    AppHandle, AppPaths, HostPlatform, NullHostPlatform, OpenUrlOutcome, RpcFuture,
+    AppHandle, AppPaths, HostPlatform, NullHostPlatform, OpenUrlOutcome, ReexecRequest, RpcFuture,
     RuntimeCapabilities, State, __ecpa_rpc_get_runtime_capabilities,
 };
 

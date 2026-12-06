@@ -85,6 +85,18 @@ pub enum OpenUrlOutcome {
     ClientOpenRequired,
 }
 
+/// Process image replacement plan (`execve` on Unix) executed by hosts that
+/// support same-PID in-place restarts (such as headless `ecpa-web` under
+/// systemd or launchd).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReexecRequest {
+    pub executable: PathBuf,
+    pub args: Vec<String>,
+    pub env_set: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+    pub rollback_descriptor: Option<PathBuf>,
+}
+
 pub trait HostPlatform: Send + Sync + 'static {
     fn capabilities(&self) -> RuntimeCapabilities;
 
@@ -92,6 +104,14 @@ pub trait HostPlatform: Send + Sync + 'static {
 
     fn request_restart(&self) {
         self.exit(0);
+    }
+
+    fn supports_reexec(&self) -> bool {
+        false
+    }
+
+    fn schedule_reexec(&self, _request: ReexecRequest) -> bool {
+        false
     }
 
     fn app_data_dir(&self) -> Result<PathBuf, String> {
@@ -357,6 +377,14 @@ impl AppHandle {
 
     pub fn request_restart(&self) {
         self.inner.host.request_restart();
+    }
+
+    pub fn supports_reexec(&self) -> bool {
+        self.inner.host.supports_reexec()
+    }
+
+    pub fn schedule_reexec(&self, request: ReexecRequest) -> bool {
+        self.inner.host.schedule_reexec(request)
     }
 
     pub fn capabilities(&self) -> RuntimeCapabilities {

@@ -41,6 +41,22 @@ pub trait AppShellServices: Send + Sync + 'static {
 
     fn shutdown_core_services(&self, app: &AppHandle, remote_launch: bool);
 
+    fn finalize_remote_in_place_update(
+        &self,
+        _app: &AppHandle,
+        _descriptor_path: &Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn rollback_in_place_update_for_reexec(
+        &self,
+        _descriptor_path: &Path,
+        _reason: &str,
+    ) -> Option<ReexecRequest> {
+        None
+    }
+
     fn dispatch_rpc(&self, app: AppHandle, command: String, args: serde_json::Value) -> RpcFuture;
 
     fn add_acp_account_with_callback(
@@ -96,6 +112,24 @@ pub trait UpdaterHooks: Send + Sync + 'static {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    fn finalize_in_place_update(
+        &self,
+        _app: &AppHandle,
+        _descriptor_path: &Path,
+        _process_state: &crate::CoreProcessState,
+        _config: &crate::GuiConfigFile,
+        _core_expected: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn rollback_in_place_update(
+        &self,
+        _app: &AppHandle,
+        _descriptor_path: &Path,
+        _reason: &str,
+    ) {}
 
     fn spawn_background(&self, _app: AppHandle) {}
 

@@ -110,6 +110,31 @@ pub fn is_semver_newer(current: &str, candidate: &str) -> bool {
     }
 }
 
+pub const IN_PLACE_UPDATE_FINALIZE_ENV: &str = "ECPA_PORTABLE_UPDATE_FINALIZE";
+
+pub fn is_valid_in_place_update_descriptor_path(path: &std::path::Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let valid_name =
+        path.file_name().and_then(|value| value.to_str()) == Some("update-descriptor.json");
+    let valid_parent = parent.starts_with(env::temp_dir())
+        && parent
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.starts_with("EasyCLIProxyAPI-update-"));
+    valid_name && valid_parent
+}
+
+pub fn in_place_update_finalize_argument() -> Option<PathBuf> {
+    let raw = env::var_os(IN_PLACE_UPDATE_FINALIZE_ENV)?;
+    if raw.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    (is_valid_in_place_update_descriptor_path(&path) && path.is_file()).then_some(path)
+}
+
 pub fn portable_update_ack_argument() -> Option<PathBuf> {
     let mut args = env::args_os();
     while let Some(argument) = args.next() {
@@ -233,4 +258,30 @@ pub fn github_https_redirect_policy() -> reqwest::redirect::Policy {
             attempt.stop()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_place_update_descriptor_path_validation_enforces_temp_bounds() {
+        let valid = env::temp_dir()
+            .join("EasyCLIProxyAPI-update-1.2.3-42")
+            .join("update-descriptor.json");
+        assert!(is_valid_in_place_update_descriptor_path(&valid));
+
+        let wrong_file = env::temp_dir()
+            .join("EasyCLIProxyAPI-update-1.2.3-42")
+            .join("other.json");
+        assert!(!is_valid_in_place_update_descriptor_path(&wrong_file));
+
+        let wrong_dir = env::temp_dir()
+            .join("other-update-dir")
+            .join("update-descriptor.json");
+        assert!(!is_valid_in_place_update_descriptor_path(&wrong_dir));
+
+        let outside_temp = PathBuf::from("/opt/ecpa/EasyCLIProxyAPI-update-1.2.3/update-descriptor.json");
+        assert!(!is_valid_in_place_update_descriptor_path(&outside_temp));
+    }
 }

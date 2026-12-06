@@ -16,7 +16,8 @@ use axum::{
     Json, Router,
 };
 use ecpa_core::{
-    AppHandle as CoreAppHandle, AppShellServices, HostPlatform, OpenUrlOutcome, RuntimeCapabilities,
+    AppHandle as CoreAppHandle, AppShellServices, HostPlatform, OpenUrlOutcome, ReexecRequest,
+    RuntimeCapabilities,
 };
 use futures_util::stream::Stream;
 use hyper_util::rt::TokioIo;
@@ -32,7 +33,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -42,6 +43,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const MAX_AUTH_BODY_BYTES: usize = 8 * 1024;
+const GRACEFUL_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type EmbeddedAssetLookup = fn(&str) -> Option<Cow<'static, [u8]>>;
 
@@ -50,6 +52,7 @@ pub struct WebHostPlatform {
     data_dir_string: String,
     active_sse_clients: Arc<AtomicUsize>,
     shutdown: CancellationToken,
+    pending_reexec: Mutex<Option<ReexecRequest>>,
 }
 
 impl WebHostPlatform {
@@ -64,7 +67,15 @@ impl WebHostPlatform {
             data_dir_string,
             active_sse_clients,
             shutdown,
+            pending_reexec: Mutex::new(None),
         }
+    }
+
+    pub fn take_pending_reexec(&self) -> Option<ReexecRequest> {
+        self.pending_reexec
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 }
 
@@ -83,6 +94,24 @@ impl HostPlatform for WebHostPlatform {
 
     fn request_restart(&self) {
         self.exit(0);
+    }
+
+    fn supports_reexec(&self) -> bool {
+        cfg!(unix)
+    }
+
+    fn schedule_reexec(&self, request: ReexecRequest) -> bool {
+        if !cfg!(unix) {
+            return false;
+        }
+        let mut slot = self
+            .pending_reexec
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *slot = Some(request);
+        drop(slot);
+        self.exit(0);
+        true
     }
 
     fn app_data_dir(&self) -> Result<PathBuf, String> {
@@ -829,31 +858,91 @@ pub fn load_tls_acceptor(cert_path: &Path, key_path: &Path) -> Result<TlsAccepto
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
+pub struct BoundWebServer {
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+}
+
+pub async fn bind_server(config: &WebServerConfig) -> Result<BoundWebServer, String> {
+    let addr = config.socket_addr()?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .map_err(|error| format!("Failed to bind {addr}: {error}"))?;
+    let tls = if let (Some(cert_path), Some(key_path)) =
+        (config.tls_cert.as_deref(), config.tls_key.as_deref())
+    {
+        Some(load_tls_acceptor(cert_path, key_path)?)
+    } else {
+        None
+    };
+    Ok(BoundWebServer { listener, tls })
+}
+
 pub async fn serve(
     config: &WebServerConfig,
     router: Router,
     shutdown: CancellationToken,
 ) -> Result<(), String> {
-    let addr = config.socket_addr()?;
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(|error| format!("Failed to bind {addr}: {error}"))?;
+    let bound = bind_server(config).await?;
+    serve_bound(bound, router, shutdown).await
+}
 
-    if let (Some(cert_path), Some(key_path)) =
-        (config.tls_cert.as_deref(), config.tls_key.as_deref())
-    {
-        let acceptor = load_tls_acceptor(cert_path, key_path)?;
-        serve_tls(listener, acceptor, router, shutdown).await
+pub async fn serve_bound(
+    bound: BoundWebServer,
+    router: Router,
+    shutdown: CancellationToken,
+) -> Result<(), String> {
+    if shutdown.is_cancelled() {
+        return Ok(());
+    }
+    if let Some(acceptor) = bound.tls {
+        serve_tls(bound.listener, acceptor, router, shutdown).await
     } else {
+        serve_http_with_shutdown(
+            bound.listener,
+            router,
+            shutdown,
+            GRACEFUL_SHUTDOWN_DRAIN_TIMEOUT,
+        )
+        .await
+    }
+}
+
+async fn serve_http_with_shutdown(
+    listener: TcpListener,
+    router: Router,
+    shutdown: CancellationToken,
+    drain_timeout: Duration,
+) -> Result<(), String> {
+    use std::future::IntoFuture as _;
+
+    let serve_shutdown = shutdown.clone();
+    let mut server = Box::pin(
         axum::serve(
             listener,
             router.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async move {
-            shutdown.cancelled().await;
+            serve_shutdown.cancelled().await;
         })
-        .await
-        .map_err(|error| format!("WebUI HTTP server error: {error}"))
+        .into_future(),
+    );
+    tokio::select! {
+        result = &mut server => {
+            result.map_err(|error| format!("WebUI HTTP server error: {error}"))
+        }
+        _ = shutdown.cancelled() => {
+            match tokio::time::timeout(drain_timeout, server).await {
+                Ok(result) => result.map_err(|error| format!("WebUI HTTP server error: {error}")),
+                Err(_) => {
+                    eprintln!(
+                        "WebUI HTTP server graceful shutdown timed out after {}s; closing remaining connections",
+                        drain_timeout.as_secs()
+                    );
+                    Ok(())
+                }
+            }
+        }
     }
 }
 

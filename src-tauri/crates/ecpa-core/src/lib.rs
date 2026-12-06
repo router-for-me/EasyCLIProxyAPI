@@ -49,7 +49,7 @@ use futures_util::StreamExt;
 pub use instance_lock::*;
 pub use runtime::{
     AcpLinkCallback, AppEvent, AppHandle, AppShellServices, HostPlatform, OpenUrlOutcome,
-    RuntimeCapabilities, State,
+    ReexecRequest, RuntimeCapabilities, State,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2043,6 +2043,7 @@ pub struct CoreBootstrap {
     pub remote_launch: bool,
     pub switch_start: bool,
     pub portable_update_ack: Option<PathBuf>,
+    pub in_place_update_finalize: Option<PathBuf>,
     pub gui_config: GuiConfigFile,
     pub generated_management_secret: Option<String>,
 }
@@ -2054,6 +2055,7 @@ pub fn bootstrap_core_states(
     instance_guard: AppInstanceGuard,
 ) -> Result<CoreBootstrap, String> {
     let portable_update_ack = portable_update_ack_argument();
+    let in_place_update_finalize = in_place_update_finalize_argument();
     let mut remote_cpa = remote_cpa::RemoteCpaState::load();
     let switch_start = remote_cpa.take_builtin_start().unwrap_or_else(|error| {
         eprintln!("Failed to clear built-in CPA start request: {error:?}");
@@ -2070,7 +2072,7 @@ pub fn bootstrap_core_states(
             Ok((config, generated)) => (config, generated),
             Err(error) => {
                 eprintln!("{error}");
-                if portable_update_ack.is_some() {
+                if portable_update_ack.is_some() || in_place_update_finalize.is_some() {
                     return Err(error);
                 }
                 let (mut config, generated) = match GuiConfigFile::fresh_with_random_secrets() {
@@ -2102,6 +2104,7 @@ pub fn bootstrap_core_states(
         remote_launch,
         switch_start,
         portable_update_ack,
+        in_place_update_finalize,
         gui_config,
         generated_management_secret,
     })
@@ -2148,6 +2151,7 @@ pub fn start_local_background_services(
 
     let core_app = app.clone();
     let runtime_update_ack = portable_update_ack;
+    let in_place_finalize = in_place_update_finalize_argument();
     let can_self_update = app.capabilities().can_self_update;
     runtime::async_runtime::spawn_blocking(move || {
         let Ok(_guard) = CORE_OPERATION_LOCK.lock() else {
@@ -2182,6 +2186,13 @@ pub fn start_local_background_services(
                     process_state.set_starting(false);
                     return;
                 }
+                if let Some(finalize_path) = in_place_finalize.as_ref() {
+                    process_state.set_starting(false);
+                    if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
+                        hooks.0.rollback_in_place_update(&core_app, finalize_path, &error);
+                    }
+                    return;
+                }
             }
         }
 
@@ -2209,6 +2220,7 @@ pub fn start_local_background_services(
         drop(_guard);
         if can_self_update
             && runtime_update_ack.is_none()
+            && in_place_finalize.is_none()
             && core_app
                 .try_state::<runtime::RegisteredUpdaterHooks>()
                 .is_some_and(|hooks| hooks.0.startup(&core_app))
@@ -2230,10 +2242,17 @@ pub fn start_local_background_services(
             if let Err(error) = start_result {
                 eprintln!("Failed to automatically start CPA kernel: {error}");
                 if switch_start {
-                    process_state.recovery.halt(error);
+                    process_state.recovery.halt(error.clone());
                 }
                 if runtime_update_ack.is_some() {
                     process_state.set_starting(false);
+                    return;
+                }
+                if let Some(finalize_path) = in_place_finalize.as_ref() {
+                    process_state.set_starting(false);
+                    if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
+                        hooks.0.rollback_in_place_update(&core_app, finalize_path, &error);
+                    }
                     return;
                 }
             } else if let Err(error) = gui_config_state.set_run_on_startup(true) {
@@ -2267,6 +2286,23 @@ pub fn start_local_background_services(
                     core_expected,
                 ) {
                     eprintln!("Application update runtime acceptance failed: {error}");
+                    return;
+                }
+            }
+        }
+        if let Some(finalize_path) = in_place_finalize.as_ref() {
+            let core_expected =
+                !adopted_process_ids.is_empty() || should_start_core_on_launch(&config);
+            if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
+                if let Err(error) = hooks.0.finalize_in_place_update(
+                    &core_app,
+                    finalize_path,
+                    process_state.inner(),
+                    &config,
+                    core_expected,
+                ) {
+                    eprintln!("Application update runtime acceptance failed: {error}");
+                    hooks.0.rollback_in_place_update(&core_app, finalize_path, &error);
                     return;
                 }
             }

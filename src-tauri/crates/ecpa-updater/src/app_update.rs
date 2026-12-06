@@ -61,17 +61,10 @@ pub(crate) fn wait_for_update_runtime_ack(
     }
 }
 
-/// Publishes the update acceptance receipt once the new process is usable.
-/// When a kernel was expected to run, it must be ready (running with its
-/// management port open), be the configured executable and answer the model
-/// list with the GUI key. An empty model list is accepted: a fresh setup has
-/// no credentials yet.
-pub(crate) fn acknowledge_update_runtime(
-    ack_path: &Path,
+pub(crate) fn probe_updated_core_runtime(
     process_state: &CoreProcessState,
     config: &GuiConfigFile,
-    core_expected: bool,
-) -> Result<(), String> {
+) -> Result<(u32, usize), String> {
     let probe = || {
         let status = current_core_status(Some(process_state), Some(config.port))?;
         if !status.ready {
@@ -96,8 +89,22 @@ pub(crate) fn acknowledge_update_runtime(
         Ok((core_pid, models.len()))
     };
     // The listener can open before routes and credentials finish loading.
+    retry_core_operation(6, Duration::from_millis(500), probe)
+}
+
+/// Publishes the update acceptance receipt once the new process is usable.
+/// When a kernel was expected to run, it must be ready (running with its
+/// management port open), be the configured executable and answer the model
+/// list with the GUI key. An empty model list is accepted: a fresh setup has
+/// no credentials yet.
+pub(crate) fn acknowledge_update_runtime(
+    ack_path: &Path,
+    process_state: &CoreProcessState,
+    config: &GuiConfigFile,
+    core_expected: bool,
+) -> Result<(), String> {
     acknowledge_update_runtime_with_probe(ack_path, core_expected, || {
-        retry_core_operation(6, Duration::from_millis(500), probe)
+        probe_updated_core_runtime(process_state, config)
     })
 }
 
@@ -1203,13 +1210,22 @@ pub(crate) fn validate_local_portable_app_manifest_for_variant(
         true
     };
 
-    Ok(manifest.schema_version == 1
+    let supported = manifest.schema_version == 1
         && manifest.application == variant.application_name()
         && Some(manifest.platform.as_str()) == portable_update_platform_key()
         && manifest.arch == expected_arch
         && manifest.auto_update
         && executable_matches
-        && (version_matches || is_test_environment))
+        && (version_matches || is_test_environment);
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if supported && variant == AppUpdateVariant::WebUi {
+        if let Some(app_dir) = path.parent() {
+            preflight_portable_update_directory(app_dir)?;
+        }
+    }
+
+    Ok(supported)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -1621,6 +1637,16 @@ pub(crate) async fn launch_prepared_portable_update(
     app: &crate::runtime::AppHandle,
     descriptor: &UpdateDescriptor,
 ) -> Result<(), String> {
+    #[cfg(unix)]
+    if app.capabilities().mode == "webui" && app.supports_reexec() {
+        if let Some(portable) = descriptor
+            .as_portable()
+            .filter(|portable| portable.variant() == AppUpdateVariant::WebUi)
+        {
+            return launch_in_place_webui_update(app, portable).await;
+        }
+    }
+
     let work_dir = descriptor.work_dir();
     let descriptor_path = work_dir.join("update-descriptor.json");
     write_bytes_atomically(
@@ -1658,6 +1684,437 @@ pub(crate) async fn launch_prepared_portable_update(
     Ok(())
 }
 
+#[cfg(unix)]
+const WEBUI_REPLACEMENT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(unix)]
+static IN_PLACE_UPDATE_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(unix)]
+pub(crate) fn probe_webui_replacement_binary(
+    binary: &Path,
+    expected_version: &str,
+) -> Result<(), String> {
+    probe_webui_replacement_binary_with_timeout(
+        binary,
+        expected_version,
+        WEBUI_REPLACEMENT_PROBE_TIMEOUT,
+    )
+}
+
+#[cfg(unix)]
+pub(crate) fn probe_webui_replacement_binary_with_timeout(
+    binary: &Path,
+    expected_version: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = Command::new(binary);
+    command
+        .arg("--version")
+        .env_remove(ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        format!("Failed to execute replacement WebUI binary for verification: {error}")
+    })?;
+    let mut stdout = child.stdout.take().expect("stdout was piped");
+    let mut stderr = child.stderr.take().expect("stderr was piped");
+    let mut stdout_bytes = Vec::new();
+    let mut stderr_bytes = Vec::new();
+    let deadline = Instant::now() + timeout;
+    let result = (|| -> Result<_, String> {
+        set_macos_update_pipe_nonblocking(&stdout)
+            .and_then(|_| set_macos_update_pipe_nonblocking(&stderr))
+            .map_err(|error| format!("Failed to read replacement WebUI binary output: {error}"))?;
+        let mut status = None;
+        let mut stdout_eof = false;
+        let mut stderr_eof = false;
+        loop {
+            if !stdout_eof {
+                stdout_eof = drain_macos_update_output(&mut stdout, &mut stdout_bytes).map_err(
+                    |error| format!("Failed to read replacement WebUI binary output: {error}"),
+                )?;
+            }
+            if !stderr_eof {
+                stderr_eof = drain_macos_update_output(&mut stderr, &mut stderr_bytes).map_err(
+                    |error| format!("Failed to read replacement WebUI binary output: {error}"),
+                )?;
+            }
+            if status.is_none() {
+                status = child.try_wait().map_err(|error| {
+                    format!("Failed to check replacement WebUI binary verification status: {error}")
+                })?;
+            }
+            if stdout_eof && stderr_eof {
+                if let Some(status) = status {
+                    return Ok(status);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "Replacement WebUI binary verification timed out after {}s",
+                    timeout.as_secs()
+                ));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    })();
+    if result.is_err() {
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let status = result?;
+    let stdout_text = String::from_utf8_lossy(&stdout_bytes);
+    let stderr_text = String::from_utf8_lossy(&stderr_bytes);
+    if !status.success() {
+        let details = [stderr_text.trim(), stdout_text.trim()]
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(if details.is_empty() {
+            format!("Replacement WebUI binary failed verification ({status})")
+        } else {
+            format!("Replacement WebUI binary failed verification ({status}): {details}")
+        });
+    }
+    let expected = normalize_version(expected_version);
+    let reported = stdout_text
+        .trim()
+        .strip_prefix("ecpa-web ")
+        .map(normalize_version);
+    if reported.as_deref() != Some(expected.as_str()) {
+        return Err(format!(
+            "Replacement WebUI binary version mismatch: expected ecpa-web {}, got '{}'",
+            expected.trim_start_matches('v'),
+            stdout_text.trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn launch_in_place_webui_update(
+    app: &crate::runtime::AppHandle,
+    descriptor: &PortableUpdateDescriptor,
+) -> Result<(), String> {
+    let mut descriptor = descriptor.clone();
+    descriptor.refresh();
+    let descriptor_path = descriptor.work_dir.join("update-descriptor.json");
+    write_bytes_atomically(
+        &descriptor_path,
+        &serde_json::to_vec(&descriptor).map_err(|error| {
+            format!("Failed to serialize application update descriptor: {error}")
+        })?,
+    )?;
+    validate_portable_update_descriptor(&descriptor_path, &descriptor)?;
+    replace_portable_update_files_with_probe(&descriptor, |replacement_exe| {
+        probe_webui_replacement_binary(replacement_exe, &descriptor.target_version)
+    })?;
+    if descriptor.preserve_core {
+        let process_state = app.state::<CoreProcessState>();
+        if let Err(error) = prepare_core_for_app_update(process_state.inner()) {
+            let _ = restore_portable_update_backup(&descriptor);
+            return Err(error);
+        }
+    }
+    let mut args = descriptor.relaunch_args.clone();
+    if descriptor.preserve_core {
+        args.push("--preserve-core".to_string());
+    }
+    let request = ecpa_core::ReexecRequest {
+        executable: descriptor.current_exe.clone(),
+        args,
+        env_set: vec![(
+            ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string(),
+            path_to_string(&descriptor_path),
+        )],
+        env_remove: Vec::new(),
+        rollback_descriptor: Some(descriptor_path.clone()),
+    };
+    update_app_task(app, |task| {
+        task.cancellable = false;
+        task.phase = "restarting".to_string();
+        task.message = Some("Update is ready. The application will restart shortly".to_string());
+    });
+    if !app.schedule_reexec(request) {
+        let _ = restore_portable_update_backup(&descriptor);
+        return Err("Host runtime does not support in-place WebUI restart".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn validate_in_place_update_descriptor_for_process(
+    descriptor_path: &Path,
+    descriptor: &PortableUpdateDescriptor,
+    current_pid: u32,
+    current_exe: &Path,
+    current_version: &str,
+    require_target_version: bool,
+) -> Result<(), String> {
+    let work = validated_update_work_dir(&descriptor.work_dir)?;
+    validate_descriptor_location(descriptor_path, &work)?;
+    if descriptor.parent_pid == 0
+        || descriptor.parent_pid != current_pid
+        || descriptor.variant() != AppUpdateVariant::WebUi
+        || semver::Version::parse(descriptor.target_version.trim().trim_start_matches('v')).is_err()
+        || !relaunch_args_are_safe(&descriptor.relaunch_args)
+    {
+        return Err("Invalid in-place application update descriptor".to_string());
+    }
+    let variant = descriptor.variant();
+    let binary_name = variant.binary_name();
+    let app_dir = descriptor
+        .current_exe
+        .parent()
+        .ok_or_else(|| "Invalid application update target path".to_string())?;
+    if !descriptor.current_exe.is_absolute()
+        || descriptor.current_exe != app_dir.join(binary_name)
+        || descriptor.current_manifest != app_dir.join(PORTABLE_APP_MANIFEST_FILE)
+        || descriptor.backup_exe != app_dir.join(variant.backup_binary_name())
+        || descriptor.backup_manifest != app_dir.join(".portable-app.json.update-backup")
+        || descriptor.current_core_version != app_dir.join(CORE_VERSION_FILE)
+        || descriptor.backup_core_version != app_dir.join(".core-version.txt.update-backup")
+    {
+        return Err("Invalid application update target path".to_string());
+    }
+    let core_archive_name = descriptor
+        .staged_core_archive
+        .file_name()
+        .ok_or_else(|| "Invalid application update bundled kernel filename".to_string())?;
+    if descriptor.target_core_archive != app_dir.join("cpa-core").join(core_archive_name)
+        || !core_archive_name
+            .to_string_lossy()
+            .starts_with("CLIProxyAPI_")
+        || !core_archive_name
+            .to_string_lossy()
+            .ends_with(portable_update_core_archive_suffix())
+        || !descriptor.target_core_archive.is_file()
+    {
+        return Err("Invalid application update bundled kernel target path".to_string());
+    }
+    if !descriptor.backup_exe.is_file()
+        || !descriptor.backup_manifest.is_file()
+        || !descriptor.backup_core_version.is_file()
+    {
+        return Err("Application update backup is incomplete".to_string());
+    }
+    let canonical_running = fs::canonicalize(current_exe)
+        .map_err(|error| format!("Failed to resolve running executable path: {error}"))?;
+    let canonical_target = fs::canonicalize(&descriptor.current_exe)
+        .map_err(|error| format!("Failed to resolve updated executable path: {error}"))?;
+    let canonical_backup = fs::canonicalize(&descriptor.backup_exe)
+        .map_err(|error| format!("Failed to resolve backup executable path: {error}"))?;
+    if require_target_version {
+        if canonical_running != canonical_target
+            || normalize_version(current_version) != normalize_version(&descriptor.target_version)
+        {
+            return Err("Running process does not match in-place update target".to_string());
+        }
+    } else if canonical_running == canonical_target {
+        if normalize_version(current_version) != normalize_version(&descriptor.target_version) {
+            return Err("Running updated process version mismatch".to_string());
+        }
+    } else if canonical_running != canonical_backup {
+        return Err("Running process does not match in-place update target or backup".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_in_place_update_descriptor(
+    descriptor_path: &Path,
+) -> Result<PortableUpdateDescriptor, String> {
+    let bytes = fs::read(descriptor_path)
+        .map_err(|error| format!("Failed to read application update descriptor: {error}"))?;
+    serde_json::from_slice::<PortableUpdateDescriptor>(&bytes)
+        .map_err(|error| format!("Failed to parse application update descriptor: {error}"))
+}
+
+#[cfg(unix)]
+pub(crate) fn finalize_in_place_update_for_process_with_probe(
+    descriptor_path: &Path,
+    current_pid: u32,
+    current_exe: &Path,
+    current_version: &str,
+    core_expected: bool,
+    probe: impl FnOnce() -> Result<(u32, usize), String>,
+) -> Result<(), String> {
+    if !descriptor_path.is_file() {
+        return Ok(());
+    }
+    let descriptor = read_in_place_update_descriptor(descriptor_path)?;
+    if let Err(error) = validate_in_place_update_descriptor_for_process(
+        descriptor_path,
+        &descriptor,
+        current_pid,
+        current_exe,
+        current_version,
+        true,
+    ) {
+        eprintln!("Ignoring unmatched in-place update descriptor: {error}");
+        return Ok(());
+    }
+    if core_expected {
+        let (pid, _) = probe()?;
+        if pid == 0 {
+            return Err("Updated kernel readiness probe returned no process".to_string());
+        }
+    }
+    let _guard = IN_PLACE_UPDATE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !descriptor_path.is_file() {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&descriptor.backup_exe);
+    let _ = fs::remove_file(&descriptor.backup_manifest);
+    let _ = fs::remove_file(&descriptor.backup_core_version);
+    cleanup_superseded_bundled_core_archives(&descriptor);
+    cleanup_portable_update_payload(descriptor_path, &descriptor);
+    let _ = fs::remove_dir_all(&descriptor.work_dir);
+    eprintln!(
+        "In-place WebUI update to {} finalized successfully.",
+        normalize_version(&descriptor.target_version)
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn finalize_in_place_update_with_probe(
+    descriptor_path: &Path,
+    core_expected: bool,
+    probe: impl FnOnce() -> Result<(u32, usize), String>,
+) -> Result<(), String> {
+    let current_exe = env::current_exe()
+        .map_err(|error| format!("Failed to read current executable path: {error}"))?;
+    finalize_in_place_update_for_process_with_probe(
+        descriptor_path,
+        std::process::id(),
+        &current_exe,
+        crate::app_version(),
+        core_expected,
+        probe,
+    )
+}
+
+#[cfg(not(unix))]
+pub fn finalize_in_place_update_with_probe(
+    _descriptor_path: &Path,
+    _core_expected: bool,
+    _probe: impl FnOnce() -> Result<(u32, usize), String>,
+) -> Result<(), String> {
+    Ok(())
+}
+
+pub(crate) fn finalize_in_place_update(
+    descriptor_path: &Path,
+    process_state: &CoreProcessState,
+    config: &GuiConfigFile,
+    core_expected: bool,
+) -> Result<(), String> {
+    finalize_in_place_update_with_probe(descriptor_path, core_expected, || {
+        probe_updated_core_runtime(process_state, config)
+    })
+}
+
+#[cfg(unix)]
+pub(crate) fn rollback_in_place_update_for_process(
+    descriptor_path: &Path,
+    current_pid: u32,
+    current_exe: &Path,
+    current_version: &str,
+    reason: &str,
+) -> Option<ecpa_core::ReexecRequest> {
+    let _guard = IN_PLACE_UPDATE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !descriptor_path.is_file() {
+        return None;
+    }
+    let descriptor = match read_in_place_update_descriptor(descriptor_path) {
+        Ok(descriptor) => descriptor,
+        Err(error) => {
+            eprintln!("Cannot roll back in-place update: {error}");
+            return None;
+        }
+    };
+    if let Err(error) = validate_in_place_update_descriptor_for_process(
+        descriptor_path,
+        &descriptor,
+        current_pid,
+        current_exe,
+        current_version,
+        false,
+    ) {
+        eprintln!("Ignoring unmatched in-place rollback descriptor: {error}");
+        return None;
+    }
+    eprintln!(
+        "Rolling back in-place WebUI update to {}: {reason}",
+        normalize_version(&descriptor.target_version)
+    );
+    let restored = restore_portable_update_backup(&descriptor);
+    cleanup_portable_update_payload(descriptor_path, &descriptor);
+    let _ = fs::remove_dir_all(&descriptor.work_dir);
+    if let Err(error) = restored {
+        eprintln!("Failed to restore previous WebUI backup during rollback: {error}");
+        return None;
+    }
+    let mut args = descriptor.relaunch_args;
+    if descriptor.preserve_core {
+        args.push("--preserve-core".to_string());
+    }
+    Some(ecpa_core::ReexecRequest {
+        executable: descriptor.current_exe,
+        args,
+        env_set: Vec::new(),
+        env_remove: vec![ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string()],
+        rollback_descriptor: None,
+    })
+}
+
+#[cfg(unix)]
+pub fn rollback_in_place_update_for_reexec(
+    descriptor_path: &Path,
+    reason: &str,
+) -> Option<ecpa_core::ReexecRequest> {
+    let current_exe = env::current_exe().ok()?;
+    rollback_in_place_update_for_process(
+        descriptor_path,
+        std::process::id(),
+        &current_exe,
+        crate::app_version(),
+        reason,
+    )
+}
+
+#[cfg(not(unix))]
+pub fn rollback_in_place_update_for_reexec(
+    _descriptor_path: &Path,
+    _reason: &str,
+) -> Option<ecpa_core::ReexecRequest> {
+    None
+}
+
+pub fn rollback_in_place_update(
+    app: &crate::runtime::AppHandle,
+    descriptor_path: &Path,
+    reason: &str,
+) {
+    if let Some(request) = rollback_in_place_update_for_reexec(descriptor_path, reason) {
+        let _ = app.schedule_reexec(request);
+    }
+}
+
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn portable_update_helper_command(helper_path: &Path, descriptor_path: &Path) -> Command {
     let mut command = Command::new(helper_path);
@@ -1678,6 +2135,11 @@ pub(crate) fn portable_update_helper_command(helper_path: &Path, descriptor_path
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl PortableUpdateDescriptor {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn as_portable(&self) -> Option<&PortableUpdateDescriptor> {
+        Some(self)
+    }
+
     pub(crate) fn portable_helper_path(&self) -> PathBuf {
         self.work_dir.join(self.variant().updater_helper_name())
     }
@@ -1734,6 +2196,13 @@ impl PortableUpdateDescriptor {
 
 #[cfg(target_os = "macos")]
 impl UpdateDescriptor {
+    pub(crate) fn as_portable(&self) -> Option<&PortableUpdateDescriptor> {
+        match self {
+            Self::Portable(descriptor) => Some(descriptor),
+            Self::Macos(_) => None,
+        }
+    }
+
     pub(crate) fn work_dir(&self) -> &Path {
         match self {
             Self::Portable(descriptor) => descriptor.work_dir(),
@@ -2666,6 +3135,17 @@ pub(crate) fn restore_portable_update_backup(
 pub(crate) fn replace_portable_update_files(
     descriptor: &PortableUpdateDescriptor,
 ) -> Result<(), String> {
+    replace_portable_update_files_with_probe(descriptor, |_| Ok(()))
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) fn replace_portable_update_files_with_probe<F>(
+    descriptor: &PortableUpdateDescriptor,
+    pre_swap_probe: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
     let app_dir = descriptor
         .current_exe
         .parent()
@@ -2680,6 +3160,22 @@ pub(crate) fn replace_portable_update_files(
     let _ = fs::remove_file(&replacement_core_archive);
     fs::copy(&descriptor.staged_exe, &replacement_exe)
         .map_err(|error| format!("Failed to prepare new application executable: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) =
+            fs::set_permissions(&replacement_exe, fs::Permissions::from_mode(0o755))
+        {
+            let _ = fs::remove_file(&replacement_exe);
+            return Err(format!(
+                "Failed to set new application executable permissions: {error}"
+            ));
+        }
+    }
+    if let Err(error) = pre_swap_probe(&replacement_exe) {
+        let _ = fs::remove_file(&replacement_exe);
+        return Err(error);
+    }
     if let Err(error) = fs::copy(&descriptor.staged_manifest, &replacement_manifest) {
         let _ = fs::remove_file(&replacement_exe);
         return Err(format!("Failed to prepare new portable version marker: {error}"));
@@ -2915,7 +3411,7 @@ pub(crate) fn macos_update_command_timeout(command: &Command) -> Duration {
 // Commands can leave descendants holding their output pipes after exiting. Read
 // nonblocking pipes on the calling thread so the same deadline covers both the
 // process and EOF, without leaving detached reader threads behind.
-#[cfg(any(target_os = "macos", all(unix, test)))]
+#[cfg(unix)]
 fn set_macos_update_pipe_nonblocking(pipe: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
     let fd = pipe.as_raw_fd();
     // SAFETY: the pipe owns a live descriptor for the duration of both calls.
@@ -2926,7 +3422,7 @@ fn set_macos_update_pipe_nonblocking(pipe: &impl std::os::fd::AsRawFd) -> std::i
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 pub(crate) fn drain_macos_update_output(
     pipe: &mut impl std::io::Read,
     output: &mut Vec<u8>,

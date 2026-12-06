@@ -51,6 +51,24 @@ impl AppShellServices for AppFacade {
         shutdown_core_services(app, remote_launch)
     }
 
+    fn finalize_remote_in_place_update(
+        &self,
+        _app: &AppHandle,
+        descriptor_path: &Path,
+    ) -> Result<(), String> {
+        ecpa_updater::finalize_in_place_update_with_probe(descriptor_path, false, || {
+            Err("Unexpected core acceptance in Remote mode".into())
+        })
+    }
+
+    fn rollback_in_place_update_for_reexec(
+        &self,
+        descriptor_path: &Path,
+        reason: &str,
+    ) -> Option<ecpa_core::ReexecRequest> {
+        ecpa_updater::rollback_in_place_update_for_reexec(descriptor_path, reason)
+    }
+
     fn dispatch_rpc(
         &self,
         app: AppHandle,

@@ -1092,3 +1092,131 @@ async fn plugin_management_and_core_api_proxy_routes_forward_auth_and_stream_cor
     mock_server.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn web_host_platform_schedules_reexec_and_cancels_shutdown() {
+    let dir = std::env::temp_dir().join(format!(
+        "ecpa-web-reexec-host-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let shutdown = CancellationToken::new();
+    let host = WebHostPlatform::new(dir.clone(), Arc::new(AtomicUsize::new(0)), shutdown.clone());
+    assert!(host.supports_reexec());
+
+    let req = ecpa_core::ReexecRequest {
+        executable: PathBuf::from("/opt/ecpa/EasyCLIProxyAPI-web"),
+        args: vec!["--port".into(), "9317".into()],
+        env_set: vec![(
+            ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string(),
+            "/tmp/EasyCLIProxyAPI-update-1/update-descriptor.json".into(),
+        )],
+        env_remove: Vec::new(),
+        rollback_descriptor: Some(PathBuf::from(
+            "/tmp/EasyCLIProxyAPI-update-1/update-descriptor.json",
+        )),
+    };
+    assert!(host.schedule_reexec(req.clone()));
+    assert_eq!(host.take_pending_reexec(), Some(req));
+    assert!(host.take_pending_reexec().is_none());
+
+    tokio::time::timeout(Duration::from_secs(2), shutdown.cancelled())
+        .await
+        .expect("schedule_reexec should trigger shutdown cancellation");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn build_reexec_command_propagates_args_and_env_overrides() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!(
+        "ecpa-web-reexec-cmd-test-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("check-env.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s|%s|%s' \"$1\" \"$2\" \"${ECPA_PORTABLE_UPDATE_FINALIZE:-unset}\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let set_req = ecpa_core::ReexecRequest {
+        executable: script.clone(),
+        args: vec!["--host".into(), "127.0.0.1".into()],
+        env_set: vec![(
+            ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string(),
+            "/tmp/EasyCLIProxyAPI-update-x/update-descriptor.json".into(),
+        )],
+        env_remove: Vec::new(),
+        rollback_descriptor: None,
+    };
+    let output = crate::build_reexec_command(&set_req).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "--host|127.0.0.1|/tmp/EasyCLIProxyAPI-update-x/update-descriptor.json"
+    );
+
+    let clear_req = ecpa_core::ReexecRequest {
+        executable: script,
+        args: vec!["--host".into(), "127.0.0.1".into()],
+        env_set: Vec::new(),
+        env_remove: vec![ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string()],
+        rollback_descriptor: None,
+    };
+    let output = crate::build_reexec_command(&clear_req).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "--host|127.0.0.1|unset"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn serve_http_with_shutdown_bounds_stuck_connections() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().route(
+        "/hang",
+        get(|| async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            "done"
+        }),
+    );
+    let shutdown = CancellationToken::new();
+    let serve_task = tokio::spawn(serve_http_with_shutdown(
+        listener,
+        router,
+        shutdown.clone(),
+        Duration::from_millis(200),
+    ));
+
+    // Hold an in-flight HTTP request open so graceful shutdown must enforce drain_timeout.
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    use tokio::io::AsyncWriteExt as _;
+    stream
+        .write_all(b"GET /hang HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    shutdown.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(2), serve_task)
+        .await
+        .expect("server shutdown should finish within bounded drain timeout")
+        .unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    drop(stream);
+}
