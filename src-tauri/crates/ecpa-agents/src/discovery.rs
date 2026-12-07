@@ -1893,7 +1893,7 @@ pub(crate) fn agent_cli_executable(path: &Path) -> bool {
     #[cfg(not(any(unix, target_os = "windows")))] true
 }
 
-fn dir_name_candidates(dir: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+fn dir_name_candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     #[cfg(target_os = "windows")]
     { ["exe", "cmd", "bat", "com"].into_iter().map(move |ext| dir.join(format!("{name}.{ext}"))) }
     #[cfg(not(target_os = "windows"))]
