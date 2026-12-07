@@ -297,9 +297,10 @@ describe('Agent usage browser mock', () => {
 });
 
 describe('local usage refresh preferences', () => {
-  it('defaults missing, blank, retired and invalid intervals to five minutes', () => {
+  it('defaults missing, blank, retired and invalid intervals to off', () => {
     const read = spyOn(usagePreferences, 'getItem');
     try {
+      expect(DEFAULT_AGENT_USAGE_REFRESH_INTERVAL).toBe(0);
       for (const stored of [null, '', ' ', 'invalid', '-1', '1234', '60000']) {
         read.mockReturnValue(stored);
         expect(loadAgentUsageRefreshInterval()).toBe(DEFAULT_AGENT_USAGE_REFRESH_INTERVAL);
@@ -313,11 +314,9 @@ describe('local usage refresh preferences', () => {
     } finally { read.mockRestore(); }
   });
 
-  it('skips the sync on open only when background sync is off and history exists', () => {
-    expect(shouldSyncAgentUsageOnOpen(300_000, '2026-11-01T00:00:00Z')).toBe(true);
-    expect(shouldSyncAgentUsageOnOpen(0, '2026-11-01T00:00:00Z')).toBe(false);
-    expect(shouldSyncAgentUsageOnOpen(0, '')).toBe(true);
-    expect(shouldSyncAgentUsageOnOpen(0)).toBe(true);
+  it('only syncs on open when automatic background sync is enabled', () => {
+    expect(shouldSyncAgentUsageOnOpen(300_000)).toBe(true);
+    expect(shouldSyncAgentUsageOnOpen(0)).toBe(false);
   });
 
   it('persists selected intervals', () => {

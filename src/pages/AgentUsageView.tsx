@@ -66,6 +66,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
   const [showAllModels, setShowAllModels] = useState(false);
   const mountedRef = useRef(false);
   const openedRef = useRef(false);
+  const prevRefreshKeyRef = useRef(refreshKey);
   const filtersRef = useRef({ range: timeRange, sources: selectedSources, groupBy, granularity, ...(timeRange === 'custom' && customRange ? { start: customRange.start, end: customRange.end } : {}) });
   const reloadAtRef = useRef(0);
   const requestRef = useRef(0);
@@ -124,10 +125,13 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
   }, [finishSync, loadReport]);
 
   useEffect(() => {
-    void loadReport().then((next) => {
+    const manualRefresh = refreshKey !== prevRefreshKeyRef.current;
+    prevRefreshKeyRef.current = refreshKey;
+    void loadReport().then(() => {
+      if (!mountedRef.current) return;
       const opening = !openedRef.current;
       openedRef.current = true;
-      if (!opening || shouldSyncAgentUsageOnOpen(loadAgentUsageRefreshInterval(), next?.lastSyncAt)) void runSync();
+      if (manualRefresh || (opening && shouldSyncAgentUsageOnOpen(loadAgentUsageRefreshInterval()))) void runSync();
     });
   }, [refreshKey, loadReport, runSync]);
 
