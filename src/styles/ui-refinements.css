@@ -273,6 +273,17 @@ button.oauth-account-count:focus-visible { outline: 2px solid var(--primary-colo
 .agent-config-scroll-region::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .agent-list-items::-webkit-scrollbar-thumb { background: var(--border-primary); border-radius: var(--radius-sm); }
 .agent-list-items::-webkit-scrollbar-track { background: transparent; }
+:is(.icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger) {
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(.primary-button, .secondary-button, .danger-button, .btn, .btn-primary, .btn-secondary, .btn-danger):not(:disabled, [aria-disabled='true'], .ghost):hover {
+    transform: translateY(-1px);
+  }
+}
+:is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger):not(:disabled, [aria-disabled='true']):active {
+  transform: scale(0.98);
+}
 :is(button, input, textarea, select):focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 1px; }
 :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), textarea) {
   transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
@@ -319,7 +330,8 @@ button.oauth-account-count:focus-visible { outline: 2px solid var(--primary-colo
 ::-webkit-scrollbar-thumb:hover { background: var(--theme-scrollbar-hover); }
 @media (prefers-reduced-motion: reduce) {
   .content > :not([hidden]), [role='tabpanel']:not([hidden]), .app-dialog, .app-notice-entry, .app-notice-entry[data-closing='true'] { animation: none; }
-  :where(input, textarea) { transition: none; }
+  :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger), :where(input, textarea) { transition: none; }
+  :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger):not(:disabled, [aria-disabled='true']):active { transform: none; }
 }
 @media (forced-colors: active) {
   .empty-state-icon { border-color: CanvasText; }
