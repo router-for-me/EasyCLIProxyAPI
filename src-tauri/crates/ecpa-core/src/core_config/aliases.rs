@@ -1,5 +1,97 @@
 use super::*;
+use serde_norway::{Mapping as YamlMap, Value as Yaml};
 use std::collections::BTreeSet;
+
+const PARSE_YAML_ERR: &str = "Failed to parse kernel YAML configuration";
+const ROOT_MAP_ERR: &str = "Kernel configuration root must be a YAML mapping";
+
+pub(super) fn parse_yaml_doc(content: &str) -> Result<Yaml, String> {
+    serde_norway::from_str(content).map_err(|e| format!("{PARSE_YAML_ERR}: {e}"))
+}
+pub(super) fn yaml_root(doc: &Yaml) -> Result<&YamlMap, String> { doc.as_mapping().ok_or_else(|| ROOT_MAP_ERR.to_string()) }
+pub(super) fn yaml_root_mut(doc: &mut Yaml) -> Result<&mut YamlMap, String> { doc.as_mapping_mut().ok_or_else(|| ROOT_MAP_ERR.to_string()) }
+pub(super) fn parse_yaml_root(content: &str) -> Result<YamlMap, String> { yaml_root(&parse_yaml_doc(content)?).cloned() }
+pub(super) fn yaml_trimmed(value: &Yaml) -> Option<&str> { value.as_str().map(str::trim).filter(|s| !s.is_empty()) }
+pub(super) fn yaml_str<'a>(map: &'a YamlMap, key: &str) -> Option<&'a str> { map.get(key).and_then(yaml_trimmed) }
+pub(super) fn set_str(map: &mut YamlMap, key: &str, value: impl Into<String>) { map.insert(yaml_key(key), Yaml::String(value.into())); }
+
+pub(super) fn edit_yaml_doc(content: &str, edit: impl FnOnce(&mut YamlMap) -> Result<bool, String>) -> Result<String, String> {
+    let mut updated = parse_yaml_doc(content)?;
+    if !edit(yaml_root_mut(&mut updated)?)? { return Ok(content.to_string()); }
+    render_updated_core_yaml(content, updated)
+}
+pub(super) fn ensure_map_mut<'a>(map: &'a mut YamlMap, key: &str, err: &str) -> Result<&'a mut YamlMap, String> {
+    map.entry(yaml_key(key)).or_insert_with(|| Yaml::Mapping(YamlMap::new())).as_mapping_mut().ok_or_else(|| err.to_string())
+}
+pub(super) fn ensure_seq_mut<'a>(map: &'a mut YamlMap, key: &str, err: &str) -> Result<&'a mut Vec<Yaml>, String> {
+    map.entry(yaml_key(key)).or_insert_with(|| Yaml::Sequence(Vec::new())).as_sequence_mut().ok_or_else(|| err.to_string())
+}
+pub(super) fn provider_models<'a>(root: &'a YamlMap, section: &str, idx: usize) -> Option<&'a Vec<Yaml>> {
+    root.get(section)?.as_sequence()?.get(idx)?.as_mapping()?.get("models")?.as_sequence()
+}
+pub(super) fn provider_models_mut<'a>(root: &'a mut YamlMap, section: &str, idx: usize) -> Option<&'a mut Vec<Yaml>> {
+    root.get_mut(section)?.as_sequence_mut()?.get_mut(idx)?.as_mapping_mut()?.get_mut("models")?.as_sequence_mut()
+}
+pub(super) fn oauth_channel_models_mut<'a>(root: &'a mut YamlMap, channel: &str) -> Option<&'a mut Vec<Yaml>> {
+    root.get_mut("oauth-model-alias")?.as_mapping_mut()?.get_mut(channel)?.as_sequence_mut()
+}
+pub(super) fn ensure_oauth_channel_models_mut<'a>(root: &'a mut YamlMap, channel: &str) -> Result<&'a mut Vec<Yaml>, String> {
+    let aliases = ensure_map_mut(root, "oauth-model-alias", "oauth-model-alias must be a YAML mapping")?;
+    ensure_seq_mut(aliases, channel, &format!("oauth-model-alias.{channel} must be an array"))
+}
+pub(super) fn for_each_provider_models(
+    root: &YamlMap,
+    section: &str,
+    mut on_model: impl FnMut(usize, &YamlMap, usize, &Yaml),
+) -> Result<(), String> {
+    let Some(providers) = root.get(section) else { return Ok(()); };
+    for (pi, p) in providers.as_sequence().ok_or_else(|| format!("{section} must be an array"))?.iter().enumerate() {
+        let Some(p) = p.as_mapping() else { continue };
+        let Some(models) = p.get("models") else { continue };
+        for (mi, m) in models.as_sequence().ok_or_else(|| format!("{section}.models must be an array"))?.iter().enumerate() {
+            on_model(pi, p, mi, m);
+        }
+    }
+    Ok(())
+}
+pub(super) fn retain_provider_models(root: &mut YamlMap, section: &str, mut keep: impl FnMut(&Yaml) -> bool) -> Result<bool, String> {
+    let Some(providers) = root.get_mut(section) else { return Ok(false); };
+    let mut changed = false;
+    for p in providers.as_sequence_mut().ok_or_else(|| format!("{section} must be an array"))? {
+        let Some(models) = p.as_mapping_mut().and_then(|p| p.get_mut("models")) else { continue };
+        let models = models.as_sequence_mut().ok_or_else(|| format!("{section}.models must be an array"))?;
+        let before = models.len();
+        models.retain(|m| keep(m));
+        changed |= models.len() != before;
+    }
+    Ok(changed)
+}
+pub(super) fn iter_section_models<'a>(root: &'a YamlMap, section: &str) -> impl Iterator<Item = &'a Yaml> {
+    root.get(section).and_then(Yaml::as_sequence).into_iter().flatten()
+        .filter_map(Yaml::as_mapping).filter_map(|p| p.get("models").and_then(Yaml::as_sequence)).flatten()
+}
+pub(super) fn iter_oauth_channels<'a>(root: &'a YamlMap) -> impl Iterator<Item = (&'a str, &'a [Yaml])> {
+    root.get("oauth-model-alias").and_then(Yaml::as_mapping).into_iter().flatten()
+        .filter_map(|(ch, list)| Some((ch.as_str()?, list.as_sequence()?.as_slice())))
+}
+pub(super) fn rewrite_payload_sections(
+    root: &mut YamlMap,
+    sections: &[&str],
+    mut rewrite: impl FnMut(&str, &Yaml, &mut Vec<Yaml>) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(payload) = root.get_mut("payload") else { return Ok(()); };
+    let payload = payload.as_mapping_mut().ok_or("payload must be a YAML mapping")?;
+    for &section in sections {
+        let Some(rules) = payload.get_mut(section) else { continue };
+        let rules = rules.as_sequence_mut().ok_or_else(|| format!("payload.{section} must be an array"))?;
+        let mut next = Vec::with_capacity(rules.len());
+        for rule in rules.iter() { rewrite(section, rule, &mut next)?; }
+        *rules = next;
+        if rules.is_empty() { payload.remove(section); }
+    }
+    if payload.is_empty() { root.remove("payload"); }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OAuthAliasChannel {
@@ -12,141 +104,41 @@ pub struct OAuthAliasChannel {
     pub force_mapping: bool,
 }
 
+const fn ch(key: &'static str, provider: &'static str, kind: &'static str, protocol: &'static str, supports_reasoning: bool, supports_fast: bool, force_mapping: bool) -> OAuthAliasChannel {
+    OAuthAliasChannel { key, provider, kind, protocol, supports_reasoning, supports_fast, force_mapping }
+}
+
 pub const OAUTH_ALIAS_CHANNELS: [OAuthAliasChannel; 10] = [
-    OAuthAliasChannel {
-        key: "vertex",
-        provider: "Vertex OAuth",
-        kind: "vertex-oauth",
-        protocol: "gemini",
-        supports_reasoning: true,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "aistudio",
-        provider: "AI Studio OAuth",
-        kind: "aistudio-oauth",
-        protocol: "gemini",
-        supports_reasoning: true,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "antigravity",
-        provider: "Antigravity OAuth",
-        kind: "antigravity-oauth",
-        protocol: "antigravity",
-        supports_reasoning: true,
-        supports_fast: false,
-        force_mapping: true,
-    },
-    OAuthAliasChannel {
-        key: "claude",
-        provider: "Claude OAuth",
-        kind: "claude-oauth",
-        protocol: "claude",
-        supports_reasoning: true,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "codex",
-        provider: "Codex OAuth",
-        kind: "codex-oauth",
-        protocol: "codex",
-        supports_reasoning: true,
-        supports_fast: true,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "kimi",
-        provider: "Kimi OAuth",
-        kind: "kimi-oauth",
-        protocol: "openai",
-        supports_reasoning: true,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "devin",
-        provider: "Devin OAuth",
-        kind: "devin-oauth",
-        protocol: "interactions",
-        supports_reasoning: false,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "xai",
-        provider: "xAI OAuth",
-        kind: "xai-oauth",
-        protocol: "codex",
-        supports_reasoning: true,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "meta",
-        provider: "Meta OAuth",
-        kind: "meta-oauth",
-        protocol: "openai",
-        supports_reasoning: false,
-        supports_fast: false,
-        force_mapping: false,
-    },
-    OAuthAliasChannel {
-        key: "copilot",
-        provider: "GitHub Copilot OAuth",
-        kind: "copilot-oauth",
-        protocol: "openai",
-        supports_reasoning: false,
-        supports_fast: false,
-        force_mapping: false,
-    },
+    ch("vertex", "Vertex OAuth", "vertex-oauth", "gemini", true, false, false),
+    ch("aistudio", "AI Studio OAuth", "aistudio-oauth", "gemini", true, false, false),
+    ch("antigravity", "Antigravity OAuth", "antigravity-oauth", "antigravity", true, false, true),
+    ch("claude", "Claude OAuth", "claude-oauth", "claude", true, false, false),
+    ch("codex", "Codex OAuth", "codex-oauth", "codex", true, true, false),
+    ch("kimi", "Kimi OAuth", "kimi-oauth", "openai", true, false, false),
+    ch("devin", "Devin OAuth", "devin-oauth", "interactions", false, false, false),
+    ch("xai", "xAI OAuth", "xai-oauth", "codex", true, false, false),
+    ch("meta", "Meta OAuth", "meta-oauth", "openai", false, false, false),
+    ch("copilot", "GitHub Copilot OAuth", "copilot-oauth", "openai", false, false, false),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OAuthModelDefinitions {
-    pub channel: String,
-    pub models: Vec<CodexModelDefinition>,
-}
+pub struct OAuthModelDefinitions { pub channel: String, pub models: Vec<CodexModelDefinition> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AliasSourceCapability {
-    Base,
-    Reasoning,
-    Fast,
-}
+pub enum AliasSourceCapability { Base, Reasoning, Fast }
 
 pub fn oauth_alias_channel(channel: &str) -> Option<OAuthAliasChannel> {
-    OAUTH_ALIAS_CHANNELS
-        .iter()
-        .copied()
-        .find(|candidate| candidate.key.eq_ignore_ascii_case(channel))
+    OAUTH_ALIAS_CHANNELS.iter().copied().find(|c| c.key.eq_ignore_ascii_case(channel))
 }
 
 pub fn oauth_alias_channel_details(channel: &str) -> (String, String, String) {
     oauth_alias_channel(channel)
-        .map(|details| {
-            (
-                details.provider.to_string(),
-                details.kind.to_string(),
-                details.protocol.to_string(),
-            )
-        })
-        .unwrap_or_else(|| {
-            let channel = channel.trim().to_ascii_lowercase();
-            (
-                format!("{channel} OAuth"),
-                format!("{channel}-oauth"),
-                channel,
-            )
-        })
+        .map(|d| (d.provider.to_string(), d.kind.to_string(), d.protocol.to_string()))
+        .unwrap_or_else(|| { let c = channel.trim().to_ascii_lowercase(); (format!("{c} OAuth"), format!("{c}-oauth"), c) })
 }
 
 pub fn normalize_oauth_alias_channel(value: &str) -> Option<&'static str> {
-    let value = value.trim().to_ascii_lowercase().replace('_', "-");
-    match value.as_str() {
+    match value.trim().to_ascii_lowercase().replace('_', "-").as_str() {
         "vertex" | "vertex-ai" => Some("vertex"),
         "aistudio" | "ai-studio" | "gemini" | "gemini-cli" => Some("aistudio"),
         "antigravity" | "anti-gravity" => Some("antigravity"),
@@ -161,60 +153,43 @@ pub fn normalize_oauth_alias_channel(value: &str) -> Option<&'static str> {
     }
 }
 
-// Provider IDs discovered here must satisfy the same contract that OAuth
-// request submission enforces (management_api::normalize_oauth_request_provider
-// and normalize_management_oauth_provider): lowercase ASCII letters, digits and
-// the hyphen only. Discovery must not accept an id that submission would later
-// reject, otherwise the provider would be listed but unusable.
 pub fn normalize_oauth_model_provider(value: &str) -> Option<String> {
     let value = value.trim().to_ascii_lowercase();
-    (!value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
-        .then_some(value)
+    (!value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')).then_some(value)
 }
 
-pub async fn fetch_active_oauth_alias_channels(
+async fn management_request(
     config: &GuiConfigFile,
-) -> Result<std::collections::HashSet<String>, String> {
-    let client = management_http_client()?;
-    let response = client
-        .get(management_endpoint(config, "credentials")?)
-        .header("Authorization", management_authorization(config)?)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| format_management_request_error("Failed to read OAuth credential sources", &error))?;
-    let payload = read_management_value(response).await?;
-    let files = payload
-        .get("files")
-        .and_then(serde_json::Value::as_array)
+    method: reqwest::Method,
+    path: &str,
+    accept: Option<&str>,
+    body: Option<&serde_json::Value>,
+    error_label: &str,
+) -> Result<reqwest::Response, String> {
+    let mut req = management_http_client()?
+        .request(method, management_endpoint(config, path)?)
+        .header("Authorization", management_authorization(config)?);
+    if let Some(accept) = accept { req = req.header(reqwest::header::ACCEPT, accept); }
+    if let Some(body) = body { req = req.json(body); }
+    req.send().await.map_err(|e| format_management_request_error(error_label, &e))
+}
+
+async fn fetch_management_json(config: &GuiConfigFile, path: &str, error_label: &str) -> Result<serde_json::Value, String> {
+    read_management_value(management_request(config, reqwest::Method::GET, path, Some("application/json"), None, error_label).await?).await
+}
+
+pub async fn fetch_active_oauth_alias_channels(config: &GuiConfigFile) -> Result<HashSet<String>, String> {
+    let payload = fetch_management_json(config, "credentials", "Failed to read OAuth credential sources").await?;
+    let files = payload.get("files").and_then(serde_json::Value::as_array)
         .or_else(|| payload.as_array())
         .ok_or_else(|| "OAuth credential source response is missing a files array".to_string())?;
-    Ok(files
-        .iter()
-        .filter(|file| {
-            !file
-                .get("disabled")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false)
-                && !file
-                    .get("unavailable")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false)
-        })
-        .flat_map(|file| {
-            // oauth_provider is written by plugin-managed credentials; some
-            // providers only populate that field, so keep all three candidates.
-            ["provider", "oauth_provider", "type"]
-                .into_iter()
-                .filter_map(|key| file.get(key).and_then(serde_json::Value::as_str))
-                .filter_map(|value| {
-                    normalize_oauth_alias_channel(value)
-                        .map(str::to_string)
-                        .or_else(|| normalize_oauth_model_provider(value))
-                })
+    Ok(files.iter()
+        .filter(|f| !f.get("disabled").and_then(serde_json::Value::as_bool).unwrap_or(false)
+            && !f.get("unavailable").and_then(serde_json::Value::as_bool).unwrap_or(false))
+        .flat_map(|f| {
+            ["provider", "oauth_provider", "type"].into_iter()
+                .filter_map(|k| f.get(k).and_then(serde_json::Value::as_str))
+                .filter_map(|v| normalize_oauth_alias_channel(v).map(str::to_string).or_else(|| normalize_oauth_model_provider(v)))
         })
         .collect())
 }
@@ -227,91 +202,54 @@ pub(crate) const CONFIG_ALIAS_PROVIDERS: [(&str, &str, &str, &str); 4] = [
 ];
 
 pub async fn discover_oauth_model_providers(config: &GuiConfigFile) -> Vec<String> {
-    let mut providers = OAUTH_ALIAS_CHANNELS
-        .iter()
-        .map(|channel| channel.key.to_string())
-        .collect::<Vec<_>>();
+    let mut providers: Vec<String> = OAUTH_ALIAS_CHANNELS.iter().map(|c| c.key.to_string()).collect();
     let mut discovered = BTreeSet::new();
-    let fetch_plugins = async {
-        let response = management_http_client()?
-            .get(management_endpoint(config, "plugins")?)
-            .header("Authorization", management_authorization(config)?)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        read_management_value(response).await
-    };
-    let (active, plugins) = tokio::join!(fetch_active_oauth_alias_channels(config), fetch_plugins);
+    let (active, plugins) = tokio::join!(
+        fetch_active_oauth_alias_channels(config),
+        fetch_management_json(config, "plugins", "Failed to read plugins"),
+    );
     if let Ok(active) = active {
-        providers.retain(|provider| active.contains(provider));
+        providers.retain(|p| active.contains(p));
         discovered.extend(active);
     }
     if let Ok(payload) = plugins {
         if payload.get("plugins_enabled").and_then(serde_json::Value::as_bool) != Some(false) {
-            for plugin in payload.get("plugins").and_then(serde_json::Value::as_array)
-                .into_iter().flatten()
-            {
+            for plugin in payload.get("plugins").and_then(serde_json::Value::as_array).into_iter().flatten() {
                 let enabled = plugin.get("enabled").and_then(serde_json::Value::as_bool);
-                let effective_enabled = plugin.get("effective_enabled")
-                    .and_then(serde_json::Value::as_bool).or(enabled);
-                if enabled == Some(false) || effective_enabled != Some(true)
+                let effective = plugin.get("effective_enabled").and_then(serde_json::Value::as_bool).or(enabled);
+                if enabled == Some(false) || effective != Some(true)
                     || plugin.get("supports_oauth").and_then(serde_json::Value::as_bool) == Some(false)
-                {
-                    continue;
-                }
-                let declared = plugin.get("oauth_provider").and_then(serde_json::Value::as_str)
-                    .into_iter()
-                    .chain(plugin.get("oauth_providers").and_then(serde_json::Value::as_array)
-                        .into_iter().flatten().filter_map(serde_json::Value::as_str))
-                    .chain(plugin.get("oauth_provider_entries").and_then(serde_json::Value::as_array)
-                        .into_iter().flatten().filter_map(|entry| {
-                            entry.get("identifier").and_then(serde_json::Value::as_str)
-                        }));
+                { continue; }
+                let declared = plugin.get("oauth_provider").and_then(serde_json::Value::as_str).into_iter()
+                    .chain(plugin.get("oauth_providers").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str))
+                    .chain(plugin.get("oauth_provider_entries").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|e| e.get("identifier").and_then(serde_json::Value::as_str)));
                 discovered.extend(declared.filter_map(normalize_oauth_model_provider));
             }
         }
     }
     for provider in discovered {
-        if !providers.contains(&provider) {
-            providers.push(provider);
-        }
+        if !providers.contains(&provider) { providers.push(provider); }
     }
     providers
 }
 
-// Resolution order: the built-in channel table wins for known channels, so their
-// behaviour is unchanged. For plugin channels there is no static entry, and
-// force-mapping is a channel-level flag in the kernel config: a channel's aliases
-// share one routing mode, so any entry that already asks for force-mapping
-// defines the mode for the whole channel.
-pub fn oauth_alias_force_mapping(root: &serde_norway::Mapping, channel: &str) -> bool {
-    oauth_alias_channel(channel).map(|details| details.force_mapping).unwrap_or_else(|| {
-        yaml_mapping_value(root, "oauth-model-alias")
-            .and_then(|aliases| aliases.get(channel))
-            .and_then(serde_norway::Value::as_sequence)
-            .into_iter().flatten()
-            .any(|model| model.get("force-mapping").and_then(serde_norway::Value::as_bool) == Some(true))
+pub fn oauth_alias_force_mapping(root: &YamlMap, channel: &str) -> bool {
+    oauth_alias_channel(channel).map(|d| d.force_mapping).unwrap_or_else(|| {
+        root.get("oauth-model-alias").and_then(|a| a.get(channel)).and_then(Yaml::as_sequence)
+            .into_iter().flatten().any(|m| m.get("force-mapping").and_then(Yaml::as_bool) == Some(true))
     })
 }
 
 pub fn existing_thinking_alias_model_id(value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
-    if value.is_empty() {
-        return Err(format!("{label} cannot be empty"));
-    }
-    if value.len() > 240 || value.chars().any(char::is_control) {
-        return Err(format!("Invalid {label} format"));
-    }
+    if value.is_empty() { return Err(format!("{label} cannot be empty")); }
+    if value.len() > 240 || value.chars().any(char::is_control) { return Err(format!("Invalid {label} format")); }
     Ok(value.to_string())
 }
 
 pub fn validate_thinking_alias_model_id(value: &str, label: &str) -> Result<String, String> {
     let value = existing_thinking_alias_model_id(value, label)?;
-    if value
-        .chars()
-        .any(|character| character.is_whitespace() || character.is_control())
-    {
+    if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!("Invalid {label} format; whitespace is not allowed"));
     }
     Ok(value)
@@ -319,17 +257,11 @@ pub fn validate_thinking_alias_model_id(value: &str, label: &str) -> Result<Stri
 
 pub fn validate_thinking_alias_effort(value: &str) -> Result<String, String> {
     let effort = value.trim().to_ascii_lowercase();
-    if effort.is_empty() {
-        return Err("Reasoning effort cannot be empty".to_string());
-    }
-    if effort.chars().all(|character| character.is_ascii_digit()) {
+    if effort.is_empty() { return Err("Reasoning effort cannot be empty".to_string()); }
+    if effort.chars().all(|c| c.is_ascii_digit()) {
         return Err("Fixed reasoning aliases do not support numeric-only budgets. Enter a reasoning level name".to_string());
     }
-    if effort.len() > 64
-        || !effort.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        })
-    {
+    if effort.len() > 64 || !effort.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
         return Err("Invalid reasoning effort format. Only letters, numbers, hyphens, underscores, and periods are allowed".to_string());
     }
     Ok(effort)
@@ -340,26 +272,14 @@ pub async fn fetch_management_config_yaml(config: &GuiConfigFile) -> Result<Stri
 }
 
 pub async fn fetch_management_raw_config_yaml(config: &GuiConfigFile) -> Result<String, String> {
-    let client = management_http_client()?;
-    let response = client
-        .get(management_endpoint(config, "config.yaml")?)
-        .header("Authorization", management_authorization(config)?)
-        .header(
-            reqwest::header::ACCEPT,
-            "application/yaml,text/yaml,text/plain",
-        )
-        .send()
-        .await
-        .map_err(|error| format_management_request_error("Failed to read kernel YAML configuration", &error))?;
-    read_management_text(response).await
+    read_management_text(management_request(
+        config, reqwest::Method::GET, "config.yaml", Some("application/yaml,text/yaml,text/plain"), None,
+        "Failed to read kernel YAML configuration",
+    ).await?).await
 }
 
-pub async fn put_management_config_yaml(
-    config: &GuiConfigFile,
-    content: &str,
-) -> Result<(), String> {
-    let current = fetch_management_config_yaml(config).await?;
-    put_management_legacy_alias_view_changes(config, &current, content).await
+pub async fn put_management_config_yaml(config: &GuiConfigFile, content: &str) -> Result<(), String> {
+    put_management_legacy_alias_view_changes(config, &fetch_management_config_yaml(config).await?, content).await
 }
 
 async fn send_management_config_request(
@@ -369,685 +289,314 @@ async fn send_management_config_request(
     json_body: Option<&serde_json::Value>,
     error_label: &str,
 ) -> Result<(), String> {
-    let client = management_http_client()?;
-    let mut request = client
-        .request(method, management_endpoint(config, endpoint_path)?)
-        .header("Authorization", management_authorization(config)?);
-    if let Some(body) = json_body {
-        request = request.json(body);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format_management_request_error(error_label, &error))?;
-    read_management_value(response).await.map(|_| ())
+    read_management_value(management_request(config, method, endpoint_path, None, json_body, error_label).await?).await.map(|_| ())
 }
 
-pub async fn put_management_oauth_model_aliases(
-    config: &GuiConfigFile,
-    aliases: &serde_json::Value,
-) -> Result<(), String> {
-    send_management_config_request(
-        config,
-        reqwest::Method::PUT,
-        "config/oauth/model-alias",
-        Some(aliases),
-        "Failed to save OAuth model alias",
-    )
-    .await
+pub async fn put_management_oauth_model_aliases(config: &GuiConfigFile, aliases: &serde_json::Value) -> Result<(), String> {
+    send_management_config_request(config, reqwest::Method::PUT, "config/oauth/model-alias", Some(aliases), "Failed to save OAuth model alias").await
 }
 
 pub const V8_PROVIDER_FAMILIES: [(&str, &str); 8] = [
-    ("gemini-api-key", "gemini"),
-    ("interactions-api-key", "interactions"),
-    ("vertex-api-key", "vertex"),
-    ("codex-api-key", "codex"),
-    ("claude-api-key", "claude"),
-    ("xai-api-key", "xai"),
-    ("meta-api-key", "meta"),
-    ("openai-compatibility", "openai-compatibility"),
+    ("gemini-api-key", "gemini"), ("interactions-api-key", "interactions"),
+    ("vertex-api-key", "vertex"), ("codex-api-key", "codex"),
+    ("claude-api-key", "claude"), ("xai-api-key", "xai"),
+    ("meta-api-key", "meta"), ("openai-compatibility", "openai-compatibility"),
 ];
 
 fn is_v8_shared_provider_field(field: &str) -> bool {
-    matches!(
-        field,
-        "priority"
-            | "prefix"
-            | "proxy-url"
-            | "headers"
-            | "models"
-            | "excluded-models"
-            | "disable-cooling"
-            | "request-retry"
-            | "request-scoped-errors"
-            | "base-url"
-    )
+    matches!(field, "priority" | "prefix" | "proxy-url" | "headers" | "models" | "excluded-models"
+        | "disable-cooling" | "request-retry" | "request-scoped-errors" | "base-url")
 }
 
-fn normalize_v8_provider_record(
-    provider: &str,
-    record: &serde_norway::Mapping,
-) -> serde_norway::Mapping {
+fn normalize_v8_provider_record(provider: &str, record: &YamlMap) -> YamlMap {
     let mut record = record.clone();
     if provider == "openai-compatibility" {
         record.remove("test-model");
         record.remove("testModel");
         if let Some(proxy_url) = record.get("proxy-url").cloned() {
             let key_field = if record.contains_key("keys") { "keys" } else { "api-key-entries" };
-            if let Some(keys) = record
-                .get_mut(key_field)
-                .and_then(serde_norway::Value::as_sequence_mut)
-            {
-                for key in keys.iter_mut().filter_map(serde_norway::Value::as_mapping_mut) {
-                    key.entry(yaml_key("proxy-url"))
-                        .or_insert_with(|| proxy_url.clone());
+            if let Some(keys) = record.get_mut(key_field).and_then(Yaml::as_sequence_mut) {
+                for key in keys.iter_mut().filter_map(Yaml::as_mapping_mut) {
+                    key.entry(yaml_key("proxy-url")).or_insert_with(|| proxy_url.clone());
                 }
                 record.remove("proxy-url");
             }
         }
     }
-    if let Some(models) = record
-        .get_mut("models")
-        .and_then(serde_norway::Value::as_sequence_mut)
-    {
-        for model in models {
-            let Some(thinking) = model
-                .as_mapping_mut()
-                .and_then(|model| model.get_mut("thinking"))
-                .and_then(serde_norway::Value::as_mapping_mut)
-            else {
-                continue;
-            };
-            for (json, yaml) in [
-                ("zero_allowed", "zero-allowed"),
-                ("dynamic_allowed", "dynamic-allowed"),
-            ] {
-                if let Some(value) = thinking.remove(json) {
-                    thinking.entry(yaml_key(yaml)).or_insert(value);
-                }
+    if let Some(models) = record.get_mut("models").and_then(Yaml::as_sequence_mut) {
+        for thinking in models.iter_mut().filter_map(|m| m.as_mapping_mut()?.get_mut("thinking")?.as_mapping_mut()) {
+            for (json, yaml) in [("zero_allowed", "zero-allowed"), ("dynamic_allowed", "dynamic-allowed")] {
+                if let Some(value) = thinking.remove(json) { thinking.entry(yaml_key(yaml)).or_insert(value); }
             }
         }
     }
     record
 }
 
-pub fn flatten_v8_provider_groups(
-    provider: &str,
-    groups: &serde_norway::Value,
-) -> Result<serde_norway::Value, String> {
-    let groups = groups
-        .as_sequence()
-        .ok_or_else(|| format!("api-keys.{provider} must be an array"))?;
+pub fn flatten_v8_provider_groups(provider: &str, groups: &Yaml) -> Result<Yaml, String> {
+    let groups = groups.as_sequence().ok_or_else(|| format!("api-keys.{provider} must be an array"))?;
     let mut records = Vec::new();
-    for (group_index, group) in groups.iter().enumerate() {
-        let group = group.as_mapping().ok_or_else(|| {
-            format!("api-keys.{provider}[{group_index}] must be an object")
-        })?;
-        let keys = yaml_mapping_value(group, "keys")
-            .and_then(serde_norway::Value::as_sequence)
-            .ok_or_else(|| {
-                format!("api-keys.{provider}[{group_index}].keys must be an array")
-            })?;
+    let gen_prefix = format!("{provider}-");
+    for (gi, group) in groups.iter().enumerate() {
+        let group = group.as_mapping().ok_or_else(|| format!("api-keys.{provider}[{gi}] must be an object"))?;
+        let keys = group.get("keys").and_then(Yaml::as_sequence)
+            .ok_or_else(|| format!("api-keys.{provider}[{gi}].keys must be an array"))?;
         if provider == "openai-compatibility" {
             let mut record = group.clone();
-            record.remove(yaml_key("keys"));
-            if !keys.is_empty() {
-                record.insert(
-                    yaml_key("api-key-entries"),
-                    serde_norway::Value::Sequence(keys.clone()),
-                );
-            }
-            records.push(serde_norway::Value::Mapping(normalize_v8_provider_record(
-                provider, &record,
-            )));
+            record.remove("keys");
+            if !keys.is_empty() { record.insert(yaml_key("api-key-entries"), Yaml::Sequence(keys.clone())); }
+            records.push(Yaml::Mapping(normalize_v8_provider_record(provider, &record)));
             continue;
         }
-        for (key_index, key) in keys.iter().enumerate() {
-            let key = key.as_mapping().ok_or_else(|| {
-                format!(
-                    "api-keys.{provider}[{group_index}].keys[{key_index}] must be an object"
-                )
-            })?;
-            let mut record = serde_norway::Mapping::new();
-            if let Some(name) = yaml_mapping_value(group, "name")
-                .and_then(serde_norway::Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                let generated = name
-                    .strip_prefix(&format!("{provider}-"))
-                    .is_some_and(|suffix| {
-                        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-                    });
-                if !generated {
-                    record.insert(yaml_key("name"), yaml_key(name));
-                }
-            }
-            for (field, value) in group {
-                if field
-                    .as_str()
-                    .is_some_and(is_v8_shared_provider_field)
-                {
-                    record.insert(field.clone(), value.clone());
-                }
-            }
-            for (field, value) in key {
-                if !value.is_null() {
-                    record.insert(field.clone(), value.clone());
-                }
-            }
-            records.push(serde_norway::Value::Mapping(normalize_v8_provider_record(
-                provider, &record,
-            )));
+        let preserved_name = yaml_str(group, "name")
+            .filter(|n| !n.strip_prefix(&gen_prefix).is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())));
+        for (ki, key) in keys.iter().enumerate() {
+            let key = key.as_mapping().ok_or_else(|| format!("api-keys.{provider}[{gi}].keys[{ki}] must be an object"))?;
+            let mut record = YamlMap::new();
+            if let Some(name) = preserved_name { set_str(&mut record, "name", name); }
+            for (f, v) in group { if f.as_str().is_some_and(is_v8_shared_provider_field) { record.insert(f.clone(), v.clone()); } }
+            for (f, v) in key { if !v.is_null() { record.insert(f.clone(), v.clone()); } }
+            records.push(Yaml::Mapping(normalize_v8_provider_record(provider, &record)));
         }
     }
-    Ok(serde_norway::Value::Sequence(records))
+    Ok(Yaml::Sequence(records))
 }
 
-pub fn group_legacy_provider_records(
-    provider: &str,
-    records: &serde_norway::Value,
-) -> Result<serde_norway::Value, String> {
-    let records = records
-        .as_sequence()
-        .ok_or_else(|| format!("{provider} provider configuration must be an array"))?;
-    let mut groups = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        let record = record
-            .as_mapping()
-            .ok_or_else(|| format!("{provider} provider entry {index} must be an object"))?;
-        let record = normalize_v8_provider_record(provider, record);
+pub fn group_legacy_provider_records(provider: &str, records: &Yaml) -> Result<Yaml, String> {
+    let records = records.as_sequence().ok_or_else(|| format!("{provider} provider configuration must be an array"))?;
+    let mut groups = Vec::with_capacity(records.len());
+    for (i, record) in records.iter().enumerate() {
+        let record = normalize_v8_provider_record(provider, record.as_mapping().ok_or_else(|| format!("{provider} provider entry {i} must be an object"))?);
         if provider == "openai-compatibility" {
-            let mut group = record.clone();
-            let keys = group
-                .remove(yaml_key("api-key-entries"))
-                .unwrap_or_else(|| serde_norway::Value::Sequence(Vec::new()));
+            let mut group = record;
+            let keys = group.remove("api-key-entries").unwrap_or_else(|| Yaml::Sequence(Vec::new()));
             group.insert(yaml_key("keys"), keys);
-            groups.push(serde_norway::Value::Mapping(group));
+            groups.push(Yaml::Mapping(group));
             continue;
         }
-        let mut group = serde_norway::Mapping::new();
-        let name = yaml_mapping_value(&record, "name")
-            .and_then(serde_norway::Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{provider}-{}", index + 1));
-        group.insert(yaml_key("name"), serde_norway::Value::String(name));
-        let mut key = serde_norway::Mapping::new();
-        for (field, value) in &record {
-            if field.as_str() == Some("name") {
-                continue;
-            }
-            if field
-                .as_str()
-                .is_some_and(is_v8_shared_provider_field)
-            {
-                group.insert(field.clone(), value.clone());
-            } else {
-                key.insert(field.clone(), value.clone());
-            }
+        let mut group = YamlMap::new();
+        set_str(&mut group, "name", yaml_str(&record, "name").map(str::to_string).unwrap_or_else(|| format!("{provider}-{}", i + 1)));
+        let mut key = YamlMap::new();
+        for (f, v) in record {
+            if f.as_str() == Some("name") { continue; }
+            if f.as_str().is_some_and(is_v8_shared_provider_field) { group.insert(f, v); } else { key.insert(f, v); }
         }
-        group.insert(
-            yaml_key("keys"),
-            serde_norway::Value::Sequence(vec![serde_norway::Value::Mapping(key)]),
-        );
-        groups.push(serde_norway::Value::Mapping(group));
+        group.insert(yaml_key("keys"), Yaml::Sequence(vec![Yaml::Mapping(key)]));
+        groups.push(Yaml::Mapping(group));
     }
-    Ok(serde_norway::Value::Sequence(groups))
+    Ok(Yaml::Sequence(groups))
 }
 
 pub fn management_v8_yaml_to_legacy_view(content: &str) -> Result<String, String> {
-    let mut document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = document
-        .as_mapping_mut()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    if yaml_mapping_value(root, "config-version").and_then(serde_norway::Value::as_i64)
-        != Some(8)
-    {
-        return Ok(content.to_string());
-    }
-
-    let upstreams = yaml_mapping_value(root, "api-keys")
-        .and_then(serde_norway::Value::as_mapping)
-        .cloned()
-        .unwrap_or_default();
-    let client_keys = yaml_mapping_value(root, "access")
-        .and_then(serde_norway::Value::as_mapping)
-        .and_then(|access| yaml_mapping_value(access, "api-keys"))
-        .or_else(|| yaml_mapping_value(root, "api-keys").filter(|value| value.is_sequence()))
-        .cloned();
-    let oauth_aliases = yaml_mapping_value(root, "oauth")
-        .and_then(serde_norway::Value::as_mapping)
-        .and_then(|oauth| yaml_mapping_value(oauth, "model-alias"))
-        .cloned();
-    let payload = yaml_mapping_value(root, "requests")
-        .and_then(serde_norway::Value::as_mapping)
-        .and_then(|requests| yaml_mapping_value(requests, "payload"))
-        .cloned();
-
-    for (parent, child) in [("access", "api-keys"), ("oauth", "model-alias"), ("requests", "payload")] {
-        if let Some(section) = yaml_mapping_value_mut(root, parent)
-            .and_then(serde_norway::Value::as_mapping_mut)
-        {
-            section.remove(child);
-        }
-    }
+    let mut doc = parse_yaml_doc(content)?;
+    let root = yaml_root_mut(&mut doc)?;
+    if root.get("config-version").and_then(Yaml::as_i64) != Some(8) { return Ok(content.to_string()); }
+    let upstreams = root.get("api-keys").and_then(Yaml::as_mapping).cloned().unwrap_or_default();
+    let take_nested = |root: &mut YamlMap, parent: &str, child: &str| -> Option<Yaml> {
+        let sec = root.get_mut(parent)?.as_mapping_mut()?;
+        let val = sec.remove(child);
+        if sec.is_empty() { root.remove(parent); }
+        val
+    };
+    let client_keys = take_nested(root, "access", "api-keys").or_else(|| root.get("api-keys").filter(|v| v.is_sequence()).cloned());
+    let oauth_aliases = take_nested(root, "oauth", "model-alias");
+    let payload = take_nested(root, "requests", "payload");
     root.remove("api-keys");
-    // Targeted v8 writes create parents and deletes prune them. Their empty
-    // shells must not look like unrelated edits to the alias transaction.
-    for parent in ["access", "oauth", "requests"] {
-        if yaml_mapping_value(root, parent)
-            .and_then(serde_norway::Value::as_mapping)
-            .is_some_and(|mapping| mapping.is_empty())
-        {
-            root.remove(parent);
-        }
-    }
-    if let Some(client_keys) = client_keys {
-        root.insert(yaml_key("api-keys"), client_keys);
-    }
-    if let Some(oauth_aliases) = oauth_aliases {
-        root.insert(yaml_key("oauth-model-alias"), oauth_aliases);
-    }
-    if let Some(payload) = payload {
-        root.insert(yaml_key("payload"), payload);
+    for (k, v) in [("api-keys", client_keys), ("oauth-model-alias", oauth_aliases), ("payload", payload)] {
+        if let Some(v) = v { root.insert(yaml_key(k), v); }
     }
     for (legacy, provider) in V8_PROVIDER_FAMILIES {
-        // The version marker alone does not migrate a legacy file. Only an
-        // explicitly present v8 family replaces its legacy spelling (including []).
-        if let Some(groups) = yaml_mapping_value(&upstreams, provider) {
+        if let Some(groups) = upstreams.get(provider) {
             root.insert(yaml_key(legacy), flatten_v8_provider_groups(provider, groups)?);
         } else {
-            root.entry(yaml_key(legacy))
-                .or_insert_with(|| serde_norway::Value::Sequence(Vec::new()));
+            root.entry(yaml_key(legacy)).or_insert_with(|| Yaml::Sequence(Vec::new()));
         }
     }
-    serde_norway::to_string(&document)
-        .map_err(|error| format!("Failed to serialize kernel YAML configuration: {error}"))
+    serde_norway::to_string(&doc).map_err(|e| format!("Failed to serialize kernel YAML configuration: {e}"))
 }
 
-pub async fn put_management_config_value(
-    config: &GuiConfigFile,
-    path: &str,
-    value: &serde_norway::Value,
-) -> Result<(), String> {
+pub async fn put_management_config_value(config: &GuiConfigFile, path: &str, value: &Yaml) -> Result<(), String> {
     let normalized = if path == "api-keys/openai-compatibility" {
-        let groups = value.as_sequence()
-            .ok_or("OpenAI compatibility provider groups must be an array")?;
-        Some(serde_norway::Value::Sequence(groups.iter().map(|group| {
-            let group = group.as_mapping()
-                .ok_or("Invalid OpenAI compatibility provider group")?;
-            Ok(serde_norway::Value::Mapping(normalize_v8_provider_record(
-                "openai-compatibility", group,
-            )))
+        let groups = value.as_sequence().ok_or("OpenAI compatibility provider groups must be an array")?;
+        Some(Yaml::Sequence(groups.iter().map(|g| {
+            Ok(Yaml::Mapping(normalize_v8_provider_record("openai-compatibility", g.as_mapping().ok_or("Invalid OpenAI compatibility provider group")?)))
         }).collect::<Result<Vec<_>, String>>()?))
-    } else {
-        None
-    };
-    let value = serde_json::to_value(normalized.as_ref().unwrap_or(value))
-        .map_err(|error| format!("Failed to serialize kernel configuration value: {error}"))?;
-    send_management_config_request(
-        config,
-        reqwest::Method::PUT,
-        &format!("config/{path}"),
-        Some(&value),
-        "Failed to save kernel configuration",
-    )
-    .await
-}
-
-async fn delete_management_config_value(
-    config: &GuiConfigFile,
-    path: &str,
-) -> Result<(), String> {
-    send_management_config_request(
-        config,
-        reqwest::Method::DELETE,
-        &format!("config/{path}"),
-        None,
-        "Failed to delete kernel configuration",
-    )
-    .await
-}
-
-async fn put_management_legacy_alias_view_changes(
-    config: &GuiConfigFile,
-    current: &str,
-    updated: &str,
-) -> Result<(), String> {
-    let parse = |content: &str| {
-        let document = serde_norway::from_str::<serde_norway::Value>(content)
-            .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-        document
-            .as_mapping()
-            .cloned()
-            .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())
-    };
-    let mut current = parse(current)?;
-    let mut updated = parse(updated)?;
-    let v8 = current.get("config-version").and_then(serde_norway::Value::as_i64) == Some(8);
-
-    // OAuth aliases are written by put_management_oauth_model_aliases so their
-    // transaction and rollback remain independent from other alias routes.
-    current.remove("oauth-model-alias");
-    updated.remove("oauth-model-alias");
-    let current_payload = current.remove("payload");
-    let updated_payload = updated.remove("payload");
-    let mut provider_changes = Vec::new();
-    for (legacy, provider) in V8_PROVIDER_FAMILIES {
-        let before = current.remove(legacy);
-        let after = updated.remove(legacy);
-        if before != after {
-            provider_changes.push((provider, before, after));
-        }
-    }
-    // Only the extracted alias, payload, and supported provider sections are
-    // written below. Unrelated configuration remains owned by the management API.
-
-    let native = if v8 && !provider_changes.is_empty() {
-        Some(parse(&fetch_management_raw_config_yaml(config).await?)?)
     } else { None };
-    // Resolve every group change before writing payload rules or provider data.
-    let provider_changes = provider_changes.into_iter().map(|(provider, before, after)| {
-        let groups = match after {
-            Some(after) => Some(if let Some(native) = &native {
-                let before = before.unwrap_or_else(|| serde_norway::Value::Sequence(Vec::new()));
+    let json = serde_json::to_value(normalized.as_ref().unwrap_or(value))
+        .map_err(|e| format!("Failed to serialize kernel configuration value: {e}"))?;
+    send_management_config_request(config, reqwest::Method::PUT, &format!("config/{path}"), Some(&json), "Failed to save kernel configuration").await
+}
+
+async fn delete_management_config_value(config: &GuiConfigFile, path: &str) -> Result<(), String> {
+    send_management_config_request(config, reqwest::Method::DELETE, &format!("config/{path}"), None, "Failed to delete kernel configuration").await
+}
+
+async fn put_management_legacy_alias_view_changes(config: &GuiConfigFile, current: &str, updated: &str) -> Result<(), String> {
+    let (mut current, mut updated) = (parse_yaml_root(current)?, parse_yaml_root(updated)?);
+    let v8 = current.get("config-version").and_then(Yaml::as_i64) == Some(8);
+    let (cur_payload, upd_payload) = (current.remove("payload"), updated.remove("payload"));
+    let provider_changes: Vec<_> = V8_PROVIDER_FAMILIES.into_iter().filter_map(|(legacy, provider)| {
+        let (before, after) = (current.remove(legacy), updated.remove(legacy));
+        (before != after).then_some((provider, before, after))
+    }).collect();
+    let native = if v8 && !provider_changes.is_empty() {
+        Some(parse_yaml_root(&fetch_management_raw_config_yaml(config).await?)?)
+    } else { None };
+    let provider_changes: Vec<_> = provider_changes.into_iter().map(|(provider, before, after)| {
+        let groups = after.map(|after| {
+            if let Some(native) = &native {
+                let before = before.unwrap_or_else(|| Yaml::Sequence(Vec::new()));
                 let groups = match nested_yaml_value(native, &["api-keys", provider]) {
-                    Some(groups) => groups.clone(),
+                    Some(g) => g.clone(),
                     None => group_legacy_provider_records(provider, &before)?,
                 };
-                update_v8_provider_group_models(provider, &groups, &before, &after)?
-            } else { group_legacy_provider_records(provider, &after)? }),
-            None => None,
-        };
+                update_v8_provider_group_models(provider, &groups, &before, &after)
+            } else {
+                group_legacy_provider_records(provider, &after)
+            }
+        }).transpose()?;
         Ok::<_, String>((provider, groups))
-    }).collect::<Result<Vec<_>, _>>()?;
-
-    if current_payload != updated_payload {
-        if let Some(value) = updated_payload.as_ref() {
-            put_management_config_value(config, "requests/payload", value).await?;
-        } else {
-            delete_management_config_value(config, "requests/payload").await?;
+    }).collect::<Result<_, _>>()?;
+    if cur_payload != upd_payload {
+        match upd_payload.as_ref() {
+            Some(v) => put_management_config_value(config, "requests/payload", v).await?,
+            None => delete_management_config_value(config, "requests/payload").await?,
         }
     }
     for (provider, groups) in provider_changes {
-        if let Some(groups) = groups.as_ref() {
-            put_management_config_value(config, &format!("api-keys/{provider}"), groups).await?;
-        } else {
-            delete_management_config_value(config, &format!("api-keys/{provider}")).await?;
+        let path = format!("api-keys/{provider}");
+        match groups.as_ref() {
+            Some(g) => put_management_config_value(config, &path, g).await?,
+            None => delete_management_config_value(config, &path).await?,
         }
     }
     Ok(())
 }
 
 #[derive(Debug, PartialEq)]
-pub struct ManagementAliasConfigChanges {
-    pub oauth_model_aliases: Option<serde_json::Value>,
-    pub update_config_yaml: bool,
+pub struct ManagementAliasConfigChanges { pub oauth_model_aliases: Option<serde_json::Value>, pub update_config_yaml: bool }
+
+pub fn management_alias_config_changes(current: &str, updated: &str) -> Result<ManagementAliasConfigChanges, String> {
+    let split = |s: &str| -> Result<(Yaml, Yaml), String> {
+        let mut doc = parse_yaml_doc(s)?;
+        let oauth = yaml_root_mut(&mut doc)?.remove("oauth-model-alias").unwrap_or_else(|| Yaml::Mapping(YamlMap::new()));
+        Ok((doc, oauth))
+    };
+    let ((cur_rest, cur_oauth), (upd_rest, upd_oauth)) = (split(current)?, split(updated)?);
+    let oauth_model_aliases = (cur_oauth != upd_oauth)
+        .then(|| serde_json::to_value(upd_oauth).map_err(|e| format!("Failed to serialize OAuth model alias: {e}")))
+        .transpose()?;
+    Ok(ManagementAliasConfigChanges { oauth_model_aliases, update_config_yaml: cur_rest != upd_rest })
 }
 
-pub fn management_alias_config_changes(
-    current: &str,
-    updated: &str,
-) -> Result<ManagementAliasConfigChanges, String> {
-    let split = |content: &str| {
-        let mut document = serde_norway::from_str::<serde_norway::Value>(content)
-            .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-        let root = document
-            .as_mapping_mut()
-            .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-        let oauth_aliases = root
-            .remove(yaml_key("oauth-model-alias"))
-            .unwrap_or_else(|| serde_norway::Value::Mapping(serde_norway::Mapping::new()));
-        Ok::<_, String>((document, oauth_aliases))
-    };
-    let (current_without_oauth, current_oauth) = split(current)?;
-    let (updated_without_oauth, updated_oauth) = split(updated)?;
-    let oauth_model_aliases = if current_oauth == updated_oauth {
-        None
-    } else {
-        Some(
-            serde_json::to_value(updated_oauth)
-                .map_err(|error| format!("Failed to serialize OAuth model alias: {error}"))?,
-        )
-    };
-    Ok(ManagementAliasConfigChanges {
-        oauth_model_aliases,
-        update_config_yaml: current_without_oauth != updated_without_oauth,
-    })
-}
+const CLAUDE_DESKTOP_ROUTES: [(&str, &str, &str); 3] = [
+    (CLAUDE_DESKTOP_OPUS_MODEL_ID, LEGACY_CLAUDE_DESKTOP_MODEL_IDS[0], MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME),
+    (CLAUDE_DESKTOP_SONNET_MODEL_ID, LEGACY_CLAUDE_DESKTOP_MODEL_IDS[1], MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME),
+    (CLAUDE_DESKTOP_HAIKU_MODEL_ID, LEGACY_CLAUDE_DESKTOP_MODEL_IDS[2], MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME),
+];
 
-pub fn ensure_claude_desktop_model_aliases_in_yaml(
-    content: &str,
-    mappings: &ClaudeDesktopModelMappings,
-    models: &[AgentModelOption],
-) -> Result<String, String> {
+pub fn ensure_claude_desktop_model_aliases_in_yaml(content: &str, mappings: &ClaudeDesktopModelMappings, models: &[AgentModelOption]) -> Result<String, String> {
     ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(content, mappings, models, &[])
 }
 
 pub fn ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(
-    content: &str,
-    mappings: &ClaudeDesktopModelMappings,
-    models: &[AgentModelOption],
-    codex_oauth_models: &[CodexModelDefinition],
+    content: &str, mappings: &ClaudeDesktopModelMappings, models: &[AgentModelOption], codex_oauth_models: &[CodexModelDefinition],
 ) -> Result<String, String> {
-    let codex_channel = oauth_alias_channel("codex")
-        .ok_or_else(|| "Codex OAuth alias channel definition is missing".to_string())?;
-    let definitions = [OAuthModelDefinitions {
-        channel: codex_channel.key.to_string(),
-        models: codex_oauth_models.to_vec(),
-    }];
-    ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
-        content,
-        mappings,
-        models,
-        &definitions,
-    )
+    let ch = oauth_alias_channel("codex").ok_or("Codex OAuth alias channel definition is missing")?;
+    let defs = [OAuthModelDefinitions { channel: ch.key.to_string(), models: codex_oauth_models.to_vec() }];
+    ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(content, mappings, models, &defs)
 }
 
 pub fn ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
-    content: &str,
-    mappings: &ClaudeDesktopModelMappings,
-    models: &[AgentModelOption],
-    oauth_model_definitions: &[OAuthModelDefinitions],
+    content: &str, mappings: &ClaudeDesktopModelMappings, models: &[AgentModelOption], oauth_model_definitions: &[OAuthModelDefinitions],
 ) -> Result<String, String> {
     ensure_claude_desktop_model_aliases_with_oauth_definitions_and_routes_in_yaml(
-        content,
-        mappings,
-        models,
-        oauth_model_definitions,
-        [
-            CLAUDE_DESKTOP_OPUS_MODEL_ID,
-            CLAUDE_DESKTOP_SONNET_MODEL_ID,
-            CLAUDE_DESKTOP_HAIKU_MODEL_ID,
-        ],
+        content, mappings, models, oauth_model_definitions,
+        [CLAUDE_DESKTOP_OPUS_MODEL_ID, CLAUDE_DESKTOP_SONNET_MODEL_ID, CLAUDE_DESKTOP_HAIKU_MODEL_ID],
     )
 }
 
-pub fn assign_available_claude_desktop_aliases(
-    mappings: &mut ClaudeDesktopModelMappings,
-    models: &[AgentModelOption],
-    content: &str,
-) -> Result<(), String> {
-    let Some(entries) = mappings.desktop_models.as_mut() else {
-        return Ok(());
-    };
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let sources = document
-        .as_mapping()
-        .cloned()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let managed_aliases = managed_claude_desktop_aliases(&sources);
+pub fn assign_available_claude_desktop_aliases(mappings: &mut ClaudeDesktopModelMappings, models: &[AgentModelOption], content: &str) -> Result<(), String> {
+    let Some(entries) = mappings.desktop_models.as_mut().filter(|e| !e.is_empty()) else { return Ok(()); };
+    let sources = parse_yaml_root(content)?;
+    let managed = managed_claude_desktop_aliases(&sources);
     let mut planned = entries.clone();
-    for index in 0..planned.len() {
-        if !planned[index].has_mapping() {
-            continue;
-        }
-        let alias = planned[index].alias.trim().to_string();
-        if !claude_desktop_alias_conflicts(&sources, models, &alias, &managed_aliases) {
-            continue;
-        }
+    for i in 0..planned.len() {
+        if !planned[i].has_mapping() { continue; }
+        let alias = planned[i].alias.trim().to_string();
+        if !claude_desktop_alias_conflicts(&sources, models, &alias, &managed) { continue; }
         let suffixed = format!("{alias}-cc");
-        let occupied_by_sibling = planned.iter().enumerate().any(|(other_index, entry)| {
-            other_index != index && entry.model_id().eq_ignore_ascii_case(&suffixed)
-        });
-        if occupied_by_sibling
-            || !valid_claude_desktop_alias(&suffixed)
-            || claude_desktop_alias_conflicts(&sources, models, &suffixed, &managed_aliases)
-        {
-            return Err(format!(
-                "Alias {alias} is already used by another model. Choose a different alias"
-            ));
+        let clash = planned.iter().enumerate().any(|(j, e)| j != i && e.model_id().eq_ignore_ascii_case(&suffixed));
+        if clash || !valid_claude_desktop_alias(&suffixed) || claude_desktop_alias_conflicts(&sources, models, &suffixed, &managed) {
+            return Err(format!("Alias {alias} is already used by another model. Choose a different alias"));
         }
-        planned[index].alias = suffixed;
+        planned[i].alias = suffixed;
     }
     *entries = planned;
     Ok(())
 }
 
-fn claude_desktop_alias_conflicts(
-    sources: &serde_norway::Mapping,
-    models: &[AgentModelOption],
-    alias: &str,
-    managed_aliases: &[String],
-) -> bool {
-    let occupied = configured_model_client_identity(sources, alias).is_some()
-        || models
-            .iter()
-            .any(|model| model.name.eq_ignore_ascii_case(alias));
-    let unmanaged_collision = claude_desktop_configured_models(sources)
-        .into_iter()
-        .any(|model| {
-            configured_model_identity(model).is_some_and(|(_, existing, _)| {
-                existing.eq_ignore_ascii_case(alias) && !is_managed_claude_model_alias(model, &existing)
-            })
-        });
-    unmanaged_collision
-        || (occupied
-            && !managed_aliases
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(alias)))
+fn claude_desktop_alias_conflicts(sources: &YamlMap, models: &[AgentModelOption], alias: &str, managed: &[String]) -> bool {
+    let occupied = configured_model_client_identity(sources, alias).is_some() || thinking_alias_model_is_available(models, alias);
+    let unmanaged = claude_desktop_configured_models(sources).into_iter().any(|m| {
+        configured_model_identity(m).is_some_and(|(_, existing, _)| existing.eq_ignore_ascii_case(alias) && !is_managed_claude_model_alias(m, &existing))
+    });
+    unmanaged || (occupied && !managed.iter().any(|e| e.eq_ignore_ascii_case(alias)))
 }
 
 pub fn ensure_claude_desktop_model_aliases_with_oauth_definitions_and_routes_in_yaml(
-    content: &str,
-    mappings: &ClaudeDesktopModelMappings,
-    models: &[AgentModelOption],
-    oauth_model_definitions: &[OAuthModelDefinitions],
-    routes: [&str; 3],
+    content: &str, mappings: &ClaudeDesktopModelMappings, models: &[AgentModelOption],
+    oauth_model_definitions: &[OAuthModelDefinitions], routes: [&str; 3],
 ) -> Result<String, String> {
-    let mut updated = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = updated
-        .as_mapping_mut()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-
-    let sources = root.clone();
-    if let Some(entries) = &mappings.desktop_models {
-        validate_claude_desktop_entries(entries)?;
-        let managed_aliases = managed_claude_desktop_aliases(&sources);
-        for entry in entries {
-            if !entry.has_mapping() {
-                continue;
+    edit_yaml_doc(content, |root| {
+        let sources = root.clone();
+        if let Some(entries) = &mappings.desktop_models {
+            validate_claude_desktop_entries(entries)?;
+            let managed = managed_claude_desktop_aliases(&sources);
+            for e in entries.iter().filter(|e| e.has_mapping()) {
+                if claude_desktop_alias_conflicts(&sources, models, &e.alias, &managed) {
+                    return Err(format!("Alias {} is already used by another model. Choose a different alias", e.alias));
+                }
             }
-            if claude_desktop_alias_conflicts(&sources, models, &entry.alias, &managed_aliases) {
-                return Err(format!("Alias {} is already used by another model. Choose a different alias", entry.alias));
+            for alias in managed {
+                if !entries.iter().any(|e| e.source_or_alias().eq_ignore_ascii_case(&alias) || e.model_id().eq_ignore_ascii_case(&alias)) {
+                    remove_managed_claude_model_alias(root, &alias)?;
+                }
             }
+            for e in entries.iter().filter(|e| e.has_mapping()) {
+                ensure_claude_desktop_model_alias(root, &sources, &e.model, &e.alias, oauth_model_definitions)?;
+            }
+            return Ok(*root != sources);
         }
-        for alias in managed_aliases {
-            if !entries.iter().any(|entry| entry.source_or_alias().eq_ignore_ascii_case(&alias)
-                || entry.model_id().eq_ignore_ascii_case(&alias)) {
+        for alias in managed_claude_desktop_aliases(&sources) {
+            if !is_claude_desktop_route_id(&alias) && ![&mappings.opus, &mappings.sonnet, &mappings.haiku].iter().any(|m| m.eq_ignore_ascii_case(&alias)) {
                 remove_managed_claude_model_alias(root, &alias)?;
             }
         }
-        for entry in entries {
-            if entry.has_mapping() {
-                ensure_claude_desktop_model_alias(
-                    root,
-                    &sources,
-                    &entry.model,
-                    &entry.alias,
-                    oauth_model_definitions,
-                )?;
+        for (alias, src) in [(routes[0], mappings.opus.as_str()), (routes[1], mappings.sonnet.as_str()), (routes[2], mappings.haiku.as_str())] {
+            if let Some(paired) = paired_claude_desktop_alias(alias) { remove_managed_claude_model_alias(root, paired)?; }
+            if claude_desktop_uses_source_directly(src, models) {
+                if !src.eq_ignore_ascii_case(alias) { remove_managed_claude_model_alias(root, alias)?; }
+            } else {
+                ensure_claude_desktop_model_alias(root, &sources, src, alias, oauth_model_definitions)?;
             }
         }
-        if *root == sources {
-            return Ok(content.to_string());
-        }
-        return render_updated_core_yaml(content, updated);
-    }
-    for alias in managed_claude_desktop_aliases(&sources) {
-        if !is_claude_desktop_route_id(&alias)
-            && ![&mappings.opus, &mappings.sonnet, &mappings.haiku]
-                .iter()
-                .any(|model| model.eq_ignore_ascii_case(&alias))
-        {
-            remove_managed_claude_model_alias(root, &alias)?;
-        }
-    }
-    for (alias, source_model) in [
-        (routes[0], mappings.opus.as_str()),
-        (routes[1], mappings.sonnet.as_str()),
-        (routes[2], mappings.haiku.as_str()),
-    ] {
-        if let Some(paired_alias) = paired_claude_desktop_alias(alias) {
-            remove_managed_claude_model_alias(root, paired_alias)?;
-        }
-        if claude_desktop_uses_source_directly(source_model, models) {
-            if !source_model.eq_ignore_ascii_case(alias) {
-                remove_managed_claude_model_alias(root, alias)?;
-            }
-            continue;
-        }
-        let direct_alias = models
-            .iter()
-            .any(|model| model.name.eq_ignore_ascii_case(source_model) && model.is_alias);
-        if direct_alias {
-            if !source_model.eq_ignore_ascii_case(alias) {
-                remove_managed_claude_model_alias(root, alias)?;
-            }
-        } else {
-            ensure_claude_desktop_model_alias(
-                root,
-                &sources,
-                source_model,
-                alias,
-                oauth_model_definitions,
-            )?;
-        }
-    }
-    if *root == sources {
-        return Ok(content.to_string());
-    }
-    render_updated_core_yaml(content, updated)
+        Ok(*root != sources)
+    })
 }
 
-pub fn validate_claude_desktop_entries(
-    entries: &[ClaudeDesktopModelMapping],
-) -> Result<(), String> {
-    if entries.is_empty() {
-        return Err("Add at least one Claude Desktop model".into());
-    }
+pub fn validate_claude_desktop_entries(entries: &[ClaudeDesktopModelMapping]) -> Result<(), String> {
+    if entries.is_empty() { return Err("Add at least one Claude Desktop model".into()); }
     let mut ids = HashSet::new();
     for entry in entries {
         validate_agent_model(entry.source_or_alias())?;
-        if entry.source_or_alias().chars().any(char::is_whitespace) {
-            return Err("Source model ID cannot contain whitespace".into());
-        }
+        if entry.source_or_alias().chars().any(char::is_whitespace) { return Err("Source model ID cannot contain whitespace".into()); }
         let alias = entry.alias.trim();
         if !alias.is_empty() && !alias.eq_ignore_ascii_case(entry.source_or_alias()) && !valid_claude_desktop_alias(alias) {
             return Err(format!("Claude Desktop alias {alias} must start with claude-, may contain only lowercase letters, numbers, hyphens, and periods, and cannot contain other model family names such as gpt, grok, gemini, or deepseek"));
         }
         let id = entry.model_id();
-        if !ids.insert(id.to_ascii_lowercase()) {
-            return Err(format!("Duplicate Claude Desktop model ID: {id}"));
-        }
+        if !ids.insert(id.to_ascii_lowercase()) { return Err(format!("Duplicate Claude Desktop model ID: {id}")); }
     }
     Ok(())
 }
@@ -1057,2071 +606,822 @@ pub fn valid_claude_desktop_alias(alias: &str) -> bool {
 }
 
 fn claude_desktop_alias_has_valid_syntax(alias: &str) -> bool {
-    alias.len() <= 128
-        && alias.strip_prefix("claude-").is_some_and(|rest| {
-            !rest.is_empty()
-                && rest.split(['-', '.']).all(|part| {
-                    !part.is_empty()
-                        && part.bytes().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
-                })
-        })
+    alias.len() <= 128 && alias.strip_prefix("claude-").is_some_and(|rest| {
+        !rest.is_empty() && rest.split(['-', '.']).all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+    })
 }
 
 fn claude_desktop_has_other_model_family(name: &str) -> bool {
     static OTHER_MODEL_FAMILY: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let rules: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../src/services/claudeDesktopModelRules.json"
-        ))
-        .expect("valid bundled Claude Desktop model rules");
-        regex::RegexBuilder::new(
-            rules["otherModelFamilyPattern"]
-                .as_str()
-                .expect("Claude Desktop model-family pattern"),
-        )
-        .unicode(false)
-        .build()
-        .expect("valid Claude Desktop model-family pattern")
+        let rules: serde_json::Value = serde_json::from_str(include_str!("../../../../../src/services/claudeDesktopModelRules.json"))
+            .expect("valid bundled Claude Desktop model rules");
+        regex::RegexBuilder::new(rules["otherModelFamilyPattern"].as_str().expect("Claude Desktop model-family pattern"))
+            .unicode(false).build().expect("valid Claude Desktop model-family pattern")
     });
     OTHER_MODEL_FAMILY.is_match(&name.to_ascii_lowercase())
 }
 
-fn claude_desktop_configured_models(root: &serde_norway::Mapping) -> Vec<&serde_norway::Value> {
-    let mut models = Vec::new();
-    for (section, _) in V8_PROVIDER_FAMILIES {
-        for provider in yaml_mapping_value(root, section)
-            .and_then(serde_norway::Value::as_sequence)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(entries) = provider.as_mapping()
-                .and_then(|provider| yaml_mapping_value(provider, "models"))
-                .and_then(serde_norway::Value::as_sequence)
-            {
-                models.extend(entries);
-            }
-        }
-    }
-    if let Some(channels) = yaml_mapping_value(root, "oauth-model-alias")
-        .and_then(serde_norway::Value::as_mapping)
-    {
-        for entries in channels.values().filter_map(serde_norway::Value::as_sequence) {
-            models.extend(entries);
-        }
-    }
-    models
+fn claude_desktop_configured_models(root: &YamlMap) -> Vec<&Yaml> {
+    V8_PROVIDER_FAMILIES.iter().flat_map(|(s, _)| iter_section_models(root, s))
+        .chain(iter_oauth_channels(root).flat_map(|(_, list)| list.iter())).collect()
 }
 
-pub fn managed_claude_desktop_aliases(root: &serde_norway::Mapping) -> Vec<String> {
-    claude_desktop_configured_models(root).into_iter().filter_map(|model| {
-        let (_, alias, _) = configured_model_identity(model)?;
-        is_managed_claude_model_alias(model, &alias).then_some(alias)
-    }).collect::<BTreeSet<_>>().into_iter().collect()
+pub fn managed_claude_desktop_aliases(root: &YamlMap) -> Vec<String> {
+    claude_desktop_configured_models(root).into_iter()
+        .filter_map(|m| { let (_, a, _) = configured_model_identity(m)?; is_managed_claude_model_alias(m, &a).then_some(a) })
+        .collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 #[doc(hidden)]
 pub fn remove_managed_claude_model_aliases_in_yaml(content: &str) -> Result<String, String> {
-    let mut updated = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = updated
-        .as_mapping_mut()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let mut changed = false;
-    for alias in [
-        CLAUDE_DESKTOP_OPUS_MODEL_ID,
-        CLAUDE_DESKTOP_SONNET_MODEL_ID,
-        CLAUDE_DESKTOP_HAIKU_MODEL_ID,
-        LEGACY_CLAUDE_DESKTOP_MODEL_IDS[0],
-        LEGACY_CLAUDE_DESKTOP_MODEL_IDS[1],
-        LEGACY_CLAUDE_DESKTOP_MODEL_IDS[2],
-    ] {
-        changed |= remove_managed_claude_model_alias(root, alias)?;
-    }
-    if !changed {
-        return Ok(content.to_string());
-    }
-    render_updated_core_yaml(content, updated)
-}
-
-fn remove_claude_model_alias_inner(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-    managed_only: bool,
-) -> Result<bool, String> {
-    let mut changed = false;
-    for (section, _) in V8_PROVIDER_FAMILIES {
-        let Some(providers) = yaml_mapping_value_mut(root, section) else {
-            continue;
-        };
-        let providers = providers
-            .as_sequence_mut()
-            .ok_or_else(|| format!("{section} must be an array"))?;
-        for provider in providers {
-            let Some(models) = provider
-                .as_mapping_mut()
-                .and_then(|p| yaml_mapping_value_mut(p, "models"))
-            else {
-                continue;
-            };
-            let models = models
-                .as_sequence_mut()
-                .ok_or_else(|| format!("{section}.models must be an array"))?;
-            let before = models.len();
-            models.retain(|model| {
-                if managed_only {
-                    !is_managed_claude_model_alias(model, alias)
-                } else {
-                    !occupies_claude_client_alias(model, alias)
-                }
-            });
-            changed |= models.len() != before;
+    edit_yaml_doc(content, |root| {
+        let mut changed = false;
+        for (cur, leg, _) in CLAUDE_DESKTOP_ROUTES {
+            changed |= remove_managed_claude_model_alias(root, cur)? | remove_managed_claude_model_alias(root, leg)?;
         }
-    }
-    changed |= remove_oauth_claude_model_alias(root, alias, managed_only)?;
-    Ok(changed)
-}
-
-pub fn remove_managed_claude_model_alias(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-) -> Result<bool, String> {
-    remove_claude_model_alias_inner(root, alias, true)
-}
-
-pub fn remove_existing_claude_model_alias(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-) -> Result<bool, String> {
-    remove_claude_model_alias_inner(root, alias, false)
-}
-
-fn retain_oauth_model_aliases(
-    root: &mut serde_norway::Mapping,
-    target_channel: Option<&str>,
-    prune_section_only_if_changed: bool,
-    mut should_remove: impl FnMut(&serde_norway::Value) -> bool,
-) -> Result<bool, String> {
-    let Some(oauth_aliases) = yaml_mapping_value_mut(root, "oauth-model-alias") else {
-        return Ok(false);
-    };
-    let oauth_aliases = oauth_aliases
-        .as_mapping_mut()
-        .ok_or_else(|| "oauth-model-alias must be a YAML mapping".to_string())?;
-    let mut changed = false;
-    let mut empty_channels = Vec::new();
-    for (channel, entries) in oauth_aliases.iter_mut() {
-        let channel_name = channel.as_str().unwrap_or("unknown");
-        if target_channel.is_some_and(|target| !target.eq_ignore_ascii_case(channel_name)) {
-            continue;
-        }
-        let entries = entries
-            .as_sequence_mut()
-            .ok_or_else(|| format!("oauth-model-alias.{channel_name} must be an array"))?;
-        let before = entries.len();
-        entries.retain(|entry| !should_remove(entry));
-        let removed_here = entries.len() != before;
-        changed |= removed_here;
-        if entries.is_empty() && (!prune_section_only_if_changed || removed_here) {
-            empty_channels.push(channel.clone());
-        }
-    }
-    for channel in empty_channels {
-        oauth_aliases.remove(&channel);
-    }
-    if oauth_aliases.is_empty() && (!prune_section_only_if_changed || changed) {
-        root.remove("oauth-model-alias");
-    }
-    Ok(changed)
-}
-
-pub fn remove_oauth_claude_model_alias(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-    managed_only: bool,
-) -> Result<bool, String> {
-    retain_oauth_model_aliases(root, None, true, |entry| {
-        if managed_only {
-            is_managed_claude_model_alias(entry, alias)
-        } else {
-            occupies_claude_client_alias(entry, alias)
-        }
+        Ok(changed)
     })
 }
 
-pub fn managed_claude_alias_display_name(alias: &str) -> Option<&'static str> {
-    if alias.eq_ignore_ascii_case(CLAUDE_DESKTOP_OPUS_MODEL_ID)
-        || alias.eq_ignore_ascii_case(LEGACY_CLAUDE_DESKTOP_MODEL_IDS[0])
-    {
-        Some(MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME)
-    } else if alias.eq_ignore_ascii_case(CLAUDE_DESKTOP_SONNET_MODEL_ID)
-        || alias.eq_ignore_ascii_case(LEGACY_CLAUDE_DESKTOP_MODEL_IDS[1])
-    {
-        Some(MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME)
-    } else if alias.eq_ignore_ascii_case(CLAUDE_DESKTOP_HAIKU_MODEL_ID)
-        || alias.eq_ignore_ascii_case(LEGACY_CLAUDE_DESKTOP_MODEL_IDS[2])
-    {
-        Some(MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME)
-    } else if claude_desktop_alias_has_valid_syntax(alias) {
-        Some("EasyCLIProxyAPI managed Claude Desktop mapping")
-    } else {
-        None
+fn claude_alias_matches(model: &Yaml, alias: &str, managed_only: bool) -> bool {
+    if managed_only { is_managed_claude_model_alias(model, alias) } else {
+        configured_model_identity(model).is_some_and(|(s, c, _)| c.eq_ignore_ascii_case(alias) && !s.eq_ignore_ascii_case(&c))
     }
 }
 
-pub fn claude_desktop_uses_source_directly(
-    source_model: &str,
-    models: &[AgentModelOption],
-) -> bool {
-    models
-        .iter()
-        .any(|model| model.name.eq_ignore_ascii_case(source_model) && model.is_alias)
-        || is_claude_native_model_id(source_model)
+fn remove_claude_model_alias_inner(root: &mut YamlMap, alias: &str, managed_only: bool) -> Result<bool, String> {
+    let mut changed = false;
+    for (section, _) in V8_PROVIDER_FAMILIES {
+        changed |= retain_provider_models(root, section, |m| !claude_alias_matches(m, alias, managed_only))?;
+    }
+    Ok(changed | remove_oauth_claude_model_alias(root, alias, managed_only)?)
+}
+
+pub fn remove_managed_claude_model_alias(root: &mut YamlMap, alias: &str) -> Result<bool, String> { remove_claude_model_alias_inner(root, alias, true) }
+pub fn remove_existing_claude_model_alias(root: &mut YamlMap, alias: &str) -> Result<bool, String> { remove_claude_model_alias_inner(root, alias, false) }
+
+fn retain_oauth_model_aliases(root: &mut YamlMap, target: Option<&str>, prune_if_changed: bool, mut should_remove: impl FnMut(&Yaml) -> bool) -> Result<bool, String> {
+    let Some(oauth) = root.get_mut("oauth-model-alias") else { return Ok(false); };
+    let oauth = oauth.as_mapping_mut().ok_or("oauth-model-alias must be a YAML mapping")?;
+    let (mut changed, mut empty) = (false, Vec::new());
+    for (ch, entries) in oauth.iter_mut() {
+        let name = ch.as_str().unwrap_or("unknown");
+        if target.is_some_and(|t| !t.eq_ignore_ascii_case(name)) { continue; }
+        let entries = entries.as_sequence_mut().ok_or_else(|| format!("oauth-model-alias.{name} must be an array"))?;
+        let before = entries.len();
+        entries.retain(|e| !should_remove(e));
+        let removed_here = entries.len() != before;
+        changed |= removed_here;
+        if entries.is_empty() && (!prune_if_changed || removed_here) { empty.push(ch.clone()); }
+    }
+    for ch in empty { oauth.remove(&ch); }
+    if oauth.is_empty() && (!prune_if_changed || changed) { root.remove("oauth-model-alias"); }
+    Ok(changed)
+}
+
+pub fn remove_oauth_claude_model_alias(root: &mut YamlMap, alias: &str, managed_only: bool) -> Result<bool, String> {
+    retain_oauth_model_aliases(root, None, true, |e| claude_alias_matches(e, alias, managed_only))
+}
+
+pub fn managed_claude_alias_display_name(alias: &str) -> Option<&'static str> {
+    CLAUDE_DESKTOP_ROUTES.iter()
+        .find_map(|&(c, l, d)| (alias.eq_ignore_ascii_case(c) || alias.eq_ignore_ascii_case(l)).then_some(d))
+        .or_else(|| claude_desktop_alias_has_valid_syntax(alias).then_some("EasyCLIProxyAPI managed Claude Desktop mapping"))
+}
+
+pub fn claude_desktop_uses_source_directly(source_model: &str, models: &[AgentModelOption]) -> bool {
+    models.iter().any(|m| m.name.eq_ignore_ascii_case(source_model) && m.is_alias) || is_claude_native_model_id(source_model)
 }
 
 pub fn is_claude_native_model_id(name: &str) -> bool {
     let name = name.trim();
-    if name.is_empty() || claude_desktop_has_other_model_family(name) {
-        return false;
-    }
+    if name.is_empty() || claude_desktop_has_other_model_family(name) { return false; }
     let lowered = name.to_ascii_lowercase();
-    if lowered.starts_with("claude-")
-        || lowered.starts_with("anthropic.")
-        || lowered.contains("anthropic/")
-    {
-        return true;
-    }
-    ["opus", "sonnet", "haiku", "fable", "mythos"]
-        .into_iter()
-        .any(|family| {
-            lowered == family
-                || lowered
-                    .strip_prefix(&format!("{family}-"))
-                    .is_some_and(|rest| {
-                        !rest.is_empty()
-                            && rest
-                                .chars()
-                                .all(|ch| ch.is_ascii_digit() || ch == '.')
-                    })
+    lowered.starts_with("claude-") || lowered.starts_with("anthropic.") || lowered.contains("anthropic/")
+        || ["opus", "sonnet", "haiku", "fable", "mythos"].into_iter().any(|f| {
+            lowered == f || lowered.strip_prefix(f).and_then(|r| r.strip_prefix('-'))
+                .is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
         })
 }
 
 pub fn is_claude_desktop_route_id(name: &str) -> bool {
-    claude_desktop_route_pairs()
-        .iter()
-        .any(|(current, legacy)| current.eq_ignore_ascii_case(name) || legacy.eq_ignore_ascii_case(name))
-}
-
-fn claude_desktop_route_pairs() -> [(&'static str, &'static str); 3] {
-    [
-        (CLAUDE_DESKTOP_OPUS_MODEL_ID, LEGACY_CLAUDE_DESKTOP_MODEL_IDS[0]),
-        (CLAUDE_DESKTOP_SONNET_MODEL_ID, LEGACY_CLAUDE_DESKTOP_MODEL_IDS[1]),
-        (CLAUDE_DESKTOP_HAIKU_MODEL_ID, LEGACY_CLAUDE_DESKTOP_MODEL_IDS[2]),
-    ]
+    CLAUDE_DESKTOP_ROUTES.iter().any(|&(c, l, _)| c.eq_ignore_ascii_case(name) || l.eq_ignore_ascii_case(name))
 }
 
 fn paired_claude_desktop_alias(alias: &str) -> Option<&'static str> {
-    claude_desktop_route_pairs().into_iter().find_map(|(current, legacy)| {
-        if alias.eq_ignore_ascii_case(current) {
-            Some(legacy)
-        } else if alias.eq_ignore_ascii_case(legacy) {
-            Some(current)
-        } else {
-            None
-        }
+    CLAUDE_DESKTOP_ROUTES.iter().find_map(|&(c, l, _)| {
+        if alias.eq_ignore_ascii_case(c) { Some(l) } else if alias.eq_ignore_ascii_case(l) { Some(c) } else { None }
     })
 }
 
-fn occupies_claude_client_alias(model: &serde_norway::Value, alias: &str) -> bool {
-    configured_model_identity(model).is_some_and(|(source, client_model, _)| {
-        client_model.eq_ignore_ascii_case(alias) && !source.eq_ignore_ascii_case(&client_model)
+pub fn is_managed_claude_model_alias(model: &Yaml, alias: &str) -> bool {
+    managed_claude_alias_display_name(alias).is_some_and(|exp| {
+        configured_model_identity(model).is_some_and(|(_, c, d)| c.eq_ignore_ascii_case(alias) && d.as_deref() == Some(exp))
     })
 }
 
-pub fn is_managed_claude_model_alias(model: &serde_norway::Value, alias: &str) -> bool {
-    let Some(expected_display_name) = managed_claude_alias_display_name(alias) else {
-        return false;
-    };
-    let Some((_, client_model, display_name)) = configured_model_identity(model) else {
-        return false;
-    };
-    client_model.eq_ignore_ascii_case(alias)
-        && display_name
-            .as_deref()
-            .is_some_and(|value| value == expected_display_name)
-}
-
-fn configured_managed_claude_provider_alias_matches(
-    root: &serde_norway::Mapping,
-    alias: &str,
-    source_model: &str,
-) -> bool {
-    let matches = |model: &serde_norway::Value| {
-        is_managed_claude_model_alias(model, alias)
-            && configured_model_identity(model)
-                .is_some_and(|(source, _, _)| source.eq_ignore_ascii_case(source_model))
-    };
-    V8_PROVIDER_FAMILIES.iter().any(|(section, _)| {
-        yaml_mapping_value(root, section)
-            .and_then(serde_norway::Value::as_sequence)
-            .into_iter()
-            .flatten()
-            .filter_map(serde_norway::Value::as_mapping)
-            .filter(|provider| configured_provider_model_is_enabled(provider, alias)
-                && configured_provider_model_is_enabled(provider, source_model))
-            .filter_map(|provider| yaml_mapping_value(provider, "models"))
-            .filter_map(serde_norway::Value::as_sequence)
-            .flatten()
-            .any(matches)
+fn configured_managed_claude_provider_alias_matches(root: &YamlMap, alias: &str, source_model: &str) -> bool {
+    V8_PROVIDER_FAMILIES.iter().any(|(s, _)| {
+        root.get(*s).and_then(Yaml::as_sequence).into_iter().flatten().filter_map(Yaml::as_mapping)
+            .filter(|p| configured_provider_model_is_enabled(p, alias) && configured_provider_model_is_enabled(p, source_model))
+            .filter_map(|p| p.get("models").and_then(Yaml::as_sequence)).flatten()
+            .any(|m| is_managed_claude_model_alias(m, alias) && configured_model_identity(m).is_some_and(|(src, _, _)| src.eq_ignore_ascii_case(source_model)))
     })
 }
 
 pub fn ensure_claude_desktop_model_alias(
-    root: &mut serde_norway::Mapping,
-    sources: &serde_norway::Mapping,
-    source_model: &str,
-    alias: &str,
-    oauth_model_definitions: &[OAuthModelDefinitions],
+    root: &mut YamlMap, sources: &YamlMap, source_model: &str, alias: &str, oauth_model_definitions: &[OAuthModelDefinitions],
 ) -> Result<(), String> {
-    // Keep a valid existing API-key route even when another provider publishes
-    // the same model. Provider ordering is not a user choice of credentials.
-    if configured_managed_claude_provider_alias_matches(root, alias, source_model) {
-        return Ok(());
-    }
-    let source = resolve_claude_desktop_alias_source(
-        sources, source_model, alias, oauth_model_definitions,
-    )?;
-    if let Some(source) = source {
+    if configured_managed_claude_provider_alias_matches(root, alias, source_model) { return Ok(()); }
+    if let Some(source) = resolve_claude_desktop_alias_source(sources, source_model, alias, oauth_model_definitions)? {
         remove_existing_claude_model_alias(root, alias)?;
-        append_claude_desktop_model_alias(root, source, alias)?;
-        return Ok(());
+        return append_claude_desktop_model_alias(root, source, alias);
     }
-    if let Some(definition) = oauth_model_definitions.iter().find(|definition| {
-        definition
-            .models
-            .iter()
-            .any(|model| model.id.eq_ignore_ascii_case(source_model))
-    }) {
+    if let Some(def) = oauth_model_definitions.iter().find(|d| d.models.iter().any(|m| m.id.eq_ignore_ascii_case(source_model))) {
         remove_existing_claude_model_alias(root, alias)?;
-        append_managed_oauth_model_alias(
-            root,
-            &definition.channel,
-            source_model,
-            alias,
-            oauth_alias_force_mapping(sources, &definition.channel),
-        )?;
-        return Ok(());
+        return append_managed_oauth_model_alias(root, &def.channel, source_model, alias, oauth_alias_force_mapping(sources, &def.channel));
     }
     if let Some(source) = resolve_claude_desktop_fallback_source(sources, source_model, alias)? {
         remove_existing_claude_model_alias(root, alias)?;
-        append_claude_desktop_model_alias(root, source, alias)?;
-        return Ok(());
+        return append_claude_desktop_model_alias(root, source, alias);
     }
-    Err(format!(
-        "Unable to determine the CPA configuration source for model {source_model}; cannot create Claude Desktop alias {alias}"
-    ))
+    Err(format!("Unable to determine the CPA configuration source for model {source_model}; cannot create Claude Desktop alias {alias}"))
 }
 
-pub fn configured_model_client_identity(
-    root: &serde_norway::Mapping,
-    client_model: &str,
-) -> Option<(String, String)> {
-    claude_desktop_configured_models(root)
-        .into_iter()
-        .filter_map(configured_model_identity)
-        .find(|(_, id, _)| id.eq_ignore_ascii_case(client_model))
-        .map(|(source, id, _)| (source, id))
+pub fn configured_model_client_identity(root: &YamlMap, client_model: &str) -> Option<(String, String)> {
+    claude_desktop_configured_models(root).into_iter().filter_map(configured_model_identity)
+        .find(|(_, id, _)| id.eq_ignore_ascii_case(client_model)).map(|(src, id, _)| (src, id))
 }
 
 enum ClaudeDesktopAliasSource {
-    Provider {
-        section: &'static str,
-        provider_index: usize,
-        model: serde_norway::Mapping,
-    },
-    OAuth {
-        channel: String,
-        model: serde_norway::Mapping,
-    },
+    Provider { section: &'static str, provider_index: usize, model: YamlMap },
+    OAuth { channel: String, model: YamlMap },
 }
 
-pub fn configured_provider_model_is_enabled(provider: &serde_norway::Mapping, model: &str) -> bool {
-    if yaml_mapping_value(provider, "disabled") == Some(&serde_norway::Value::Bool(true)) {
-        return false;
-    }
+pub fn configured_provider_model_is_enabled(provider: &YamlMap, model: &str) -> bool {
+    if provider.get("disabled") == Some(&Yaml::Bool(true)) { return false; }
     let model = model.trim().to_lowercase();
-    !yaml_mapping_value(provider, "excluded-models")
-        .and_then(serde_norway::Value::as_sequence)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_norway::Value::as_str)
-        .any(|pattern| {
-            let pattern = pattern.trim().to_lowercase();
-            if pattern.is_empty() {
-                return false;
-            }
-            let Some((prefix, rest)) = pattern.split_once('*') else {
-                return pattern == model;
-            };
-            let Some(mut remaining) = model.strip_prefix(prefix) else {
-                return false;
-            };
-            let mut parts = rest.rsplitn(2, '*');
-            let suffix = parts.next().unwrap_or_default();
-            let Some(middle) = remaining.strip_suffix(suffix) else {
-                return false;
-            };
-            remaining = middle;
-            if let Some(parts) = parts.next() {
-                for part in parts.split('*').filter(|part| !part.is_empty()) {
-                    let Some(index) = remaining.find(part) else {
-                        return false;
-                    };
-                    remaining = &remaining[index + part.len()..];
-                }
-            }
+    !provider.get("excluded-models").and_then(Yaml::as_sequence).into_iter().flatten().filter_map(Yaml::as_str).any(|pat| {
+        let pat = pat.trim().to_lowercase();
+        if pat.is_empty() { return false; }
+        let Some((prefix, rest)) = pat.split_once('*') else { return pat == model; };
+        let Some(mut rem) = model.strip_prefix(prefix) else { return false; };
+        let mut parts = rest.rsplitn(2, '*');
+        let Some(mid) = rem.strip_suffix(parts.next().unwrap_or_default()) else { return false; };
+        rem = mid;
+        parts.next().into_iter().flat_map(|s| s.split('*')).filter(|p| !p.is_empty()).all(|p| {
+            let Some(i) = rem.find(p) else { return false; };
+            rem = &rem[i + p.len()..];
             true
         })
+    })
 }
 
 fn provider_family_matches_model(family: &str, model: &str) -> bool {
-    let lowered = model.trim().to_ascii_lowercase();
+    let m = model.trim().to_ascii_lowercase();
     match family {
-        "claude" => {
-            is_claude_native_model_id(&lowered)
-                || lowered.contains("claude")
-                || lowered.contains("anthropic")
-        }
-        "codex" => {
-            lowered.starts_with("gpt")
-                || lowered.starts_with("o1")
-                || lowered.starts_with("o3")
-                || lowered.starts_with("o4")
-                || lowered.contains("openai")
-                || lowered.contains("chatgpt")
-        }
-        "xai" => lowered.contains("grok") || lowered.contains("xai"),
-        "gemini" | "vertex" | "interactions" => {
-            lowered.contains("gemini") || lowered.contains("learnlm")
-        }
-        "meta" => lowered.contains("llama") || lowered.contains("meta"),
+        "claude" => is_claude_native_model_id(&m) || m.contains("claude") || m.contains("anthropic"),
+        "codex" => ["gpt", "o1", "o3", "o4"].iter().any(|p| m.starts_with(p)) || m.contains("openai") || m.contains("chatgpt"),
+        "xai" => m.contains("grok") || m.contains("xai"),
+        "gemini" | "vertex" | "interactions" => m.contains("gemini") || m.contains("learnlm"),
+        "meta" => m.contains("llama") || m.contains("meta"),
         _ => false,
     }
 }
 
-fn resolve_claude_desktop_fallback_source(
-    root: &serde_norway::Mapping,
-    source_model: &str,
-    alias: &str,
-) -> Result<Option<ClaudeDesktopAliasSource>, String> {
-    let mut candidates: Vec<(usize, &'static str, usize)> = Vec::new();
+fn resolve_claude_desktop_fallback_source(root: &YamlMap, source_model: &str, alias: &str) -> Result<Option<ClaudeDesktopAliasSource>, String> {
+    let mut best: Option<(u8, &'static str, usize)> = None;
     for (section, family) in V8_PROVIDER_FAMILIES {
-        let Some(providers) = yaml_mapping_value(root, section) else {
-            continue;
-        };
-        let providers = providers
-            .as_sequence()
-            .ok_or_else(|| format!("{section} must be an array"))?;
-        for (provider_index, provider) in providers.iter().enumerate() {
-            let Some(provider) = provider.as_mapping() else {
-                continue;
-            };
-            if !configured_provider_model_is_enabled(provider, alias)
-                || !configured_provider_model_is_enabled(provider, source_model)
-            {
-                continue;
-            }
-            let priority = if provider_family_matches_model(family, source_model) {
-                0
-            } else if section == "openai-compatibility" {
-                1
-            } else {
-                2
-            };
-            candidates.push((priority, section, provider_index));
+        let Some(providers) = root.get(section) else { continue };
+        for (pi, p) in providers.as_sequence().ok_or_else(|| format!("{section} must be an array"))?.iter().enumerate() {
+            let Some(p) = p.as_mapping() else { continue };
+            if !configured_provider_model_is_enabled(p, alias) || !configured_provider_model_is_enabled(p, source_model) { continue; }
+            let prio = if provider_family_matches_model(family, source_model) { 0 } else if section == "openai-compatibility" { 1 } else { 2 };
+            if best.is_none_or(|(b, ..)| prio < b) { best = Some((prio, section, pi)); }
         }
     }
-
-    candidates.sort_by_key(|&(priority, _, _)| priority);
-
-    if let Some(&(_, section, provider_index)) = candidates.first() {
-        let mut model = serde_norway::Mapping::new();
-        model.insert(
-            yaml_key("name"),
-            serde_norway::Value::String(source_model.to_string()),
-        );
-        return Ok(Some(ClaudeDesktopAliasSource::Provider {
-            section,
-            provider_index,
-            model,
-        }));
-    }
-    Ok(None)
+    Ok(best.map(|(_, section, provider_index)| {
+        let mut model = YamlMap::new();
+        set_str(&mut model, "name", source_model);
+        ClaudeDesktopAliasSource::Provider { section, provider_index, model }
+    }))
 }
 
 fn resolve_claude_desktop_alias_source(
-    root: &serde_norway::Mapping,
-    source_model: &str,
-    alias: &str,
-    oauth_model_definitions: &[OAuthModelDefinitions],
+    root: &YamlMap, source_model: &str, alias: &str, oauth_model_definitions: &[OAuthModelDefinitions],
 ) -> Result<Option<ClaudeDesktopAliasSource>, String> {
     for upstream in [false, true] {
-        let matching_model = |model: &serde_norway::Value| {
-            let (name, client_model, _) = configured_model_identity(model)?;
-            let matches = if upstream { &name } else { &client_model };
-            if !matches.eq_ignore_ascii_case(source_model) {
-                return None;
-            }
-            let mut model = model.as_mapping().cloned().unwrap_or_default();
-            model.insert(yaml_key("name"), serde_norway::Value::String(name));
-            Some(model)
+        let matching = |model: &Yaml| -> Option<(String, String, YamlMap)> {
+            let (name, client, _) = configured_model_identity(model)?;
+            if !(if upstream { &name } else { &client }).eq_ignore_ascii_case(source_model) { return None; }
+            let mut map = model.as_mapping().cloned().unwrap_or_default();
+            set_str(&mut map, "name", &name);
+            Some((name, client, map))
         };
         for (section, _) in V8_PROVIDER_FAMILIES {
-            let Some(providers) = yaml_mapping_value(root, section) else {
-                continue;
-            };
-            let providers = providers
-                .as_sequence()
-                .ok_or_else(|| format!("{section} must be an array"))?;
-            for (provider_index, provider) in providers.iter().enumerate() {
-                let Some(provider) = provider.as_mapping() else {
-                    continue;
-                };
-                if !configured_provider_model_is_enabled(provider, alias) {
-                    continue;
-                }
-                let Some(models) = yaml_mapping_value(provider, "models") else {
-                    continue;
-                };
-                let models = models
-                    .as_sequence()
-                    .ok_or_else(|| format!("{section}.models must be an array"))?;
-                if let Some(model) = models.iter().find_map(|model| {
-                    let (upstream_model, client_model, _) = configured_model_identity(model)?;
-                    if !configured_provider_model_is_enabled(provider, &client_model)
-                        || !configured_provider_model_is_enabled(provider, &upstream_model) {
-                        return None;
+            let mut found = None;
+            for_each_provider_models(root, section, |pi, provider, _, model| {
+                if found.is_some() || !configured_provider_model_is_enabled(provider, alias) { return; }
+                if let Some((up, cl, map)) = matching(model) {
+                    if configured_provider_model_is_enabled(provider, &cl) && configured_provider_model_is_enabled(provider, &up) {
+                        found = Some(ClaudeDesktopAliasSource::Provider { section, provider_index: pi, model: map });
                     }
-                    matching_model(model)
-                }) {
-                    return Ok(Some(ClaudeDesktopAliasSource::Provider {
-                        section,
-                        provider_index,
-                        model,
-                    }));
                 }
-            }
+            })?;
+            if found.is_some() { return Ok(found); }
         }
-        if let Some(channels) =
-            yaml_mapping_value(root, "oauth-model-alias").and_then(serde_norway::Value::as_mapping)
-        {
-            for (channel, models) in channels {
-                let (Some(channel), Some(models)) = (channel.as_str(), models.as_sequence()) else {
-                    continue;
-                };
-                if let Some(model) = models.iter().find_map(|model| {
-                    let resolved = matching_model(model)?;
-                    let (upstream, client, _) = configured_model_identity(model)?;
-                    // A managed OAuth mapping is not evidence of an OAuth source
-                    // when this model belongs to an API-key provider. In particular,
-                    // do not bypass that provider's exclusions via a stale mapping.
-                    let api_source_exists = V8_PROVIDER_FAMILIES.iter().any(|(section, _)| {
-                        yaml_mapping_value(root, section)
-                            .and_then(serde_norway::Value::as_sequence)
-                            .into_iter().flatten()
-                            .filter_map(|provider| provider.get("models"))
-                            .filter_map(serde_norway::Value::as_sequence)
-                            .flatten().filter_map(configured_model_identity)
-                            .any(|(name, id, _)| name.eq_ignore_ascii_case(&upstream)
-                                || id.eq_ignore_ascii_case(source_model))
-                    });
-                    let confirmed_oauth_source = oauth_model_definitions.iter().any(|definition| {
-                        definition.channel == channel && definition.models.iter()
-                            .any(|entry| entry.id.eq_ignore_ascii_case(&upstream))
-                    });
-                    if is_managed_claude_model_alias(model, &client)
-                        && api_source_exists && !confirmed_oauth_source
-                    {
-                        return None;
-                    }
-                    Some(resolved)
-                }) {
-                    return Ok(Some(ClaudeDesktopAliasSource::OAuth {
-                        channel: channel.to_string(),
-                        model,
-                    }));
-                }
+        for (channel, models) in iter_oauth_channels(root) {
+            if let Some(model) = models.iter().find_map(|m| {
+                let (up, cl, resolved) = matching(m)?;
+                let stale_managed = is_managed_claude_model_alias(m, &cl)
+                    && !oauth_model_definitions.iter().any(|d| d.channel == channel && d.models.iter().any(|e| e.id.eq_ignore_ascii_case(&up)))
+                    && V8_PROVIDER_FAMILIES.iter().flat_map(|(s, _)| iter_section_models(root, s))
+                        .filter_map(configured_model_identity).any(|(n, id, _)| n.eq_ignore_ascii_case(&up) || id.eq_ignore_ascii_case(source_model));
+                (!stale_managed).then_some(resolved)
+            }) {
+                return Ok(Some(ClaudeDesktopAliasSource::OAuth { channel: channel.to_string(), model }));
             }
         }
     }
     Ok(None)
 }
 
-fn append_claude_desktop_model_alias(
-    root: &mut serde_norway::Mapping,
-    source: ClaudeDesktopAliasSource,
-    alias: &str,
-) -> Result<(), String> {
+fn append_claude_desktop_model_alias(root: &mut YamlMap, source: ClaudeDesktopAliasSource, alias: &str) -> Result<(), String> {
     let (models, mut model) = match source {
-        ClaudeDesktopAliasSource::Provider {
-            section,
-            provider_index,
-            model,
-        } => {
-            let provider = yaml_mapping_value_mut(root, section)
-                .and_then(serde_norway::Value::as_sequence_mut)
-                .and_then(|providers| providers.get_mut(provider_index))
-                .and_then(serde_norway::Value::as_mapping_mut)
+        ClaudeDesktopAliasSource::Provider { section, provider_index, model } => {
+            let provider = root.get_mut(section).and_then(Yaml::as_sequence_mut)
+                .and_then(|p| p.get_mut(provider_index)).and_then(Yaml::as_mapping_mut)
                 .ok_or("Model source configuration changed. Refresh and try again")?;
-            let models = provider
-                .entry(yaml_key("models"))
-                .or_insert_with(|| serde_norway::Value::Sequence(Vec::new()))
-                .as_sequence_mut()
-                .ok_or_else(|| format!("{section}.models must be an array"))?;
-            (models, model)
+            (ensure_seq_mut(provider, "models", &format!("{section}.models must be an array"))?, model)
         }
         ClaudeDesktopAliasSource::OAuth { channel, mut model } => {
-            let aliases = root
-                .entry(yaml_key("oauth-model-alias"))
-                .or_insert_with(|| serde_norway::Value::Mapping(serde_norway::Mapping::new()))
-                .as_mapping_mut()
-                .ok_or("oauth-model-alias must be a YAML mapping")?;
-            let models = aliases
-                .entry(yaml_key(&channel))
-                .or_insert_with(|| serde_norway::Value::Sequence(Vec::new()))
-                .as_sequence_mut()
-                .ok_or_else(|| format!("oauth-model-alias.{channel} must be an array"))?;
-            model.insert(yaml_key("fork"), serde_norway::Value::Bool(true));
-            if oauth_alias_channel(&channel).is_some_and(|channel| channel.force_mapping) {
-                model.insert(yaml_key("force-mapping"), serde_norway::Value::Bool(true));
-            }
+            let models = ensure_oauth_channel_models_mut(root, &channel)?;
+            model.insert(yaml_key("fork"), Yaml::Bool(true));
+            if oauth_alias_channel(&channel).is_some_and(|c| c.force_mapping) { model.insert(yaml_key("force-mapping"), Yaml::Bool(true)); }
             (models, model)
         }
     };
-    model.insert(
-        yaml_key("alias"),
-        serde_norway::Value::String(alias.to_string()),
-    );
-    let display_name = managed_claude_alias_display_name(alias)
-        .ok_or_else(|| format!("Unsupported Claude managed alias: {alias}"))?;
-    model.insert(
-        yaml_key("display-name"),
-        serde_norway::Value::String(display_name.to_string()),
-    );
-    models.push(serde_norway::Value::Mapping(model));
+    set_str(&mut model, "alias", alias);
+    set_str(&mut model, "display-name", managed_claude_alias_display_name(alias).ok_or_else(|| format!("Unsupported Claude managed alias: {alias}"))?);
+    models.push(Yaml::Mapping(model));
     Ok(())
 }
 
-pub fn append_managed_oauth_model_alias(
-    root: &mut serde_norway::Mapping,
-    channel: &str,
-    source_model: &str,
-    alias: &str,
-    force_mapping: bool,
-) -> Result<(), String> {
-    let display_name = managed_claude_alias_display_name(alias)
-        .ok_or_else(|| format!("Unsupported Claude managed alias: {alias}"))?;
-    append_oauth_model_alias_with_display(root, channel, source_model, alias, force_mapping, Some(display_name))
+pub fn append_managed_oauth_model_alias(root: &mut YamlMap, channel: &str, source_model: &str, alias: &str, force_mapping: bool) -> Result<(), String> {
+    let display = managed_claude_alias_display_name(alias).ok_or_else(|| format!("Unsupported Claude managed alias: {alias}"))?;
+    append_oauth_model_alias_with_display(root, channel, source_model, alias, force_mapping, Some(display))
 }
 
-pub async fn fetch_oauth_channel_model_definitions(
-    config: &GuiConfigFile,
-    channel: &str,
-) -> Result<Vec<CodexModelDefinition>, String> {
-    let client = management_http_client()?;
-    let response = client
-        .get(management_endpoint(
-            config,
-            &format!("routing/model-definitions/{channel}"),
-        )?)
-        .header("Authorization", management_authorization(config)?)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| {
-            format_management_request_error(&format!("Failed to read {channel} OAuth model definition"), &error)
-        })?;
-    let payload = read_management_value(response).await?;
-    parse_codex_model_definitions(&payload)
+pub async fn fetch_oauth_channel_model_definitions(config: &GuiConfigFile, channel: &str) -> Result<Vec<CodexModelDefinition>, String> {
+    parse_codex_model_definitions(&fetch_management_json(
+        config, &format!("routing/model-definitions/{channel}"), &format!("Failed to read {channel} OAuth model definition"),
+    ).await?)
 }
 
-pub async fn fetch_oauth_model_definitions(
-    config: &GuiConfigFile,
-) -> Vec<OAuthModelDefinitions> {
+pub async fn fetch_oauth_model_definitions(config: &GuiConfigFile) -> Vec<OAuthModelDefinitions> {
     let providers = discover_oauth_model_providers(config).await;
     futures_util::future::join_all(providers.into_iter().map(|channel| async move {
-        fetch_oauth_channel_model_definitions(config, &channel)
-            .await
-            .ok()
-            .map(|models| OAuthModelDefinitions { channel, models })
-    }))
-    .await
-    .into_iter()
-    .flatten()
-    .collect()
+        fetch_oauth_channel_model_definitions(config, &channel).await.ok().map(|models| OAuthModelDefinitions { channel, models })
+    })).await.into_iter().flatten().collect()
 }
 
 #[doc(hidden)]
-pub fn resolved_thinking_alias_sources(
-    content: &str,
-    definitions: &[CodexModelDefinition],
-    available_models: &[AgentModelOption],
-) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
-    let definitions = codex_oauth_definition_set(definitions);
-    resolved_oauth_alias_sources(
-        content,
-        &definitions,
-        available_models,
-        AliasSourceCapability::Reasoning,
-    )
+pub fn resolved_thinking_alias_sources(content: &str, definitions: &[CodexModelDefinition], available_models: &[AgentModelOption]) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
+    resolved_oauth_alias_sources(content, &codex_oauth_definition_set(definitions), available_models, AliasSourceCapability::Reasoning)
 }
-
 #[cfg(test)]
-pub fn resolved_speed_alias_sources(
-    content: &str,
-    definitions: &[CodexModelDefinition],
-    available_models: &[AgentModelOption],
-) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
-    let definitions = codex_oauth_definition_set(definitions);
-    resolved_oauth_alias_sources(
-        content,
-        &definitions,
-        available_models,
-        AliasSourceCapability::Fast,
-    )
+pub fn resolved_speed_alias_sources(content: &str, definitions: &[CodexModelDefinition], available_models: &[AgentModelOption]) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
+    resolved_oauth_alias_sources(content, &codex_oauth_definition_set(definitions), available_models, AliasSourceCapability::Fast)
 }
-
 #[cfg(test)]
-pub fn resolved_alias_sources(
-    content: &str,
-    definitions: &[CodexModelDefinition],
-    available_models: &[AgentModelOption],
-    require_reasoning_levels: bool,
-) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
-    let definitions = codex_oauth_definition_set(definitions);
-    resolved_oauth_alias_sources(
-        content,
-        &definitions,
-        available_models,
-        if require_reasoning_levels {
-            AliasSourceCapability::Reasoning
-        } else {
-            AliasSourceCapability::Base
-        },
-    )
+pub fn resolved_alias_sources(content: &str, definitions: &[CodexModelDefinition], available_models: &[AgentModelOption], require_reasoning_levels: bool) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
+    let cap = if require_reasoning_levels { AliasSourceCapability::Reasoning } else { AliasSourceCapability::Base };
+    resolved_oauth_alias_sources(content, &codex_oauth_definition_set(definitions), available_models, cap)
 }
-
 #[doc(hidden)]
-pub fn codex_oauth_definition_set(
-    definitions: &[CodexModelDefinition],
-) -> Vec<OAuthModelDefinitions> {
-    vec![OAuthModelDefinitions {
-        channel: "codex".to_string(),
-        models: definitions.to_vec(),
-    }]
+pub fn codex_oauth_definition_set(definitions: &[CodexModelDefinition]) -> Vec<OAuthModelDefinitions> {
+    vec![OAuthModelDefinitions { channel: "codex".to_string(), models: definitions.to_vec() }]
 }
 
 pub fn resolved_oauth_alias_sources(
-    content: &str,
-    definition_sets: &[OAuthModelDefinitions],
-    available_models: &[AgentModelOption],
-    capability: AliasSourceCapability,
+    content: &str, definition_sets: &[OAuthModelDefinitions], available_models: &[AgentModelOption], capability: AliasSourceCapability,
 ) -> Result<Vec<ResolvedThinkingAliasSource>, String> {
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = document
-        .as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    let doc = parse_yaml_doc(content)?;
+    let root = yaml_root(&doc)?;
     let mut sources = Vec::new();
-    for (section, fallback_provider, kind, protocol) in CONFIG_ALIAS_PROVIDERS {
-        collect_config_thinking_alias_sources(
-            root,
-            section,
-            fallback_provider,
-            kind,
-            protocol,
-            available_models,
-            &mut sources,
-        )?;
+    for (section, fallback, kind, protocol) in CONFIG_ALIAS_PROVIDERS {
+        collect_config_thinking_alias_sources(root, section, fallback, kind, protocol, available_models, &mut sources)?;
     }
     match capability {
-        AliasSourceCapability::Reasoning => {
-            sources.retain(|source| !source.source.reasoning_levels.is_empty())
-        }
+        AliasSourceCapability::Reasoning => sources.retain(|s| !s.source.reasoning_levels.is_empty()),
         AliasSourceCapability::Fast => sources.retain(alias_source_supports_fast),
         AliasSourceCapability::Base => {}
     }
-    let configured_codex_api_models = sources
-        .iter()
-        .filter(|source| source.source.kind == "codex-api")
-        .map(|source| source.source.model.to_ascii_lowercase())
-        .collect::<std::collections::HashSet<_>>();
-    for definition_set in definition_sets {
-        let channel = &definition_set.channel;
-        let details = oauth_alias_channel(channel);
-        let supports_capability = match capability {
+    let configured_codex_api: HashSet<String> = sources.iter()
+        .filter(|s| s.source.kind == "codex-api").map(|s| s.source.model.to_ascii_lowercase()).collect();
+    for set in definition_sets {
+        let ch = &set.channel;
+        let details = oauth_alias_channel(ch);
+        let supported = match capability {
             AliasSourceCapability::Base => true,
-            AliasSourceCapability::Reasoning => details.map(|details| details.supports_reasoning).unwrap_or(true),
-            AliasSourceCapability::Fast => details.is_some_and(|details| details.supports_fast),
+            AliasSourceCapability::Reasoning => details.map(|d| d.supports_reasoning).unwrap_or(true),
+            AliasSourceCapability::Fast => details.is_some_and(|d| d.supports_fast),
         };
-        if !supports_capability {
-            continue;
-        }
-        let (provider, kind, protocol) = oauth_alias_channel_details(channel);
-        sources.extend(
-            definition_set
-                .models
-                .iter()
-                .filter(|definition| {
-                    (capability != AliasSourceCapability::Reasoning
-                        || !definition.reasoning_levels.is_empty())
-                        && thinking_alias_model_is_available(available_models, &definition.id)
-                        && (channel != "codex"
-                            || !configured_codex_api_models
-                                .contains(&definition.id.to_ascii_lowercase()))
-                })
-                .map(|definition| ResolvedThinkingAliasSource {
-                    source: ThinkingAliasSource {
-                        id: format!("{kind}:{}", definition.id),
-                        model: definition.id.clone(),
-                        display_name: definition.display_name.clone(),
-                        provider: provider.clone(),
-                        kind: kind.clone(),
-                        protocol: protocol.clone(),
-                        reasoning_levels: definition.reasoning_levels.clone(),
-                    },
-                    location: ThinkingAliasSourceLocation::Oauth {
-                        channel: channel.clone(),
-                        force_mapping: oauth_alias_force_mapping(root, channel),
-                    },
-                }),
-        );
+        if !supported { continue; }
+        let (provider, kind, protocol) = oauth_alias_channel_details(ch);
+        let force_mapping = oauth_alias_force_mapping(root, ch);
+        sources.extend(set.models.iter()
+            .filter(|d| (capability != AliasSourceCapability::Reasoning || !d.reasoning_levels.is_empty())
+                && thinking_alias_model_is_available(available_models, &d.id)
+                && (ch != "codex" || !configured_codex_api.contains(&d.id.to_ascii_lowercase())))
+            .map(|d| ResolvedThinkingAliasSource {
+                source: ThinkingAliasSource {
+                    id: format!("{kind}:{}", d.id), model: d.id.clone(), display_name: d.display_name.clone(),
+                    provider: provider.clone(), kind: kind.clone(), protocol: protocol.clone(),
+                    reasoning_levels: d.reasoning_levels.clone(),
+                },
+                location: ThinkingAliasSourceLocation::Oauth { channel: ch.clone(), force_mapping },
+            }));
     }
     Ok(sources)
 }
 
-pub fn thinking_alias_model_is_available(
-    available_models: &[AgentModelOption],
-    model: &str,
-) -> bool {
-    available_models
-        .iter()
-        .any(|available| available.name.eq_ignore_ascii_case(model))
+pub fn thinking_alias_model_is_available(available_models: &[AgentModelOption], model: &str) -> bool {
+    available_models.iter().any(|a| a.name.eq_ignore_ascii_case(model))
 }
 
 pub fn alias_source_supports_fast(source: &ResolvedThinkingAliasSource) -> bool {
     match &source.location {
         ThinkingAliasSourceLocation::Oauth { channel, .. } => channel == "codex",
-        ThinkingAliasSourceLocation::ConfigModel { section, .. } => {
-            matches!(*section, "codex-api-key" | "openai-compatibility")
-        }
+        ThinkingAliasSourceLocation::ConfigModel { section, .. } => matches!(*section, "codex-api-key" | "openai-compatibility"),
     }
 }
 
-fn provider_has_unaliased_model(provider: &serde_norway::Mapping, upstream_model: &str) -> bool {
-    yaml_mapping_value(provider, "models")
-        .and_then(serde_norway::Value::as_sequence)
-        .into_iter()
-        .flatten()
-        .filter_map(configured_model_identity)
-        .any(|(upstream, client, _)| {
-            upstream.eq_ignore_ascii_case(upstream_model)
-                && client.eq_ignore_ascii_case(&upstream)
-                && configured_provider_model_is_enabled(provider, &client)
-        })
+fn provider_has_unaliased_model(provider: &YamlMap, upstream: &str) -> bool {
+    provider.get("models").and_then(Yaml::as_sequence).into_iter().flatten().filter_map(configured_model_identity)
+        .any(|(u, c, _)| u.eq_ignore_ascii_case(upstream) && c.eq_ignore_ascii_case(&u) && configured_provider_model_is_enabled(provider, &c))
 }
 
 pub fn collect_config_thinking_alias_sources(
-    root: &serde_norway::Mapping,
-    section: &'static str,
-    fallback_provider: &str,
-    kind: &str,
-    protocol: &str,
-    available_models: &[AgentModelOption],
-    sources: &mut Vec<ResolvedThinkingAliasSource>,
+    root: &YamlMap, section: &'static str, fallback_provider: &str, kind: &str, protocol: &str,
+    available_models: &[AgentModelOption], sources: &mut Vec<ResolvedThinkingAliasSource>,
 ) -> Result<(), String> {
-    let Some(providers) = yaml_mapping_value(root, section) else {
-        return Ok(());
-    };
-    let providers = providers
-        .as_sequence()
-        .ok_or_else(|| format!("{section} must be an array"))?;
-    for (provider_index, provider) in providers.iter().enumerate() {
-        let Some(provider) = provider.as_mapping() else {
-            continue;
-        };
-        if matches!(
-            yaml_mapping_value(provider, "disabled"),
-            Some(serde_norway::Value::Bool(true))
-        ) {
-            continue;
-        }
-        let provider_name =
-            thinking_alias_provider_name(provider, fallback_provider, provider_index);
-        let provider_revision = sha256_bytes(
-            serde_norway::to_string(provider)
-                .map_err(|error| format!("Failed to read model source configuration: {error}"))?
-                .as_bytes(),
-        );
-        let Some(models) = yaml_mapping_value(provider, "models") else {
-            continue;
-        };
-        let models = models
-            .as_sequence()
-            .ok_or_else(|| format!("{section}.models must be an array"))?;
-        for (model_index, model) in models.iter().enumerate() {
-            let Some((upstream_model, client_model, display_name)) =
-                configured_model_identity(model)
-            else {
-                continue;
-            };
-            // A matching ID may be served by another provider. Check this
-            // source's exclusions too, including '*' used to disable API keys.
-            if !configured_provider_model_is_enabled(provider, &client_model)
-                || !thinking_alias_model_is_available(available_models, &client_model)
-            {
-                continue;
-            }
-            if !client_model.eq_ignore_ascii_case(&upstream_model)
-                && provider_has_unaliased_model(provider, &upstream_model)
-            {
-                continue;
-            }
-            let reasoning_levels = configured_model_reasoning_levels(model, protocol);
+    let Some(providers) = root.get(section) else { return Ok(()); };
+    for (pi, provider) in providers.as_sequence().ok_or_else(|| format!("{section} must be an array"))?.iter().enumerate() {
+        let Some(provider) = provider.as_mapping() else { continue };
+        if provider.get("disabled") == Some(&Yaml::Bool(true)) { continue; }
+        let provider_name = thinking_alias_provider_name(provider, fallback_provider, pi);
+        let rev = sha256_bytes(serde_norway::to_string(provider).map_err(|e| format!("Failed to read model source configuration: {e}"))?.as_bytes());
+        let Some(models) = provider.get("models") else { continue };
+        for (mi, model) in models.as_sequence().ok_or_else(|| format!("{section}.models must be an array"))?.iter().enumerate() {
+            let Some((up, cl, display_name)) = configured_model_identity(model) else { continue };
+            if !configured_provider_model_is_enabled(provider, &cl) || !thinking_alias_model_is_available(available_models, &cl)
+                || (!cl.eq_ignore_ascii_case(&up) && provider_has_unaliased_model(provider, &up))
+            { continue; }
             sources.push(ResolvedThinkingAliasSource {
                 source: ThinkingAliasSource {
-                    id: format!("{section}:{provider_index}:{model_index}:{provider_revision}"),
-                    model: client_model,
-                    display_name,
-                    provider: provider_name.clone(),
-                    kind: kind.to_string(),
-                    protocol: protocol.to_string(),
-                    reasoning_levels,
+                    id: format!("{section}:{pi}:{mi}:{rev}"), model: cl, display_name,
+                    provider: provider_name.clone(), kind: kind.to_string(), protocol: protocol.to_string(),
+                    reasoning_levels: configured_model_reasoning_levels(model, protocol),
                 },
-                location: ThinkingAliasSourceLocation::ConfigModel {
-                    section,
-                    provider_index,
-                    model_index,
-                },
+                location: ThinkingAliasSourceLocation::ConfigModel { section, provider_index: pi, model_index: mi },
             });
         }
     }
     Ok(())
 }
 
-pub fn configured_model_reasoning_levels(
-    model: &serde_norway::Value,
-    protocol: &str,
-) -> Vec<String> {
-    let mut levels = model
-        .as_mapping()
-        .and_then(|model| yaml_mapping_value(model, "thinking"))
-        .and_then(serde_norway::Value::as_mapping)
-        .and_then(|thinking| yaml_mapping_value(thinking, "levels"))
-        .and_then(serde_norway::Value::as_sequence)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_norway::Value::as_str)
-        .map(str::trim)
-        .filter(|level| !level.is_empty())
-        .map(str::to_ascii_lowercase)
-        .fold(Vec::new(), |mut result, level| {
-            if !result.contains(&level) {
-                result.push(level);
-            }
-            result
-        });
+pub fn configured_model_reasoning_levels(model: &Yaml, protocol: &str) -> Vec<String> {
+    let mut levels: Vec<String> = model.as_mapping().and_then(|m| nested_yaml_value(m, &["thinking", "levels"]))
+        .and_then(Yaml::as_sequence).into_iter().flatten().filter_map(yaml_trimmed).map(str::to_ascii_lowercase)
+        .fold(Vec::new(), |mut acc, l| { if !acc.contains(&l) { acc.push(l); } acc });
     if levels.is_empty() && matches!(protocol, "codex" | "openai") {
-        levels = ["low", "medium", "high", "xhigh", "max"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        levels = ["low", "medium", "high", "xhigh", "max"].into_iter().map(str::to_string).collect();
     }
     levels
 }
 
-pub fn thinking_alias_provider_name(
-    provider: &serde_norway::Mapping,
-    fallback: &str,
-    index: usize,
-) -> String {
-    yaml_mapping_value(provider, "name")
-        .or_else(|| yaml_mapping_value(provider, "base-url"))
-        .and_then(serde_norway::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{fallback} {}", index + 1))
+pub fn thinking_alias_provider_name(provider: &YamlMap, fallback: &str, index: usize) -> String {
+    yaml_str(provider, "name").or_else(|| yaml_str(provider, "base-url"))
+        .map(str::to_string).unwrap_or_else(|| format!("{fallback} {}", index + 1))
 }
 
-pub fn configured_model_identity(
-    model: &serde_norway::Value,
-) -> Option<(String, String, Option<String>)> {
-    if let Some(name) = model
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        return Some((name.to_string(), name.to_string(), None));
-    }
-    let model = model.as_mapping()?;
-    let name = yaml_mapping_value(model, "name")
-        .and_then(serde_norway::Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())?;
-    let alias = yaml_mapping_value(model, "alias")
-        .and_then(serde_norway::Value::as_str)
-        .map(str::trim)
-        .filter(|alias| !alias.is_empty());
-    let display_name = yaml_mapping_value(model, "display-name")
-        .or_else(|| yaml_mapping_value(model, "display_name"))
-        .and_then(serde_norway::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    Some((
-        name.to_string(),
-        alias.unwrap_or(name).to_string(),
-        display_name,
-    ))
+pub fn configured_model_identity(model: &Yaml) -> Option<(String, String, Option<String>)> {
+    if let Some(name) = yaml_trimmed(model) { return Some((name.to_string(), name.to_string(), None)); }
+    let map = model.as_mapping()?;
+    let name = yaml_str(map, "name")?;
+    let alias = yaml_str(map, "alias").unwrap_or(name);
+    let display = yaml_str(map, "display-name").or_else(|| yaml_str(map, "display_name")).map(str::to_string);
+    Some((name.to_string(), alias.to_string(), display))
 }
 
-fn visit_oauth_alias_entries(
-    root: &serde_norway::Mapping,
-    mut on_entry: impl FnMut(ModelAliasPosition, &str, &str, &str, &str, &str, &str),
-) -> Result<(), String> {
-    let Some(oauth_aliases) = yaml_mapping_value(root, "oauth-model-alias") else {
-        return Ok(());
-    };
-    let oauth_aliases = oauth_aliases
-        .as_mapping()
-        .ok_or_else(|| "oauth-model-alias must be a YAML mapping".to_string())?;
-    for (channel, channel_aliases) in oauth_aliases {
-        let channel = channel.as_str().unwrap_or("unknown");
-        let channel_aliases = channel_aliases
-            .as_sequence()
-            .ok_or_else(|| format!("oauth-model-alias.{channel} must be an array"))?;
-        let (provider, kind, protocol) = oauth_alias_channel_details(channel);
-        for (model_index, entry) in channel_aliases.iter().enumerate() {
-            let Some(mapping) = entry.as_mapping() else { continue };
-            let read = |k| yaml_mapping_value(mapping, k).and_then(serde_norway::Value::as_str).map(str::trim).filter(|v| !v.is_empty());
-            let (Some(source_model), Some(alias)) = (read("name"), read("alias")) else {
-                continue;
-            };
-            on_entry(
-                ModelAliasPosition { section: "oauth-model-alias".into(), provider_index: None, model_index },
-                channel, source_model, alias, &provider, &kind, &protocol,
-            );
-        }
-    }
-    Ok(())
-}
-
-fn visit_config_alias_entries(
-    root: &serde_norway::Mapping,
-    section: &str,
-    fallback_provider: &str,
-    mut on_entry: impl FnMut(ModelAliasPosition, String, String, &str),
-) -> Result<(), String> {
-    let Some(providers) = yaml_mapping_value(root, section) else {
-        return Ok(());
-    };
-    let providers = providers
-        .as_sequence()
-        .ok_or_else(|| format!("{section} must be an array"))?;
-    for (provider_index, provider) in providers.iter().enumerate() {
-        let Some(provider) = provider.as_mapping() else { continue };
-        let provider_name = thinking_alias_provider_name(provider, fallback_provider, provider_index);
-        let Some(models) = yaml_mapping_value(provider, "models") else { continue };
-        let models = models
-            .as_sequence()
-            .ok_or_else(|| format!("{section}.models must be an array"))?;
-        for (model_index, model) in models.iter().enumerate() {
-            let Some((source_model, alias, _)) = configured_model_identity(model) else { continue };
-            if source_model == alias {
-                continue;
+fn collect_aliases_from_value<T>(
+    document: &Yaml,
+    config_providers: &[(&str, &str, &str, &str)],
+    mut make_entry: impl FnMut(&YamlMap, ModelAliasPosition, String, String, String, String, &str, Option<String>) -> Option<T>,
+    sort_key: impl Fn(&T) -> (&str, &str),
+) -> Result<Vec<T>, String> {
+    let root = yaml_root(document)?;
+    let mut entries = Vec::new();
+    if let Some(oauth) = root.get("oauth-model-alias") {
+        for (ch_key, list) in oauth.as_mapping().ok_or("oauth-model-alias must be a YAML mapping")? {
+            let ch = ch_key.as_str().unwrap_or("unknown");
+            let (provider, kind, protocol) = oauth_alias_channel_details(ch);
+            for (mi, e) in list.as_sequence().ok_or_else(|| format!("oauth-model-alias.{ch} must be an array"))?.iter().enumerate() {
+                let Some(m) = e.as_mapping() else { continue };
+                let (Some(src), Some(alias)) = (yaml_str(m, "name"), yaml_str(m, "alias")) else { continue };
+                let pos = ModelAliasPosition { section: "oauth-model-alias".into(), provider_index: None, model_index: mi };
+                if let Some(item) = make_entry(root, pos, src.into(), alias.into(), provider.clone(), kind.clone(), &protocol, Some(ch.into())) {
+                    entries.push(item);
+                }
             }
-            on_entry(
-                ModelAliasPosition { section: section.into(), provider_index: Some(provider_index), model_index },
-                source_model, alias, &provider_name,
-            );
         }
     }
-    Ok(())
-}
-
-pub fn thinking_aliases_from_yaml(content: &str) -> Result<Vec<ThinkingAliasEntry>, String> {
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    thinking_aliases_from_value(&document)
-}
-
-pub fn thinking_aliases_from_value(
-    document: &serde_norway::Value,
-) -> Result<Vec<ThinkingAliasEntry>, String> {
-    let root = document
-        .as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let mut entries = Vec::new();
-    visit_oauth_alias_entries(root, |position, channel, source_model, alias, provider, kind, protocol| {
-        entries.push(ThinkingAliasEntry {
-            position,
-            source_model: source_model.to_string(),
-            alias: alias.to_string(),
-            effort: find_thinking_alias_effort(root, alias, protocol),
-            provider: provider.to_string(),
-            kind: kind.to_string(),
-            oauth_channel: Some(channel.to_string()),
-        });
-    })?;
-    for (section, fallback_provider, kind, protocol) in CONFIG_ALIAS_PROVIDERS {
-        collect_config_thinking_alias_entries(root, section, fallback_provider, kind, protocol, &mut entries)?;
+    for &(section, fallback, kind, protocol) in config_providers {
+        collect_config_entries(root, section, fallback, kind, protocol, &mut entries, &mut make_entry)?;
     }
     entries.sort_by(|l, r| {
-        l.provider.to_ascii_lowercase().cmp(&r.provider.to_ascii_lowercase())
-            .then_with(|| l.alias.to_ascii_lowercase().cmp(&r.alias.to_ascii_lowercase()))
+        let ((lp, la), (rp, ra)) = (sort_key(l), sort_key(r));
+        lp.to_ascii_lowercase().cmp(&rp.to_ascii_lowercase()).then_with(|| la.to_ascii_lowercase().cmp(&ra.to_ascii_lowercase()))
     });
     Ok(entries)
 }
 
-pub fn speed_aliases_from_yaml(content: &str) -> Result<Vec<SpeedAliasEntry>, String> {
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    speed_aliases_from_value(&document)
+fn build_thinking_entry(root: &YamlMap, position: ModelAliasPosition, source_model: String, alias: String, provider: String, kind: String, protocol: &str, oauth_channel: Option<String>) -> Option<ThinkingAliasEntry> {
+    let effort = find_thinking_alias_effort(root, &alias, protocol);
+    if oauth_channel.is_none() && effort.is_none() && find_speed_alias_service_tier(root, &alias, protocol).is_some() { return None; }
+    Some(ThinkingAliasEntry { position, source_model, alias, effort, provider, kind, oauth_channel })
 }
 
-pub fn speed_aliases_from_value(
-    document: &serde_norway::Value,
-) -> Result<Vec<SpeedAliasEntry>, String> {
-    let root = document
-        .as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let mut entries = Vec::new();
-    visit_oauth_alias_entries(root, |position, channel, source_model, alias, provider, kind, protocol| {
-        if let Some(service_tier) = find_speed_alias_service_tier(root, alias, protocol) {
-            entries.push(SpeedAliasEntry {
-                position,
-                source_model: source_model.to_string(),
-                alias: alias.to_string(),
-                service_tier,
-                provider: provider.to_string(),
-                kind: kind.to_string(),
-                oauth_channel: Some(channel.to_string()),
-            });
-        }
-    })?;
-    for &(section, fallback_provider, kind, protocol) in &CONFIG_ALIAS_PROVIDERS[..2] {
-        collect_config_speed_alias_entries(root, section, fallback_provider, kind, protocol, &mut entries)?;
-    }
-    entries.sort_by(|l, r| {
-        l.provider.to_ascii_lowercase().cmp(&r.provider.to_ascii_lowercase())
-            .then_with(|| l.alias.to_ascii_lowercase().cmp(&r.alias.to_ascii_lowercase()))
-    });
-    Ok(entries)
+fn build_speed_entry(root: &YamlMap, position: ModelAliasPosition, source_model: String, alias: String, provider: String, kind: String, protocol: &str, oauth_channel: Option<String>) -> Option<SpeedAliasEntry> {
+    let service_tier = find_speed_alias_service_tier(root, &alias, protocol)?;
+    Some(SpeedAliasEntry { position, source_model, alias, service_tier, provider, kind, oauth_channel })
 }
 
-pub fn collect_config_thinking_alias_entries(
-    root: &serde_norway::Mapping,
-    section: &str,
-    fallback_provider: &str,
-    kind: &str,
-    protocol: &str,
-    entries: &mut Vec<ThinkingAliasEntry>,
+pub fn thinking_aliases_from_yaml(content: &str) -> Result<Vec<ThinkingAliasEntry>, String> { thinking_aliases_from_value(&parse_yaml_doc(content)?) }
+pub fn thinking_aliases_from_value(document: &Yaml) -> Result<Vec<ThinkingAliasEntry>, String> {
+    collect_aliases_from_value(document, &CONFIG_ALIAS_PROVIDERS, build_thinking_entry, |e| (&e.provider, &e.alias))
+}
+pub fn speed_aliases_from_yaml(content: &str) -> Result<Vec<SpeedAliasEntry>, String> { speed_aliases_from_value(&parse_yaml_doc(content)?) }
+pub fn speed_aliases_from_value(document: &Yaml) -> Result<Vec<SpeedAliasEntry>, String> {
+    collect_aliases_from_value(document, &CONFIG_ALIAS_PROVIDERS[..2], build_speed_entry, |e| (&e.provider, &e.alias))
+}
+
+pub fn collect_config_thinking_alias_entries(root: &YamlMap, section: &str, fallback_provider: &str, kind: &str, protocol: &str, entries: &mut Vec<ThinkingAliasEntry>) -> Result<(), String> {
+    collect_config_entries(root, section, fallback_provider, kind, protocol, entries, build_thinking_entry)
+}
+pub fn collect_config_speed_alias_entries(root: &YamlMap, section: &str, fallback_provider: &str, kind: &str, protocol: &str, entries: &mut Vec<SpeedAliasEntry>) -> Result<(), String> {
+    collect_config_entries(root, section, fallback_provider, kind, protocol, entries, build_speed_entry)
+}
+fn collect_config_entries<T>(
+    root: &YamlMap, section: &str, fallback_provider: &str, kind: &str, protocol: &str, entries: &mut Vec<T>,
+    mut build: impl FnMut(&YamlMap, ModelAliasPosition, String, String, String, String, &str, Option<String>) -> Option<T>,
 ) -> Result<(), String> {
-    visit_config_alias_entries(root, section, fallback_provider, |position, source_model, alias, provider_name| {
-        let effort = find_thinking_alias_effort(root, &alias, protocol);
-        if effort.is_none() && find_speed_alias_service_tier(root, &alias, protocol).is_some() {
-            return;
+    for_each_provider_models(root, section, |pi, p, mi, m| {
+        if let Some((src, alias, _)) = configured_model_identity(m).filter(|(s, a, _)| s != a) {
+            let pos = ModelAliasPosition { section: section.into(), provider_index: Some(pi), model_index: mi };
+            if let Some(e) = build(root, pos, src, alias, thinking_alias_provider_name(p, fallback_provider, pi), kind.into(), protocol, None) { entries.push(e); }
         }
-        entries.push(ThinkingAliasEntry {
-            position,
-            source_model,
-            alias,
-            effort,
-            provider: provider_name.to_string(),
-            kind: kind.to_string(),
-            oauth_channel: None,
-        });
     })
 }
 
-pub fn collect_config_speed_alias_entries(
-    root: &serde_norway::Mapping,
-    section: &str,
-    fallback_provider: &str,
-    kind: &str,
-    protocol: &str,
-    entries: &mut Vec<SpeedAliasEntry>,
-) -> Result<(), String> {
-    visit_config_alias_entries(root, section, fallback_provider, |position, source_model, alias, provider_name| {
-        let Some(service_tier) = find_speed_alias_service_tier(root, &alias, protocol) else {
-            return;
-        };
-        entries.push(SpeedAliasEntry {
-            position,
-            source_model,
-            alias,
-            service_tier,
-            provider: provider_name.to_string(),
-            kind: kind.to_string(),
-            oauth_channel: None,
-        });
-    })
-}
-
-fn alias_override_params<'a>(
-    root: &'a serde_norway::Mapping,
-    alias: &'a str,
-    protocol: &'a str,
-) -> impl Iterator<Item = (&'a serde_norway::Mapping, bool)> {
-    ["override-raw", "override"]
-        .into_iter()
-        .flat_map(move |section| {
-            nested_yaml_value(root, &["payload", section])
-                .and_then(serde_norway::Value::as_sequence)
-                .into_iter()
-                .flatten()
-                .rev()
-                .filter_map(move |rule| {
-                    let rule = rule.as_mapping()?;
-                    let models = yaml_mapping_value(rule, "models")?.as_sequence()?;
-                    if !models
-                        .iter()
-                        .any(|model| thinking_payload_model_matches(model, alias, protocol))
-                    {
-                        return None;
-                    }
-                    Some((
-                        yaml_mapping_value(rule, "params")?.as_mapping()?,
-                        section == "override-raw",
-                    ))
-                })
+fn alias_override_params<'a>(root: &'a YamlMap, alias: &'a str, protocol: &'a str) -> impl Iterator<Item = (&'a YamlMap, bool)> {
+    ["override-raw", "override"].into_iter().flat_map(move |section| {
+        nested_yaml_value(root, &["payload", section]).and_then(Yaml::as_sequence).into_iter().flatten().rev().filter_map(move |rule| {
+            let rule = rule.as_mapping()?;
+            let matches = rule.get("models")?.as_sequence()?.iter().any(|m| thinking_payload_model_matches(m, alias, protocol));
+            matches.then(|| Some((rule.get("params")?.as_mapping()?, section == "override-raw"))).flatten()
         })
+    })
 }
 
-fn alias_payload_string(params: &serde_norway::Mapping, key: &str, raw: bool) -> Option<String> {
-    let value = yaml_mapping_value(params, key)?.as_str()?;
+fn alias_payload_string(params: &YamlMap, key: &str, raw: bool) -> Option<String> {
+    let raw_str = params.get(key)?.as_str()?;
     let decoded;
-    let value = if raw {
-        decoded = serde_json::from_str::<serde_json::Value>(value).ok()?;
-        decoded.as_str()?
-    } else {
-        value
-    };
+    let value = if raw { decoded = serde_json::from_str::<serde_json::Value>(raw_str).ok()?; decoded.as_str()? } else { raw_str };
     let value = value.trim().to_ascii_lowercase();
     (!value.is_empty()).then_some(value)
 }
 
-pub fn thinking_effort_from_params(
-    params: &serde_norway::Mapping,
-    protocol: &str,
-    raw: bool,
-) -> Option<String> {
-    [
-        "reasoning.effort",
-        "reasoning_effort",
-        "output_config.effort",
-        "generationConfig.thinkingConfig.thinkingLevel",
-        "thinking.effort",
-    ]
-    .into_iter()
-    .find_map(|key| alias_payload_string(params, key, raw))
-    .or_else(
-        || match alias_payload_string(params, "thinking.type", raw)?.as_str() {
+pub fn thinking_effort_from_params(params: &YamlMap, protocol: &str, raw: bool) -> Option<String> {
+    ALIAS_EFFORT_KEYS[..5].iter().find_map(|k| alias_payload_string(params, k, raw)).or_else(|| {
+        match alias_payload_string(params, "thinking.type", raw)?.as_str() {
             "disabled" => Some("none".to_string()),
             "adaptive" if protocol.eq_ignore_ascii_case("claude") => Some("auto".to_string()),
             _ => None,
-        },
-    )
+        }
+    })
 }
 
-pub fn find_thinking_alias_effort(
-    root: &serde_norway::Mapping,
-    alias: &str,
-    protocol: &str,
-) -> Option<String> {
-    alias_override_params(root, alias, protocol)
-        .find_map(|(params, raw)| thinking_effort_from_params(params, protocol, raw))
+pub fn find_thinking_alias_effort(root: &YamlMap, alias: &str, protocol: &str) -> Option<String> {
+    alias_override_params(root, alias, protocol).find_map(|(p, raw)| thinking_effort_from_params(p, protocol, raw))
 }
-
-pub fn find_speed_alias_service_tier(
-    root: &serde_norway::Mapping,
-    alias: &str,
-    protocol: &str,
-) -> Option<String> {
-    alias_override_params(root, alias, protocol)
-        .find_map(|(params, raw)| alias_payload_string(params, "service_tier", raw))
+pub fn find_speed_alias_service_tier(root: &YamlMap, alias: &str, protocol: &str) -> Option<String> {
+    alias_override_params(root, alias, protocol).find_map(|(p, raw)| alias_payload_string(p, "service_tier", raw))
 }
-
-pub fn thinking_payload_model_matches(
-    model: &serde_norway::Value,
-    alias: &str,
-    protocol: &str,
-) -> bool {
-    let Some(model) = model.as_mapping() else {
-        return false;
-    };
-    let name_matches = yaml_mapping_value(model, "name")
-        .and_then(serde_norway::Value::as_str)
-        .is_some_and(|name| name.trim().eq_ignore_ascii_case(alias));
-    let protocol_matches = yaml_mapping_value(model, "protocol").is_none_or(|value| {
-        value.as_str().is_some_and(|value| {
-            value.trim().is_empty() || value.trim().eq_ignore_ascii_case(protocol)
+pub fn thinking_payload_model_matches(model: &Yaml, alias: &str, protocol: &str) -> bool {
+    thinking_payload_model_name_matches(model, alias)
+        && model.as_mapping().and_then(|m| m.get("protocol")).is_none_or(|v| {
+            v.as_str().is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case(protocol))
         })
-    });
-    name_matches && protocol_matches
+}
+pub fn thinking_payload_model_name_matches(model: &Yaml, alias: &str) -> bool {
+    model.as_mapping().and_then(|m| yaml_str(m, "name")).is_some_and(|n| n.eq_ignore_ascii_case(alias))
 }
 
-pub fn thinking_payload_model_name_matches(
-    model: &serde_norway::Value,
-    alias: &str,
-) -> bool {
-    model
-        .as_mapping()
-        .and_then(|model| yaml_mapping_value(model, "name"))
-        .and_then(serde_norway::Value::as_str)
-        .is_some_and(|name| name.trim().eq_ignore_ascii_case(alias))
-}
-
-pub fn insert_thinking_effort_params(
-    params: &mut serde_norway::Mapping,
-    source: &ThinkingAliasSource,
-    effort: &str,
-) -> Result<(), String> {
-    let insert = |params: &mut serde_norway::Mapping, key: &str, value: &str| {
-        params.insert(
-            yaml_key(key),
-            serde_norway::Value::String(value.to_string()),
-        );
+pub fn insert_thinking_effort_params(params: &mut YamlMap, source: &ThinkingAliasSource, effort: &str) -> Result<(), String> {
+    let target = match source.kind.as_str() {
+        "claude-oauth" | "claude-api" => "claude",
+        "aistudio-oauth" | "vertex-oauth" | "gemini-api" | "antigravity-oauth" => "gemini",
+        "kimi-oauth" => "kimi",
+        "codex-oauth" | "codex-api" | "xai-oauth" => "codex",
+        "openai-compatible" => "openai-compatible",
+        _ => source.protocol.as_str(),
     };
-    match source.kind.as_str() {
-        "claude-oauth" | "claude-api" => {
-            if effort.eq_ignore_ascii_case("none") {
-                insert(params, "thinking.type", "disabled");
-            } else {
-                insert(params, "thinking.type", "adaptive");
-                if !effort.eq_ignore_ascii_case("auto") {
-                    insert(params, "output_config.effort", effort);
-                }
-            }
+    match target {
+        "claude" if effort.eq_ignore_ascii_case("none") => set_str(params, "thinking.type", "disabled"),
+        "claude" => {
+            set_str(params, "thinking.type", "adaptive");
+            if !effort.eq_ignore_ascii_case("auto") { set_str(params, "output_config.effort", effort); }
         }
-        "aistudio-oauth" | "vertex-oauth" | "gemini-api" => {
-            insert(
-                params,
-                "generationConfig.thinkingConfig.thinkingLevel",
-                effort,
-            );
-        }
-        "antigravity-oauth" => {
-            insert(
-                params,
-                "generationConfig.thinkingConfig.thinkingLevel",
-                effort,
-            );
-        }
-        "kimi-oauth" => {
-            if effort.eq_ignore_ascii_case("none") {
-                insert(params, "thinking.type", "disabled");
-            } else {
-                insert(params, "thinking.type", "enabled");
-                insert(params, "thinking.effort", effort);
-            }
-        }
-        "codex-oauth" | "codex-api" | "xai-oauth" => {
-            insert(params, "reasoning.effort", effort);
-        }
+        "gemini" | "antigravity" => set_str(params, "generationConfig.thinkingConfig.thinkingLevel", effort),
+        "kimi" if effort.eq_ignore_ascii_case("none") => set_str(params, "thinking.type", "disabled"),
+        "kimi" => { set_str(params, "thinking.type", "enabled"); set_str(params, "thinking.effort", effort); }
+        "codex" => set_str(params, "reasoning.effort", effort),
         "openai-compatible" => {
-            insert(params, "reasoning_effort", effort);
-            if source.model.to_ascii_lowercase().starts_with("deepseek") {
-                insert(params, "thinking.type", "enabled");
-            }
+            set_str(params, "reasoning_effort", effort);
+            if source.model.to_ascii_lowercase().starts_with("deepseek") { set_str(params, "thinking.type", "enabled"); }
         }
-        _ => match source.protocol.as_str() {
-            "codex" => insert(params, "reasoning.effort", effort),
-            "openai" => insert(params, "reasoning_effort", effort),
-            "claude" => {
-                if effort.eq_ignore_ascii_case("none") {
-                    insert(params, "thinking.type", "disabled");
-                } else {
-                    insert(params, "thinking.type", "adaptive");
-                    if !effort.eq_ignore_ascii_case("auto") {
-                        insert(params, "output_config.effort", effort);
-                    }
-                }
-            }
-            "gemini" | "antigravity" => insert(
-                params,
-                "generationConfig.thinkingConfig.thinkingLevel",
-                effort,
-            ),
-            protocol => {
-                return Err(format!("Forcing a reasoning effort override is not yet supported for {protocol} sources"));
-            }
-        },
+        "openai" => set_str(params, "reasoning_effort", effort),
+        protocol => return Err(format!("Forcing a reasoning effort override is not yet supported for {protocol} sources")),
     }
     Ok(())
 }
 
-#[doc(hidden)]
-pub fn add_model_alias_to_yaml(
-    content: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-    effort: &str,
-    fast: bool,
-) -> Result<String, String> {
-    add_model_alias_with_tier_to_yaml(content, source, alias, effort, fast.then_some("priority"))
-}
-
 pub fn validate_alias_service_tier(tier: Option<&str>) -> Result<(), String> {
-    if tier.is_some_and(|tier| !matches!(tier, "priority" | "ultrafast")) {
+    if tier.is_some_and(|t| !matches!(t, "priority" | "ultrafast")) {
         return Err("Unsupported service tier; choose priority or ultrafast".to_string());
     }
     Ok(())
 }
 
-fn add_model_alias_core(
-    content: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-    effort: &str,
-    service_tier: Option<&str>,
-    display_suffix: Option<&str>,
-) -> Result<String, String> {
+fn add_model_alias_core(content: &str, source: &ResolvedThinkingAliasSource, alias: &str, effort: &str, service_tier: Option<&str>, display_suffix: Option<&str>) -> Result<String, String> {
     validate_alias_service_tier(service_tier)?;
     if service_tier.is_some() && !alias_source_supports_fast(source) {
         return Err("Fast supports only OpenAI-compatible API, Codex API, or Codex OAuth model sources".to_string());
     }
-    let mut updated = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = updated
-        .as_mapping_mut()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let sharing_alias = configured_model_alias_exists(root, alias);
-
-    match &source.location {
-        ThinkingAliasSourceLocation::Oauth { channel, force_mapping } => {
-            append_oauth_model_alias(root, channel, &source.source.model, alias, *force_mapping)?;
+    edit_yaml_doc(content, |root| {
+        let sharing = configured_model_alias_exists(root, alias);
+        match &source.location {
+            ThinkingAliasSourceLocation::Oauth { channel, force_mapping } =>
+                append_oauth_model_alias(root, channel, &source.source.model, alias, *force_mapping)?,
+            ThinkingAliasSourceLocation::ConfigModel { section, provider_index, model_index } =>
+                append_config_model_alias(root, section, *provider_index, *model_index, &source.source.model, alias, display_suffix)?,
         }
-        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, model_index } => {
-            append_config_model_alias(
-                root, section, *provider_index, *model_index, &source.source.model, alias, display_suffix,
-            )?;
+        if !sharing { remove_alias_payload_options(root, alias, &AliasPayloadScope::for_protocol(&source.source.protocol))?; }
+        if !effort.is_empty() {
+            let mut params = YamlMap::new();
+            insert_thinking_effort_params(&mut params, &source.source, effort)?;
+            append_alias_payload_override(root, alias, &source.source.protocol, params)?;
         }
-    }
-
-    let scope = AliasPayloadScope::for_protocol(&source.source.protocol);
-    if !sharing_alias {
-        remove_alias_payload_options(root, alias, &scope)?;
-    }
-    if !effort.is_empty() {
-        let mut params_mapping = serde_norway::Mapping::new();
-        insert_thinking_effort_params(&mut params_mapping, &source.source, effort)?;
-        append_alias_payload_override(root, alias, &source.source.protocol, params_mapping)?;
-    }
-    if let Some(tier) = service_tier {
-        let mut params_mapping = serde_norway::Mapping::new();
-        params_mapping.insert(yaml_key("service_tier"), serde_norway::Value::String(tier.to_string()));
-        append_alias_payload_override(root, alias, &source.source.protocol, params_mapping)?;
-    }
-
-    render_updated_core_yaml(content, updated)
-}
-
-pub fn add_model_alias_with_tier_to_yaml(
-    content: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-    effort: &str,
-    service_tier: Option<&str>,
-) -> Result<String, String> {
-    add_model_alias_core(content, source, alias, effort, service_tier, (!effort.is_empty()).then_some(effort))
-}
-
-pub fn append_alias_payload_override(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-    protocol: &str,
-    params_mapping: serde_norway::Mapping,
-) -> Result<(), String> {
-    if params_mapping.is_empty() {
-        return Ok(());
-    }
-    let payload = root
-        .entry(yaml_key("payload"))
-        .or_insert_with(|| serde_norway::Value::Mapping(serde_norway::Mapping::new()))
-        .as_mapping_mut()
-        .ok_or_else(|| "payload must be a YAML mapping".to_string())?;
-    let override_rules = payload
-        .entry(yaml_key("override"))
-        .or_insert_with(|| serde_norway::Value::Sequence(Vec::new()))
-        .as_sequence_mut()
-        .ok_or_else(|| "payload.override must be an array".to_string())?;
-
-    let mut model_mapping = serde_norway::Mapping::new();
-    model_mapping.insert(yaml_key("name"), serde_norway::Value::String(alias.to_string()));
-    model_mapping.insert(yaml_key("protocol"), serde_norway::Value::String(protocol.to_string()));
-    let mut rule_mapping = serde_norway::Mapping::new();
-    rule_mapping.insert(yaml_key("models"), serde_norway::Value::Sequence(vec![serde_norway::Value::Mapping(model_mapping)]));
-    rule_mapping.insert(yaml_key("params"), serde_norway::Value::Mapping(params_mapping));
-    override_rules.push(serde_norway::Value::Mapping(rule_mapping));
-    Ok(())
-}
-
-pub fn add_speed_alias_to_yaml(
-    content: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-) -> Result<String, String> {
-    add_model_alias_core(content, source, alias, "", Some("priority"), Some("Fast"))
-}
-
-fn append_oauth_model_alias_with_display(
-    root: &mut serde_norway::Mapping,
-    channel: &str,
-    source_model: &str,
-    alias: &str,
-    force_mapping: bool,
-    display_name: Option<&str>,
-) -> Result<(), String> {
-    let oauth_aliases = root
-        .entry(yaml_key("oauth-model-alias"))
-        .or_insert_with(|| serde_norway::Value::Mapping(serde_norway::Mapping::new()))
-        .as_mapping_mut()
-        .ok_or_else(|| "oauth-model-alias must be a YAML mapping".to_string())?;
-    let channel_aliases = oauth_aliases
-        .entry(yaml_key(channel))
-        .or_insert_with(|| serde_norway::Value::Sequence(Vec::new()))
-        .as_sequence_mut()
-        .ok_or_else(|| format!("oauth-model-alias.{channel} must be an array"))?;
-    let mut alias_mapping = serde_norway::Mapping::new();
-    alias_mapping.insert(yaml_key("name"), serde_norway::Value::String(source_model.to_string()));
-    alias_mapping.insert(yaml_key("alias"), serde_norway::Value::String(alias.to_string()));
-    alias_mapping.insert(yaml_key("fork"), serde_norway::Value::Bool(true));
-    if force_mapping {
-        alias_mapping.insert(yaml_key("force-mapping"), serde_norway::Value::Bool(true));
-    }
-    if let Some(display_name) = display_name {
-        alias_mapping.insert(yaml_key("display-name"), serde_norway::Value::String(display_name.to_string()));
-    }
-    channel_aliases.push(serde_norway::Value::Mapping(alias_mapping));
-    Ok(())
-}
-
-pub fn append_oauth_model_alias(
-    root: &mut serde_norway::Mapping,
-    channel: &str,
-    source_model: &str,
-    alias: &str,
-    force_mapping: bool,
-) -> Result<(), String> {
-    append_oauth_model_alias_with_display(root, channel, source_model, alias, force_mapping, None)
-}
-
-fn append_config_model_alias(
-    root: &mut serde_norway::Mapping,
-    section: &str,
-    provider_index: usize,
-    model_index: usize,
-    expected_model: &str,
-    alias: &str,
-    display_suffix: Option<&str>,
-) -> Result<(), String> {
-    let providers = yaml_mapping_value_mut(root, section)
-        .and_then(serde_norway::Value::as_sequence_mut)
-        .ok_or_else(|| format!("{section} must be an array"))?;
-    let provider = providers
-        .get_mut(provider_index)
-        .and_then(serde_norway::Value::as_mapping_mut)
-        .ok_or_else(|| "Model provider changed. Refresh and try again".to_string())?;
-    let models = yaml_mapping_value_mut(provider, "models")
-        .and_then(serde_norway::Value::as_sequence_mut)
-        .ok_or_else(|| format!("{section}.models must be an array"))?;
-    let source = models
-        .get(model_index)
-        .cloned()
-        .ok_or_else(|| "Source model changed. Refresh and try again".to_string())?;
-    let (_, current_model, _) =
-        configured_model_identity(&source).ok_or_else(|| "Invalid source model configuration format".to_string())?;
-    if !current_model.eq_ignore_ascii_case(expected_model) {
-        return Err("Source model changed. Refresh and try again".to_string());
-    }
-    let mut alias_model = source.as_mapping().cloned().unwrap_or_else(|| {
-        let mut mapping = serde_norway::Mapping::new();
-        if let Some(name) = source.as_str() {
-            mapping.insert(yaml_key("name"), serde_norway::Value::String(name.to_string()));
+        if let Some(tier) = service_tier {
+            let mut params = YamlMap::new();
+            set_str(&mut params, "service_tier", tier);
+            append_alias_payload_override(root, alias, &source.source.protocol, params)?;
         }
-        mapping
-    });
-    alias_model.insert(yaml_key("alias"), serde_norway::Value::String(alias.to_string()));
-    if let Some(suffix) = display_suffix {
-        if let Some(display_name) = yaml_mapping_value(&alias_model, "display-name")
-            .and_then(serde_norway::Value::as_str)
-            .map(str::to_string)
-        {
-            alias_model.insert(
-                yaml_key("display-name"),
-                serde_norway::Value::String(format!("{display_name} ({suffix})")),
-            );
-        }
-    }
-    models.push(serde_norway::Value::Mapping(alias_model));
-    Ok(())
-}
-
-pub fn append_config_thinking_alias(
-    root: &mut serde_norway::Mapping,
-    section: &str,
-    provider_index: usize,
-    model_index: usize,
-    expected_model: &str,
-    alias: &str,
-    effort: &str,
-) -> Result<(), String> {
-    append_config_model_alias(
-        root, section, provider_index, model_index, expected_model, alias, (!effort.is_empty()).then_some(effort),
-    )
-}
-
-pub fn append_config_speed_alias(
-    root: &mut serde_norway::Mapping,
-    section: &str,
-    provider_index: usize,
-    model_index: usize,
-    expected_model: &str,
-    alias: &str,
-) -> Result<(), String> {
-    append_config_model_alias(root, section, provider_index, model_index, expected_model, alias, Some("Fast"))
-}
-
-fn remove_alias_from_yaml_inner(
-    content: &str,
-    alias: &str,
-    oauth_channel: Option<&str>,
-    speed_only: bool,
-) -> Result<String, String> {
-    let mut updated = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = updated
-        .as_mapping_mut()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let mut removed = remove_oauth_model_alias(root, alias, oauth_channel)?;
-    if oauth_channel.is_none() {
-        if speed_only {
-            for &(section, _, _, protocol) in &CONFIG_ALIAS_PROVIDERS[..2] {
-                removed |= remove_config_speed_alias(root, section, protocol, alias)?;
-            }
-        } else {
-            for (section, _, _, _) in CONFIG_ALIAS_PROVIDERS {
-                removed |= remove_config_model_alias(root, section, alias)?;
-            }
-        }
-    }
-    if !removed {
-        return Err(format!("Alias model {alias} does not exist. Refresh and try again"));
-    }
-    let scope = AliasPayloadScope::after_removal(root, alias, oauth_channel);
-    remove_alias_payload_options(root, alias, &scope)?;
-    render_updated_core_yaml(content, updated)
-}
-
-#[cfg(test)]
-pub fn remove_thinking_alias_from_yaml(content: &str, alias: &str) -> Result<String, String> {
-    remove_thinking_alias_from_yaml_for_channel(content, alias, None)
-}
-
-pub fn remove_thinking_alias_from_yaml_for_channel(
-    content: &str,
-    alias: &str,
-    oauth_channel: Option<&str>,
-) -> Result<String, String> {
-    remove_alias_from_yaml_inner(content, alias, oauth_channel, false)
-}
-
-#[cfg(test)]
-pub fn remove_speed_alias_from_yaml(content: &str, alias: &str) -> Result<String, String> {
-    remove_speed_alias_from_yaml_for_channel(content, alias, None)
-}
-
-pub fn remove_speed_alias_from_yaml_for_channel(
-    content: &str,
-    alias: &str,
-    oauth_channel: Option<&str>,
-) -> Result<String, String> {
-    remove_alias_from_yaml_inner(content, alias, oauth_channel, true)
-}
-
-pub fn remove_oauth_model_alias(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-    target_channel: Option<&str>,
-) -> Result<bool, String> {
-    retain_oauth_model_aliases(root, target_channel, false, |entry| {
-        entry
-            .as_mapping()
-            .and_then(|mapping| yaml_mapping_value(mapping, "alias"))
-            .and_then(serde_norway::Value::as_str)
-            .is_some_and(|value| value.trim().eq_ignore_ascii_case(alias))
+        Ok(true)
     })
 }
 
-pub fn configured_model_alias_exists(root: &serde_norway::Mapping, alias: &str) -> bool {
-    let oauth_exists = yaml_mapping_value(root, "oauth-model-alias")
-        .and_then(serde_norway::Value::as_mapping)
-        .is_some_and(|channels| {
-            channels.values().any(|entries| {
-                entries.as_sequence().is_some_and(|entries| {
-                    entries.iter().any(|entry| {
-                        entry
-                            .as_mapping()
-                            .and_then(|mapping| yaml_mapping_value(mapping, "alias"))
-                            .and_then(serde_norway::Value::as_str)
-                            .is_some_and(|value| value.trim().eq_ignore_ascii_case(alias))
-                    })
-                })
-            })
-        });
-    oauth_exists
-        || MODEL_ALIAS_CONFIG_SECTIONS
-            .into_iter()
-            .filter_map(|section| yaml_mapping_value(root, section))
-            .filter_map(serde_norway::Value::as_sequence)
-            .flatten()
-            .filter_map(serde_norway::Value::as_mapping)
-            .filter_map(|provider| yaml_mapping_value(provider, "models"))
-            .filter_map(serde_norway::Value::as_sequence)
-            .flatten()
-            .filter_map(|model| configured_model_identity(model).map(|(_, alias, _)| alias))
-            .any(|value| value.eq_ignore_ascii_case(alias))
+#[doc(hidden)]
+pub fn add_model_alias_to_yaml(content: &str, source: &ResolvedThinkingAliasSource, alias: &str, effort: &str, fast: bool) -> Result<String, String> {
+    add_model_alias_with_tier_to_yaml(content, source, alias, effort, fast.then_some("priority"))
+}
+pub fn add_model_alias_with_tier_to_yaml(content: &str, source: &ResolvedThinkingAliasSource, alias: &str, effort: &str, service_tier: Option<&str>) -> Result<String, String> {
+    add_model_alias_core(content, source, alias, effort, service_tier, (!effort.is_empty()).then_some(effort))
+}
+pub fn add_speed_alias_to_yaml(content: &str, source: &ResolvedThinkingAliasSource, alias: &str) -> Result<String, String> {
+    add_model_alias_core(content, source, alias, "", Some("priority"), Some("Fast"))
 }
 
-pub fn remove_config_model_alias(
-    root: &mut serde_norway::Mapping,
-    section: &str,
-    alias: &str,
-) -> Result<bool, String> {
-    let Some(providers) = yaml_mapping_value_mut(root, section) else {
-        return Ok(false);
-    };
-    let providers = providers
-        .as_sequence_mut()
-        .ok_or_else(|| format!("{section} must be an array"))?;
-    let mut removed = false;
-    for provider in providers {
-        let Some(provider) = provider.as_mapping_mut() else {
-            continue;
-        };
-        let Some(models) = yaml_mapping_value_mut(provider, "models") else {
-            continue;
-        };
-        let models = models
-            .as_sequence_mut()
-            .ok_or_else(|| format!("{section}.models must be an array"))?;
-        models.retain(|model| {
-            let matches = configured_model_identity(model)
-                .map(|(source, model_alias, _)| {
-                    source != model_alias && model_alias.eq_ignore_ascii_case(alias)
-                })
-                .unwrap_or(false);
-            removed |= matches;
-            !matches
-        });
-    }
-    Ok(removed)
+pub fn append_alias_payload_override(root: &mut YamlMap, alias: &str, protocol: &str, params: YamlMap) -> Result<(), String> {
+    if params.is_empty() { return Ok(()); }
+    let payload = ensure_map_mut(root, "payload", "payload must be a YAML mapping")?;
+    let rules = ensure_seq_mut(payload, "override", "payload.override must be an array")?;
+    let mut model = YamlMap::new();
+    set_str(&mut model, "name", alias);
+    set_str(&mut model, "protocol", protocol);
+    let mut rule = YamlMap::new();
+    rule.insert(yaml_key("models"), Yaml::Sequence(vec![Yaml::Mapping(model)]));
+    rule.insert(yaml_key("params"), Yaml::Mapping(params));
+    rules.push(Yaml::Mapping(rule));
+    Ok(())
 }
 
-pub fn remove_config_speed_alias(
-    root: &mut serde_norway::Mapping,
-    section: &str,
-    protocol: &str,
-    alias: &str,
-) -> Result<bool, String> {
-    if find_speed_alias_service_tier(root, alias, protocol).is_none() {
-        return Ok(false);
+fn append_oauth_model_alias_with_display(root: &mut YamlMap, channel: &str, source_model: &str, alias: &str, force_mapping: bool, display_name: Option<&str>) -> Result<(), String> {
+    let list = ensure_oauth_channel_models_mut(root, channel)?;
+    let mut entry = YamlMap::new();
+    set_str(&mut entry, "name", source_model);
+    set_str(&mut entry, "alias", alias);
+    entry.insert(yaml_key("fork"), Yaml::Bool(true));
+    if force_mapping { entry.insert(yaml_key("force-mapping"), Yaml::Bool(true)); }
+    if let Some(display) = display_name { set_str(&mut entry, "display-name", display); }
+    list.push(Yaml::Mapping(entry));
+    Ok(())
+}
+
+pub fn append_oauth_model_alias(root: &mut YamlMap, channel: &str, source_model: &str, alias: &str, force_mapping: bool) -> Result<(), String> {
+    append_oauth_model_alias_with_display(root, channel, source_model, alias, force_mapping, None)
+}
+
+fn append_config_model_alias(root: &mut YamlMap, section: &str, provider_index: usize, model_index: usize, expected_model: &str, alias: &str, display_suffix: Option<&str>) -> Result<(), String> {
+    let provider = root.get_mut(section).and_then(Yaml::as_sequence_mut).ok_or_else(|| format!("{section} must be an array"))?
+        .get_mut(provider_index).and_then(Yaml::as_mapping_mut).ok_or("Model provider changed. Refresh and try again")?;
+    let models = provider.get_mut("models").and_then(Yaml::as_sequence_mut).ok_or_else(|| format!("{section}.models must be an array"))?;
+    let source = models.get(model_index).cloned().ok_or("Source model changed. Refresh and try again")?;
+    let (_, current_model, _) = configured_model_identity(&source).ok_or("Invalid source model configuration format")?;
+    if !current_model.eq_ignore_ascii_case(expected_model) { return Err("Source model changed. Refresh and try again".to_string()); }
+    let mut alias_model = source.as_mapping().cloned().unwrap_or_else(|| {
+        let mut m = YamlMap::new();
+        if let Some(name) = source.as_str() { set_str(&mut m, "name", name); }
+        m
+    });
+    set_str(&mut alias_model, "alias", alias);
+    if let (Some(suffix), Some(display)) = (display_suffix, alias_model.get("display-name").and_then(Yaml::as_str).map(str::to_string)) {
+        set_str(&mut alias_model, "display-name", format!("{display} ({suffix})"));
     }
+    models.push(Yaml::Mapping(alias_model));
+    Ok(())
+}
+
+pub fn append_config_thinking_alias(root: &mut YamlMap, section: &str, provider_index: usize, model_index: usize, expected_model: &str, alias: &str, effort: &str) -> Result<(), String> {
+    append_config_model_alias(root, section, provider_index, model_index, expected_model, alias, (!effort.is_empty()).then_some(effort))
+}
+pub fn append_config_speed_alias(root: &mut YamlMap, section: &str, provider_index: usize, model_index: usize, expected_model: &str, alias: &str) -> Result<(), String> {
+    append_config_model_alias(root, section, provider_index, model_index, expected_model, alias, Some("Fast"))
+}
+
+fn remove_alias_from_yaml_inner(content: &str, alias: &str, oauth_channel: Option<&str>, speed_only: bool) -> Result<String, String> {
+    edit_yaml_doc(content, |root| {
+        let mut removed = remove_oauth_model_alias(root, alias, oauth_channel)?;
+        if oauth_channel.is_none() {
+            let providers = if speed_only { &CONFIG_ALIAS_PROVIDERS[..2] } else { &CONFIG_ALIAS_PROVIDERS[..] };
+            for &(section, _, _, protocol) in providers {
+                removed |= if speed_only { remove_config_speed_alias(root, section, protocol, alias)? } else { remove_config_model_alias(root, section, alias)? };
+            }
+        }
+        if !removed { return Err(format!("Alias model {alias} does not exist. Refresh and try again")); }
+        let scope = AliasPayloadScope::after_removal(root, alias, oauth_channel);
+        remove_alias_payload_options(root, alias, &scope)?;
+        Ok(true)
+    })
+}
+
+#[cfg(test)]
+pub fn remove_thinking_alias_from_yaml(content: &str, alias: &str) -> Result<String, String> { remove_thinking_alias_from_yaml_for_channel(content, alias, None) }
+pub fn remove_thinking_alias_from_yaml_for_channel(content: &str, alias: &str, oauth_channel: Option<&str>) -> Result<String, String> { remove_alias_from_yaml_inner(content, alias, oauth_channel, false) }
+#[cfg(test)]
+pub fn remove_speed_alias_from_yaml(content: &str, alias: &str) -> Result<String, String> { remove_speed_alias_from_yaml_for_channel(content, alias, None) }
+pub fn remove_speed_alias_from_yaml_for_channel(content: &str, alias: &str, oauth_channel: Option<&str>) -> Result<String, String> { remove_alias_from_yaml_inner(content, alias, oauth_channel, true) }
+
+fn oauth_entry_matches_alias(entry: &Yaml, alias: &str) -> bool {
+    entry.as_mapping().and_then(|m| yaml_str(m, "alias")).is_some_and(|v| v.eq_ignore_ascii_case(alias))
+}
+pub fn remove_oauth_model_alias(root: &mut YamlMap, alias: &str, target_channel: Option<&str>) -> Result<bool, String> {
+    retain_oauth_model_aliases(root, target_channel, false, |e| oauth_entry_matches_alias(e, alias))
+}
+pub fn configured_model_alias_exists(root: &YamlMap, alias: &str) -> bool {
+    iter_oauth_channels(root).any(|(_, entries)| entries.iter().any(|e| oauth_entry_matches_alias(e, alias)))
+        || MODEL_ALIAS_CONFIG_SECTIONS.into_iter().flat_map(|s| iter_section_models(root, s))
+            .filter_map(configured_model_identity).any(|(_, id, _)| id.eq_ignore_ascii_case(alias))
+}
+pub fn remove_config_model_alias(root: &mut YamlMap, section: &str, alias: &str) -> Result<bool, String> {
+    retain_provider_models(root, section, |m| !configured_model_identity(m).is_some_and(|(s, a, _)| s != a && a.eq_ignore_ascii_case(alias)))
+}
+pub fn remove_config_speed_alias(root: &mut YamlMap, section: &str, protocol: &str, alias: &str) -> Result<bool, String> {
+    if find_speed_alias_service_tier(root, alias, protocol).is_none() { return Ok(false); }
     remove_config_model_alias(root, section, alias)
 }
 
-pub struct AliasPayloadScope {
-    protocol: Option<String>,
-    preserved_protocols: BTreeSet<String>,
-}
+pub struct AliasPayloadScope { protocol: Option<String>, preserved_protocols: BTreeSet<String> }
 
 impl AliasPayloadScope {
-    fn for_protocol(protocol: &str) -> Self {
-        Self {
-            protocol: Some(protocol.to_string()),
-            preserved_protocols: BTreeSet::new(),
-        }
-    }
+    fn for_protocol(protocol: &str) -> Self { Self { protocol: Some(protocol.to_string()), preserved_protocols: BTreeSet::new() } }
 
-    pub fn after_removal(root: &serde_norway::Mapping, alias: &str, channel: Option<&str>) -> Self {
+    pub fn after_removal(root: &YamlMap, alias: &str, channel: Option<&str>) -> Self {
         let mut preserved_protocols = BTreeSet::new();
-        if let Some(channels) =
-            yaml_mapping_value(root, "oauth-model-alias").and_then(serde_norway::Value::as_mapping)
-        {
-            for (channel, entries) in channels {
-                let matches = entries.as_sequence().is_some_and(|entries| {
-                    entries.iter().any(|entry| {
-                        entry
-                            .as_mapping()
-                            .and_then(|entry| yaml_mapping_value(entry, "alias"))
-                            .and_then(serde_norway::Value::as_str)
-                            .is_some_and(|name| name.trim().eq_ignore_ascii_case(alias))
-                    })
-                });
-                if matches {
-                    preserved_protocols.insert(
-                        oauth_alias_channel_details(channel.as_str().unwrap_or_default()).2,
-                    );
-                }
+        for (ch, entries) in iter_oauth_channels(root) {
+            if entries.iter().any(|e| oauth_entry_matches_alias(e, alias)) {
+                preserved_protocols.insert(oauth_alias_channel_details(ch).2);
             }
         }
         for (section, _, _, protocol) in CONFIG_ALIAS_PROVIDERS {
-            let matches = yaml_mapping_value(root, section)
-                .and_then(serde_norway::Value::as_sequence)
-                .into_iter()
-                .flatten()
-                .filter_map(serde_norway::Value::as_mapping)
-                .filter_map(|provider| yaml_mapping_value(provider, "models"))
-                .filter_map(serde_norway::Value::as_sequence)
-                .flatten()
-                .filter_map(configured_model_identity)
-                .any(|(_, name, _)| name.eq_ignore_ascii_case(alias));
-            if matches {
+            if iter_section_models(root, section).filter_map(configured_model_identity).any(|(_, n, _)| n.eq_ignore_ascii_case(alias)) {
                 preserved_protocols.insert(protocol.to_string());
             }
         }
-        Self {
-            protocol: channel.map(|channel| oauth_alias_channel_details(channel).2),
-            preserved_protocols,
-        }
+        Self { protocol: channel.map(|c| oauth_alias_channel_details(c).2), preserved_protocols }
     }
 
-    pub fn matches(&self, model: &serde_norway::Value, alias: &str) -> bool {
-        if !thinking_payload_model_name_matches(model, alias) {
-            return false;
-        }
-        let protocol = model
-            .as_mapping()
-            .and_then(|model| yaml_mapping_value(model, "protocol"))
-            .and_then(serde_norway::Value::as_str)
-            .map(str::trim)
-            .filter(|protocol| !protocol.is_empty());
-        match protocol {
-            Some(protocol) => {
-                self.protocol
-                    .as_ref()
-                    .is_none_or(|target| target.eq_ignore_ascii_case(protocol))
-                    && !self
-                        .preserved_protocols
-                        .iter()
-                        .any(|existing| existing.eq_ignore_ascii_case(protocol))
-            }
+    pub fn matches(&self, model: &Yaml, alias: &str) -> bool {
+        if !thinking_payload_model_name_matches(model, alias) { return false; }
+        match model.as_mapping().and_then(|m| yaml_str(m, "protocol")) {
+            Some(p) => self.protocol.as_ref().is_none_or(|t| t.eq_ignore_ascii_case(p))
+                && !self.preserved_protocols.iter().any(|e| e.eq_ignore_ascii_case(p)),
             None => self.preserved_protocols.is_empty(),
         }
     }
 }
 
-pub fn remove_alias_payload_options(
-    root: &mut serde_norway::Mapping,
-    alias: &str,
-    scope: &AliasPayloadScope,
-) -> Result<(), String> {
-    let Some(payload) = yaml_mapping_value_mut(root, "payload") else {
-        return Ok(());
-    };
-    let payload = payload.as_mapping_mut().ok_or("payload must be a YAML mapping")?;
-    for section in ["override", "override-raw"] {
-        let Some(rules) = yaml_mapping_value_mut(payload, section) else {
-            continue;
-        };
-        let rules = rules
-            .as_sequence_mut()
-            .ok_or_else(|| format!("payload.{section} must be an array"))?;
-        let mut next = Vec::with_capacity(rules.len());
-        for rule in rules.iter() {
-            let Some(mapping) = rule.as_mapping() else {
-                next.push(rule.clone());
-                continue;
-            };
-            let Some(params) =
-                yaml_mapping_value(mapping, "params").and_then(serde_norway::Value::as_mapping)
-            else {
-                next.push(rule.clone());
-                continue;
-            };
-            let mut retained_params = params.clone();
-            for key in ALIAS_EFFORT_KEYS.iter().copied().chain(["service_tier"]) {
-                retained_params.remove(key);
-            }
-            if retained_params == *params {
-                next.push(rule.clone());
-                continue;
-            }
-            let Some(models) = yaml_mapping_value(mapping, "models") else {
-                next.push(rule.clone());
-                continue;
-            };
-            let models = models
-                .as_sequence()
-                .ok_or_else(|| format!("payload.{section}.models must be an array"))?;
-            let (target, others): (Vec<_>, Vec<_>) = models
-                .iter()
-                .cloned()
-                .partition(|model| scope.matches(model, alias));
-            if target.is_empty() {
-                next.push(rule.clone());
-                continue;
-            }
-            if !others.is_empty() {
-                let mut shared = mapping.clone();
-                shared.insert(yaml_key("models"), serde_norway::Value::Sequence(others));
-                next.push(serde_norway::Value::Mapping(shared));
-            }
-            if !retained_params.is_empty() {
-                let mut retained = mapping.clone();
-                retained.insert(yaml_key("models"), serde_norway::Value::Sequence(target));
-                retained.insert(
-                    yaml_key("params"),
-                    serde_norway::Value::Mapping(retained_params),
-                );
-                next.push(serde_norway::Value::Mapping(retained));
-            }
+pub fn remove_alias_payload_options(root: &mut YamlMap, alias: &str, scope: &AliasPayloadScope) -> Result<(), String> {
+    rewrite_payload_sections(root, &["override", "override-raw"], |section, rule, next| {
+        let Some(mapping) = rule.as_mapping() else { next.push(rule.clone()); return Ok(()); };
+        let Some(params) = mapping.get("params").and_then(Yaml::as_mapping) else { next.push(rule.clone()); return Ok(()); };
+        let mut retained = params.clone();
+        for key in ALIAS_EFFORT_KEYS.iter().copied().chain(["service_tier"]) { retained.remove(key); }
+        let Some(models) = (retained != *params).then(|| mapping.get("models")).flatten() else { next.push(rule.clone()); return Ok(()); };
+        let models = models.as_sequence().ok_or_else(|| format!("payload.{section}.models must be an array"))?;
+        let (target, others): (Vec<_>, Vec<_>) = models.iter().cloned().partition(|m| scope.matches(m, alias));
+        if target.is_empty() { next.push(rule.clone()); return Ok(()); }
+        if !others.is_empty() {
+            let mut shared = mapping.clone();
+            shared.insert(yaml_key("models"), Yaml::Sequence(others));
+            next.push(Yaml::Mapping(shared));
         }
-        *rules = next;
-        if rules.is_empty() {
-            payload.remove(section);
+        if !retained.is_empty() {
+            let mut kept = mapping.clone();
+            kept.insert(yaml_key("models"), Yaml::Sequence(target));
+            kept.insert(yaml_key("params"), Yaml::Mapping(retained));
+            next.push(Yaml::Mapping(kept));
         }
-    }
-    if payload.is_empty() {
-        root.remove("payload");
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-/// The lossless editor refuses a document followed by content it cannot attach
-/// to it, while the kernel's own reader stops at the end of the document and
-/// ignores the rest. Keep that trailing text verbatim instead of failing the
-/// save: only the document is edited, the tail is appended back unchanged.
 fn split_trailing_undocumentable_yaml(content: &str) -> Option<(usize, &str)> {
     const MARKER: &str = "Content after the document could not be parsed";
     let parse = yaml_edit::Parse::parse_yaml(content);
-    let stray = parse
-        .positioned_errors()
-        .iter()
-        .find(|error| error.message.contains(MARKER))?;
-    // The reported range covers the stray tokens, not the whitespace and
-    // comments in front of them; walk back to the start of that line so the
-    // trailer is preserved byte for byte.
+    let stray = parse.positioned_errors().iter().find(|e| e.message.contains(MARKER))?;
     let mut offset = stray.range.start as usize;
-    while offset > 0 && !content.as_bytes()[offset - 1].eq(&b'\n') {
-        offset -= 1;
-    }
-    if offset == 0 || !content.is_char_boundary(offset) {
-        return None;
-    }
-    let tail = &content[offset..];
-    let head = &content[..offset];
-    if tail.trim().is_empty() || serde_norway::from_str::<serde_norway::Value>(head).is_err() {
-        return None;
-    }
-    Some((offset, tail))
+    while offset > 0 && content.as_bytes()[offset - 1] != b'\n' { offset -= 1; }
+    if offset == 0 || !content.is_char_boundary(offset) { return None; }
+    let (head, tail) = content.split_at(offset);
+    (!tail.trim().is_empty() && serde_norway::from_str::<Yaml>(head).is_ok()).then_some((offset, tail))
 }
 
-pub fn render_updated_core_yaml(
-    content: &str,
-    updated: serde_norway::Value,
-) -> Result<String, String> {
-    let (content, trailing) = match split_trailing_undocumentable_yaml(content) {
-        Some((offset, tail)) => (&content[..offset], tail),
-        None => (content, ""),
-    };
-
-    let rendered = render_updated_core_yaml_document(content, updated)?;
-    Ok(format!("{rendered}{trailing}"))
+pub fn render_updated_core_yaml(content: &str, updated: Yaml) -> Result<String, String> {
+    let (content, trailing) = split_trailing_undocumentable_yaml(content).map(|(o, t)| (&content[..o], t)).unwrap_or((content, ""));
+    Ok(format!("{}{trailing}", render_updated_core_yaml_document(content, updated)?))
 }
 
-fn render_updated_core_yaml_document(
-    content: &str,
-    updated: serde_norway::Value,
-) -> Result<String, String> {
-    let mut original = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
+fn render_updated_core_yaml_document(content: &str, updated: Yaml) -> Result<String, String> {
+    let mut original = parse_yaml_doc(content)?;
     let mut prepared = normalize_nested_yaml_comment_indentation(content);
     let (file, root) = parse_yaml_edit_root(&prepared)?;
     if remove_deleted_yaml_mapping_values(&root, &original, &updated)? {
         prepared = file.to_string();
-        original = serde_norway::from_str::<serde_norway::Value>(&prepared)
-            .map_err(|error| format!("Failed to parse editable kernel configuration: {error}"))?;
+        original = serde_norway::from_str(&prepared).map_err(|e| format!("Failed to parse editable kernel configuration: {e}"))?;
     }
-    if original.is_null() && updated.as_mapping().is_some_and(|mapping| mapping.is_empty()) {
+    if original.is_null() && updated.as_mapping().is_some_and(YamlMap::is_empty) {
         prepared.push_str("{}\n");
-        original = serde_norway::Value::Mapping(serde_norway::Mapping::new());
+        original = Yaml::Mapping(YamlMap::new());
     }
     let rendered = render_yaml_value_changes(&prepared, &original, &updated)?;
     let rendered = expand_top_level_flow_style_collections(&rendered, &updated)?;
     let rendered = indent_indentationless_yaml_sequences(&rendered);
-    let validated = serde_norway::from_str::<serde_norway::Value>(&rendered)
-        .map_err(|error| format!("Failed to validate updated kernel configuration: {error}"))?;
+    let validated: Yaml = serde_norway::from_str(&rendered).map_err(|e| format!("Failed to validate updated kernel configuration: {e}"))?;
     if validated != updated {
-        let path = first_yaml_mismatch_path(&updated, &validated, &mut Vec::new())
-            .unwrap_or_else(|| "<unknown>".to_string());
-        return Err(format!(
-            "Updated kernel configuration does not match the expected value (path: {path}); write rejected"
-        ));
+        let path = first_yaml_mismatch_path(&updated, &validated, &mut Vec::new()).unwrap_or_else(|| "<unknown>".to_string());
+        return Err(format!("Updated kernel configuration does not match the expected value (path: {path}); write rejected"));
     }
     Ok(rendered)
 }
 
-fn remove_deleted_yaml_mapping_values(
-    mapping: &yaml_edit::Mapping,
-    original: &serde_norway::Value,
-    updated: &serde_norway::Value,
-) -> Result<bool, String> {
-    let (Some(original), Some(updated)) = (original.as_mapping(), updated.as_mapping()) else {
-        return Ok(false);
-    };
+fn remove_deleted_yaml_mapping_values(mapping: &yaml_edit::Mapping, original: &Yaml, updated: &Yaml) -> Result<bool, String> {
+    let (Some(original), Some(updated)) = (original.as_mapping(), updated.as_mapping()) else { return Ok(false); };
     let mut removed = false;
-    for (key, original_value) in original {
-        let key_name = key.as_str()
-            .ok_or_else(|| "Kernel configuration mapping keys must be strings".to_string())?;
-        if let Some(updated_value) = updated.get(key) {
-            if let Some(child) = mapping.get(key_name) {
-                if let Some(child) = child.as_mapping() {
-                    removed |= remove_deleted_yaml_mapping_values(child, original_value, updated_value)?;
-                }
+    for (key, orig_val) in original {
+        let name = key.as_str().ok_or("Kernel configuration mapping keys must be strings")?;
+        if let Some(upd_val) = updated.get(key) {
+            if let Some(child) = mapping.get(name).and_then(|n| n.as_mapping().cloned()) {
+                removed |= remove_deleted_yaml_mapping_values(&child, orig_val, upd_val)?;
             }
         } else {
-            mapping.remove(key_name);
+            mapping.remove(name);
             removed = true;
         }
     }
     Ok(removed)
 }
 
-pub fn expand_top_level_flow_style_collections(
-    content: &str,
-    document: &serde_norway::Value,
-) -> Result<String, String> {
-    let root = document
-        .as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+pub fn expand_top_level_flow_style_collections(content: &str, document: &Yaml) -> Result<String, String> {
     let mut rendered = content.to_string();
-    for (key, value) in root {
-        let Some(key) = key.as_str() else {
-            continue;
-        };
-        let is_non_empty_collection = match value {
-            serde_norway::Value::Mapping(mapping) => !mapping.is_empty(),
-            serde_norway::Value::Sequence(sequence) => !sequence.is_empty(),
-            _ => false,
-        };
-        if !is_non_empty_collection || !top_level_yaml_entry_uses_flow_style(&rendered, key) {
-            continue;
-        }
-        let mut wrapper = serde_norway::Mapping::new();
-        wrapper.insert(yaml_key(key), value.clone());
-        let block = serde_norway::to_string(&serde_norway::Value::Mapping(wrapper))
-            .map_err(|error| format!("Failed to format kernel YAML configuration: {error}"))?;
+    for (key, value) in yaml_root(document)? {
+        let Some(key) = key.as_str() else { continue };
+        let non_empty = matches!(value, Yaml::Mapping(m) if !m.is_empty()) || matches!(value, Yaml::Sequence(s) if !s.is_empty());
+        if !non_empty || !top_level_yaml_entry_uses_flow_style(&rendered, key) { continue; }
+        let block = serde_norway::to_string(&Yaml::Mapping(YamlMap::from_iter([(yaml_key(key), value.clone())])))
+            .map_err(|e| format!("Failed to format kernel YAML configuration: {e}"))?;
         rendered = replace_top_level_yaml_block(&rendered, key, &block);
     }
     Ok(rendered)
@@ -3131,68 +1431,35 @@ pub fn top_level_yaml_entry_uses_flow_style(content: &str, key: &str) -> bool {
     let prefix = format!("{key}:");
     yaml_line_ranges(content).into_iter().any(|range| {
         let line = yaml_line_content(content, range);
-        if line.chars().next().is_some_and(char::is_whitespace) {
-            return false;
-        }
-        line.strip_prefix(&prefix)
-            .map(str::trim_start)
-            .is_some_and(|value| value.starts_with('[') || value.starts_with('{'))
+        !line.chars().next().is_some_and(char::is_whitespace)
+            && line.strip_prefix(&prefix).map(str::trim_start).is_some_and(|v| v.starts_with(['[', '{']))
     })
 }
 
 pub fn indent_indentationless_yaml_sequences(content: &str) -> String {
-    let mut lines = content
-        .split_inclusive('\n')
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    if !content.is_empty() && !content.ends_with('\n') && lines.is_empty() {
-        lines.push(content.to_string());
-    }
-
-    // Indenting lines in [first_item..end] (where first_item > key_index) only affects
-    // lines after key_index, so a single forward sweep handles all outer & nested sequences.
+    fn trim_eol(s: &str) -> &str { s.trim_end_matches(['\r', '\n']) }
+    let mut lines: Vec<String> = content.split_inclusive('\n').map(str::to_string).collect();
+    if !content.is_empty() && !content.ends_with('\n') && lines.is_empty() { lines.push(content.to_string()); }
     for key_index in 0..lines.len() {
-        let key_line = lines[key_index].trim_end_matches(['\r', '\n']);
+        let key_line = trim_eol(&lines[key_index]);
         let key_trimmed = key_line.trim_start_matches(' ');
-        if key_trimmed.is_empty()
-            || key_trimmed.starts_with('#')
-            || key_trimmed.starts_with('-')
-            || !key_trimmed.ends_with(':')
-        {
-            continue;
-        }
+        if key_trimmed.is_empty() || key_trimmed.starts_with(['#', '-']) || !key_trimmed.ends_with(':') { continue; }
         let parent_indent = key_line.len() - key_trimmed.len();
-        let Some(first_item) = ((key_index + 1)..lines.len()).find(|index| {
-            let line = lines[*index].trim_end_matches(['\r', '\n']).trim();
-            !line.is_empty() && !line.starts_with('#')
-        }) else {
-            continue;
-        };
-        let first_line = lines[first_item].trim_end_matches(['\r', '\n']);
+        let Some(first_item) = ((key_index + 1)..lines.len()).find(|&i| { let t = trim_eol(&lines[i]).trim(); !t.is_empty() && !t.starts_with('#') }) else { continue };
+        let first_line = trim_eol(&lines[first_item]);
         let first_trimmed = first_line.trim_start_matches(' ');
-        let first_indent = first_line.len() - first_trimmed.len();
-        if first_indent != parent_indent || !is_indentationless_yaml_sequence_item(first_trimmed) {
-            continue;
-        }
+        if first_line.len() - first_trimmed.len() != parent_indent || !is_indentationless_yaml_sequence_item(first_trimmed) { continue; }
         let mut end = first_item;
         while end < lines.len() {
-            let line = lines[end].trim_end_matches(['\r', '\n']);
+            let line = trim_eol(&lines[end]);
             let trimmed = line.trim_start_matches(' ');
             if !trimmed.is_empty() {
                 let indent = line.len() - trimmed.len();
-                if indent < parent_indent
-                    || (indent == parent_indent && !is_indentationless_yaml_sequence_item(trimmed))
-                {
-                    break;
-                }
+                if indent < parent_indent || (indent == parent_indent && !is_indentationless_yaml_sequence_item(trimmed)) { break; }
             }
             end += 1;
         }
-        for line in &mut lines[first_item..end] {
-            if !line.trim().is_empty() {
-                line.insert_str(0, "  ");
-            }
-        }
+        for line in &mut lines[first_item..end] { if !line.trim().is_empty() { line.insert_str(0, "  "); } }
     }
     lines.concat()
 }
@@ -3200,21 +1467,13 @@ pub fn indent_indentationless_yaml_sequences(content: &str) -> String {
 pub fn truncate_for_error(value: &str) -> String {
     const LIMIT: usize = 240;
     let trimmed = value.trim();
-    if trimmed.chars().count() <= LIMIT {
-        return trimmed.to_string();
-    }
-    let shortened: String = trimmed.chars().take(LIMIT).collect();
-    format!("{shortened}…")
+    if trimmed.chars().count() <= LIMIT { return trimmed.to_string(); }
+    format!("{}…", trimmed.chars().take(LIMIT).collect::<String>())
 }
 
 pub fn open_external_url_inner(app: &crate::runtime::AppHandle, url: &str) -> Result<(), String> {
     let url = url.trim();
-    if url.is_empty() {
-        return Err("Link is empty".to_string());
-    }
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("Only http/https links can be opened".to_string());
-    }
-
+    if url.is_empty() { return Err("Link is empty".to_string()); }
+    if !(url.starts_with("http://") || url.starts_with("https://")) { return Err("Only http/https links can be opened".to_string()); }
     app.host().open_url(url, None).map(|_| ())
 }
