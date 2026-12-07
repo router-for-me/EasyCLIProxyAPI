@@ -1,12 +1,12 @@
 import type { AppLocale } from './index';
-import { createTraditionalMessages } from './traditional';
+import { toTraditional } from './traditional';
 import type { TemplateText } from '../services/templateConfig';
 
 export function templateText(value: TemplateText | undefined, locale: AppLocale): string {
   if (value === undefined) return '';
   if (typeof value === 'string') return value;
   if (locale === 'zh-CN') return value.zh;
-  if (locale === 'zh-TW') return createTraditionalMessages({ text: value.zh }).text;
+  if (locale === 'zh-TW') return toTraditional(value.zh);
   if (locale === 'pt-BR') return value.ptBR ?? value.en;
   if (locale === 'ru') return value.ru ?? value.en;
   return locale === 'ja' ? value.ja ?? value.en : value.en;

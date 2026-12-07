@@ -51,11 +51,9 @@ import {
 import appLogo from './assets/logo.jpg';
 import { CoreRuntimeProvider, useCoreRuntime } from './coreRuntime';
 import { restartCoreProcess, startCoreProcess, stopCoreProcess } from './services/coreLifecycle';
-import { CommandPalette } from './components/CommandPalette';
 import type { SettingsCategory } from './services/settingsNavigation';
 import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
 import { KernelPage } from './pages/Kernel';
-import { PluginNavChildren, PluginNavToggle } from './components/SidebarPluginNav';
 import {
   ACCOUNT_SWITCHING_ENTRY_VISIBLE,
   findHubForPage,
@@ -94,10 +92,14 @@ import { EmptyState } from './components/EmptyState';
 import { PageLoadingSkeleton } from './components/Skeleton';
 import { CpaConnectionDialog, CpaWorkspaceTarget } from './pages/RemoteCpaPage';
 import { getCpaConnection, type CpaConnection } from './services/remoteCpa';
-import { hasBackend } from './services/platform';
-import { WebAccountControls } from './components/WebLoginScreen';
-import { ServerPathPickerHost } from './components/ServerPathPickerModal';
+import { hasBackend, isWebUi } from './services/platform';
 import type { PluginPageTab } from './pages/PluginsPage';
+
+const PLUGIN_CHILDREN_ID = 'nav-plugin-children';
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const PluginNavChildren = lazy(() => import('./components/SidebarPluginNav').then((m) => ({ default: m.PluginNavChildren })));
+const WebAccountControls = lazy(() => import('./components/WebLoginScreen').then((m) => ({ default: m.WebAccountControls })));
+const ServerPathPickerHost = lazy(() => import('./components/ServerPathPickerModal').then((m) => ({ default: m.ServerPathPickerHost })));
 
 const QQ_CONTACT_URL = 'https://qm.qq.com/q/3queDaIG';
 const DISCORD_SERVER_URL = 'https://discord.gg/PxvX4D9kgs';
@@ -804,18 +806,26 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       <Fragment key={page.id}>
         <div className="nav-plugin-parent">
           {row}
-          <PluginNavToggle
-            expanded={pluginNavOpen}
-            onToggle={togglePluginNavExpanded}
-          />
+          <button
+            type="button"
+            className="nav-plugin-toggle"
+            aria-expanded={pluginNavOpen}
+            aria-controls={PLUGIN_CHILDREN_ID}
+            aria-label={t('app.nav.pluginPages')}
+            onClick={togglePluginNavExpanded}
+          >
+            <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
+          </button>
         </div>
         {pluginNavOpen ? (
-          <PluginNavChildren
-            entries={pluginEntries}
-            active={active}
-            locked={!coreReady}
-            onSelect={(route) => select(route as AppPageId)}
-          />
+          <Suspense fallback={null}>
+            <PluginNavChildren
+              entries={pluginEntries}
+              active={active}
+              locked={!coreReady}
+              onSelect={(route) => select(route as AppPageId)}
+            />
+          </Suspense>
         ) : null}
       </Fragment>
     );
@@ -1041,7 +1051,11 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                   <MessageCircle size={14} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t('app.contact.label')}</span>
                 </button>
-                <WebAccountControls isRailMode={isRailMode} railTooltipHandlers={railTooltipHandlers} />
+                {isWebUi() || browserMockEnabled ? (
+                  <Suspense fallback={null}>
+                    <WebAccountControls isRailMode={isRailMode} railTooltipHandlers={railTooltipHandlers} />
+                  </Suspense>
+                ) : null}
               </div>
 
               <div className="sidebar-utility">
@@ -1199,28 +1213,36 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       </div>
 
       <WorkspaceScrollbars viewportRef={workspaceRef} viewportId="app-workspace" />
-      <CommandPalette
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        pages={commandPalettePages}
-        pluginEntries={pluginEntries}
-        activeRoute={active}
-        coreReady={coreReady}
-        coreRunning={Boolean(status?.running)}
-        coreBusy={coreActionBusy || Boolean(status?.starting)}
-        remoteActive={remote}
-        privacyEnabled={privacyMode}
-        onSelectRoute={(route) => select(route as AppPageId)}
-        onOpenSettingsCategory={openSettingsCategoryFromPalette}
-        onStartCore={() => void runCorePaletteAction('start')}
-        onRestartCore={() => void runCorePaletteAction('restart')}
-        onStopCore={() => void runCorePaletteAction('stop')}
-        onTogglePrivacy={() => setPrivacyMode(!privacyMode)}
-        onOpenTargetModal={hasBackend() || browserMockEnabled ? () => openConnection(connection.endpoint ?? '') : undefined}
-      />
+      {commandPaletteOpen ? (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={commandPaletteOpen}
+            onClose={() => setCommandPaletteOpen(false)}
+            pages={commandPalettePages}
+            pluginEntries={pluginEntries}
+            activeRoute={active}
+            coreReady={coreReady}
+            coreRunning={Boolean(status?.running)}
+            coreBusy={coreActionBusy || Boolean(status?.starting)}
+            remoteActive={remote}
+            privacyEnabled={privacyMode}
+            onSelectRoute={(route) => select(route as AppPageId)}
+            onOpenSettingsCategory={openSettingsCategoryFromPalette}
+            onStartCore={() => void runCorePaletteAction('start')}
+            onRestartCore={() => void runCorePaletteAction('restart')}
+            onStopCore={() => void runCorePaletteAction('stop')}
+            onTogglePrivacy={() => setPrivacyMode(!privacyMode)}
+            onOpenTargetModal={hasBackend() || browserMockEnabled ? () => openConnection(connection.endpoint ?? '') : undefined}
+          />
+        </Suspense>
+      ) : null}
       <GlobalNoticeViewport />
       <AppUpdateDialog />
-      <ServerPathPickerHost />
+      {isWebUi() ? (
+        <Suspense fallback={null}>
+          <ServerPathPickerHost />
+        </Suspense>
+      ) : null}
     </>
   );
 }
