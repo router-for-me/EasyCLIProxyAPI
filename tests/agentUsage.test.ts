@@ -33,8 +33,16 @@ import {
   sparklinePoints,
 } from '../src/services/agentUsageCharts';
 import {
-  AGENT_USAGE_REFRESH_INTERVALS, DEFAULT_AGENT_USAGE_REFRESH_INTERVAL,
-  loadAgentUsageRefreshInterval, saveAgentUsageRefreshInterval, shouldSyncAgentUsageOnOpen,
+  AGENT_USAGE_AUTO_SYNC_NOTICE_DISMISSED_KEY,
+  AGENT_USAGE_REFRESH_INTERVALS,
+  DEFAULT_AGENT_USAGE_REFRESH_INTERVAL,
+  dismissAgentUsageAutoSyncNotice,
+  isAgentUsageAutoSyncNoticeDismissed,
+  loadAgentUsageRefreshInterval,
+  saveAgentUsageRefreshInterval,
+  shouldShowAgentUsageAutoSyncHint,
+  shouldShowGlobalAgentUsageAutoSyncNotice,
+  shouldSyncAgentUsageOnOpen,
 } from '../src/services/agentUsagePreferences';
 import { usagePreferences } from '../src/services/usagePreferences';
 import { createBrowserMockRuntime } from '../src/mocks/browserMockRuntime';
@@ -325,6 +333,31 @@ describe('local usage refresh preferences', () => {
       saveAgentUsageRefreshInterval(3_600_000);
       expect(save).toHaveBeenCalledWith('cpa-gui.usage-agent-refresh-interval.v1', '3600000');
     } finally { save.mockRestore(); }
+  });
+
+  it('shows auto-sync reminders for any enabled interval and respects one-time global dismissal', () => {
+    expect(shouldShowAgentUsageAutoSyncHint(0)).toBe(false);
+    expect(shouldShowGlobalAgentUsageAutoSyncNotice(0, false)).toBe(false);
+    expect(shouldShowGlobalAgentUsageAutoSyncNotice(0, true)).toBe(false);
+    for (const interval of AGENT_USAGE_REFRESH_INTERVALS.filter((v) => v > 0)) {
+      expect(shouldShowAgentUsageAutoSyncHint(interval)).toBe(true);
+      expect(shouldShowGlobalAgentUsageAutoSyncNotice(interval, false)).toBe(true);
+      expect(shouldShowGlobalAgentUsageAutoSyncNotice(interval, true)).toBe(false);
+    }
+
+    const read = spyOn(usagePreferences, 'getItem');
+    const save = spyOn(usagePreferences, 'setItem').mockImplementation(() => {});
+    try {
+      read.mockReturnValue(null);
+      expect(isAgentUsageAutoSyncNoticeDismissed()).toBe(false);
+      read.mockReturnValue('1');
+      expect(isAgentUsageAutoSyncNoticeDismissed()).toBe(true);
+      dismissAgentUsageAutoSyncNotice();
+      expect(save).toHaveBeenCalledWith(AGENT_USAGE_AUTO_SYNC_NOTICE_DISMISSED_KEY, '1');
+    } finally {
+      read.mockRestore();
+      save.mockRestore();
+    }
   });
 });
 

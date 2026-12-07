@@ -388,6 +388,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .notice-box p { margin: 2px 0 0; color: var(--color-text-secondary); font-size: var(--font-size-meta); line-height: 1.5; }
 .notice-text { color: var(--notice-color); }
 .notice-text.notice-info { --notice-color: var(--color-text-muted); }
+.app-agent-auto-sync-notice { flex: none; margin-bottom: 14px; align-items: center; }
+.app-agent-auto-sync-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.app-agent-auto-sync-notice-actions .compact-button { margin-top: 0; }
+.agent-usage-storage-auto-sync-notice { margin-top: 14px; align-items: center; }
 .action-feedback.inline-notice { width: 100%; margin: 10px 0; }
 .action-feedback.inline-notice .action-feedback-text { max-height: min(160px, 25vh); overflow-y: auto; overflow-x: hidden; white-space: pre-wrap; padding-right: 4px; }
 .action-feedback.inline-notice .action-feedback-text:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
