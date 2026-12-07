@@ -2,20 +2,12 @@
 
 @import './tokens/index.css' layer(tokens);
 @import '../styles.css' layer(components);
-@import './feature-pages.css' layer(components);
 @import './surfaces.css' layer(components);
 @import './ui-refinements.css' layer(components);
 @import './responsive-shell-usage.css' layer(components);
 @import './sidebar.css' layer(components);
-@import './responsive-providers.css' layer(components);
-@import './responsive-agents.css' layer(components);
-@import './agent-system-prompt.css' layer(components);
-@import './responsive-settings.css' layer(components);
-@import './config-settings.css' layer(components);
 @import './subpage-navigation.css' layer(components);
-@import '../pages/UsageEventsView.css' layer(components);
-@import './usage-subpages.css' layer(components);
-@import '../pages/AgentClientList.css' layer(components);
+@import './shared-post-surface.css' layer(components);
 @import './workspace-white.css' layer(components);
 @import './search-controls.css' layer(components);
 @import './select-controls.css' layer(components);

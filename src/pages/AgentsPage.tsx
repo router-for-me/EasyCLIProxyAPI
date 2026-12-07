@@ -58,6 +58,10 @@ import { DeepSeekHarnessCatalogDialog } from './DeepSeekHarnessCatalogDialog';
 import { AgentSystemPromptDialog } from './AgentSystemPromptDialog';
 import { AgentConfigBackupDialog } from './AgentConfigBackupDialog';
 import { AgentClientList } from './AgentClientList';
+import '../styles/agents-page.css';
+import '../styles/responsive-agents.css';
+import '../styles/agent-system-prompt.css';
+import '../styles/providers-shared.css';
 import {
   AgentConfigManagementPanel, AgentConfigurationFeedback, AgentConnectBlockNotice,
   AgentRunControls, connectBlockNoticeText,

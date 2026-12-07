@@ -23,64 +23,45 @@ import { usageModelDetails } from '../services/usageModel';
 import { formatDuration, formatUsageNumber } from '../services/usageNumber';
 import { usagePreferences } from '../services/usagePreferences';
 import { usageProviderDetails } from '../services/usageProvider';
+import './UsageEventsView.css';
 
 export type { UsageEventPage, UsageRecord } from '../services/usage';
 
 const TIME_OPTS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false };
 const DATE_OPTS: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit' };
-const COST_OPTS: Intl.NumberFormatOptions = {
-  style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 6,
-};
+const COST_OPTS: Intl.NumberFormatOptions = { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2, maximumFractionDigits: 6 };
 const INT_OPTS: Intl.NumberFormatOptions = {};
 const VIRTUAL_THRESHOLD = 60;
 const ESTIMATED_ROW_HEIGHT = 56;
 const VIRTUAL_OVERSCAN = 12;
 
-const compactNumber = (value: number) => formatUsageNumber(value, getCurrentLocale());
-const compactDuration = (value: number) => formatDuration(value, getCurrentLocale());
-const formatExactNumber = (value: number) => formatCachedNumber(getCurrentLocale(), value, INT_OPTS);
-const formatUsdCost = (value: number) => formatCachedNumber(getCurrentLocale(), value, COST_OPTS);
-
-const durationTone = (value: number | null | undefined) =>
-  value == null || !Number.isFinite(value) || value < 0 ? undefined : value >= 30_000 ? 'tone-bad' : value >= 15_000 ? 'tone-warn' : 'tone-good';
-
-const formatTime = (value: string) => {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : formatCachedDate(getCurrentLocale(), date, TIME_OPTS);
-};
-const formatEventDate = (value: string) => {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : formatCachedDate(getCurrentLocale(), date, DATE_OPTS);
-};
+const compactNumber = (v: number) => formatUsageNumber(v, getCurrentLocale());
+const compactDuration = (v: number) => formatDuration(v, getCurrentLocale());
+const formatExactNumber = (v: number) => formatCachedNumber(getCurrentLocale(), v, INT_OPTS);
+const formatUsdCost = (v: number) => formatCachedNumber(getCurrentLocale(), v, COST_OPTS);
+const durationTone = (v: number | null | undefined) => (v == null || !Number.isFinite(v) || v < 0 ? undefined : v >= 30_000 ? 'tone-bad' : v >= 15_000 ? 'tone-warn' : 'tone-good');
+const formatTime = (v: string) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? v : formatCachedDate(getCurrentLocale(), d, TIME_OPTS); };
+const formatEventDate = (v: string) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : formatCachedDate(getCurrentLocale(), d, DATE_OPTS); };
 
 type EventColumnKey = 'time' | 'model' | 'provider' | 'source' | 'key' | 'cache' | 'cost' | 'total' | 'result' | 'latency' | 'speed' | 'request';
 type EventColumnDef = { key: EventColumnKey; labelKey: MessageKey; defaultWidth: number; minWidth: number; align: 'left' | 'center' | 'right' };
 
-const EVENT_COLUMNS: readonly EventColumnDef[] = [
-  { key: 'time', labelKey: 'usage.column.time', defaultWidth: 104, minWidth: 84, align: 'left' },
-  { key: 'model', labelKey: 'usage.column.model', defaultWidth: 146, minWidth: 112, align: 'left' },
-  { key: 'source', labelKey: 'usage.column.source', defaultWidth: 104, minWidth: 92, align: 'left' },
-  { key: 'key', labelKey: 'usage.column.key', defaultWidth: 132, minWidth: 100, align: 'left' },
-  { key: 'provider', labelKey: 'usage.column.provider', defaultWidth: 92, minWidth: 84, align: 'left' },
-  { key: 'result', labelKey: 'usage.column.result', defaultWidth: 116, minWidth: 80, align: 'left' },
-  { key: 'total', labelKey: 'usage.column.tokens', defaultWidth: 108, minWidth: 96, align: 'left' },
-  { key: 'cache', labelKey: 'usage.column.cache', defaultWidth: 86, minWidth: 80, align: 'left' },
-  { key: 'latency', labelKey: 'usage.column.latency', defaultWidth: 114, minWidth: 100, align: 'center' },
-  { key: 'speed', labelKey: 'usage.column.speed', defaultWidth: 86, minWidth: 72, align: 'left' },
-  { key: 'cost', labelKey: 'usage.column.cost', defaultWidth: 92, minWidth: 84, align: 'left' },
-  { key: 'request', labelKey: 'usage.column.request', defaultWidth: 128, minWidth: 88, align: 'left' },
-] as const;
+const EVENT_COLUMNS: readonly EventColumnDef[] = ([
+  ['time', 'usage.column.time', 104, 84, 'left'], ['model', 'usage.column.model', 146, 112, 'left'],
+  ['source', 'usage.column.source', 104, 92, 'left'], ['key', 'usage.column.key', 132, 100, 'left'],
+  ['provider', 'usage.column.provider', 92, 84, 'left'], ['result', 'usage.column.result', 116, 80, 'left'],
+  ['total', 'usage.column.tokens', 108, 96, 'left'], ['cache', 'usage.column.cache', 86, 80, 'left'],
+  ['latency', 'usage.column.latency', 114, 100, 'center'], ['speed', 'usage.column.speed', 86, 72, 'left'],
+  ['cost', 'usage.column.cost', 92, 84, 'left'], ['request', 'usage.column.request', 128, 88, 'left'],
+] as const).map(([key, labelKey, defaultWidth, minWidth, align]) => ({ key, labelKey, defaultWidth, minWidth, align }));
 
 const DEFAULT_EVENT_VISIBLE_COLUMNS: readonly EventColumnKey[] = ['time', 'model', 'source', 'key', 'result', 'total', 'cache', 'latency', 'speed', 'cost'];
 const EVENT_COL_WIDTHS_STORAGE_KEY = 'cpa-gui.usage-events-col-widths.v4';
 const EVENT_VISIBLE_COLS_STORAGE_KEY = 'cpa-gui.usage-events-visible-cols.v6';
 const EVENT_COLLAPSE_ERRORS_KEY = 'cpa-gui.usage-events-collapse-errors.v1';
 const getAllEventColumnKeys = () => EVENT_COLUMNS.map((c) => c.key);
-
-const firstStored = (keys: readonly string[]) => {
-  for (const k of keys) { const v = usagePreferences.getItem(k); if (v != null) return v; }
-  return null;
-};
+const defaultWidthsMap = () => Object.fromEntries(EVENT_COLUMNS.map((c) => [c.key, c.defaultWidth])) as Record<EventColumnKey, number>;
+const firstStored = (keys: readonly string[]) => { for (const k of keys) { const v = usagePreferences.getItem(k); if (v != null) return v; } return null; };
 
 export const getInitialVisibleColumns = (): EventColumnKey[] => {
   try {
@@ -97,23 +78,18 @@ export const getInitialVisibleColumns = (): EventColumnKey[] => {
 };
 
 export const getInitialCollapseErrors = (): boolean => {
-  try {
-    const raw = usagePreferences.getItem(EVENT_COLLAPSE_ERRORS_KEY);
-    if (raw === '0' || raw === 'false') return false;
-  } catch {}
+  try { const raw = usagePreferences.getItem(EVENT_COLLAPSE_ERRORS_KEY); if (raw === '0' || raw === 'false') return false; } catch {}
   return true;
 };
 
 export const getInitialColumnWidths = (): Record<EventColumnKey, number> => {
-  const initial = Object.fromEntries(EVENT_COLUMNS.map((c) => [c.key, c.defaultWidth])) as Record<EventColumnKey, number>;
+  const initial = defaultWidthsMap();
   try {
     const raw = firstStored([EVENT_COL_WIDTHS_STORAGE_KEY, 'cpa-gui.usage-events-col-widths.v3', 'cpa-gui.usage-events-col-widths.v2', 'cpa-gui.usage-events-col-widths.v1']);
     const parsed = raw ? JSON.parse(raw) : null;
     if (parsed && typeof parsed === 'object') {
       for (const col of EVENT_COLUMNS) {
-        if (typeof parsed[col.key] === 'number' && Number.isFinite(parsed[col.key]) && parsed[col.key] >= col.minWidth) {
-          initial[col.key] = Math.min(800, Math.round(parsed[col.key]));
-        }
+        if (typeof parsed[col.key] === 'number' && Number.isFinite(parsed[col.key]) && parsed[col.key] >= col.minWidth) initial[col.key] = Math.min(800, Math.round(parsed[col.key]));
       }
     }
   } catch {}
@@ -137,47 +113,28 @@ function usageEventsCsv(records: UsageRecord[]) {
 function TableTopScrollbar({ tableWrapRef }: { tableWrapRef: React.RefObject<HTMLDivElement | null> }) {
   const scrollbarRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLTableElement | null>(null);
-
   useEffect(() => {
     const [scrollbar, track, tableWrap] = [scrollbarRef.current, trackRef.current, tableWrapRef.current];
     if (!scrollbar || !track || !tableWrap) return;
-    let [lastScrollbarLeft, lastTableLeft] = [scrollbar.scrollLeft, tableWrap.scrollLeft];
-    const syncTable = () => {
-      if (scrollbar.scrollLeft === lastScrollbarLeft) return;
-      lastScrollbarLeft = scrollbar.scrollLeft;
-      tableWrap.scrollLeft = lastScrollbarLeft;
-      lastTableLeft = tableWrap.scrollLeft;
-    };
-    const syncScrollbar = () => {
-      if (tableWrap.scrollLeft === lastTableLeft) return;
-      lastTableLeft = tableWrap.scrollLeft;
-      scrollbar.scrollLeft = lastTableLeft;
-      lastScrollbarLeft = scrollbar.scrollLeft;
-    };
+    let [lastBar, lastTable] = [scrollbar.scrollLeft, tableWrap.scrollLeft];
+    const syncTable = () => { if (scrollbar.scrollLeft !== lastBar) { lastBar = scrollbar.scrollLeft; tableWrap.scrollLeft = lastBar; lastTable = tableWrap.scrollLeft; } };
+    const syncBar = () => { if (tableWrap.scrollLeft !== lastTable) { lastTable = tableWrap.scrollLeft; scrollbar.scrollLeft = lastTable; lastBar = scrollbar.scrollLeft; } };
     const updateLayout = () => {
       const maxScroll = Math.max(0, tableWrap.scrollWidth - tableWrap.clientWidth);
       const left = Math.min(tableWrap.scrollLeft, maxScroll);
       track.style.width = `${scrollbar.clientWidth + maxScroll}px`;
       scrollbar.classList.toggle('is-hidden', maxScroll <= 0);
-      tableWrap.scrollLeft = left;
-      scrollbar.scrollLeft = left;
-      lastTableLeft = tableWrap.scrollLeft;
-      lastScrollbarLeft = scrollbar.scrollLeft;
+      tableWrap.scrollLeft = scrollbar.scrollLeft = left;
+      lastTable = tableWrap.scrollLeft; lastBar = scrollbar.scrollLeft;
     };
     updateLayout();
     scrollbar.addEventListener('scroll', syncTable, { passive: true });
-    tableWrap.addEventListener('scroll', syncScrollbar, { passive: true });
+    tableWrap.addEventListener('scroll', syncBar, { passive: true });
     const ro = new ResizeObserver(updateLayout);
-    ro.observe(tableWrap);
-    ro.observe(scrollbar);
+    ro.observe(tableWrap); ro.observe(scrollbar);
     if (tableWrap.firstElementChild) ro.observe(tableWrap.firstElementChild);
-    return () => {
-      scrollbar.removeEventListener('scroll', syncTable);
-      tableWrap.removeEventListener('scroll', syncScrollbar);
-      ro.disconnect();
-    };
+    return () => { scrollbar.removeEventListener('scroll', syncTable); tableWrap.removeEventListener('scroll', syncBar); ro.disconnect(); };
   }, [tableWrapRef]);
-
   return (
     <div ref={scrollbarRef} className="usage-table-top-scrollbar" aria-hidden="true">
       <table ref={trackRef} style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse' }}>
@@ -187,8 +144,9 @@ function TableTopScrollbar({ tableWrapRef }: { tableWrapRef: React.RefObject<HTM
   );
 }
 
+const usageResultState = (r: UsageRecord) => (r.canceled ? 'canceled' : r.failed ? 'failed' : 'success');
 function usageResultDetail(record: UsageRecord) {
-  const state = record.canceled ? 'canceled' : record.failed ? 'failed' : 'success';
+  const state = usageResultState(record);
   return [record.failure_status > 0 && (state !== 'success' || record.failure_status >= 400) ? `HTTP ${record.failure_status}` : '', record.failure_body.trim()].filter(Boolean).join(' · ');
 }
 
@@ -200,37 +158,27 @@ function CopyErrorButton({ detail, onCopy }: { detail: string; onCopy: (detail: 
 function UsageResultCell({ record, onCopyError }: { record: UsageRecord; onCopyError: (detail: string) => void }) {
   const { t } = useI18n();
   const privacy = usePrivacyMask();
-  const state = record.canceled ? 'canceled' : record.failed ? 'failed' : 'success';
+  const state = usageResultState(record);
   const detail = usageResultDetail(record);
   const shownDetail = privacy.text(detail);
   return (
     <td className="usage-result-cell align-left" title={shownDetail || t(`usage.result.${state}`)}>
       <span className={`usage-result ${state}`}><span className="usage-result-dot" />{t(`usage.result.${state}`)}</span>
-      {detail ? (
-        <div className={`usage-result-detail-line${state === 'success' ? '' : ' usage-result-detail'}`}>
-          <small title={shownDetail}>{shownDetail}</small>
-          <CopyErrorButton detail={detail} onCopy={onCopyError} />
-        </div>
-      ) : null}
+      {detail ? <div className={`usage-result-detail-line${state === 'success' ? '' : ' usage-result-detail'}`}><small title={shownDetail}>{shownDetail}</small><CopyErrorButton detail={detail} onCopy={onCopyError} /></div> : null}
     </td>
   );
 }
 
 // Top-level FunctionDeclaration preserved for AST localization tests; wrapped via MemoUsageEventCell below.
-function UsageEventCell({
-  record, columnKey, noRemarkLabel, showDate, dateLabel, compact, speedMode = 'total', onCopyError,
-}: {
-  record: UsageRecord;
-  columnKey: EventColumnKey;
-  noRemarkLabel: string;
-  showDate?: boolean;
-  dateLabel?: string;
-  compact?: boolean;
-  speedMode?: GenerationSpeedMode;
-  onCopyError: (detail: string) => void;
+function UsageEventCell({ record, columnKey, noRemarkLabel, showDate, dateLabel, compact, speedMode = 'total', onCopyError }: {
+  record: UsageRecord; columnKey: EventColumnKey; noRemarkLabel: string; showDate?: boolean; dateLabel?: string;
+  compact?: boolean; speedMode?: GenerationSpeedMode; onCopyError: (detail: string) => void;
 }) {
   const { t, formatDate } = useI18n();
   const privacy = usePrivacyMask();
+  const tokenMetric = (cls: string, icon: ReactNode, labelKey: MessageKey, val: number, exact: string) => (
+    <span className={cls} title={`${t(labelKey)}: ${exact}`} aria-label={`${t(labelKey)}: ${val}`}>{icon}{compactNumber(val)}</span>
+  );
 
   switch (columnKey) {
     case 'time':
@@ -266,10 +214,9 @@ function UsageEventCell({
     }
     case 'cost': {
       const cost = record.cost;
-      const amount = cost ? formatUsdCost(cost.total) : '—';
       return (
         <td className="usage-td-cost usage-stacked-cell align-left" title={cost ? t('usage.cost.hint', { model: cost.pricing_model }) : t('usage.cost.unpriced')}>
-          <strong>{amount}</strong>
+          <strong>{cost ? formatUsdCost(cost.total) : '—'}</strong>
           {!cost ? <small>{t('usage.cost.unpriced')}</small> : null}
         </td>
       );
@@ -301,30 +248,26 @@ function UsageEventCell({
       );
     }
     case 'cache': {
-      const readStr = formatExactNumber(record.tokens.cache_read_tokens);
-      const createStr = formatExactNumber(record.tokens.cache_creation_tokens);
+      const [readStr, createStr] = [formatExactNumber(record.tokens.cache_read_tokens), formatExactNumber(record.tokens.cache_creation_tokens)];
       return (
         <td className="usage-td-token usage-td-cache align-left"
           title={`${t('usage.token.cacheRead')}: ${readStr} tokens${record.tokens.cache_creation_tokens > 0 ? ` / ${t('usage.token.cacheCreation')}: ${createStr} tokens` : ''}`}>
           <strong>{formatCacheReadRate({ inputTokens: record.tokens.input_tokens, cacheReadTokens: record.tokens.cache_read_tokens })}</strong>
-          <div className="usage-event-metrics"><span className="tone-cache-read" title={`${t('usage.token.cacheRead')}: ${readStr}`} aria-label={`${t('usage.token.cacheRead')}: ${record.tokens.cache_read_tokens}`}><Database size={11} aria-hidden="true" />{compactNumber(record.tokens.cache_read_tokens)}</span></div>
-          <div className="usage-event-metrics usage-cache-write"><span className="tone-cache-write" title={`${t('usage.token.cacheCreation')}: ${createStr}`} aria-label={`${t('usage.token.cacheCreation')}: ${record.tokens.cache_creation_tokens}`}><DatabaseZap size={11} aria-hidden="true" />{compactNumber(record.tokens.cache_creation_tokens)}</span></div>
+          <div className="usage-event-metrics">{tokenMetric('tone-cache-read', <Database size={11} aria-hidden="true" />, 'usage.token.cacheRead', record.tokens.cache_read_tokens, readStr)}</div>
+          <div className="usage-event-metrics usage-cache-write">{tokenMetric('tone-cache-write', <DatabaseZap size={11} aria-hidden="true" />, 'usage.token.cacheCreation', record.tokens.cache_creation_tokens, createStr)}</div>
         </td>
       );
     }
     case 'total': {
-      const [totStr, inStr, outStr, reasStr] = [
-        formatExactNumber(record.tokens.total_tokens), formatExactNumber(record.tokens.input_tokens),
-        formatExactNumber(record.tokens.output_tokens), formatExactNumber(record.tokens.reasoning_tokens),
-      ];
+      const [totStr, inStr, outStr, reasStr] = [record.tokens.total_tokens, record.tokens.input_tokens, record.tokens.output_tokens, record.tokens.reasoning_tokens].map(formatExactNumber);
       return (
         <td className="usage-td-token usage-td-total align-left"
           title={compact ? `${totStr} tokens · ${t('usage.column.input')}: ${inStr} · ${t('usage.column.output')}: ${outStr} · ${t('usage.column.reasoning')}: ${reasStr}` : `${totStr} tokens`}>
           <strong>{compactNumber(record.tokens.total_tokens)}</strong>
-          <div className="usage-event-metrics"><span className="tone-input" title={`${t('usage.column.input')}: ${inStr}`} aria-label={`${t('usage.column.input')}: ${record.tokens.input_tokens}`}><ArrowUp size={11} aria-hidden="true" />{compactNumber(record.tokens.input_tokens)}</span></div>
+          <div className="usage-event-metrics">{tokenMetric('tone-input', <ArrowUp size={11} aria-hidden="true" />, 'usage.column.input', record.tokens.input_tokens, inStr)}</div>
           <div className="usage-event-metrics">
-            <span className="tone-output" title={`${t('usage.column.output')}: ${outStr}`} aria-label={`${t('usage.column.output')}: ${record.tokens.output_tokens}`}><ArrowDown size={11} aria-hidden="true" />{compactNumber(record.tokens.output_tokens)}</span>
-            <span className="tone-reasoning" title={`${t('usage.column.reasoning')}: ${reasStr}`} aria-label={`${t('usage.column.reasoning')}: ${record.tokens.reasoning_tokens}`}><Brain size={11} aria-hidden="true" />{compactNumber(record.tokens.reasoning_tokens)}</span>
+            {tokenMetric('tone-output', <ArrowDown size={11} aria-hidden="true" />, 'usage.column.output', record.tokens.output_tokens, outStr)}
+            {tokenMetric('tone-reasoning', <Brain size={11} aria-hidden="true" />, 'usage.column.reasoning', record.tokens.reasoning_tokens, reasStr)}
           </div>
         </td>
       );
@@ -354,25 +297,16 @@ const MemoUsageEventCell = memo(UsageEventCell);
 const UsageEventRow = memo(function UsageEventRow({
   record, visibleColumns, noRemarkLabel, showDate, dateLabel, compact, speedMode, collapseErrors, isSelected, onSelect, onCopyError,
 }: {
-  record: UsageRecord;
-  visibleColumns: readonly EventColumnDef[];
-  noRemarkLabel: string;
-  showDate: boolean;
-  dateLabel: string;
-  compact: boolean;
-  speedMode: GenerationSpeedMode;
-  collapseErrors: boolean;
-  isSelected: boolean;
-  onSelect: (record: UsageRecord) => void;
-  onCopyError: (detail: string) => void;
+  record: UsageRecord; visibleColumns: readonly EventColumnDef[]; noRemarkLabel: string; showDate: boolean; dateLabel: string;
+  compact: boolean; speedMode: GenerationSpeedMode; collapseErrors: boolean; isSelected: boolean;
+  onSelect: (record: UsageRecord) => void; onCopyError: (detail: string) => void;
 }) {
   const privacy = usePrivacyMask();
   const detail = collapseErrors ? '' : usageResultDetail(record);
   return (
     <Fragment>
       <tr className={`usage-event-row${isSelected ? ' is-selected' : ''}`} onClick={(e) => {
-        if ((e.target as HTMLElement | null)?.closest('button, a, input, select, [role="button"]')) return;
-        onSelect(record);
+        if (!(e.target as HTMLElement | null)?.closest('button, a, input, select, [role="button"]')) onSelect(record);
       }}>
         {visibleColumns.map((col) => (
           <MemoUsageEventCell key={col.key} record={record} columnKey={col.key} noRemarkLabel={noRemarkLabel}
@@ -389,23 +323,16 @@ const UsageEventRow = memo(function UsageEventRow({
 });
 
 export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, loading = false }: {
-  events: UsageEventPage;
-  pageSize: number;
-  query: UsageEventQuery;
-  onPage: (page: number) => void;
-  onPageSizeChange: (pageSize: number) => void;
-  loading?: boolean;
+  events: UsageEventPage; pageSize: number; query: UsageEventQuery;
+  onPage: (page: number) => void; onPageSizeChange: (pageSize: number) => void; loading?: boolean;
 }) {
   const { t } = useI18n();
   const [widths, setWidths] = useState<Record<EventColumnKey, number>>(getInitialColumnWidths);
   const widthsRef = useRef(widths);
   const [visibleColumnKeys, setVisibleColumnKeys] = useState<EventColumnKey[]>(getInitialVisibleColumns);
-  const [columnSettingsOpen, setColumnSettingsOpen] = useState(false);
   const [collapseErrors, setCollapseErrors] = useState(getInitialCollapseErrors);
-  const [draftCollapseErrors, setDraftCollapseErrors] = useState(collapseErrors);
   const [speedMode, setCurrentSpeedMode] = useState<GenerationSpeedMode>(getSpeedMode);
-  const [draftSpeedMode, setDraftSpeedMode] = useState<GenerationSpeedMode>(getSpeedMode);
-  const [draftVisibleColumnKeys, setDraftVisibleColumnKeys] = useState<EventColumnKey[]>(visibleColumnKeys);
+  const [colDraft, setColDraft] = useState<{ cols: EventColumnKey[]; collapseErrors: boolean; speedMode: GenerationSpeedMode } | null>(null);
   const [resizingCol, setResizingCol] = useState<EventColumnKey | null>(null);
   const [exporting, setExporting] = useState(false);
   const [keyword, setKeyword] = useState('');
@@ -414,12 +341,11 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
   const feedback = useAppNotice();
   const { showNotice } = feedback;
 
-  const copyError = useCallback((detail: string) => {
-    void copyTextToClipboard(detail).then(() => showNotice({ key: 'usage.events.errorCopied' }), () => showNotice({ key: 'common.copyFailed' }, 'error'));
+  const copyWithNotice = useCallback((text: string, key: MessageKey) => {
+    void copyTextToClipboard(text).then(() => showNotice({ key }), () => showNotice({ key: 'common.copyFailed' }, 'error'));
   }, [showNotice]);
-  const copyRecordJson = useCallback((record: UsageRecord) => {
-    void copyTextToClipboard(JSON.stringify(record, null, 2)).then(() => showNotice({ key: 'ui.phase3.eventJsonCopied' }), () => showNotice({ key: 'common.copyFailed' }, 'error'));
-  }, [showNotice]);
+  const copyError = useCallback((detail: string) => copyWithNotice(detail, 'usage.events.errorCopied'), [copyWithNotice]);
+  const copyRecordJson = useCallback((record: UsageRecord) => copyWithNotice(JSON.stringify(record, null, 2), 'ui.phase3.eventJsonCopied'), [copyWithNotice]);
 
   const visibleItems = useMemo(() => {
     const trimmed = keyword.trim().toLowerCase();
@@ -458,57 +384,39 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
     wrap.addEventListener('scroll', schedule, { passive: true });
     const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     ro?.observe(wrap);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      wrap.removeEventListener('scroll', schedule);
-      ro?.disconnect();
-    };
+    return () => { if (frame) window.cancelAnimationFrame(frame); wrap.removeEventListener('scroll', schedule); ro?.disconnect(); };
   }, [visibleItems.length]);
 
-  const visibleColumns = useMemo(() => {
-    const set = new Set(visibleColumnKeys);
-    return EVENT_COLUMNS.filter((c) => set.has(c.key));
-  }, [visibleColumnKeys]);
-  const isCompactDefault = useMemo(() => {
-    const set = new Set(visibleColumnKeys);
-    return visibleColumns.length === DEFAULT_EVENT_VISIBLE_COLUMNS.length && DEFAULT_EVENT_VISIBLE_COLUMNS.every((k) => set.has(k));
-  }, [visibleColumnKeys, visibleColumns.length]);
+  const visibleColumns = useMemo(() => { const set = new Set(visibleColumnKeys); return EVENT_COLUMNS.filter((c) => set.has(c.key)); }, [visibleColumnKeys]);
+  const isCompactDefault = useMemo(() => { const set = new Set(visibleColumnKeys); return visibleColumns.length === DEFAULT_EVENT_VISIBLE_COLUMNS.length && DEFAULT_EVENT_VISIBLE_COLUMNS.every((k) => set.has(k)); }, [visibleColumnKeys, visibleColumns.length]);
   const isCustomized = EVENT_COLUMNS.some((c) => widths[c.key] !== c.defaultWidth);
   const noRemarkLabel = t('usage.key.noRemark');
 
   const commitWidths = (next: Record<EventColumnKey, number>) => {
-    widthsRef.current = next;
-    setWidths(next);
+    widthsRef.current = next; setWidths(next);
     try { usagePreferences.setItem(EVENT_COL_WIDTHS_STORAGE_KEY, JSON.stringify(next)); } catch {}
   };
-  const resetAllWidths = () => commitWidths(Object.fromEntries(EVENT_COLUMNS.map((c) => [c.key, c.defaultWidth])) as Record<EventColumnKey, number>);
+  const resetAllWidths = () => commitWidths(defaultWidthsMap());
   const persistColumnWidth = (key: EventColumnKey, width: number) => commitWidths({ ...widthsRef.current, [key]: width });
 
-  const openColumnSettings = () => {
-    setDraftVisibleColumnKeys(visibleColumnKeys);
-    setDraftCollapseErrors(collapseErrors);
-    setDraftSpeedMode(speedMode);
-    setColumnSettingsOpen(true);
-  };
-  const toggleDraftColumn = (key: EventColumnKey) => setDraftVisibleColumnKeys((cur) => (
-    cur.includes(key) ? (cur.length > 1 ? cur.filter((k) => k !== key) : cur) : EVENT_COLUMNS.filter((c) => cur.includes(c.key) || c.key === key).map((c) => c.key)
-  ));
+  const openColumnSettings = () => setColDraft({ cols: visibleColumnKeys, collapseErrors, speedMode });
+  const toggleDraftColumn = (key: EventColumnKey) => setColDraft((cur) => cur && ({
+    ...cur,
+    cols: cur.cols.includes(key) ? (cur.cols.length > 1 ? cur.cols.filter((k) => k !== key) : cur.cols) : EVENT_COLUMNS.filter((c) => cur.cols.includes(c.key) || c.key === key).map((c) => c.key),
+  }));
   const applyColumnSettings = () => {
-    const next = draftVisibleColumnKeys.length ? draftVisibleColumnKeys : getAllEventColumnKeys();
+    if (!colDraft) return;
+    const next = colDraft.cols.length ? colDraft.cols : getAllEventColumnKeys();
     setVisibleColumnKeys(next);
-    try {
-      usagePreferences.setItem(EVENT_VISIBLE_COLS_STORAGE_KEY, JSON.stringify(next));
-      usagePreferences.setItem(EVENT_COLLAPSE_ERRORS_KEY, draftCollapseErrors ? '1' : '0');
-    } catch {}
-    setCollapseErrors(draftCollapseErrors);
-    setSpeedMode(draftSpeedMode);
-    setCurrentSpeedMode(draftSpeedMode);
-    setColumnSettingsOpen(false);
+    try { usagePreferences.setItem(EVENT_VISIBLE_COLS_STORAGE_KEY, JSON.stringify(next)); usagePreferences.setItem(EVENT_COLLAPSE_ERRORS_KEY, colDraft.collapseErrors ? '1' : '0'); } catch {}
+    setCollapseErrors(colDraft.collapseErrors);
+    setSpeedMode(colDraft.speedMode);
+    setCurrentSpeedMode(colDraft.speedMode);
+    setColDraft(null);
   };
 
   const resetSingleColumn = (key: EventColumnKey, e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+    e.preventDefault(); e.stopPropagation();
     const colDef = EVENT_COLUMNS.find((c) => c.key === key);
     if (colDef) persistColumnWidth(key, colDef.defaultWidth);
   };
@@ -523,11 +431,9 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
   };
 
   const handleResizeStart = (key: EventColumnKey, e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    resizeCleanupRef.current?.();
-    const startX = e.clientX;
+    e.preventDefault(); e.stopPropagation(); resizeCleanupRef.current?.();
     const colDef = EVENT_COLUMNS.find((c) => c.key === key);
+    const startX = e.clientX;
     const startWidth = widthsRef.current[key] ?? colDef?.defaultWidth ?? 100;
     const minWidth = colDef?.minWidth ?? 50;
     const table = e.currentTarget.closest('table');
@@ -548,17 +454,13 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
       if (!frame) frame = window.requestAnimationFrame(() => { frame = 0; paintWidth(currentWidth); });
     };
     const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('pointermove', onPointerMove); window.removeEventListener('pointerup', onPointerUp); window.removeEventListener('pointercancel', onPointerUp);
       if (frame) window.cancelAnimationFrame(frame);
       document.body.classList.remove('table-col-resizing');
       resizeCleanupRef.current = null;
     };
     const onPointerUp = () => { paintWidth(currentWidth); cleanup(); setResizingCol(null); commitWidths(widthsRef.current); };
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('pointermove', onPointerMove); window.addEventListener('pointerup', onPointerUp); window.addEventListener('pointercancel', onPointerUp);
     resizeCleanupRef.current = cleanup;
   };
 
@@ -585,9 +487,8 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
         if (items.length >= exported.total || page >= exported.totalPages) break;
       }
       const csv = usageEventsCsv(items);
-      if (capabilities.supportsNativeDialog && path) {
-        await saveUsageEventsExport({ path, contents: csv });
-      } else {
+      if (capabilities.supportsNativeDialog && path) await saveUsageEventsExport({ path, contents: csv });
+      else {
         const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
         const a = document.createElement('a');
         a.href = url; a.download = exportFileName; document.body.appendChild(a); a.click(); a.remove();
@@ -607,19 +508,18 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
       ) : events.items.length ? (
         <div ref={tableWrapRef} className="usage-table-wrap" tabIndex={0} role="region" aria-label={t('usage.events.title')}>
           <table className="usage-events-table" style={{ width: `${totalTableWidth}px` }}>
-            <colgroup>
-              {visibleColumns.map((col) => <col key={col.key} data-column={col.key} style={{ width: `${widthsRef.current[col.key] ?? widths[col.key]}px` }} />)}
-            </colgroup>
+            <colgroup>{visibleColumns.map((col) => <col key={col.key} data-column={col.key} style={{ width: `${widthsRef.current[col.key] ?? widths[col.key]}px` }} />)}</colgroup>
             <thead>
               <tr>
                 {visibleColumns.map((col) => {
                   const label = t(col.labelKey);
+                  const w = widthsRef.current[col.key] ?? widths[col.key];
                   return (
-                    <th key={col.key} className={`usage-th-${col.key} align-${col.align}`} style={{ width: `${widthsRef.current[col.key] ?? widths[col.key]}px` }}>
+                    <th key={col.key} className={`usage-th-${col.key} align-${col.align}`} style={{ width: `${w}px` }}>
                       <div className="usage-th-content" title={label}><span>{label}</span></div>
                       <div className={`usage-col-resizer ${resizingCol === col.key ? 'active' : ''}`} role="separator" tabIndex={0}
                         aria-label={`${label}: ${t('usage.events.resizeHint')}`} aria-orientation="vertical" aria-valuemin={col.minWidth} aria-valuemax={800}
-                        aria-valuenow={widthsRef.current[col.key] ?? widths[col.key]} title={t('usage.events.resizeHint')}
+                        aria-valuenow={w} title={t('usage.events.resizeHint')}
                         onPointerDown={(e) => handleResizeStart(col.key, e)} onDoubleClick={(e) => resetSingleColumn(col.key, e)} onKeyDown={(e) => handleResizeKeyDown(col.key, e)} />
                     </th>
                   );
@@ -631,10 +531,9 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
               {slicedItems.map((record, offset) => {
                 const index = winStart + offset;
                 const dateLabel = dateLabels[index];
-                const showDate = index === 0 || dateLabels[index - 1] !== dateLabel;
                 return (
                   <UsageEventRow key={record.row_id} record={record} visibleColumns={visibleColumns} noRemarkLabel={noRemarkLabel}
-                    showDate={showDate} dateLabel={dateLabel} compact={isCompactDefault} speedMode={speedMode} collapseErrors={collapseErrors}
+                    showDate={index === 0 || dateLabels[index - 1] !== dateLabel} dateLabel={dateLabel} compact={isCompactDefault} speedMode={speedMode} collapseErrors={collapseErrors}
                     isSelected={activeSelectedRecord?.row_id === record.row_id} onSelect={setSelectedRecord} onCopyError={copyError} />
                 );
               })}
@@ -643,9 +542,7 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
           </table>
           {!visibleItems.length && keyword.trim() ? (
             <EmptyState className="usage-empty usage-events-search-empty" icon={<Search size={18} />}
-              action={<button type="button" className="secondary-button small-button" onClick={() => setKeyword('')}>{t('ui.ux.clearFilters')}</button>}>
-              {t('usage.empty')}
-            </EmptyState>
+              action={<button type="button" className="secondary-button small-button" onClick={() => setKeyword('')}>{t('ui.ux.clearFilters')}</button>}>{t('usage.empty')}</EmptyState>
           ) : null}
         </div>
       ) : <EmptyState className="usage-empty" icon={<TriangleAlert size={18} />}>{t('usage.empty')}</EmptyState>}
@@ -661,17 +558,9 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
               : t('usage.events.rangeSummary', { start: startRecordNum, end: endRecordNum, total: compactNumber(events.total) })}
           </span>
           <div className="usage-events-actions">
-            <Button variant="secondary" size="sm" className="usage-col-settings-btn" onClick={openColumnSettings} title={t('usage.events.columnSettings')} aria-label={t('usage.events.columnSettings')} aria-haspopup="dialog" aria-expanded={columnSettingsOpen} icon={<Columns3 size={16} aria-hidden="true" />}>
-              <span>{t('usage.events.columns')}</span>
-            </Button>
-            {isCustomized ? (
-              <Button variant="secondary" size="sm" className="usage-col-reset-btn" onClick={resetAllWidths} title={t('usage.events.resetColumns')} aria-label={t('usage.events.resetColumns')} icon={<RotateCcw size={14} aria-hidden="true" />}>
-                <span>{t('usage.events.resetColumns')}</span>
-              </Button>
-            ) : null}
-            <Button variant="secondary" size="sm" disabled={loading || exporting || events.total === 0} onClick={() => void exportFilteredEvents()} title={t('usage.events.exportDescription')} icon={<Download size={14} aria-hidden="true" />}>
-              <span>{exporting ? t('usage.events.exporting') : t('usage.events.exportPage')}</span>
-            </Button>
+            <Button variant="secondary" size="sm" className="usage-col-settings-btn" onClick={openColumnSettings} title={t('usage.events.columnSettings')} aria-label={t('usage.events.columnSettings')} aria-haspopup="dialog" aria-expanded={Boolean(colDraft)} icon={<Columns3 size={16} aria-hidden="true" />}><span>{t('usage.events.columns')}</span></Button>
+            {isCustomized ? <Button variant="secondary" size="sm" className="usage-col-reset-btn" onClick={resetAllWidths} title={t('usage.events.resetColumns')} aria-label={t('usage.events.resetColumns')} icon={<RotateCcw size={14} aria-hidden="true" />}><span>{t('usage.events.resetColumns')}</span></Button> : null}
+            <Button variant="secondary" size="sm" disabled={loading || exporting || events.total === 0} onClick={() => void exportFilteredEvents()} title={t('usage.events.exportDescription')} icon={<Download size={14} aria-hidden="true" />}><span>{exporting ? t('usage.events.exporting') : t('usage.events.exportPage')}</span></Button>
           </div>
         </div>
         <div className="usage-pagination-controls">
@@ -686,21 +575,21 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
         </div>
       </div>
 
-      {columnSettingsOpen ? (
-        <Dialog className="config-dialog usage-column-dialog" tabIndex={-1} labelledBy="usage-column-dialog-title" onClose={() => setColumnSettingsOpen(false)} dismissOnBackdrop>
+      {colDraft ? (
+        <Dialog className="config-dialog usage-column-dialog" tabIndex={-1} labelledBy="usage-column-dialog-title" onClose={() => setColDraft(null)} dismissOnBackdrop>
           <div className="usage-column-dialog-heading">
             <div><Columns3 size={19} aria-hidden="true" /><h2 id="usage-column-dialog-title">{t('usage.events.columnSettings')}</h2></div>
-            <button type="button" className="icon-button quiet" onClick={() => setColumnSettingsOpen(false)} title={t('common.close')} aria-label={t('common.close')}><X size={17} /></button>
+            <button type="button" className="icon-button quiet" onClick={() => setColDraft(null)} title={t('common.close')} aria-label={t('common.close')}><X size={17} /></button>
           </div>
           <p className="usage-column-dialog-description">{t('usage.events.columnSettingsDescription')}</p>
           <div className="usage-column-dialog-controls">
             <label className="usage-error-collapse-setting">
               <span><strong>{t('usage.events.collapseErrors')}</strong><small>{t('usage.events.collapseErrorsHint')}</small></span>
-              <Switch checked={draftCollapseErrors} aria-label={t('usage.events.collapseErrors')} onChange={(e) => setDraftCollapseErrors(e.currentTarget.checked)} />
+              <Switch checked={colDraft.collapseErrors} aria-label={t('usage.events.collapseErrors')} onChange={(e) => setColDraft((c) => c && { ...c, collapseErrors: e.currentTarget.checked })} />
             </label>
             <div className="usage-error-collapse-setting">
               <span><strong>{t('usage.events.speedMode')}</strong><small>{t('usage.events.speedModeHint')}</small></span>
-              <Select value={draftSpeedMode} onChange={(e) => setDraftSpeedMode(e.currentTarget.value as GenerationSpeedMode)} aria-label={t('usage.events.speedMode')}>
+              <Select value={colDraft.speedMode} onChange={(e) => setColDraft((c) => c && { ...c, speedMode: e.currentTarget.value as GenerationSpeedMode })} aria-label={t('usage.events.speedMode')}>
                 <option value="total">{t('usage.events.speedModeTotal')}</option>
                 <option value="ttft">{t('usage.events.speedModeTtft')}</option>
               </Select>
@@ -708,10 +597,10 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
           </div>
           <div className="usage-column-options">
             {EVENT_COLUMNS.map((col) => {
-              const checked = draftVisibleColumnKeys.includes(col.key);
+              const checked = colDraft.cols.includes(col.key);
               return (
                 <label key={col.key} className="usage-column-option">
-                  <Checkbox checked={checked} disabled={checked && draftVisibleColumnKeys.length === 1} onChange={() => toggleDraftColumn(col.key)} />
+                  <Checkbox checked={checked} disabled={checked && colDraft.cols.length === 1} onChange={() => toggleDraftColumn(col.key)} />
                   <span>{t(col.labelKey)}</span>
                 </label>
               );
@@ -719,11 +608,11 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
           </div>
           <div className="usage-column-dialog-footer">
             <div className="usage-column-dialog-meta">
-              <span>{t('usage.events.columnsSelected', { selected: draftVisibleColumnKeys.length, total: EVENT_COLUMNS.length })}</span>
-              <button type="button" className="link-button muted usage-column-select-all" onClick={() => setDraftVisibleColumnKeys(getAllEventColumnKeys())}>{t('usage.events.selectAllColumns')}</button>
+              <span>{t('usage.events.columnsSelected', { selected: colDraft.cols.length, total: EVENT_COLUMNS.length })}</span>
+              <button type="button" className="link-button muted usage-column-select-all" onClick={() => setColDraft((c) => c && { ...c, cols: getAllEventColumnKeys() })}>{t('usage.events.selectAllColumns')}</button>
             </div>
             <div className="usage-column-dialog-actions">
-              <button type="button" className="secondary-button" onClick={() => setColumnSettingsOpen(false)}>{t('common.cancel')}</button>
+              <button type="button" className="secondary-button" onClick={() => setColDraft(null)}>{t('common.cancel')}</button>
               <button type="button" className="primary-button" onClick={applyColumnSettings}>{t('usage.events.applyColumns')}</button>
             </div>
           </div>
@@ -731,28 +620,24 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
       ) : null}
 
       {activeSelectedRecord ? (
-        <UsageEventDetailDrawer
-          record={activeSelectedRecord} speedMode={speedMode} noRemarkLabel={noRemarkLabel}
+        <UsageEventDetailDrawer record={activeSelectedRecord} speedMode={speedMode} noRemarkLabel={noRemarkLabel}
           hasPrev={selectedIndex > 0} hasNext={selectedIndex >= 0 && selectedIndex < visibleItems.length - 1}
           onPrev={() => { if (selectedIndex > 0) setSelectedRecord(visibleItems[selectedIndex - 1]); }}
           onNext={() => { if (selectedIndex >= 0 && selectedIndex < visibleItems.length - 1) setSelectedRecord(visibleItems[selectedIndex + 1]); }}
-          onCopyError={copyError} onCopyJson={() => copyRecordJson(activeSelectedRecord)} onClose={() => setSelectedRecord(null)}
-        />
+          onCopyError={copyError} onCopyJson={() => copyRecordJson(activeSelectedRecord)} onClose={() => setSelectedRecord(null)} />
       ) : null}
     </section>
   );
 }
 
-function UsageEventDetailDrawer({
-  record, speedMode, noRemarkLabel, hasPrev, hasNext, onPrev, onNext, onCopyError, onCopyJson, onClose,
-}: {
+function UsageEventDetailDrawer({ record, speedMode, noRemarkLabel, hasPrev, hasNext, onPrev, onNext, onCopyError, onCopyJson, onClose }: {
   record: UsageRecord; speedMode: GenerationSpeedMode; noRemarkLabel: string;
   hasPrev: boolean; hasNext: boolean; onPrev: () => void; onNext: () => void;
   onCopyError: (detail: string) => void; onCopyJson: () => void; onClose: () => void;
 }) {
   const { t, formatDate } = useI18n();
   const privacy = usePrivacyMask();
-  const state = record.canceled ? 'canceled' : record.failed ? 'failed' : 'success';
+  const state = usageResultState(record);
   const model = usageModelDetails(record.model, record.alias, record.response_model, record.reasoning_effort);
   const provider = usageProviderDetails(record.provider, record.auth_type);
   const errorDetail = usageResultDetail(record);

@@ -6,69 +6,36 @@ import { useConfirmation } from '../components/ConfirmationDialog';
 import { useI18n } from '../i18n';
 import { sensitiveWordsMessages } from '../i18n/sensitiveWords';
 import { templateText } from '../i18n/templateConfig';
-import {
-  getCoreSensitiveWordsSettings,
-  saveCoreSensitiveWordsSettings,
-  type SensitiveWordsSettings,
-} from '../services/coreSettings';
+import { getCoreSensitiveWordsSettings, saveCoreSensitiveWordsSettings, type SensitiveWordsSettings } from '../services/coreSettings';
 import { deepEqual } from '../services/providerGroups';
-import {
-  createWordEntryId,
-  fetchLatestSensitiveWordRules,
-  addCloudRules,
-  validateWordEntries,
-  duplicateWordGroups,
-  mergeDuplicateWords,
-  type WordEntry,
-  type SensitiveRule,
-} from '../services/sensitiveWords';
+import { addCloudRules, createWordEntryId, duplicateWordGroups, fetchLatestSensitiveWordRules, mergeDuplicateWords, validateWordEntries, type SensitiveRule, type WordEntry } from '../services/sensitiveWords';
+import '../styles/config-page.css';
+import '../styles/responsive-settings.css';
 
 const PROVIDERS = ['antigravity', 'devin'] as const;
 const KINDS = ['replace', 'obfuscate'] as const;
-const EMPTY_HINT: Record<string, string> = {
-  en: 'No rules added yet',
-  'pt-BR': 'Nenhuma regra adicionada',
-  ja: 'ルール未設定',
-};
+const EMPTY_HINT: Record<string, string> = { zh: '暂未配置规则', en: 'No rules added yet', 'pt-BR': 'Nenhuma regra adicionada', ja: 'ルール未設定' };
 
 const toEntries = (settings: SensitiveWordsSettings): WordEntry[] =>
   PROVIDERS.flatMap((provider) => [
-    ...settings[`${provider}SensitiveWords`].map((target) => ({
-      id: createWordEntryId(), provider, kind: 'obfuscate' as const, target, replacement: '',
-    })),
-    ...Object.entries(settings[`${provider}SensitiveWordsReplace`]).map(([target, replacement]) => ({
-      id: createWordEntryId(), provider, kind: 'replace' as const, target, replacement,
-    })),
+    ...settings[`${provider}SensitiveWords`].map((target) => ({ id: createWordEntryId(), provider, kind: 'obfuscate' as const, target, replacement: '' })),
+    ...Object.entries(settings[`${provider}SensitiveWordsReplace`]).map(([target, replacement]) => ({ id: createWordEntryId(), provider, kind: 'replace' as const, target, replacement })),
   ]).filter((row) => row.target.trim());
 
 const toSettings = (rows: WordEntry[]): SensitiveWordsSettings => {
-  const settings: SensitiveWordsSettings = {
-    antigravitySensitiveWords: [], devinSensitiveWords: [],
-    antigravitySensitiveWordsReplace: {}, devinSensitiveWordsReplace: {},
-  };
+  const settings: SensitiveWordsSettings = { antigravitySensitiveWords: [], devinSensitiveWords: [], antigravitySensitiveWordsReplace: {}, devinSensitiveWordsReplace: {} };
   for (const row of rows) {
     const target = row.target.trim();
     if (!target) continue;
-    if (row.kind === 'replace') {
-      Object.defineProperty(settings[`${row.provider}SensitiveWordsReplace`], target, {
-        value: row.replacement, enumerable: true, configurable: true, writable: true,
-      });
-    } else {
-      settings[`${row.provider}SensitiveWords`].push(target);
-    }
+    if (row.kind === 'replace') Object.defineProperty(settings[`${row.provider}SensitiveWordsReplace`], target, { value: row.replacement, enumerable: true, configurable: true, writable: true });
+    else settings[`${row.provider}SensitiveWords`].push(target);
   }
   return settings;
 };
 
-export type SensitiveWordsPageHandle = {
-  save: () => Promise<boolean>;
-  discardImmediate: () => Promise<void>;
-};
+export type SensitiveWordsPageHandle = { save: () => Promise<boolean>; discardImmediate: () => Promise<void> };
 
-export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?: boolean; onDirtyChange?: (dirty: boolean) => void }>(function SensitiveWordsPage(
-  { active = true, onDirtyChange } = {},
-  ref,
-) {
+export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?: boolean; onDirtyChange?: (dirty: boolean) => void }>(function SensitiveWordsPage({ active = true, onDirtyChange } = {}, ref) {
   const { t, locale } = useI18n();
   const st = (key: keyof typeof sensitiveWordsMessages) => templateText(sensitiveWordsMessages[key], locale);
   const { askConfirmation, confirmationDialog } = useConfirmation();
@@ -87,10 +54,8 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
   const dirty = useMemo(() => saved !== null && !deepEqual(settings, saved), [saved, settings]);
 
   const grouped = useMemo(() => {
-    const map = {
-      antigravity: { count: 0, replace: [] as WordEntry[], obfuscate: [] as WordEntry[], dupes: { replace: [] as typeof duplicates, obfuscate: [] as typeof duplicates } },
-      devin: { count: 0, replace: [] as WordEntry[], obfuscate: [] as WordEntry[], dupes: { replace: [] as typeof duplicates, obfuscate: [] as typeof duplicates } },
-    };
+    const bucket = () => ({ count: 0, replace: [] as WordEntry[], obfuscate: [] as WordEntry[], dupes: { replace: [] as typeof duplicates, obfuscate: [] as typeof duplicates } });
+    const map = { antigravity: bucket(), devin: bucket() };
     let total = 0;
     for (const row of rows) {
       map[row.provider][row.kind].push(row);
@@ -114,28 +79,24 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
     setSavedNotice(notice);
   };
 
-  const load = useCallback(async () => {
-    const token = ++session.current;
-    setBusy('load');
+  const runBusy = useCallback(async <T,>(mode: 'load' | 'save' | 'cloud', task: (token: number) => Promise<T>, fallback: T, opts?: { bump?: boolean; clearNotice?: boolean }): Promise<T> => {
+    const token = opts?.bump ? ++session.current : session.current;
+    setBusy(mode);
     setError('');
-    setSavedNotice(false);
-    try {
-      const result = await getCoreSensitiveWordsSettings();
-      if (token === session.current) applySaved(result, false);
-    } catch (cause) {
-      if (token === session.current) setError(String(cause));
-    } finally {
-      if (token === session.current) setBusy(null);
-    }
+    if (opts?.clearNotice) setSavedNotice(false);
+    try { return await task(token); }
+    catch (cause) { if (token === session.current) setError(String(cause)); return fallback; }
+    finally { if (token === session.current) setBusy(null); }
   }, []);
 
-  useEffect(() => {
-    void load();
-    return () => { ++session.current; };
-  }, [load]);
+  const load = useCallback(() => runBusy('load', async (token) => {
+    const result = await getCoreSensitiveWordsSettings();
+    if (token === session.current) applySaved(result, false);
+  }, undefined, { bump: true, clearNotice: true }), [runBusy]);
+
+  useEffect(() => { void load(); return () => { ++session.current; }; }, [load]);
 
   const changed = () => { setSavedNotice(false); setError(''); };
-
   const changeRule = (row: WordEntry, field: 'target' | 'replacement', value: string) => {
     setRows((current) => current.map((entry) => (entry.id === row.id ? { ...entry, [field]: value } : entry)));
     changed();
@@ -146,10 +107,7 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
     setRows((current) => [...current, rule]);
     changed();
     requestAnimationFrame(() =>
-      Array.from(document.querySelectorAll<HTMLElement>('.sw-inline-row'))
-        .find((el) => el.dataset.ruleId === rule.id)
-        ?.querySelector<HTMLTextAreaElement>('textarea')
-        ?.focus(),
+      Array.from(document.querySelectorAll<HTMLElement>('.sw-inline-row')).find((el) => el.dataset.ruleId === rule.id)?.querySelector<HTMLTextAreaElement>('textarea')?.focus(),
     );
   };
 
@@ -162,30 +120,18 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
   const save = useCallback(async (): Promise<boolean> => {
     if (!dirty) return true;
     if (invalid || busy !== null) return false;
-    const token = session.current;
-    setBusy('save');
-    setError('');
-    try {
+    return runBusy('save', async (token) => {
       const result = await saveCoreSensitiveWordsSettings({ expected: saved, settings });
       if (token === session.current) applySaved(result, true);
       return true;
-    } catch (cause) {
-      if (token === session.current) setError(String(cause));
-      return false;
-    } finally {
-      if (token === session.current) setBusy(null);
-    }
-  }, [busy, dirty, invalid, saved, settings]);
+    }, false);
+  }, [busy, dirty, invalid, runBusy, saved, settings]);
 
   useImperativeHandle(ref, () => ({ save, discardImmediate: load }), [load, save]);
 
   const addLatest = async () => {
     if (busy !== null) return;
-    const token = session.current;
-    setBusy('cloud');
-    setError('');
-    setSavedNotice(false);
-    try {
+    await runBusy('cloud', async (token) => {
       const catalog = await fetchLatestSensitiveWordRules();
       if (token !== session.current) return;
       const merged = addCloudRules(rows, catalog.rules);
@@ -193,30 +139,18 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
       if (validateWordEntries(merged)) { setError(st('cloudNotSaved')); return; }
       const result = await saveCoreSensitiveWordsSettings({ expected: saved, settings: toSettings(merged) });
       if (token === session.current) applySaved(result, true);
-    } catch (cause) {
-      if (token === session.current) setError(String(cause));
-    } finally {
-      if (token === session.current) setBusy(null);
-    }
+    }, undefined, { clearNotice: true });
   };
 
   const discard = async () => {
-    if (dirty && !(await askConfirmation({
-      title: t('config.sensitiveWords.discardTitle'),
-      message: t('config.sensitiveWords.discardMessage'),
-      confirmText: t('common.refresh'),
-    }))) return;
+    if (dirty && !(await askConfirmation({ title: t('config.sensitiveWords.discardTitle'), message: t('config.sensitiveWords.discardMessage'), confirmText: t('common.refresh') }))) return;
     await load();
   };
 
   return (
     <section className="panel surface-bare config-sensitive-words-panel sw-library">
       {confirmationDialog}
-      {error ? (
-        <Dialog alert size="sm" title={st('title')} onClose={() => setError('')}>
-          <p>{error}</p>
-        </Dialog>
-      ) : null}
+      {error ? <Dialog alert size="sm" title={st('title')} onClose={() => setError('')}><p>{error}</p></Dialog> : null}
       <div className="config-panel-heading">
         <div className="config-heading-title">
           <ShieldAlert size={16} aria-hidden="true" />
@@ -226,23 +160,18 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
         <div className="config-heading-actions">
           {undo ? (
             <button type="button" className="secondary-button compact-button ghost" disabled={busy !== null}
-              onClick={() => { setRows(undo.filter((row) => row.target.trim())); setUndo(null); changed(); }}>
-              {st('undo')}
-            </button>
+              onClick={() => { setRows(undo.filter((row) => row.target.trim())); setUndo(null); changed(); }}>{st('undo')}</button>
           ) : null}
           {!dirty && savedNotice ? <span className="state-pill success">{t('config.network.saved')}</span> : null}
           <button type="button" className="secondary-button compact-button sw-cloud-add" disabled={busy !== null || saved === null} onClick={() => void addLatest()}>
-            <Download size={15} />
-            {busy === 'cloud' ? st('syncing') : st('addLatest')}
+            <Download size={15} />{busy === 'cloud' ? st('syncing') : st('addLatest')}
           </button>
           <button type="button" className="secondary-button compact-button" disabled={busy !== null} onClick={() => void discard()}>
-            <RefreshCw size={15} />
-            {t('common.refresh')}
+            <RefreshCw size={15} />{t('common.refresh')}
           </button>
           {dirty ? (
             <button type="button" className="primary-button compact-button sw-save" disabled={busy !== null || invalid !== null} onClick={() => void save()}>
-              <Check size={15} aria-hidden="true" />
-              {busy === 'save' ? t('common.saving') : t('common.save')}
+              <Check size={15} aria-hidden="true" />{busy === 'save' ? t('common.saving') : t('common.save')}
             </button>
           ) : null}
         </div>
@@ -255,10 +184,7 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
             const bucket = grouped.map[provider];
             return (
               <details className="sw-provider-section" key={provider} open>
-                <summary>
-                  {providerLabel}
-                  <span className="sw-section-count">{bucket.count}</span>
-                </summary>
+                <summary>{providerLabel}<span className="sw-section-count">{bucket.count}</span></summary>
                 <div className="sw-provider-body">
                   {KINDS.map((kind) => {
                     const group = bucket[kind];
@@ -269,9 +195,7 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
                       <section className="sw-field-group" key={kind} aria-label={`${provider} ${label}`}>
                         <div className="sw-field-heading">
                           <h3>{label}</h3>
-                          <SettingsHelp label={`${providerLabel} ${label}`}>
-                            {st(kind === 'replace' ? 'replacementHelp' : provider === 'devin' ? 'systemWordsHelp' : 'obfuscationHelp')}
-                          </SettingsHelp>
+                          <SettingsHelp label={`${providerLabel} ${label}`}>{st(kind === 'replace' ? 'replacementHelp' : provider === 'devin' ? 'systemWordsHelp' : 'obfuscationHelp')}</SettingsHelp>
                         </div>
                         {groupDuplicates.length ? (
                           <div id={duplicateHintId} className="sw-duplicate-notices" aria-live="polite">
@@ -279,16 +203,11 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
                               <div className="sw-duplicate-notice" key={duplicate.entries[0].id}>
                                 <span>
                                   <strong>{st('duplicateWord')}：{duplicate.entries[0].target.trim()}</strong>
-                                  <span className="sw-duplicate-detail">
-                                    ×{duplicate.entries.length} · {st('caseInsensitive')}
-                                    {!duplicate.canMerge ? ` · ${st('differentReplacements')}` : ''}
-                                  </span>
+                                  <span className="sw-duplicate-detail">×{duplicate.entries.length} · {st('caseInsensitive')}{!duplicate.canMerge ? ` · ${st('differentReplacements')}` : ''}</span>
                                 </span>
                                 {duplicate.canMerge ? (
                                   <button type="button" className="secondary-button compact-button" disabled={busy !== null}
-                                    onClick={() => { setUndo(rows); setRows((current) => mergeDuplicateWords(current, duplicate)); changed(); }}>
-                                    {st('mergeDuplicates')}
-                                  </button>
+                                    onClick={() => { setUndo(rows); setRows((current) => mergeDuplicateWords(current, duplicate)); changed(); }}>{st('mergeDuplicates')}</button>
                                 ) : null}
                               </div>
                             ))}
@@ -305,53 +224,25 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
                             {group.map((row) => {
                               const isDup = duplicateIds.has(row.id);
                               return (
-                                <div
-                                  className={`sw-inline-row ${kind === 'replace' ? 'sw-inline-pair' : ''}`}
-                                  key={row.id}
-                                  data-rule-id={row.id}
-                                  onBlur={(event) => {
-                                    if (!row.target.trim() && !event.currentTarget.contains(event.relatedTarget)) {
-                                      setRows((current) => current.filter((entry) => entry.id !== row.id));
-                                    }
-                                  }}
-                                >
-                                  <textarea
-                                    className="config-network-input"
-                                    rows={1}
-                                    aria-label={`${provider} ${label} ${t('config.sensitiveWords.target')}`}
-                                    disabled={busy !== null}
-                                    aria-invalid={isDup || undefined}
-                                    aria-describedby={isDup ? duplicateHintId : undefined}
-                                    value={row.target}
-                                    onChange={(event) => changeRule(row, 'target', event.target.value)}
-                                  />
+                                <div className={`sw-inline-row ${kind === 'replace' ? 'sw-inline-pair' : ''}`} key={row.id} data-rule-id={row.id}
+                                  onBlur={(event) => { if (!row.target.trim() && !event.currentTarget.contains(event.relatedTarget)) setRows((current) => current.filter((entry) => entry.id !== row.id)); }}>
+                                  <textarea className="config-network-input" rows={1} aria-label={`${provider} ${label} ${t('config.sensitiveWords.target')}`} disabled={busy !== null}
+                                    aria-invalid={isDup || undefined} aria-describedby={isDup ? duplicateHintId : undefined} value={row.target} onChange={(event) => changeRule(row, 'target', event.target.value)} />
                                   {kind === 'replace' ? (
-                                    <textarea
-                                      className="config-network-input"
-                                      rows={1}
-                                      aria-label={`${provider} ${label} ${t('config.sensitiveWords.replacement')}`}
-                                      placeholder={st('emptyDeletes')}
-                                      disabled={busy !== null}
-                                      value={row.replacement}
-                                      onChange={(event) => changeRule(row, 'replacement', event.target.value)}
-                                    />
+                                    <textarea className="config-network-input" rows={1} aria-label={`${provider} ${label} ${t('config.sensitiveWords.replacement')}`}
+                                      placeholder={st('emptyDeletes')} disabled={busy !== null} value={row.replacement} onChange={(event) => changeRule(row, 'replacement', event.target.value)} />
                                   ) : null}
                                   <button type="button" className="secondary-button compact-button ghost" disabled={busy !== null}
-                                    aria-label={`${t('common.delete')} ${row.target}`} onClick={() => remove(row)}>
-                                    {t('common.delete')}
-                                  </button>
+                                    aria-label={`${t('common.delete')} ${row.target}`} onClick={() => remove(row)}>{t('common.delete')}</button>
                                 </div>
                               );
                             })}
                           </div>
                         ) : null}
                         <div className="sw-group-footer">
-                          {group.length === 0 ? (
-                            <span className="sw-empty-hint">{EMPTY_HINT[locale] ?? '暂未配置规则'}</span>
-                          ) : null}
+                          {group.length === 0 ? <span className="sw-empty-hint">{EMPTY_HINT[locale] ?? EMPTY_HINT.zh}</span> : null}
                           <button type="button" className="secondary-button compact-button sw-add" disabled={busy !== null} onClick={() => add(provider, kind)}>
-                            <Plus size={14} />
-                            {t('common.add')}
+                            <Plus size={14} />{t('common.add')}
                           </button>
                         </div>
                       </section>

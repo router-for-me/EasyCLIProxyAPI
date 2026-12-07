@@ -1,3 +1,4 @@
+@layer components {
 .version-source-row { display: flex; flex-wrap: wrap; gap: 16px 24px; }
 .version-source-copy { flex: 1 1 240px; }
 .version-source-control { grid-template-columns: minmax(0, 1fr) auto; width: min(360px, 100%); min-width: 0; }
@@ -10,8 +11,7 @@
   .app-release-notes-body { padding: 0 16px 16px; }
   .app-release-notes-footer { padding: 10px 16px; }
   .app-release-notes-markdown { gap: 14px 12px; }
-  .app-release-notes-markdown > .release-notes-category { max-width: 80px; }
-}
+  .app-release-notes-markdown > .release-notes-category { max-width: 80px; } }
 .config-page .config-panel-heading, .config-page .config-heading-actions, .config-page .config-network-section-heading { flex-wrap: wrap; }
 .config-page .config-panel-heading { gap: 10px 14px; }
 .config-page .config-heading-actions { margin-left: auto; }
@@ -20,20 +20,17 @@
 .config-network-field small, .config-diagnostics-setting-copy, .config-software-setting-copy { overflow-wrap: anywhere; }
 @container workspace (max-width: 900px) {
   .config-network-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .config-diagnostics-toggle-grid { grid-template-columns: minmax(0, 1fr); }
-}
+  .config-diagnostics-toggle-grid { grid-template-columns: minmax(0, 1fr); } }
 @container workspace (max-width: 700px) {
   .config-diagnostics-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .config-software-setting-row { gap: 16px; padding: 15px 16px; }
   .config-software-close-row { align-items: stretch; flex-direction: column; }
-  .config-software-select { width: 100%; min-width: 0; padding-left: 54px; }
-}
+  .config-software-select { width: 100%; min-width: 0; padding-left: 54px; } }
 @container workspace (max-width: 560px) {
   .config-network-grid, .config-diagnostics-fields { grid-template-columns: minmax(0, 1fr); }
   .config-network-grid { grid-auto-rows: auto; }
   .config-software-select { padding-left: 0; }
-  .config-heading-title h2 { white-space: normal; }
-}
+  .config-heading-title h2 { white-space: normal; } }
 .thinking-alias-list-panel { container: alias-list / inline-size; }
 .thinking-alias-dialog { container: alias-editor / inline-size; }
 .thinking-alias-field { min-width: 0; }
@@ -41,11 +38,9 @@
   .thinking-alias-row { grid-template-columns: minmax(0, 1fr) auto; }
   .thinking-alias-route { grid-column: 1 / -1; }
   .thinking-alias-badges { flex-wrap: wrap; justify-content: flex-start; }
-  .thinking-alias-actions { justify-content: flex-end; }
-}
+  .thinking-alias-actions { justify-content: flex-end; } }
 @container alias-editor (max-width: 580px) {
-  .thinking-effort-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
+  .thinking-effort-options { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .simple-mode-topbar, .simple-mode-topbar-right, .simple-mode-brand-title, .simple-mode-choice-title, .simple-mode-api-model-heading,
 .simple-mode-api-model-selection-heading {
   flex-wrap: wrap;
@@ -63,11 +58,10 @@
   .simple-mode-choice-grid, .simple-mode-api-fields { grid-template-columns: minmax(0, 1fr); }
   .simple-mode-api-actions, .simple-mode-task-footer { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; }
   .simple-mode-api-actions button, .simple-mode-task-footer > .primary-button, .simple-mode-task-footer > .secondary-button { width: auto; }
-  .simple-mode-task-footer > .primary-button { margin-left: auto; }
-}
+  .simple-mode-task-footer > .primary-button { margin-left: auto; } }
 @container workspace (max-width: 520px) {
   .simple-mode-api-model-options { grid-template-columns: minmax(0, 1fr); }
   .simple-mode-step-status-track { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .simple-mode-step-status-connector { display: none; }
-  .simple-mode-step-status-copy strong, .simple-mode-step-status-copy small { white-space: normal; overflow-wrap: anywhere; }
+  .simple-mode-step-status-copy strong, .simple-mode-step-status-copy small { white-space: normal; overflow-wrap: anywhere; } }
 }

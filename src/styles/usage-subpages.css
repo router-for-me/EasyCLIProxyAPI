@@ -1,13 +1,5 @@
-.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']):not([aria-labelledby='usage-tab-live-routing']),
-.usage-price-sync-dialog, .usage-column-dialog {
-  --usage-page-text: var(--usage-subpage-text); --usage-page-muted: var(--usage-subpage-muted);
-  --usage-page-border: var(--usage-subpage-border); --text-primary: var(--usage-page-text);
-  --text-secondary: var(--usage-page-text); --text-tertiary: var(--usage-page-muted); --text-quaternary: var(--usage-page-muted);
-  --border-secondary: var(--usage-page-border); --border-color: var(--usage-page-border);
-  --workspace-button-secondary-text: var(--usage-page-text); --workspace-button-secondary-border: var(--usage-error-copy-border);
-  --workspace-icon-button-quiet-color: var(--usage-page-text); --icon-button-quiet-border: var(--usage-error-copy-border);
-  color: var(--usage-page-text);
-}
+@layer components {
+
 .usage-price-sync-dialog {
   background: var(--bg-card); border-color: var(--usage-page-border); color: var(--usage-page-text);
   box-shadow: var(--usage-price-sync-shadow);
@@ -20,19 +12,6 @@
 :root .usage-records-page .usage-tab-panel .usage-request-log {
   --usage-log-text: var(--usage-page-text); --usage-log-muted: var(--usage-page-muted);
   --usage-log-line: var(--usage-page-border);
-}
-.usage-records-page .usage-tab-panel .usage-data-management-heading h2,
-.usage-records-page .usage-tab-panel .usage-data-management-action strong {
-  color: var(--usage-page-text);
-}
-.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']) :is( input:not([type='checkbox']):not([type='radio']), select, .usage-price-row-actions button, .secondary-button ),
-:root .app-dialog.usage-price-sync-dialog :is(input:not([type='checkbox']):not([type='radio']), .secondary-button),
-:root .app-dialog.usage-column-dialog :is(input:not([type='checkbox']):not([type='radio']), select, .secondary-button) {
-  background-color: var(--bg-card); color: var(--usage-page-text); border-color: var(--usage-page-border);
-}
-.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']) input::placeholder,
-.usage-price-sync-dialog input::placeholder, .usage-column-dialog input::placeholder {
-  color: var(--usage-page-muted); opacity: 1;
 }
 .usage-records-page .usage-tab-panel .usage-price-row-actions button:hover { background: var(--bg-hover); }
 .usage-records-page .usage-filter-item { width: auto; min-width: 0; padding: 0; overflow: hidden; }
@@ -115,3 +94,4 @@ body.table-col-resizing .usage-records-page .usage-request-log .usage-events-tab
 .usage-records-page .usage-request-log .usage-result.canceled { background: var(--bg-tertiary); color: var(--usage-page-muted); }
 .usage-records-page .usage-request-log .usage-event-metrics { justify-content: center; font-weight: 650; gap: 2px 7px; margin-top: 2px; }
 .usage-records-page .usage-request-log.usage-events-compact .usage-cache-write { display: none; }
+}

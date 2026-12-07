@@ -32,6 +32,9 @@ import { OAuthLoginDialog } from './OAuthLoginDialog';
 import { PluginOAuthProviders } from './PluginOAuthProviders';
 import { fetchOAuthAccounts, OAuthProviderCard } from './PluginShared';
 import { VertexLoginCard } from './VertexLoginCard';
+import '../styles/oauth-page.css';
+import '../styles/providers-shared.css';
+import '../styles/responsive-providers.css';
 
 type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'copilot' | 'meta';
 type OAuthProviderState = {
