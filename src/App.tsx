@@ -86,6 +86,7 @@ import { useThemePreference } from './theme';
 import { usePrivacyMode } from './privacy';
 import { ConfirmationProvider } from './components/ConfirmationDialog';
 import { Dialog } from './components/Dialog';
+import { Notice } from './components/Notice';
 import { registerOverlay } from './components/overlayStack';
 import { WorkspaceScrollbars } from './components/WorkspaceScrollbars';
 import { EmptyState } from './components/EmptyState';
@@ -93,6 +94,16 @@ import { PageLoadingSkeleton } from './components/Skeleton';
 import { CpaConnectionDialog, CpaWorkspaceTarget } from './pages/RemoteCpaPage';
 import { getCpaConnection, type CpaConnection } from './services/remoteCpa';
 import { hasBackend, isWebUi } from './services/platform';
+import {
+  AGENT_USAGE_INTERVAL_LABEL_KEYS,
+  dismissAgentUsageAutoSyncNotice,
+  isAgentUsageAutoSyncNoticeDismissed,
+  loadAgentUsageRefreshInterval,
+  saveAgentUsageRefreshInterval,
+  shouldShowGlobalAgentUsageAutoSyncNotice,
+  type AgentUsageRefreshInterval,
+} from './services/agentUsagePreferences';
+import { usagePreferences } from './services/usagePreferences';
 import type { PluginPageTab } from './pages/PluginsPage';
 
 const PLUGIN_CHILDREN_ID = 'nav-plugin-children';
@@ -327,6 +338,13 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     top: number;
   } | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const [agentUsageInterval, setAgentUsageInterval] = useState<AgentUsageRefreshInterval>(loadAgentUsageRefreshInterval);
+  const [agentUsageNoticeDismissed, setAgentUsageNoticeDismissed] = useState<boolean>(isAgentUsageAutoSyncNoticeDismissed);
+
+  useEffect(() => usagePreferences.subscribe(() => {
+    setAgentUsageInterval(loadAgentUsageRefreshInterval());
+    setAgentUsageNoticeDismissed(isAgentUsageAutoSyncNoticeDismissed());
+  }), []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
@@ -641,6 +659,32 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     }
     select('config');
   }, [active, select]);
+
+  const openAgentUsageStorage = useCallback(() => {
+    dismissAgentUsageAutoSyncNotice();
+    try {
+      window.sessionStorage.setItem('cpa-gui.agent-usage-initial-tab', 'storage');
+    } catch {
+      /* ignore storage failures */
+    }
+    if (active === 'agent-usage') {
+      window.dispatchEvent(new CustomEvent('cpa:agent-usage-tab', { detail: 'storage' }));
+      return;
+    }
+    select('agent-usage');
+  }, [active, select]);
+
+  const disableAgentUsageAutoSync = useCallback(() => {
+    saveAgentUsageRefreshInterval(0);
+    dismissAgentUsageAutoSyncNotice();
+    publishGlobalNotice(t('usage.agentUsage.autoSyncNotice.disabledToast'), 'success');
+  }, [t]);
+
+  const showAgentUsageAutoSyncNotice = !remote
+    && !connection.remoteSelected
+    && !connection.needsRepair
+    && active !== 'easy'
+    && shouldShowGlobalAgentUsageAutoSyncNotice(agentUsageInterval, agentUsageNoticeDismissed);
 
   const commandPalettePages = useMemo(() => (
     navPages.map((page) => {
@@ -1167,6 +1211,27 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
         <div id="app-workspace" className="workspace" ref={workspaceRef} data-overlay-scrollbars>
           <main className="content" key={`${connection.remoteActive}:${connection.revision}`}>
+            {showAgentUsageAutoSyncNotice ? (
+              <Notice
+                tone="warn"
+                variant="box"
+                className="app-agent-auto-sync-notice"
+                title={t('usage.agentUsage.autoSyncNotice.title')}
+                onDismiss={dismissAgentUsageAutoSyncNotice}
+                action={(
+                  <div className="app-agent-auto-sync-notice-actions">
+                    <button type="button" className="primary-button compact-button" onClick={disableAgentUsageAutoSync}>
+                      {t('usage.agentUsage.autoSyncNotice.disable')}
+                    </button>
+                    <button type="button" className="secondary-button compact-button" onClick={openAgentUsageStorage}>
+                      {t('usage.agentUsage.autoSyncNotice.openSettings')}
+                    </button>
+                  </div>
+                )}
+              >
+                <p>{t('usage.agentUsage.autoSyncNotice.globalBody', { interval: t(AGENT_USAGE_INTERVAL_LABEL_KEYS[agentUsageInterval]) })}</p>
+              </Notice>
+            ) : null}
             <Suspense fallback={<PageLoadingSkeleton label={t('common.loading')} />}>
               {active === 'config-management' && configManagementAvailable ? (
                 <ConfigManagementPage revision={connection.revision} remote={remote || connection.remoteSelected || connection.needsRepair} preview={browserMockEnabled}

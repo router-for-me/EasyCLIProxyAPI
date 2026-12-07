@@ -2,26 +2,28 @@ import { useCallback, useEffect, useState } from 'react';
 import { Activity, Database, RefreshCw } from 'lucide-react';
 import { MessageNotice } from '../appNotice';
 import { useConfirmation } from '../components/ConfirmationDialog';
+import { Notice } from '../components/Notice';
 import { PageHeader } from '../components/PageHeader';
 import { Select } from '../components/Select';
 import { Tabs } from '../components/Tabs';
 import { getCurrentLocale, useI18n } from '../i18n';
 import { clearAgentUsageHistory, getAgentUsageStorage, syncAgentUsage, type AgentUsageStorage } from '../services/agentUsage';
 import {
-  AGENT_USAGE_REFRESH_INTERVALS, loadAgentUsageRefreshInterval, saveAgentUsageRefreshInterval, type AgentUsageRefreshInterval,
+  AGENT_USAGE_INTERVAL_LABEL_KEYS,
+  AGENT_USAGE_REFRESH_INTERVALS,
+  dismissAgentUsageAutoSyncNotice,
+  isAgentUsageAutoSyncNoticeDismissed,
+  loadAgentUsageRefreshInterval,
+  saveAgentUsageRefreshInterval,
+  shouldShowAgentUsageAutoSyncHint,
+  type AgentUsageRefreshInterval,
 } from '../services/agentUsagePreferences';
+import { usagePreferences } from '../services/usagePreferences';
 import { formatCachedDate, formatCachedNumber } from '../services/intlCache';
 import { AgentUsageView } from './AgentUsageView';
 
 type AgentUsagePageTab = 'overview' | 'storage';
 
-const AGENT_INTERVAL_LABELS = {
-  0: 'usage.agentUsage.refreshFrequency.off',
-  300000: 'usage.agentUsage.refreshFrequency.5m',
-  900000: 'usage.agentUsage.refreshFrequency.15m',
-  1800000: 'usage.agentUsage.refreshFrequency.30m',
-  3600000: 'usage.agentUsage.refreshFrequency.1h',
-} as const;
 const INT_OPTS: Intl.NumberFormatOptions = {};
 const DT_SHORT_OPTS: Intl.DateTimeFormatOptions = { dateStyle: 'short', timeStyle: 'short' };
 
@@ -56,12 +58,39 @@ export function AgentUsagePage() {
     try { setAgentStorage(await getAgentUsageStorage()); } catch {}
   }, []);
   useEffect(() => { if (tab === 'storage') void loadStorage(); }, [tab, loadStorage]);
+  useEffect(() => usagePreferences.subscribe(() => {
+    setAgentInterval(loadAgentUsageRefreshInterval());
+  }), []);
+  useEffect(() => {
+    const onTab = (event: Event) => {
+      const detail = (event as CustomEvent<AgentUsagePageTab>).detail;
+      if (detail === 'overview' || detail === 'storage') {
+        try { window.sessionStorage.removeItem('cpa-gui.agent-usage-initial-tab'); } catch {}
+        setTab(detail);
+      }
+    };
+    window.addEventListener('cpa:agent-usage-tab', onTab);
+    return () => window.removeEventListener('cpa:agent-usage-tab', onTab);
+  }, []);
+  useEffect(() => {
+    if (tab === 'storage' && shouldShowAgentUsageAutoSyncHint(agentInterval) && !isAgentUsageAutoSyncNoticeDismissed()) {
+      dismissAgentUsageAutoSyncNotice();
+    }
+  }, [tab, agentInterval]);
 
   const changeInterval = (value: string) => {
     const next = Number(value) as AgentUsageRefreshInterval;
     if (!AGENT_USAGE_REFRESH_INTERVALS.includes(next)) return;
     setAgentInterval(next);
     saveAgentUsageRefreshInterval(next);
+    if (next === 0) dismissAgentUsageAutoSyncNotice();
+  };
+
+  const disableAutoSync = () => {
+    setAgentInterval(0);
+    saveAgentUsageRefreshInterval(0);
+    dismissAgentUsageAutoSyncNotice();
+    setAgentNotice(t('usage.agentUsage.autoSyncNotice.disabledToast'));
   };
 
   const runStorageAction = async (task: () => Promise<unknown>, notice?: string) => {
@@ -128,7 +157,7 @@ export function AgentUsagePage() {
                 <label className="agent-usage-interval-setting">
                   <span>{t('usage.dataManagement.agentStorageInterval')}</span>
                   <Select value={agentInterval} onChange={(e) => changeInterval(e.currentTarget.value)}>
-                    {AGENT_USAGE_REFRESH_INTERVALS.map((interval) => <option key={interval} value={interval}>{t(AGENT_INTERVAL_LABELS[interval])}</option>)}
+                    {AGENT_USAGE_REFRESH_INTERVALS.map((interval) => <option key={interval} value={interval}>{t(AGENT_USAGE_INTERVAL_LABEL_KEYS[interval])}</option>)}
                   </Select>
                 </label>
                 <button type="button" className="primary-button" onClick={() => void runStorageAction(syncAgentUsage)} disabled={agentSyncing}>
@@ -137,6 +166,25 @@ export function AgentUsagePage() {
                 <button type="button" className="secondary-button" onClick={() => void clearHistory()} disabled={agentSyncing}>{t('usage.dataManagement.agentStorageClear')}</button>
               </div>
             </div>
+            {shouldShowAgentUsageAutoSyncHint(agentInterval) ? (
+              <Notice
+                tone="warn"
+                variant="box"
+                className="agent-usage-storage-auto-sync-notice"
+                title={t('usage.agentUsage.autoSyncNotice.title')}
+                action={(
+                  <button
+                    type="button"
+                    className="secondary-button compact-button"
+                    onClick={disableAutoSync}
+                  >
+                    {t('usage.agentUsage.autoSyncNotice.disable')}
+                  </button>
+                )}
+              >
+                <p>{t('usage.agentUsage.autoSyncNotice.storageBody', { interval: t(AGENT_USAGE_INTERVAL_LABEL_KEYS[agentInterval]) })}</p>
+              </Notice>
+            ) : null}
           </section>
         )}
       </div>

@@ -362,4 +362,25 @@ describe('i18n', () => {
       expect(translate(locale, 'usage.stat.tokens')).toMatch(/tokens?|токен/i);
     }
   });
+
+  it('localizes local agent auto-sync reminder notices in every locale', () => {
+    for (const locale of supportedLocales) {
+      const interval = translate(locale, 'usage.agentUsage.refreshFrequency.5m');
+      for (const key of [
+        'usage.agentUsage.autoSyncNotice.title',
+        'usage.agentUsage.autoSyncNotice.globalBody',
+        'usage.agentUsage.autoSyncNotice.storageBody',
+        'usage.agentUsage.autoSyncNotice.disable',
+        'usage.agentUsage.autoSyncNotice.openSettings',
+        'usage.agentUsage.autoSyncNotice.disabledToast',
+      ] as const) {
+        const text = translate(locale, key, { interval });
+        expect(text).not.toBe(key);
+        expect(text).not.toBe('');
+      }
+      expect(translate(locale, 'usage.agentUsage.autoSyncNotice.globalBody', { interval })).toContain(interval);
+      expect(translate(locale, 'usage.agentUsage.autoSyncNotice.storageBody', { interval })).toContain(interval);
+    }
+    expect(translate('zh-TW', 'usage.agentUsage.autoSyncNotice.globalBody', { interval: '每 5 分鐘' })).toContain('背景同步');
+  });
 });

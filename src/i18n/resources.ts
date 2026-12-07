@@ -136,5 +136,9 @@ export const zhTW: Record<MessageKey, string> = {
   'ecpaPlugins.tagFilter': '依標籤篩選',
   'ecpaPlugins.tokenSettings': '前往設定配置 GitHub Token',
   'ecpaPlugins.sourceAutoHint': 'ECPA 精選目錄會自動註冊為插件來源：',
+  'usage.agentUsage.autoSyncNotice.title': '本機 Agent 使用記錄已開啟自動掃描',
+  'usage.agentUsage.autoSyncNotice.globalBody': '目前背景同步頻率為「{interval}」。定期掃描本機工作階段檔案可能增加磁碟讀寫與 CPU 佔用，建議關閉自動掃描改為手動同步，或調大同步間隔。',
+  'usage.agentUsage.autoSyncNotice.storageBody': '目前已設為「{interval}」。定期背景掃描本機工作階段檔案可能增加磁碟讀寫與 CPU 佔用，建議設為「不自動同步」按需手動觸發，或調大同步間隔。',
+  'usage.agentUsage.autoSyncNotice.disabledToast': '已關閉本機 Agent 使用記錄自動同步，後續可手動點擊「立即同步」。',
 };
 export const ja: Record<MessageKey, string> = jaOverrides;
