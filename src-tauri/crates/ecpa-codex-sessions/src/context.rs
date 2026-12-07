@@ -1,4 +1,8 @@
 use super::*;
+use crate::rollout::{
+    decode_rollout_bytes, encode_rollout_bytes, is_zstd_rollout_path, logical_rollout_db_path,
+    stream_rollout_lines,
+};
 use rusqlite::OptionalExtension;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -155,16 +159,6 @@ pub(crate) async fn open_codex_session_rollout(app: ecpa_runtime::runtime::AppHa
         find_rollout_for_session(&home, &session_id)?.ok_or_else(|| "This session has no rollout file to open".to_string())
     }).await?;
     app.host().open_path(&path).map_err(|e| format!("Failed to open rollout with the default application: {e}"))
-}
-
-fn discover_thread_history_databases(codex_home: &Path) -> Vec<PathBuf> {
-    let sqlite_home = resolve_sqlite_home(codex_home);
-    let mut candidates = Vec::new();
-    for dir in [codex_home.to_path_buf(), sqlite_home.clone(), sqlite_home.join("sqlite")] {
-        walk_sqlite_files(&dir, |p| p.file_name().and_then(OsStr::to_str).is_some_and(|n| n.starts_with("thread_history")), &mut candidates);
-    }
-    candidates.sort();
-    candidates
 }
 
 fn acquire_session_writer_lock(codex_home: &Path, session_id: &str) -> Result<fs::File, String> {
@@ -916,7 +910,10 @@ fn update_session_database(path: &Path, session_id: &str, request: &SaveCodexSes
             u.set(&cols, "archived", i64::from(archived));
             u.set(&cols, "archived_at", archived.then_some(now_ts));
         }
-        if let Some(rp) = rollout_path { u.set(&cols, "rollout_path", rp.to_string_lossy().to_string()); }
+        if let Some(rp) = rollout_path {
+            let db_rollout_path = logical_rollout_db_path(rp);
+            u.set(&cols, "rollout_path", db_rollout_path.to_string_lossy().to_string());
+        }
         u.set(&cols, "updated_at", now_ts);
         u.set(&cols, "updated_at_ms", now_ms);
         if u.sets.is_empty() { return Err(format!("Database {} has no supported thread columns", path.display())); }
@@ -1241,23 +1238,31 @@ fn get_codex_session_context_from_home(codex_home: &Path, raw_session_id: &str) 
     let (mut file_size_bytes, mut raw_jsonl, mut rollout_sha256) = (0u64, None, None);
     if let Some(ref path) = rollout_path {
         let meta_len = fs::metadata(path).map(|m| m.len()).unwrap_or(MAX_RAW_JSONL_BYTES + 1);
+        let is_zst = is_zstd_rollout_path(path);
         if meta_len <= MAX_RAW_JSONL_BYTES {
-            let bytes = fs::read(path).map_err(|e| format!("Failed to read rollout {}: {e}", path.display()))?;
-            file_size_bytes = bytes.len() as u64;
-            rollout_sha256 = Some(sha256_hex(&bytes));
-            for line in bytes.split_inclusive(|&b| b == b'\n') { scan.scan_line(line); }
-            if file_size_bytes <= MAX_RAW_JSONL_BYTES { raw_jsonl = String::from_utf8(bytes).ok(); }
+            let disk_bytes = fs::read(path).map_err(|e| format!("Failed to read rollout {}: {e}", path.display()))?;
+            rollout_sha256 = Some(sha256_hex(&disk_bytes));
+            let err_ctx = format!("Failed to read rollout {}", path.display());
+            let (plain_bytes, _) = decode_rollout_bytes(&disk_bytes, is_zst, &err_ctx)?;
+            file_size_bytes = plain_bytes.len() as u64;
+            for line in plain_bytes.split_inclusive(|&b| b == b'\n') { scan.scan_line(line); }
+            if file_size_bytes <= MAX_RAW_JSONL_BYTES { raw_jsonl = String::from_utf8(plain_bytes).ok(); }
         } else {
             let err_ctx = format!("Failed to read rollout {}", path.display());
-            let file = File::open(path).map_err(|e| format!("{err_ctx}: {e}"))?;
             let mut hasher = Sha256::new();
-            stream_file_lines(file, &err_ctx, |line| {
-                hasher.update(line);
-                file_size_bytes += line.len() as u64;
+            let mut raw_file = File::open(path).map_err(|e| format!("{err_ctx}: {e}"))?;
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                let n = raw_file.read(&mut chunk).map_err(|e| format!("{err_ctx}: {e}"))?;
+                if n == 0 { break; }
+                hasher.update(&chunk[..n]);
+            }
+            rollout_sha256 = Some(format!("{:x}", hasher.finalize()));
+            let (_, decoded_len) = stream_rollout_lines(path, &err_ctx, |line| {
                 scan.scan_line(line);
                 Ok(())
             })?;
-            rollout_sha256 = Some(format!("{:x}", hasher.finalize()));
+            file_size_bytes = decoded_len;
         }
     } else if matched_db.is_none() {
         return Err(format!("Session {session_id} not found in database or rollout files"));
@@ -1298,7 +1303,14 @@ fn save_codex_session_context_from_home(codex_home: &Path, request: SaveCodexSes
         if sha256_hex(&original) != expected {
             return Err("The rollout changed after it was loaded. Reload the session before saving".to_string());
         }
-        let (next, plan) = build_updated_rollout(&original, &session_id, &request)?;
+        let err_ctx = format!("Failed to read rollout {}", path.display());
+        let (plain_original, was_compressed) = decode_rollout_bytes(&original, is_zstd_rollout_path(path), &err_ctx)?;
+        let (next_plain, plan) = build_updated_rollout(&plain_original, &session_id, &request)?;
+        let next = if next_plain == plain_original {
+            original.clone()
+        } else {
+            encode_rollout_bytes(&next_plain, was_compressed, &err_ctx)?
+        };
         let target = rollout_archive_target(codex_home, path, request.archived)?;
         ensure_context_path_in_home(codex_home, &target)?;
         if target != path && target.exists() { return Err(format!("The archive destination already exists: {}", target.display())); }

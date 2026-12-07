@@ -1091,3 +1091,63 @@ mod projection_regressions {
         }
     }
 }
+
+#[test]
+fn zstd_rollout_context_get_and_save_workflow() {
+    let h = TestCodexHome::new("context-zstd");
+    let sid = dyn_id();
+    let plain = serialize_jsonl(
+        &[
+            json!({"ordinal":0,"type":"session_meta","payload":{"id":sid,"title":"Compressed Title","cwd":"/repo","model_provider":"openai"}}),
+            json!({"ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hello zstd"}]}}),
+            json!({"ordinal":2,"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi there"}]}}),
+        ],
+        "\n",
+    )
+    .unwrap();
+    let zst_bytes = encode_rollout_bytes(&plain, true, "seed").unwrap();
+    let zst_path = h.write(&format!("sessions/2026/10/20/rollout-2026-10-20T00-00-00-{sid}.jsonl.zst"), &zst_bytes);
+    let stored_jsonl = zst_path.to_string_lossy().trim_end_matches(".zst").to_string();
+
+    h.exec(
+        "state_5.sqlite",
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, cwd TEXT, model_provider TEXT, archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER);",
+    );
+    h.exec_params(
+        "state_5.sqlite",
+        "INSERT INTO threads VALUES (?1, ?2, 'Compressed Title', '/repo', 'openai', 0, 1, 1000)",
+        rusqlite::params![&sid, &stored_jsonl],
+    );
+
+    let detail = get_codex_session_context_from_home(&h.root, &sid).unwrap();
+    assert_eq!(detail.title, "Compressed Title");
+    assert_eq!(detail.messages.len(), 2);
+    assert!(detail.raw_jsonl_available);
+    assert!(detail.raw_jsonl.as_deref().unwrap().contains("Hello zstd"));
+
+    let save = save_codex_session_context_from_home(
+        &h.root,
+        SaveCodexSessionContextRequest {
+            title: Some("Edited Zstd".into()),
+            model_provider: Some("cpa-gui".into()),
+            message_updates: Some(vec![upd_edit(line_for(&detail, "assistant"), "Updated answer")]),
+            ..req_from(&detail)
+        },
+    )
+    .unwrap();
+    assert!(save.success);
+
+    let raw_after = fs::read(&zst_path).unwrap();
+    assert!(raw_after.starts_with(&crate::rollout::ZSTD_MAGIC));
+    let (plain_after, was_zst) = decode_rollout_bytes(&raw_after, true, "verify").unwrap();
+    assert!(was_zst);
+    let text_after = String::from_utf8(plain_after).unwrap();
+    assert!(text_after.contains("Updated answer") && text_after.contains("cpa-gui"));
+    let db_path_after: String = h.query(
+        "state_5.sqlite",
+        "SELECT rollout_path FROM threads WHERE id = ?1",
+        [&sid],
+        |r| r.get(0),
+    );
+    assert!(db_path_after.ends_with(".jsonl"), "expected logical .jsonl path in sqlite, got {db_path_after}");
+}

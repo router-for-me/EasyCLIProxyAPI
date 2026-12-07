@@ -1,4 +1,6 @@
 use super::*;
+use crate::repair::{create_repair_backup, normalize_workspace_path, prune_repair_backups};
+use crate::rollout::encode_rollout_bytes;
 use rusqlite::OptionalExtension;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -340,17 +342,37 @@ fn provider_repair_thread_settings_and_local_catalog_backup() {
 }
 
 #[test]
-fn repair_backup_sidecars_rotation_and_lock_detection() {
-    let h = TestCodexHome::new("repair-sidecars");
-    let db = h.write("state_5.sqlite", b"database");
-    h.write("state_5.sqlite-wal", b"wal");
-    h.write("state_5.sqlite-shm", b"shm");
+fn repair_backup_wal_vacuum_rotation_and_lock_detection() {
+    let h = TestCodexHome::new("repair-wal-vacuum");
+    let db = h.exec(
+        "state_5.sqlite",
+        "PRAGMA journal_mode=WAL; CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT); INSERT INTO threads VALUES ('thread-1', 'openai');",
+    );
+    // Keep a WAL writer connection open so `-wal`/`-shm` are active while backing up.
+    let live_conn = Connection::open(&db).unwrap();
+    live_conn.execute("INSERT INTO threads VALUES ('thread-2', 'legacy')", []).unwrap();
     h.write(".codex-global-state.json", b"{}");
-    let backup = create_repair_backup(&h.root, std::slice::from_ref(&db), &[], "provider-repair", "cpa-gui").unwrap();
-    for name in ["state_5.sqlite", "state_5.sqlite-wal", "state_5.sqlite-shm"] {
-        assert!(backup.join("databases").join(name).is_file());
-    }
-    assert!(backup.join(".codex-global-state.json").is_file());
+    let backup = create_repair_backup(
+        &h.root,
+        std::slice::from_ref(&db),
+        &[],
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        "provider-repair",
+        "cpa-gui",
+    )
+    .unwrap();
+    let backed_db = backup.dir.join("databases/state_5.sqlite");
+    assert!(backed_db.is_file());
+    assert!(!backup.dir.join("databases/state_5.sqlite-wal").exists());
+    assert!(!backup.dir.join("databases/state_5.sqlite-shm").exists());
+    // Self-contained VACUUM INTO snapshot includes the live WAL transaction.
+    let backed_conn = Connection::open(&backed_db).unwrap();
+    let count: i64 = backed_conn.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 2);
+    assert!(backup.dir.join(".codex-global-state.json").is_file());
+    drop(live_conn);
 
     let h_rot = TestCodexHome::new("repair-rotation");
     for i in 0..7 {
@@ -403,4 +425,473 @@ fn session_index_cleanup_and_corrupt_database_guard() {
     h2.write("session_index.jsonl", "{\"id\":\"thread-1\",\"thread_name\":\"Maybe live\",\"updated_at\":\"now\"}\n");
     assert!(preview_session_index_cleanup_from_home(&h2.root).unwrap_err().contains("invalid session record check aborted"));
     assert!(h2.path("session_index.jsonl").is_file());
+}
+
+#[test]
+fn provider_repair_zstd_rollout_and_exact_projection_remapping() {
+    let h = TestCodexHome::new("repair-zstd-proj");
+    let tid = "019f480d-bbc6-7b62-8a46-99597db8a001";
+    let line0 = format!(
+        "{{\"timestamp\":\"2026-10-20T00:00:00Z\",\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{{\"id\":\"{tid}\",\"cwd\":\"/work/repo\",\"model_provider\":\"cliproxyapi\"}}}}\n"
+    );
+    let line1 = format!(
+        "{{\"timestamp\":\"2026-10-20T00:00:01Z\",\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"turn-1\"}}}}\n"
+    );
+    let line2 = format!(
+        "{{\"timestamp\":\"2026-10-20T00:00:02Z\",\"ordinal\":2,\"type\":\"event_msg\",\"payload\":{{\"type\":\"thread_settings_applied\",\"thread_id\":\"{tid}\",\"thread_settings\":{{\"model\":\"gpt-5.4\",\"model_provider_id\":\"cliproxyapi\"}}}}}}\n"
+    );
+    let line3 = format!(
+        "{{\"timestamp\":\"2026-10-20T00:00:03Z\",\"ordinal\":3,\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\",\"turn_id\":\"turn-1\"}}}}\n"
+    );
+    let orig_plain = format!("{line0}{line1}{line2}{line3}");
+    let turn_start = line0.len() as i64;
+    let turn_end = (line0.len() + line1.len() + line2.len()) as i64;
+    let orig_total = orig_plain.len() as i64;
+
+    let compressed = encode_rollout_bytes(orig_plain.as_bytes(), true, "test").unwrap();
+    let rel_zst = format!("sessions/2026/10/20/rollout-2026-10-20T00-00-00-{tid}.jsonl.zst");
+    let zst_path = h.write(&rel_zst, &compressed);
+    let stored_jsonl_path = zst_path.to_string_lossy().trim_end_matches(".zst").to_string();
+
+    h.exec(
+        "state_5.sqlite",
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, cwd TEXT, model_provider TEXT, archived INTEGER, has_user_event INTEGER, first_user_message TEXT, updated_at_ms INTEGER);",
+    );
+    h.exec_params(
+        "state_5.sqlite",
+        "INSERT INTO threads VALUES (?1, ?2, 'Test', '/work/repo', 'cliproxyapi', 0, 0, 'Hi', 1000)",
+        (tid, stored_jsonl_path.as_str()),
+    );
+    h.exec(
+        "thread_history_1.sqlite",
+        "CREATE TABLE thread_history_projection_state (thread_id TEXT PRIMARY KEY, next_rollout_byte_offset INTEGER NOT NULL, next_rollout_ordinal INTEGER NOT NULL);\n\
+         CREATE TABLE thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL, status TEXT NOT NULL, rollout_byte_offset INTEGER, rollout_end_ordinal INTEGER, rollout_end_byte_offset INTEGER, PRIMARY KEY (thread_id, turn_id));\n\
+         CREATE TABLE thread_items (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL, item_json TEXT NOT NULL, PRIMARY KEY (thread_id, turn_id, item_id));\n\
+         CREATE TABLE thread_realtime_items (thread_id TEXT NOT NULL, item_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL, item_json TEXT NOT NULL, PRIMARY KEY (thread_id, item_id));",
+    );
+    h.exec_params(
+        "thread_history_1.sqlite",
+        "INSERT INTO thread_history_projection_state VALUES (?1, ?2, 4)",
+        (tid, orig_total),
+    );
+    h.exec_params(
+        "thread_history_1.sqlite",
+        "INSERT INTO thread_turns VALUES (?1, 'turn-1', 1, 'completed', ?2, 3, ?3)",
+        (tid, turn_start, turn_end),
+    );
+
+    let res = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    assert_eq!(res.changed_rollout_files, 1);
+    assert!(res.warnings.is_empty(), "unexpected warnings: {:?}", res.warnings);
+
+    // Verify zstd rollout decompresses cleanly and shrunk by 8 bytes (2 * ("cliproxyapi" - "cpa-gui")).
+    let raw_after = fs::read(&zst_path).unwrap();
+    assert!(raw_after.starts_with(&crate::rollout::ZSTD_MAGIC));
+    let (plain_after, was_zst) = crate::rollout::decode_rollout_bytes(&raw_after, true, "verify").unwrap();
+    assert!(was_zst);
+    let text_after = String::from_utf8(plain_after).unwrap();
+    assert!(!text_after.contains("cliproxyapi"));
+    assert_eq!(text_after.matches("cpa-gui").count(), 2);
+
+    let new_lines: Vec<&str> = text_after.split_inclusive('\n').collect();
+    let expected_start = new_lines[0].len() as i64;
+    let expected_end = (new_lines[0].len() + new_lines[1].len() + new_lines[2].len()) as i64;
+    let expected_total = text_after.len() as i64;
+    assert_eq!(expected_total, orig_total - 8);
+
+    let cursor: i64 = h.query(
+        "thread_history_1.sqlite",
+        "SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id = ?1",
+        [tid],
+        |r| r.get(0),
+    );
+    let turn_offsets: (i64, i64) = h.query(
+        "thread_history_1.sqlite",
+        "SELECT rollout_byte_offset, rollout_end_byte_offset FROM thread_turns WHERE thread_id = ?1 AND turn_id = 'turn-1'",
+        [tid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    assert_eq!(cursor, expected_total);
+    assert_eq!(turn_offsets, (expected_start, expected_end));
+
+    let backup_dir = PathBuf::from(res.backup_path.expect("backup created"));
+    let hist_backup_path = backup_dir.join("thread-history-rows.json");
+    assert!(hist_backup_path.is_file());
+    let hist_backup: Value = serde_json::from_str(&fs::read_to_string(&hist_backup_path).unwrap()).unwrap();
+    assert_eq!(hist_backup[0]["mode"], json!("offset"));
+    assert!(hist_backup[0]["tables"].get("thread_items").is_none());
+    assert!(backup_dir.join("databases/state_5.sqlite").is_file());
+
+    // Second run is a clean no-op.
+    let res2 = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    assert_eq!((res2.changed_rollout_files, res2.sqlite_rows_updated, res2.backup_path), (0, 0, None));
+}
+
+#[test]
+fn provider_repair_heals_shrunk_projection_and_protects_history_base_ancestors() {
+    let h = TestCodexHome::new("repair-shrunk-ancestor");
+    let shrunk_id = "019f480d-bbc6-7b62-8a46-99597db8b001";
+    let logical_id = "019f480d-bbc6-7b62-8a46-99597db8b002";
+    let physical_id = "019f480d-bbc6-7b62-8a46-99597db8b003";
+
+    // 1. Pre-existing shrunk rollout (already on cpa-gui, but projection cursor > file len).
+    let shrunk_plain = format!(
+        "{{\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{{\"id\":\"{shrunk_id}\",\"model_provider\":\"cpa-gui\"}}}}\n"
+    );
+    h.write(
+        &format!("sessions/rollout-2026-10-20T00-00-00-{shrunk_id}.jsonl.zst"),
+        encode_rollout_bytes(shrunk_plain.as_bytes(), true, "test").unwrap(),
+    );
+
+    // 2. Reverted thread: ancestor + head referencing ancestor via history_base.thread_id.
+    let anc_plain = format!(
+        "{{\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{{\"id\":\"{logical_id}\",\"model_provider\":\"cliproxyapi\"}}}}\n"
+    );
+    let anc_bytes = encode_rollout_bytes(anc_plain.as_bytes(), true, "test").unwrap();
+    let anc_path = h.write(
+        &format!("sessions/rollout-2026-10-20T00-00-01-{logical_id}.jsonl.zst"),
+        &anc_bytes,
+    );
+    let head_plain = format!(
+        "{{\"ordinal\":0,\"type\":\"session_meta\",\"payload\":{{\"id\":\"{logical_id}\",\"model_provider\":\"cliproxyapi\",\"history_base\":{{\"thread_id\":\"{logical_id}\",\"end_ordinal_exclusive\":1,\"end_byte_offset\":{}}}}}}}\n",
+        anc_plain.len()
+    );
+    let head_path = h.write(
+        &format!("sessions/rollout-2026-10-20T00-00-02-{logical_id}_{physical_id}.jsonl.zst"),
+        encode_rollout_bytes(head_plain.as_bytes(), true, "test").unwrap(),
+    );
+
+    h.exec(
+        "thread_history_1.sqlite",
+        "CREATE TABLE thread_history_projection_state (thread_id TEXT PRIMARY KEY, next_rollout_byte_offset INTEGER NOT NULL, next_rollout_ordinal INTEGER NOT NULL);\n\
+         CREATE TABLE thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL, status TEXT NOT NULL, rollout_byte_offset INTEGER, rollout_end_ordinal INTEGER, rollout_end_byte_offset INTEGER, PRIMARY KEY (thread_id, turn_id));\n\
+         CREATE TABLE thread_items (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL, item_json TEXT NOT NULL, PRIMARY KEY (thread_id, turn_id, item_id));\n\
+         CREATE TABLE thread_realtime_items (thread_id TEXT NOT NULL, item_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL, item_json TEXT NOT NULL, PRIMARY KEY (thread_id, item_id));",
+    );
+    h.exec_params(
+        "thread_history_1.sqlite",
+        "INSERT INTO thread_history_projection_state VALUES (?1, ?2, 1)",
+        (shrunk_id, (shrunk_plain.len() + 50) as i64),
+    );
+    h.exec_params(
+        "thread_history_1.sqlite",
+        "INSERT INTO thread_items VALUES (?1, 't1', 'i1', 0, '{}')",
+        [shrunk_id],
+    );
+    h.exec_params(
+        "thread_history_1.sqlite",
+        "INSERT INTO thread_history_projection_state VALUES (?1, ?2, 1)",
+        (physical_id, head_plain.len() as i64),
+    );
+
+    let res = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    // Only the head rollout is rewritten; ancestor is strictly preserved untouched!
+    assert_eq!(res.changed_rollout_files, 1);
+    assert_eq!(fs::read(&anc_path).unwrap(), anc_bytes);
+
+    let (head_after, _) = crate::rollout::decode_rollout_bytes(&fs::read(&head_path).unwrap(), true, "verify").unwrap();
+    let head_text = String::from_utf8(head_after).unwrap();
+    assert!(head_text.contains("\"model_provider\":\"cpa-gui\""));
+
+    // Pre-existing shrunk projection rows were cleared so Codex cleanly re-projects.
+    assert_eq!(
+        h.query::<i64>(
+            "thread_history_1.sqlite",
+            "SELECT COUNT(*) FROM thread_history_projection_state WHERE thread_id = ?1",
+            [shrunk_id],
+            |r| r.get(0),
+        ),
+        0
+    );
+    assert_eq!(
+        h.query::<i64>(
+            "thread_history_1.sqlite",
+            "SELECT COUNT(*) FROM thread_items WHERE thread_id = ?1",
+            [shrunk_id],
+            |r| r.get(0),
+        ),
+        0
+    );
+    // Physical head projection offset was updated to match rewritten head byte length.
+    assert_eq!(
+        h.query::<i64>(
+            "thread_history_1.sqlite",
+            "SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id = ?1",
+            [physical_id],
+            |r| r.get(0),
+        ),
+        head_text.len() as i64
+    );
+}
+
+#[test]
+fn provider_repair_reconciles_threads_subagents_catalog_and_global_state() {
+    let h = TestCodexHome::new("repair-full-reconcile");
+    // UTF-8 BOM in global state + extended projectless keys + Windows verbatim paths + project IDs.
+    let global_state = concat!(
+        "\u{feff}{",
+        "\"projectless-thread-ids\":[\"projless-1\"],",
+        "\"electron-owner-value:projectless-thread-ids:acct1\":[\"projless-2\"],",
+        "\"thread-projectless-output-directories\":{\"projless-3\":\"/tmp/out\"},",
+        "\"electron-saved-workspace-roots\":[\"\\\\\\\\?\\\\C:\\\\Users\\\\dev\\\\repo\\\\\",\"C:\\\\Users\\\\dev\\\\repo\"],",
+        "\"active-workspace-roots\":\"\\\\\\\\?\\\\C:\\\\Users\\\\dev\\\\repo\\\\\",",
+        "\"project-order\":[\"proj-CaseSensitive-ID\",\"\\\\\\\\?\\\\C:\\\\Users\\\\dev\\\\repo\\\\\"],",
+        "\"electron-workspace-root-labels\":{\"\\\\\\\\?\\\\C:\\\\Users\\\\dev\\\\repo\\\\\":\"My Repo\"},",
+        "\"open-in-target-preferences\":{\"perPath\":{\"\\\\\\\\?\\\\C:\\\\Users\\\\dev\\\\repo\\\\\":\"vscode\"}}",
+        "}"
+    );
+    h.write(".codex-global-state.json", global_state);
+
+    let root_rollout = h.write(
+        "sessions/rollout-root.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"root-1\",\"cwd\":\"\\\\\\\\?\\\\C:\\\\Users\\\\dev\\\\repo\\\\\",\"model_provider\":\"openai\"}}\n",
+    );
+    h.write(
+        "sessions/rollout-projless2.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"projless-2\",\"cwd\":\"C:\\\\new\",\"model_provider\":\"cpa-gui\"}}\n",
+    );
+    h.write(
+        "sessions/rollout-subagent.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"sub-1\",\"source\":{\"subagent\":\"review\"},\"model_provider\":\"openai\"}}\n",
+    );
+
+    h.exec(
+        "state_6.sqlite",
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER, source TEXT, model_provider TEXT, cwd TEXT, title TEXT, archived INTEGER, has_user_event INTEGER, first_user_message TEXT, thread_source TEXT, preview TEXT, recency_at INTEGER);\n\
+         CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT);\n\
+         INSERT INTO thread_spawn_edges VALUES ('root-1', 'child-edge-1');",
+    );
+    h.exec_params(
+        "state_6.sqlite",
+        "INSERT INTO threads VALUES ('root-1', ?1, 100, 200, 'vscode', 'openai', '\\\\?\\C:\\Users\\dev\\repo\\', '', 0, 0, 'Fix sync bug', '', '', 180)",
+        [root_rollout.to_string_lossy().as_ref()],
+    );
+    h.exec(
+        "state_6.sqlite",
+        "INSERT INTO threads VALUES ('projless-2', '', 100, 150, 'vscode', 'cpa-gui', 'C:\\keep', 'Keep', 0, 1, 'Hi', 'user', 'Hi', 150);\n\
+         INSERT INTO threads VALUES ('exec-batch-1', '', 100, 155, 'exec', 'openai', 'C:\\Users\\dev\\repo', 'Batch', 0, 1, 'Run', 'user', 'Run', 155);\n\
+         INSERT INTO threads VALUES ('archived-1', '', 100, 156, 'vscode', 'openai', 'C:\\Users\\dev\\repo', 'Old', 1, 1, 'Old', 'user', 'Old', 156);\n\
+         INSERT INTO threads VALUES ('sub-1', '', 100, 160, '{\"subagent\":\"review\"}', 'openai', 'C:\\Users\\dev\\repo', 'Review', 0, 0, 'Sub', 'subagent', '', 160);\n\
+         INSERT INTO threads VALUES ('child-edge-1', '', 100, 170, 'cli', 'openai', 'C:\\Users\\dev\\repo', 'Spawned', 0, 0, 'Child', '', '', 170);",
+    );
+
+    // Catalog-only database (no `inbox_items` table!) to verify catalog discovery + full reconciliation.
+    h.exec(
+        "sqlite/codex.db",
+        "CREATE TABLE local_thread_catalog_hosts (host_id TEXT PRIMARY KEY, host_kind TEXT NOT NULL);\n\
+         CREATE TABLE local_thread_catalog_metadata (id INTEGER PRIMARY KEY, catalog_revision INTEGER NOT NULL);\n\
+         CREATE TABLE local_thread_catalog_sync_state (host_id TEXT PRIMARY KEY, watermark_updated_at REAL, initial_build_complete INTEGER, observation_sequence INTEGER, last_full_reconciled_at INTEGER);\n\
+         CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT, display_title TEXT, source_created_at REAL, source_updated_at REAL, cwd TEXT, source_kind TEXT, source_detail TEXT, model_provider TEXT, git_branch TEXT, observation_sequence INTEGER, missing_candidate INTEGER, thread_source TEXT, source_recency_at REAL, pending_observed_title INTEGER, project_id TEXT, PRIMARY KEY (host_id, thread_id));\n\
+         INSERT INTO local_thread_catalog_hosts VALUES ('local', 'local'), ('ssh:box', 'ssh');\n\
+         INSERT INTO local_thread_catalog_metadata VALUES (1, 5);\n\
+         INSERT INTO local_thread_catalog_sync_state VALUES ('local', 50.0, 0, 1, 0);\n\
+         INSERT INTO local_thread_catalog VALUES ('local', 'sub-1', 'Review', 100, 160, 'C:\\Users\\dev\\repo', 'subagent', '', 'openai', NULL, 1, 0, 'subagent', 160, 0, NULL);\n\
+         INSERT INTO local_thread_catalog VALUES ('local', 'projless-2', 'Keep', 100, 150, '\\\\?\\C:\\Users\\dev\\repo\\', 'vscode', 'vscode', 'openai', NULL, 2, 1, 'user', 150, 0, NULL);\n\
+         INSERT INTO local_thread_catalog VALUES ('ssh:box', 'remote-1', 'Remote', 100, 150, '/srv', 'cli', 'cli', 'openai', NULL, 3, 0, 'user', 150, 0, NULL);",
+    );
+
+    let res = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    // Only root-1 rollout changed (sub-1 subagent rollout untouched).
+    assert_eq!(res.changed_rollout_files, 1);
+
+    // Root thread fully repaired; backslashes preserved on Windows path.
+    let root_row: (String, i64, String, String, String) = h.query(
+        "state_6.sqlite",
+        "SELECT model_provider, has_user_event, thread_source, preview, cwd FROM threads WHERE id = 'root-1'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    );
+    assert_eq!(
+        root_row,
+        (
+            "cpa-gui".into(),
+            1,
+            "user".into(),
+            "Fix sync bug".into(),
+            r"C:\Users\dev\repo".into()
+        )
+    );
+
+    // Extended owner-scoped projectless thread kept its original cwd.
+    let projless_cwd: String = h.query(
+        "state_6.sqlite",
+        "SELECT cwd FROM threads WHERE id = 'projless-2'",
+        [],
+        |r| r.get(0),
+    );
+    assert_eq!(projless_cwd, r"C:\keep");
+
+    // Non-root threads excluded from repair.
+    let sub_mp: String = h.query("state_6.sqlite", "SELECT model_provider FROM threads WHERE id = 'sub-1'", [], |r| r.get(0));
+    let child_mp: String = h.query("state_6.sqlite", "SELECT model_provider FROM threads WHERE id = 'child-edge-1'", [], |r| r.get(0));
+    assert_eq!((sub_mp.as_str(), child_mp.as_str()), ("openai", "openai"));
+
+    // Catalog reconciled: sub-1 removed, projless-2 updated + missing_candidate cleared + cwd normalized,
+    // root-1 backfilled, headless exec & archived threads NOT backfilled into active catalog,
+    // ssh:box untouched, revision incremented, sync_state updated.
+    for excluded in ["sub-1", "exec-batch-1", "archived-1"] {
+        assert!(
+            h.query_opt::<String>(
+                "sqlite/codex.db",
+                "SELECT thread_id FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = ?1",
+                [excluded],
+                |r| r.get(0),
+            )
+            .is_none(),
+            "thread {excluded} should not appear in local_thread_catalog"
+        );
+    }
+    let projless_cat: (String, i64, String) = h.query(
+        "sqlite/codex.db",
+        "SELECT model_provider, missing_candidate, cwd FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = 'projless-2'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    );
+    assert_eq!(projless_cat, ("cpa-gui".into(), 0, r"C:\Users\dev\repo".into()));
+    let backfilled: (String, String, f64) = h.query(
+        "sqlite/codex.db",
+        "SELECT display_title, model_provider, source_recency_at FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = 'root-1'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    );
+    assert_eq!(backfilled, ("Fix sync bug".into(), "cpa-gui".into(), 180.0));
+    let remote_mp: String = h.query(
+        "sqlite/codex.db",
+        "SELECT model_provider FROM local_thread_catalog WHERE host_id = 'ssh:box' AND thread_id = 'remote-1'",
+        [],
+        |r| r.get(0),
+    );
+    assert_eq!(remote_mp, "openai");
+    let revision: i64 = h.query(
+        "sqlite/codex.db",
+        "SELECT catalog_revision FROM local_thread_catalog_metadata WHERE id = 1",
+        [],
+        |r| r.get(0),
+    );
+    assert!(revision > 5);
+    let sync_complete: i64 = h.query(
+        "sqlite/codex.db",
+        "SELECT initial_build_complete FROM local_thread_catalog_sync_state WHERE host_id = 'local'",
+        [],
+        |r| r.get(0),
+    );
+    assert_eq!(sync_complete, 1);
+
+    // Global state workspace paths normalized without altering project ID casing.
+    let gs_after: Value = serde_json::from_str(&fs::read_to_string(h.path(".codex-global-state.json")).unwrap()).unwrap();
+    assert_eq!(gs_after["electron-saved-workspace-roots"], json!([r"C:\Users\dev\repo"]));
+    assert_eq!(gs_after["active-workspace-roots"], json!(r"C:\Users\dev\repo"));
+    assert_eq!(gs_after["project-order"], json!(["proj-CaseSensitive-ID", r"C:\Users\dev\repo"]));
+    assert_eq!(gs_after["electron-workspace-root-labels"][r"C:\Users\dev\repo"], json!("My Repo"));
+    assert_eq!(gs_after["open-in-target-preferences"]["perPath"][r"C:\Users\dev\repo"], json!("vscode"));
+}
+
+#[test]
+fn provider_repair_tolerates_bom_utf16_malformed_projects_corrupt_db_non_utf8_and_writer_lock() {
+    // 1. UTF-8 BOM + malformed [projects.*] section in config.toml.
+    let h_cfg = TestCodexHome::new("config-tolerant");
+    h_cfg.write(
+        "config.toml",
+        "\u{feff}model_provider = \"cpa-gui\"\n[projects.\"C:\\bad\\escape\"]\ntrust_level = \"trusted\"\n",
+    );
+    assert_eq!(resolve_current_codex_provider(&h_cfg.root).unwrap(), "cpa-gui");
+
+    // 2. UTF-16 LE BOM in config.toml.
+    let h_utf16 = TestCodexHome::new("config-utf16");
+    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
+    for unit in "model_provider = \"cpa-alt\"\n".encode_utf16() {
+        utf16_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    h_utf16.write("config.toml", &utf16_bytes);
+    assert_eq!(resolve_current_codex_provider(&h_utf16.root).unwrap(), "cpa-alt");
+
+    // 3. Corrupt SQLite DB, binary non-UTF-8 rollout, malformed global state, and active writer lock.
+    let h = TestCodexHome::new("repair-resilience");
+    h.write(".codex-global-state.json", "{ broken json");
+    h.write("sqlite/corrupt.db", b"definitely not a sqlite database");
+    h.write("sessions/rollout-binary.jsonl", b"\x80\x81\xfe\xffbinary\n");
+    let ok_rollout = h.write(
+        "sessions/rollout-ok.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-ok\",\"model_provider\":\"openai\"}}\n",
+    );
+    let locked_id = "019f480d-bbc6-7b62-8a46-99597db8c001";
+    let locked_rollout = h.write(
+        &format!("sessions/rollout-2026-{locked_id}.jsonl"),
+        &format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{locked_id}\",\"model_provider\":\"openai\"}}}}\n"),
+    );
+    h.seed_threads_db(&ok_rollout);
+
+    // Hold advisory lock on `thread-writer-locks/{locked_id}.lock`.
+    let lock_path = h.write(&format!("thread-writer-locks/{locked_id}.lock"), b"");
+    let lock_file = fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+    lock_file.try_lock().unwrap();
+
+    let res = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    drop(lock_file);
+
+    assert_eq!(res.changed_rollout_files, 1);
+    assert!(fs::read_to_string(&ok_rollout).unwrap().contains("cpa-gui"));
+    assert!(fs::read_to_string(&locked_rollout).unwrap().contains("openai"));
+    assert_eq!(res.skipped_locked_files, vec![locked_rollout.to_string_lossy().to_string()]);
+    assert!(res.warnings.iter().any(|w| w.contains("non-UTF-8")));
+    assert!(res.warnings.iter().any(|w| w.contains("global state")));
+    assert!(res.warnings.iter().any(|w| w.contains("corrupt.db")));
+}
+
+#[test]
+fn zstd_rollouts_work_across_list_delete_index_cleanup_and_workspace_normalization() {
+    assert_eq!(normalize_workspace_path(r"\\?\C:\Users\dev\repo\").as_deref(), Some(r"C:\Users\dev\repo"));
+    assert_eq!(normalize_workspace_path(r"\\?\C:\").as_deref(), Some(r"C:\"));
+    assert_eq!(normalize_workspace_path(r"\\?\UNC\srv\share\dir\").as_deref(), Some(r"\\srv\share\dir"));
+    assert_eq!(normalize_workspace_path("/home/user/repo").as_deref(), Some("/home/user/repo"));
+
+    let h = TestCodexHome::new("zstd-lifecycle");
+    let live_logical = "019f480d-bbc6-7b62-8a46-99597db8d001";
+    let live_physical = "019f480d-bbc6-7b62-8a46-99597db8d002";
+    let delete_id = "019f480d-bbc6-7b62-8a46-99597db8d003";
+    let stale_id = "019f480d-bbc6-7b62-8a46-99597db8d004";
+
+    let live_plain = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{live_logical}\",\"model_provider\":\"cpa-gui\"}}}}\n");
+    h.write(
+        &format!("sessions/2026/10/20/rollout-2026-10-20T00-00-00-{live_logical}_{live_physical}.jsonl.zst"),
+        encode_rollout_bytes(live_plain.as_bytes(), true, "test").unwrap(),
+    );
+    let del_zst = h.write(
+        &format!("sessions/2026/10/20/rollout-2026-10-20T00-00-01-{delete_id}.jsonl.zst"),
+        encode_rollout_bytes(b"{}\n", true, "test").unwrap(),
+    );
+    let stored_del_path = del_zst.to_string_lossy().trim_end_matches(".zst").to_string();
+    h.exec(
+        "state_5.sqlite",
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, cwd TEXT, model_provider TEXT, archived INTEGER, updated_at_ms INTEGER);",
+    );
+    h.exec_params(
+        "state_5.sqlite",
+        "INSERT INTO threads VALUES (?1, ?2, 'Delete me', '/work', 'cpa-gui', 0, 500)",
+        (delete_id, stored_del_path.as_str()),
+    );
+
+    h.write(
+        "session_index.jsonl",
+        format!(
+            "{}\n{}\n",
+            json!({"id": live_logical, "thread_name": "Reverted live", "updated_at": "2026-10-20T00:00:00Z"}),
+            json!({"id": stale_id, "thread_name": "Stale", "updated_at": "2026-10-20T00:00:00Z"}),
+        ),
+    );
+
+    // Listing discovers unindexed `.jsonl.zst` rollouts.
+    let page = list_codex_sessions_from_home(&h.root, 0, 50).unwrap();
+    assert_eq!(page.total_count, 2);
+
+    // Index cleanup recognizes `<logical>_<physical>.jsonl.zst` as live and only flags `stale_id`.
+    let preview = preview_session_index_cleanup_from_home(&h.root).unwrap();
+    assert_eq!(preview.candidates.len(), 1);
+    assert_eq!(preview.candidates[0].id, stale_id);
+
+    // Deleting a thread whose `rollout_path` ends in `.jsonl` backs up and removes its `.jsonl.zst` file on disk.
+    let del_res = delete_codex_sessions_from_home(&h.root, vec![delete_id.into()], false).unwrap();
+    assert_eq!(del_res.deleted_count, 1);
+    assert_eq!(del_res.results[0].status, "deleted");
+    assert!(!del_zst.exists());
 }
