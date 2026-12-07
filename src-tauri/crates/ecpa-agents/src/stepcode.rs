@@ -229,6 +229,37 @@ pub(crate) fn build_stepcode_template(
     build_config(None, None, base_url, api_key, model, models)
 }
 
+pub fn sync_stepcode_managed_origin(
+    models_text: &str,
+    old_origin: &str,
+    new_origin: &str,
+) -> Result<Option<String>, String> {
+    let mut root = catalog(Some(models_text))?;
+    let Some(entry) = root
+        .get_mut("providers")
+        .and_then(Value::as_object_mut)
+        .and_then(|providers| providers.get_mut(MANAGED_AGENT_PROVIDER_ID))
+        .filter(|value| managed_provider(value))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(None);
+    };
+    let Some(cur) = entry.get("baseUrl").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let trimmed = cur.trim().trim_end_matches('/');
+    let old_clean = old_origin.trim_end_matches('/');
+    if trimmed != old_clean && trimmed != format!("{old_clean}/v1") {
+        return Ok(None);
+    }
+    let next_url = format!("{}/v1", new_origin.trim_end_matches('/'));
+    if cur == next_url {
+        return Ok(None);
+    }
+    entry.insert("baseUrl".into(), json!(next_url));
+    render(Path::new(MODELS_FILE), &Value::Object(root)).map(Some)
+}
+
 pub(crate) fn stepcode_has_managed_provider(path: &Path) -> Result<bool, String> {
     let root = catalog(read_optional_text(path)?.as_deref())?;
     Ok(provider(&root).is_some_and(managed_provider))
@@ -424,5 +455,50 @@ mod tests {
             &[]
         )
         .is_err());
+    }
+
+    #[test]
+    fn stepcode_syncs_managed_origin_without_touching_unmanaged_providers() {
+        let other = r#"{"providers":{"other":{"baseUrl":"http://127.0.0.1:8317/v1","models":[{"id":"other"}]}}}"#;
+        let configured = build_config(
+            None,
+            Some(other),
+            "http://127.0.0.1:8317/v1",
+            "test-key",
+            "step-5",
+            &[],
+        )
+        .unwrap();
+        let moved = sync_stepcode_managed_origin(
+            &configured[1],
+            "http://127.0.0.1:8317",
+            "http://127.0.0.1:18335",
+        )
+        .unwrap()
+        .unwrap();
+        let root = catalog(Some(&moved)).unwrap();
+        assert_eq!(
+            provider(&root).unwrap()["baseUrl"],
+            "http://127.0.0.1:18335/v1"
+        );
+        assert_eq!(
+            root["providers"]["other"]["baseUrl"],
+            "http://127.0.0.1:8317/v1"
+        );
+        assert!(sync_stepcode_managed_origin(
+            &moved,
+            "http://127.0.0.1:8317",
+            "http://127.0.0.1:18335"
+        )
+        .unwrap()
+        .is_none());
+        let restored =
+            sync_stepcode_managed_origin(&moved, "http://127.0.0.1:18335", "http://127.0.0.1:8317")
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            provider(&catalog(Some(&restored)).unwrap()).unwrap()["baseUrl"],
+            "http://127.0.0.1:8317/v1"
+        );
     }
 }

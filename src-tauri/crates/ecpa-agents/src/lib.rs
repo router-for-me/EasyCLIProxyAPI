@@ -45,6 +45,7 @@ pub use transactions::{commit_config, config_images, config_paths, parse_json_or
 pub(crate) use transactions::*;
 pub use workbuddy::{find_workbuddy_desktop_executable, workbuddy_managed_model};
 pub(crate) use workbuddy::*;
+pub use stepcode::sync_stepcode_managed_origin;
 pub(crate) use stepcode::*;
 pub use antigravity::find_antigravity_cli;
 pub(crate) use antigravity::*;

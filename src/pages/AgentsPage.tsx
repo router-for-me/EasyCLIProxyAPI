@@ -1957,7 +1957,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: AgentsP
     </button>
   ) : null;
 
-  const systemPromptSetting = selected !== 'codex' && selected !== 'stepcode' ? (
+  const systemPromptSetting = selected !== 'codex' ? (
     <section className="agent-system-prompt-setting surface-section" aria-labelledby="agent-system-prompt-setting-title">
       <div className="agent-system-prompt-lead">
         <span className="agent-system-prompt-icon" aria-hidden="true">
