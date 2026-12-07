@@ -2,13 +2,16 @@ import { invokeAgentCommand as invoke, type AgentClientId } from './agents';
 
 export type PromptRewriteMode = 'replace' | 'prepend' | 'append';
 
-export interface AgentSystemPromptEditorModel {
+export interface AgentSystemPromptModelSaveItem {
   id: string;
   customized: boolean;
   prompt: string;
-  defaultPrompt: string;
   mode: PromptRewriteMode;
   preserveDynamicContext: boolean;
+}
+
+export interface AgentSystemPromptEditorModel extends AgentSystemPromptModelSaveItem {
+  defaultPrompt: string;
 }
 
 export interface AgentSystemPromptEditorSnapshot {
@@ -26,14 +29,6 @@ export interface AgentSystemPromptEditorSnapshot {
   models: AgentSystemPromptEditorModel[];
 }
 
-export interface AgentSystemPromptModelSaveItem {
-  id: string;
-  customized: boolean;
-  prompt: string;
-  mode: PromptRewriteMode;
-  preserveDynamicContext: boolean;
-}
-
 export interface AgentSystemPromptEditorSaveRequest {
   client: AgentClientId;
   overridesEnabled?: boolean | null;
@@ -44,12 +39,8 @@ export interface AgentSystemPromptEditorSaveRequest {
   models: AgentSystemPromptModelSaveItem[];
 }
 
-export const getAgentSystemPromptEditor = (
-  client: AgentClientId,
-): Promise<AgentSystemPromptEditorSnapshot> =>
+export const getAgentSystemPromptEditor = (client: AgentClientId) =>
   invoke<AgentSystemPromptEditorSnapshot>('get_agent_system_prompt_editor', { client });
 
-export const saveAgentSystemPromptEditor = (
-  request: AgentSystemPromptEditorSaveRequest,
-): Promise<AgentSystemPromptEditorSnapshot> =>
+export const saveAgentSystemPromptEditor = (request: AgentSystemPromptEditorSaveRequest) =>
   invoke<AgentSystemPromptEditorSnapshot>('save_agent_system_prompt_editor', { request });

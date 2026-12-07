@@ -1,107 +1,45 @@
 import { invoke } from './platform';
 
 export type McpTransport = 'stdio' | 'sse' | 'http';
+export type SkillSource = 'openclaw' | 'project' | 'workshop' | 'custom';
+export type ImportResult = { added: number; updated: number; skipped: number; errors: string[] };
 
 export type McpServer = {
-  id: string;
-  name: string;
-  transport: McpTransport;
-  command: string | null;
-  args: string[];
-  env: Record<string, string>;
-  url: string | null;
-  headers: Record<string, string>;
-  enabled: boolean;
-  description: string | null;
+  id: string; name: string; transport: McpTransport; command: string | null; args: string[];
+  env: Record<string, string>; url: string | null; headers: Record<string, string>;
+  enabled: boolean; description: string | null;
 };
-
-export type SkillSource = 'openclaw' | 'project' | 'workshop' | 'custom';
 
 export type SkillEntry = {
-  id: string;
-  name: string;
-  description: string;
-  path: string;
-  root: string;
-  source: SkillSource;
-  enabled: boolean;
-  fileCount: number;
+  id: string; name: string; description: string; path: string; root: string;
+  source: SkillSource; enabled: boolean; fileCount: number;
 };
 
-export type ImportResult = {
-  added: number;
-  updated: number;
-  skipped: number;
-  errors: string[];
+const MISSING_CMD_PATTERNS = ['not implemented', 'unknown command', 'cannot find command'] as const;
+
+export const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+export const isPreviewCommandMissing = (error: unknown): boolean => {
+  const lower = errorMessage(error).toLowerCase();
+  return MISSING_CMD_PATTERNS.some((p) => lower.includes(p));
 };
+export const isBackendMissingError = (error: unknown): boolean =>
+  isPreviewCommandMissing(error) || errorMessage(error).toLowerCase().includes('not found');
 
-export function createEmptyMcpServer(): McpServer {
-  return {
-    id: '',
-    name: '',
-    transport: 'stdio',
-    command: '',
-    args: [],
-    env: {},
-    url: '',
-    headers: {},
-    enabled: true,
-    description: '',
-  };
-}
+export const createEmptyMcpServer = (): McpServer => ({
+  id: '', name: '', transport: 'stdio', command: '', args: [], env: {}, url: '', headers: {}, enabled: true, description: '',
+});
 
-export function isBackendMissingError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error);
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('not found')
-    || lower.includes('not implemented')
-    || lower.includes('unknown command')
-    || lower.includes('cannot find command')
-  );
-}
-
-export async function listMcpServers(): Promise<McpServer[]> {
-  return invoke<McpServer[]>('list_mcp_servers');
-}
-
-export async function saveMcpServer(server: McpServer): Promise<void> {
-  return invoke<void>('save_mcp_server', { server });
-}
-
-export async function deleteMcpServer(id: string): Promise<void> {
-  return invoke<void>('delete_mcp_server', { id });
-}
-
-export async function setMcpServerEnabled(id: string, enabled: boolean): Promise<void> {
-  return invoke<void>('set_mcp_server_enabled', { id, enabled });
-}
-
-export async function importMcpServersJson(raw: string): Promise<ImportResult> {
-  return invoke<ImportResult>('import_mcp_servers_json', { raw });
-}
-
-export async function exportMcpServersJson(): Promise<string> {
-  return invoke<string>('export_mcp_servers_json');
-}
-
-export async function listSkills(): Promise<SkillEntry[]> {
-  return invoke<SkillEntry[]>('list_skills');
-}
+export const listMcpServers = () => invoke<McpServer[]>('list_mcp_servers');
+export const saveMcpServer = (server: McpServer) => invoke<void>('save_mcp_server', { server });
+export const deleteMcpServer = (id: string) => invoke<void>('delete_mcp_server', { id });
+export const setMcpServerEnabled = (id: string, enabled: boolean) => invoke<void>('set_mcp_server_enabled', { id, enabled });
+export const importMcpServersJson = (raw: string) => invoke<ImportResult>('import_mcp_servers_json', { raw });
+export const exportMcpServersJson = () => invoke<string>('export_mcp_servers_json');
+export const listSkills = () => invoke<SkillEntry[]>('list_skills');
+export const setSkillEnabled = (path: string, enabled: boolean) => invoke<void>('set_skill_enabled', { path, enabled });
+export const openMcpSkillsDirectory = () => invoke<void>('open_mcp_skills_directory');
 
 export async function getSkillDetail(path: string): Promise<string> {
-  const result = await invoke<string | { content?: string; markdown?: string; body?: string }>('get_skill_detail', { path });
-  if (typeof result === 'string') return result;
-  if (result && typeof result === 'object') {
-    return result.content ?? result.markdown ?? result.body ?? '';
-  }
-  return '';
-}
-
-export async function setSkillEnabled(path: string, enabled: boolean): Promise<void> {
-  return invoke<void>('set_skill_enabled', { path, enabled });
-}
-
-export async function openMcpSkillsDirectory(): Promise<void> {
-  return invoke<void>('open_mcp_skills_directory');
+  const res = await invoke<string | { content?: string; markdown?: string; body?: string }>('get_skill_detail', { path });
+  return typeof res === 'string' ? res : res?.content ?? res?.markdown ?? res?.body ?? '';
 }

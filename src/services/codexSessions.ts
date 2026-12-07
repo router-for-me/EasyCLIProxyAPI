@@ -1,26 +1,16 @@
 import { invoke } from './platform';
-import type { CodexSessionContextDetail, SaveCodexSessionContextResult, SaveCodexSessionContextRequest, CodexSessionPage, CodexSessionDeleteBatchResult, CodexSessionRepairResult, SessionIndexCleanupPreview, SessionIndexCleanupResult } from './codexSessionState';
+import type {
+  CodexSessionContextDetail, CodexSessionDeleteBatchResult, CodexSessionPage, CodexSessionRepairResult,
+  SaveCodexSessionContextRequest, SaveCodexSessionContextResult, SessionIndexCleanupPreview, SessionIndexCleanupResult,
+} from './codexSessionState';
 
-export const getCodexSessionContext = (args: { request: { sessionId: string; }; }): Promise<CodexSessionContextDetail> =>
-  invoke<CodexSessionContextDetail>('get_codex_session_context', args);
+const cmd = <T, A>(name: string) => (args: A): Promise<T> => invoke<T>(name, args as Record<string, unknown>);
 
-export const saveCodexSessionContext = (args: { request: SaveCodexSessionContextRequest; }): Promise<SaveCodexSessionContextResult> =>
-  invoke<SaveCodexSessionContextResult>('save_codex_session_context', args);
-
-export const openCodexSessionRollout = (args: { request: { sessionId: string; }; }): Promise<void> =>
-  invoke<void>('open_codex_session_rollout', args);
-
-export const listCodexSessions = (args: { request: { offset: number; limit: number; }; }): Promise<CodexSessionPage> =>
-  invoke<CodexSessionPage>('list_codex_sessions', args);
-
-export const deleteCodexSessions = (args: { request: { sessionIds: string[]; skipBackup?: boolean; }; }): Promise<CodexSessionDeleteBatchResult> =>
-  invoke<CodexSessionDeleteBatchResult>('delete_codex_sessions', args);
-
-export const repairCodexSessionMetadata = (args?: { expectedProvider: string; }): Promise<CodexSessionRepairResult> =>
-  invoke<CodexSessionRepairResult>('repair_codex_session_metadata', args);
-
-export const previewCodexSessionIndexCleanup = (): Promise<SessionIndexCleanupPreview> =>
-  invoke<SessionIndexCleanupPreview>('preview_codex_session_index_cleanup');
-
-export const applyCodexSessionIndexCleanup = (args: { request: { snapshotSha256: string; threadIds: string[]; }; }): Promise<SessionIndexCleanupResult> =>
-  invoke<SessionIndexCleanupResult>('apply_codex_session_index_cleanup', args);
+export const getCodexSessionContext = cmd<CodexSessionContextDetail, { request: { sessionId: string } }>('get_codex_session_context');
+export const saveCodexSessionContext = cmd<SaveCodexSessionContextResult, { request: SaveCodexSessionContextRequest }>('save_codex_session_context');
+export const openCodexSessionRollout = cmd<void, { request: { sessionId: string } }>('open_codex_session_rollout');
+export const listCodexSessions = cmd<CodexSessionPage, { request: { offset: number; limit: number } }>('list_codex_sessions');
+export const deleteCodexSessions = cmd<CodexSessionDeleteBatchResult, { request: { sessionIds: string[]; skipBackup?: boolean } }>('delete_codex_sessions');
+export const repairCodexSessionMetadata = (args?: { expectedProvider: string }): Promise<CodexSessionRepairResult> => invoke('repair_codex_session_metadata', args);
+export const previewCodexSessionIndexCleanup = (): Promise<SessionIndexCleanupPreview> => invoke('preview_codex_session_index_cleanup');
+export const applyCodexSessionIndexCleanup = cmd<SessionIndexCleanupResult, { request: { snapshotSha256: string; threadIds: string[] } }>('apply_codex_session_index_cleanup');

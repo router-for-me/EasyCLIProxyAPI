@@ -15,10 +15,11 @@ export function releaseNotesUrl(value: string): string {
   try {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 }
+
+const DATE_ONLY: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'long', day: 'numeric' };
+const DATE_TIME: Intl.DateTimeFormatOptions = { ...DATE_ONLY, hour: '2-digit', minute: '2-digit', hour12: false };
 
 export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
   const { t, formatDate, locale } = useI18n();
@@ -26,31 +27,20 @@ export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
   const contentId = useId();
   const headingId = useId();
   const notes = info?.releaseNotes?.[locale]?.trim();
-  const publishedAt = info?.publishedAt && Number.isFinite(Date.parse(info.publishedAt))
-    ? info.publishedAt
-    : null;
+  const publishedAt = info?.publishedAt && Number.isFinite(Date.parse(info.publishedAt)) ? info.publishedAt : null;
   const showBuildTime = /preview/i.test(info?.latestVersion ?? '');
-  const emptyMessage = info
-    ? t('appUpdate.notes.empty')
-    : checking
-      ? t('appUpdate.notes.loading')
-      : failed
-        ? t('appUpdate.notes.failed')
-        : t('appUpdate.notes.notChecked');
+  const emptyMessage = t(info ? 'appUpdate.notes.empty' : checking ? 'appUpdate.notes.loading' : failed ? 'appUpdate.notes.failed' : 'appUpdate.notes.notChecked');
+
   const renderMarkdown = (text: string) => (
     <div className="app-release-notes-markdown" lang={locale}>
       <Markdown
-        skipHtml
-        disallowedElements={['img']}
-        urlTransform={releaseNotesUrl}
+        skipHtml disallowedElements={['img']} urlTransform={releaseNotesUrl}
         components={{
           h1: ({ children }) => <h3 className="release-notes-subtitle">{children}</h3>,
           h2: ({ children }) => <h3 className="release-notes-category">{children}</h3>,
-          a: ({ href, children }) => href ? (
-            <a href={href} onClick={(event) => { event.preventDefault(); void onOpenUrl(href); }}>
-              {children}
-            </a>
-          ) : <span>{children}</span>,
+          a: ({ href, children }) => href
+            ? <a href={href} onClick={(e) => { e.preventDefault(); void onOpenUrl(href); }}>{children}</a>
+            : <span>{children}</span>,
         }}
       >
         {text}
@@ -61,17 +51,9 @@ export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
   return (
     <section className="app-release-notes surface-panel" aria-labelledby={headingId}>
       <header className="app-release-notes-heading">
-        <div>
-          <FileText size={17} aria-hidden="true" />
-          <h2 id={headingId}>{t('appUpdate.notes.title')}</h2>
-        </div>
-        <button
-          type="button"
-          className="link-button muted app-release-notes-toggle"
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          onClick={() => setExpanded((current) => !current)}
-        >
+        <div><FileText size={17} aria-hidden="true" /><h2 id={headingId}>{t('appUpdate.notes.title')}</h2></div>
+        <button type="button" className="link-button muted app-release-notes-toggle" aria-expanded={expanded} aria-controls={contentId}
+          onClick={() => setExpanded((c) => !c)}>
           {t(expanded ? 'appUpdate.notes.collapse' : 'appUpdate.notes.expand')}
           <ChevronDown size={15} className={expanded ? 'is-expanded' : ''} aria-hidden="true" />
         </button>
@@ -83,26 +65,11 @@ export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
               <strong>{`v${info.latestVersion.replace(/^v/i, '')}`}</strong>
               <span className="app-release-notes-latest">{t('appUpdate.latest')}</span>
               {publishedAt ? (
-                <time dateTime={publishedAt}>
-                  {t('appUpdate.notes.publishedAt', {
-                    date: formatDate(publishedAt, showBuildTime
-                      ? {
-                          year: 'numeric',
-                          month: 'long',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hour12: false,
-                        }
-                      : { year: 'numeric', month: 'long', day: 'numeric' }),
-                  })}
-                </time>
+                <time dateTime={publishedAt}>{t('appUpdate.notes.publishedAt', { date: formatDate(publishedAt, showBuildTime ? DATE_TIME : DATE_ONLY) })}</time>
               ) : null}
             </div>
           ) : null}
-          {notes ? renderMarkdown(notes) : (
-            <p className="app-release-notes-empty" role="status">{emptyMessage}</p>
-          )}
+          {notes ? renderMarkdown(notes) : <p className="app-release-notes-empty" role="status">{emptyMessage}</p>}
           {info?.skippedReleaseNotes?.map(({ version, releaseNotes }) => {
             const text = releaseNotes[locale]?.trim();
             return text ? (
@@ -115,8 +82,7 @@ export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
         </div>
         <footer className="app-release-notes-footer">
           <button type="button" className="link-button muted app-release-notes-toggle" onClick={() => void onOpenUrl()}>
-            {t('appUpdate.notes.openRelease')}
-            <ExternalLink size={14} aria-hidden="true" />
+            {t('appUpdate.notes.openRelease')}<ExternalLink size={14} aria-hidden="true" />
           </button>
         </footer>
       </div>

@@ -17,9 +17,9 @@ import {
   type PromptRewriteMode,
 } from '../services/agentSystemPrompts';
 
-// Model IDs are prefixed in the picker so they cannot collide with the agent scope.
 const DEFAULT_TARGET_ID = '';
 const modelTarget = (id: string) => `model:${id}`;
+const REWRITE_MODES: readonly PromptRewriteMode[] = ['replace', 'prepend', 'append'];
 
 type DraftState = {
   overridesEnabled: boolean | null;
@@ -30,110 +30,75 @@ type DraftState = {
   models: AgentSystemPromptEditorModel[];
 };
 
-function supportsOverrideSwitch(client: AgentClientId): boolean {
-  return client === 'claude-code' || client === 'claude-desktop';
-}
+const supportsOverrideSwitch = (client: AgentClientId) => client === 'claude-code' || client === 'claude-desktop';
+const hasUncapturedClaudePrompt = (s: AgentSystemPromptEditorSnapshot) =>
+  s.defaultSource === 'template' && supportsOverrideSwitch(s.client);
+const resetPrompt = (s: AgentSystemPromptEditorSnapshot) => (hasUncapturedClaudePrompt(s) ? '' : s.builtinDefaultPrompt);
 
-function hasUncapturedClaudePrompt(snapshot: AgentSystemPromptEditorSnapshot): boolean {
-  return snapshot.defaultSource === 'template'
-    && supportsOverrideSwitch(snapshot.client);
-}
-
-function resetPrompt(snapshot: AgentSystemPromptEditorSnapshot): string {
-  return hasUncapturedClaudePrompt(snapshot) ? '' : snapshot.builtinDefaultPrompt;
-}
-
-function snapshotToDraft(snapshot: AgentSystemPromptEditorSnapshot): DraftState {
-  const uncapturedClaude = hasUncapturedClaudePrompt(snapshot);
-  // The fallback template is not the original client prompt.
-  const defaultPrompt = uncapturedClaude && !snapshot.defaultCustomized ? '' : snapshot.defaultPrompt;
+function snapshotToDraft(s: AgentSystemPromptEditorSnapshot): DraftState {
+  const uncaptured = hasUncapturedClaudePrompt(s);
+  const defaultPrompt = uncaptured && !s.defaultCustomized ? '' : s.defaultPrompt;
   return {
-    overridesEnabled: snapshot.overridesEnabled ?? null,
-    defaultCustomized: snapshot.defaultCustomized,
+    overridesEnabled: s.overridesEnabled ?? null,
+    defaultCustomized: s.defaultCustomized,
     defaultPrompt,
-    defaultMode: snapshot.defaultMode,
-    defaultPreserveDynamicContext: snapshot.defaultPreserveDynamicContext,
-    models: snapshot.models.map((item) => ({
-      ...item,
-      ...(uncapturedClaude && {
-        prompt: item.customized ? item.prompt : defaultPrompt,
-        defaultPrompt,
-      }),
-    })),
+    defaultMode: s.defaultMode,
+    defaultPreserveDynamicContext: s.defaultPreserveDynamicContext,
+    models: s.models.map((item) => uncaptured ? { ...item, prompt: item.customized ? item.prompt : defaultPrompt, defaultPrompt } : { ...item }),
   };
 }
 
-// A TLS-enabled kernel only blocks turning rewriting on; clearing every override must stay
-// possible so the plaintext loopback can be switched off.
-function draftKeepsOverrides(draft: DraftState | null): boolean {
-  if (!draft || draft.overridesEnabled === false) return false;
-  return (
-    (draft.defaultCustomized && draft.defaultPrompt.trim().length > 0) ||
-    draft.models.some((item) => item.customized && item.prompt.trim().length > 0)
-  );
-}
+const draftKeepsOverrides = (draft: DraftState | null) =>
+  Boolean(draft && draft.overridesEnabled !== false && (
+    (draft.defaultCustomized && draft.defaultPrompt.trim())
+    || draft.models.some((m) => m.customized && m.prompt.trim())
+  ));
 
-function sameDraftAndSnapshot(
-  draft: DraftState | null,
-  snapshot: AgentSystemPromptEditorSnapshot | null,
-): boolean {
+const sameRule = (
+  a: { customized: boolean; prompt: string; mode: PromptRewriteMode; preserveDynamicContext: boolean },
+  b: { customized: boolean; prompt: string; mode: PromptRewriteMode; preserveDynamicContext: boolean },
+) => a.customized === b.customized && (!a.customized || (
+  a.prompt === b.prompt && a.mode === b.mode && a.preserveDynamicContext === b.preserveDynamicContext
+));
+
+function sameDraftAndSnapshot(draft: DraftState | null, snapshot: AgentSystemPromptEditorSnapshot | null): boolean {
   if (!draft || !snapshot) return true;
   if (draft.overridesEnabled !== (snapshot.overridesEnabled ?? null)) return false;
-  if (draft.defaultCustomized !== snapshot.defaultCustomized) return false;
-  if (draft.defaultCustomized) {
-    if (draft.defaultPrompt !== snapshot.defaultPrompt) return false;
-    if (draft.defaultMode !== snapshot.defaultMode) return false;
-    if (draft.defaultPreserveDynamicContext !== snapshot.defaultPreserveDynamicContext) return false;
-  }
+  if (!sameRule(
+    { customized: draft.defaultCustomized, prompt: draft.defaultPrompt, mode: draft.defaultMode, preserveDynamicContext: draft.defaultPreserveDynamicContext },
+    { customized: snapshot.defaultCustomized, prompt: snapshot.defaultPrompt, mode: snapshot.defaultMode, preserveDynamicContext: snapshot.defaultPreserveDynamicContext },
+  )) return false;
   if (draft.models.length !== snapshot.models.length) return false;
-  for (let i = 0; i < draft.models.length; i += 1) {
-    const a = draft.models[i];
-    const b = snapshot.models.find((candidate) => candidate.id === a.id);
-    if (!b) return false;
-    if (a.customized !== b.customized) return false;
-    if (a.customized) {
-      if (a.prompt !== b.prompt) return false;
-      if (a.mode !== b.mode) return false;
-      if (a.preserveDynamicContext !== b.preserveDynamicContext) return false;
-    }
-  }
-  return true;
+  const byId = new Map(snapshot.models.map((m) => [m.id, m]));
+  return draft.models.every((m) => { const s = byId.get(m.id); return Boolean(s && sameRule(m, s)); });
 }
 
-export function AgentSystemPromptDialog({
-  client,
-  clientName,
-  onClose,
-  onSaved,
-}: {
-  client: AgentClientId;
-  clientName: string;
-  onClose: () => void;
-  onSaved: () => void | Promise<void>;
+const syncInheritedModels = (models: AgentSystemPromptEditorModel[], defaultPrompt: string) =>
+  models.map((item) => item.customized ? { ...item, defaultPrompt } : { ...item, prompt: defaultPrompt, defaultPrompt });
+
+export function AgentSystemPromptDialog({ client, clientName, onClose, onSaved }: {
+  client: AgentClientId; clientName: string; onClose: () => void; onSaved: () => void | Promise<void>;
 }) {
   const { t } = useI18n();
   const { askConfirmation, confirmationDialog } = useConfirmation();
   const [snapshot, setSnapshot] = useState<AgentSystemPromptEditorSnapshot | null>(null);
   const [draft, setDraft] = useState<DraftState | null>(null);
-  const [selectedTarget, setSelectedTarget] = useState<string>(DEFAULT_TARGET_ID);
+  const [selectedTarget, setSelectedTarget] = useState(DEFAULT_TARGET_ID);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const clearFeedback = () => { setError(''); setNotice(''); };
+
   const load = useCallback(async () => {
     setLoading(true);
-    setError('');
-    setNotice('');
+    clearFeedback();
     try {
       const next = await getAgentSystemPromptEditor(client);
       setSnapshot(next);
       setDraft(snapshotToDraft(next));
-      setSelectedTarget((current) => (
-        current === DEFAULT_TARGET_ID || next.models.some((m) => modelTarget(m.id) === current)
-          ? current
-          : DEFAULT_TARGET_ID
-      ));
+      setSelectedTarget((cur) => (cur === DEFAULT_TARGET_ID || next.models.some((m) => modelTarget(m.id) === cur) ? cur : DEFAULT_TARGET_ID));
     } catch (requestError) {
       setSnapshot(null);
       setDraft(null);
@@ -143,150 +108,65 @@ export function AgentSystemPromptDialog({
     }
   }, [client]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   const dirty = useMemo(() => !sameDraftAndSnapshot(draft, snapshot), [draft, snapshot]);
-
   const isDefaultSelected = selectedTarget === DEFAULT_TARGET_ID;
   const activeModel = useMemo(
     () => (isDefaultSelected || !draft ? null : draft.models.find((m) => modelTarget(m.id) === selectedTarget) ?? null),
     [draft, isDefaultSelected, selectedTarget],
   );
-
   const uncapturedClaude = snapshot !== null && hasUncapturedClaudePrompt(snapshot);
+  const supportsSwitch = supportsOverrideSwitch(client);
 
-  const updateDefaultPrompt = (nextPrompt: string) => {
+  const updateDefault = (patch: Partial<Pick<DraftState, 'defaultPrompt' | 'defaultMode' | 'defaultPreserveDynamicContext'>>) => {
     if (!snapshot) return;
     setDraft((prev) => {
       if (!prev) return prev;
+      const changingPrompt = patch.defaultPrompt !== undefined;
+      if (!changingPrompt && uncapturedClaude && !prev.defaultPrompt.trim()) return prev;
+      const defaultPrompt = patch.defaultPrompt ?? prev.defaultPrompt;
+      const defaultMode = patch.defaultMode ?? prev.defaultMode;
+      const defaultPreserveDynamicContext = patch.defaultPreserveDynamicContext ?? prev.defaultPreserveDynamicContext;
       const customized = uncapturedClaude
-        ? nextPrompt !== '' || snapshot.defaultCustomized
-        : nextPrompt !== snapshot.builtinDefaultPrompt
-          || prev.defaultMode !== 'replace'
-          || !prev.defaultPreserveDynamicContext;
+        ? (changingPrompt ? defaultPrompt !== '' || snapshot.defaultCustomized : true)
+        : defaultPrompt !== snapshot.builtinDefaultPrompt || defaultMode !== 'replace' || !defaultPreserveDynamicContext;
       return {
         ...prev,
         defaultCustomized: customized,
-        defaultPrompt: nextPrompt,
-        defaultMode: customized ? prev.defaultMode : 'replace',
-        defaultPreserveDynamicContext: customized ? prev.defaultPreserveDynamicContext : true,
-        models: prev.models.map((item) => (
-          item.customized
-            ? { ...item, defaultPrompt: nextPrompt }
-            : { ...item, prompt: nextPrompt, defaultPrompt: nextPrompt }
-        )),
+        defaultPrompt,
+        defaultMode: changingPrompt && !customized ? 'replace' : defaultMode,
+        defaultPreserveDynamicContext: changingPrompt && !customized ? true : defaultPreserveDynamicContext,
+        models: changingPrompt ? syncInheritedModels(prev.models, defaultPrompt) : prev.models,
       };
     });
-    setError('');
-    setNotice('');
+    clearFeedback();
   };
 
-  const updateDefaultMode = (nextMode: PromptRewriteMode) => {
-    if (!snapshot) return;
-    setDraft((prev) => {
-      if (!prev || (uncapturedClaude && !prev.defaultPrompt.trim())) return prev;
-      const customized =
-        uncapturedClaude || prev.defaultPrompt !== snapshot.builtinDefaultPrompt
-        || nextMode !== 'replace'
-        || !prev.defaultPreserveDynamicContext;
-      return {
-        ...prev,
-        defaultCustomized: customized,
-        defaultMode: nextMode,
-      };
-    });
-    setError('');
-    setNotice('');
+  const updateActiveModel = (updater: (current: AgentSystemPromptEditorModel) => AgentSystemPromptEditorModel) => {
+    setDraft((prev) => prev && { ...prev, models: prev.models.map((item) => (modelTarget(item.id) === selectedTarget ? updater(item) : item)) });
+    clearFeedback();
   };
 
-  const updateDefaultPreserveDynamic = (checked: boolean) => {
-    if (!snapshot) return;
-    setDraft((prev) => {
-      if (!prev || (uncapturedClaude && !prev.defaultPrompt.trim())) return prev;
-      const customized =
-        uncapturedClaude || prev.defaultPrompt !== snapshot.builtinDefaultPrompt
-        || prev.defaultMode !== 'replace'
-        || !checked;
-      return {
-        ...prev,
-        defaultCustomized: customized,
-        defaultPreserveDynamicContext: checked,
-      };
-    });
-    setError('');
-    setNotice('');
-  };
-
-  const updateActiveModel = (
-    updater: (current: AgentSystemPromptEditorModel) => AgentSystemPromptEditorModel,
-  ) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        models: prev.models.map((item) => (modelTarget(item.id) === selectedTarget ? updater(item) : item)),
-      };
-    });
-    setError('');
-    setNotice('');
-  };
-
-  const resetCurrentTarget = () => {
+  const resetTargets = (all: boolean) => {
     if (!snapshot || !draft) return;
-    if (isDefaultSelected) {
-      const restored = resetPrompt(snapshot);
-      setDraft((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          defaultCustomized: false,
-          defaultPrompt: restored,
-          defaultMode: 'replace',
-          defaultPreserveDynamicContext: true,
-          models: prev.models.map((item) => (
-            item.customized
-              ? { ...item, defaultPrompt: restored }
-              : { ...item, prompt: restored, defaultPrompt: restored }
-          )),
-        };
-      });
-    } else if (activeModel) {
-      updateActiveModel((item) => ({
-        ...item,
-        customized: false,
-        prompt: draft.defaultPrompt,
-        defaultPrompt: draft.defaultPrompt,
-        mode: 'replace',
-        preserveDynamicContext: true,
-      }));
-    }
-    setError('');
-    setNotice(t('agents.catalog.restored'));
-  };
-
-  const resetAllTargets = () => {
-    if (!snapshot) return;
     const restored = resetPrompt(snapshot);
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return {
+    if (all || isDefaultSelected) {
+      setDraft((prev) => prev && {
         ...prev,
         defaultCustomized: false,
         defaultPrompt: restored,
         defaultMode: 'replace',
         defaultPreserveDynamicContext: true,
-        models: prev.models.map((item) => ({
-          ...item,
-          customized: false,
-          prompt: restored,
-          defaultPrompt: restored,
-          mode: 'replace',
-          preserveDynamicContext: true,
-        })),
-      };
-    });
+        models: all
+          ? prev.models.map((item) => ({ ...item, customized: false, prompt: restored, defaultPrompt: restored, mode: 'replace', preserveDynamicContext: true }))
+          : syncInheritedModels(prev.models, restored),
+      });
+    } else if (activeModel) {
+      updateActiveModel((item) => ({
+        ...item, customized: false, prompt: draft.defaultPrompt, defaultPrompt: draft.defaultPrompt, mode: 'replace', preserveDynamicContext: true,
+      }));
+    }
     setError('');
     setNotice(t('agents.catalog.restored'));
   };
@@ -308,38 +188,26 @@ export function AgentSystemPromptDialog({
 
   const save = async () => {
     if (!draft || !snapshot || saving) return;
-    if (draft.defaultCustomized && !draft.defaultPrompt.trim()) {
+    const invalidTarget = draft.defaultCustomized && !draft.defaultPrompt.trim()
+      ? DEFAULT_TARGET_ID
+      : (() => { const m = draft.models.find((item) => item.customized && !item.prompt.trim()); return m ? modelTarget(m.id) : null; })();
+    if (invalidTarget !== null) {
       setNotice('');
       setError(t('agents.systemPrompt.emptyError'));
-      setSelectedTarget(DEFAULT_TARGET_ID);
+      setSelectedTarget(invalidTarget);
       return;
     }
-    const invalidModel = draft.models.find((item) => item.customized && !item.prompt.trim());
-    if (invalidModel) {
-      setNotice('');
-      setError(t('agents.systemPrompt.emptyError'));
-      setSelectedTarget(modelTarget(invalidModel.id));
-      return;
-    }
-
     setSaving(true);
-    setError('');
-    setNotice('');
+    clearFeedback();
     try {
       const next = await saveAgentSystemPromptEditor({
         client,
-        ...(supportsOverrideSwitch(client) && { overridesEnabled: draft.overridesEnabled }),
+        ...(supportsSwitch && { overridesEnabled: draft.overridesEnabled }),
         defaultCustomized: draft.defaultCustomized,
         defaultPrompt: draft.defaultPrompt,
         defaultMode: draft.defaultMode,
         defaultPreserveDynamicContext: draft.defaultPreserveDynamicContext,
-        models: draft.models.map((item) => ({
-          id: item.id,
-          customized: item.customized,
-          prompt: item.prompt,
-          mode: item.mode,
-          preserveDynamicContext: item.preserveDynamicContext,
-        })),
+        models: draft.models.map(({ id, customized, prompt, mode, preserveDynamicContext }) => ({ id, customized, prompt, mode, preserveDynamicContext })),
       });
       setSnapshot(next);
       setDraft(snapshotToDraft(next));
@@ -352,35 +220,15 @@ export function AgentSystemPromptDialog({
     }
   };
 
-  const sourceLabelKey =
-    snapshot?.defaultSource === 'installed'
-      ? 'agents.systemPrompt.source.installed'
-      : snapshot?.defaultSource === 'observed'
-        ? 'agents.systemPrompt.source.observed'
-        : uncapturedClaude
-          ? 'agents.systemPrompt.source.uncaptured'
-          : 'agents.systemPrompt.source.template';
-
-  const currentCustomized = isDefaultSelected
-    ? Boolean(draft?.defaultCustomized)
-    : Boolean(activeModel?.customized);
-
-  const supportsSwitch = supportsOverrideSwitch(client);
+  const sourceLabelKey = snapshot?.defaultSource === 'installed' ? 'agents.systemPrompt.source.installed'
+    : snapshot?.defaultSource === 'observed' ? 'agents.systemPrompt.source.observed'
+    : uncapturedClaude ? 'agents.systemPrompt.source.uncaptured' : 'agents.systemPrompt.source.template';
+  const currentCustomized = isDefaultSelected ? Boolean(draft?.defaultCustomized) : Boolean(activeModel?.customized);
   const hasClaudeDefaultOverride = supportsSwitch && Boolean(draft?.defaultCustomized && draft.defaultPrompt.trim());
   const inheritsClaudeOverride = hasClaudeDefaultOverride && !isDefaultSelected && !currentCustomized;
-
-  const currentMode: PromptRewriteMode = isDefaultSelected || inheritsClaudeOverride
-    ? (draft?.defaultMode ?? 'replace')
-    : (activeModel?.mode ?? 'replace');
-
-  const currentPreserveDynamic = isDefaultSelected || inheritsClaudeOverride
-    ? (draft?.defaultPreserveDynamicContext ?? true)
-    : (activeModel?.preserveDynamicContext ?? true);
-
-  const currentPromptValue = isDefaultSelected
-    ? (draft?.defaultPrompt ?? '')
-    : (activeModel?.prompt ?? '');
-
+  const currentMode: PromptRewriteMode = isDefaultSelected || inheritsClaudeOverride ? (draft?.defaultMode ?? 'replace') : (activeModel?.mode ?? 'replace');
+  const currentPreserveDynamic = isDefaultSelected || inheritsClaudeOverride ? (draft?.defaultPreserveDynamicContext ?? true) : (activeModel?.preserveDynamicContext ?? true);
+  const currentPromptValue = isDefaultSelected ? (draft?.defaultPrompt ?? '') : (activeModel?.prompt ?? '');
   const hasSavedModelOverride = Boolean(snapshot?.models.find((item) => modelTarget(item.id) === selectedTarget)?.customized);
   const hasSavedRules = Boolean(snapshot?.defaultCustomized || snapshot?.models.some((item) => item.customized));
   const savedSwitchOn = snapshot?.overridesEnabled ?? hasSavedRules;
@@ -388,57 +236,43 @@ export function AgentSystemPromptDialog({
   const hasSavedOverride = Boolean(snapshot?.defaultCustomized || hasSavedModelOverride);
   const showRewriteOptions = !uncapturedClaude || Boolean(currentPromptValue.trim());
   const showBlankHint = uncapturedClaude && !currentCustomized && !inheritsClaudeOverride;
-  const inheritedLabelKey = hasClaudeDefaultOverride
-    ? 'agents.systemPrompt.inheritedOverride'
-    : 'agents.systemPrompt.inherited';
+  const hasAnyCustomization = Boolean(draft?.defaultCustomized || draft?.models.some((item) => item.customized));
+  const scopeHint = t(isDefaultSelected ? 'agents.systemPrompt.defaultScopeHint'
+    : currentCustomized ? 'agents.systemPrompt.modelScopeHint'
+    : hasClaudeDefaultOverride ? 'agents.systemPrompt.inheritedOverride' : 'agents.systemPrompt.inherited');
+  const invalid = error === t('agents.systemPrompt.emptyError') && !currentPromptValue.trim();
 
   const updateCurrentPrompt = (value: string) => {
     if (!draft) return;
-    if (isDefaultSelected) {
-      updateDefaultPrompt(value);
-    } else if (activeModel) {
-      updateActiveModel((item) => {
-        const customized = uncapturedClaude && value === '' && draft.defaultPrompt === ''
-          ? hasSavedModelOverride
-          : value !== draft.defaultPrompt || item.mode !== 'replace' || !item.preserveDynamicContext;
-        return {
-          ...item,
-          customized,
-          prompt: value,
-          mode: supportsSwitch ? (customized ? currentMode : 'replace') : item.mode,
-          preserveDynamicContext: supportsSwitch
-            ? (customized ? currentPreserveDynamic : true)
-            : item.preserveDynamicContext,
-        };
-      });
-    }
+    if (isDefaultSelected) { updateDefault({ defaultPrompt: value }); return; }
+    if (!activeModel) return;
+    updateActiveModel((item) => {
+      const customized = uncapturedClaude && value === '' && draft.defaultPrompt === ''
+        ? hasSavedModelOverride
+        : value !== draft.defaultPrompt || item.mode !== 'replace' || !item.preserveDynamicContext;
+      return {
+        ...item, customized, prompt: value,
+        mode: supportsSwitch ? (customized ? currentMode : 'replace') : item.mode,
+        preserveDynamicContext: supportsSwitch ? (customized ? currentPreserveDynamic : true) : item.preserveDynamicContext,
+      };
+    });
   };
 
-  const hasAnyCustomization = Boolean(
-    draft?.defaultCustomized || draft?.models.some((item) => item.customized),
-  );
-
-  const scopeHint = isDefaultSelected
-    ? t('agents.systemPrompt.defaultScopeHint')
-    : currentCustomized ? t('agents.systemPrompt.modelScopeHint') : t(inheritedLabelKey);
-  const invalid = error === t('agents.systemPrompt.emptyError') && !currentPromptValue.trim();
+  const footerNoteKey = snapshot?.coreTlsEnabled
+    ? (supportsSwitch ? 'agents.systemPrompt.claudeTlsNotice' : 'agents.systemPrompt.tlsBlockedNotice')
+    : snapshot?.proxyActive ? 'agents.systemPrompt.proxyActiveNotice'
+    : supportsSwitch && snapshot ? (!savedSwitchOn && hasSavedRules ? 'agents.systemPrompt.overridesPaused' : 'agents.systemPrompt.proxyInactiveNotice')
+    : null;
 
   return (
-    <Dialog
-      className="config-dialog agent-prompt-dialog"
-      backdropClassName="codex-catalog-backdrop"
-      labelledBy="agent-system-prompt-title"
-      onClose={() => void requestClose()}
-      closeDisabled={saving}
-      dismissOnBackdrop
-    >
+    <Dialog className="config-dialog agent-prompt-dialog" backdropClassName="codex-catalog-backdrop"
+      labelledBy="agent-system-prompt-title" onClose={() => void requestClose()} closeDisabled={saving} dismissOnBackdrop>
       <header className="config-dialog-heading agent-prompt-heading">
         <div>
           <h2 id="agent-system-prompt-title">{t('agents.systemPrompt.title', { name: clientName })}</h2>
           {uncapturedClaude ? <p>{t('agents.systemPrompt.subtitle.uncaptured', { name: clientName })}</p> : null}
         </div>
-        <button type="button" className="icon-button quiet" onClick={() => void requestClose()}
-          disabled={saving} aria-label={t('common.close')}>
+        <button type="button" className="icon-button quiet" onClick={() => void requestClose()} disabled={saving} aria-label={t('common.close')}>
           <X size={18} aria-hidden="true" />
         </button>
       </header>
@@ -453,19 +287,13 @@ export function AgentSystemPromptDialog({
             <div className="agent-prompt-scope surface-section">
               <div className="agent-prompt-select">
                 <label htmlFor="agent-prompt-scope">{t('agents.systemPrompt.scope')}</label>
-                <Select id="agent-prompt-scope" value={selectedTarget} disabled={saving}
-                  aria-describedby="agent-prompt-scope-hint"
-                  onChange={(event) => {
-                    setSelectedTarget(event.currentTarget.value);
-                    if (error === t('agents.systemPrompt.emptyError')) setError('');
-                  }}>
+                <Select id="agent-prompt-scope" value={selectedTarget} disabled={saving} aria-describedby="agent-prompt-scope-hint"
+                  onChange={(e) => { setSelectedTarget(e.currentTarget.value); if (error === t('agents.systemPrompt.emptyError')) setError(''); }}>
                   <option value={DEFAULT_TARGET_ID}>{t('agents.systemPrompt.defaultTarget')}</option>
                   {draft.models.length ? (
                     <optgroup label={t('agents.systemPrompt.modelsHeader')}>
-                      {draft.models.map((model) => (
-                        <option key={model.id} value={modelTarget(model.id)}>
-                          {model.id}{model.customized ? ` · ${t('agents.catalog.customized')}` : ''}
-                        </option>
+                      {draft.models.map((m) => (
+                        <option key={m.id} value={modelTarget(m.id)}>{m.id}{m.customized ? ` · ${t('agents.catalog.customized')}` : ''}</option>
                       ))}
                     </optgroup>
                   ) : null}
@@ -473,23 +301,18 @@ export function AgentSystemPromptDialog({
               </div>
               {supportsSwitch ? (
                 <Switch label={t('agents.systemPrompt.overridesEnabled')} checked={switchOn} disabled={saving}
-                  aria-describedby="agent-prompt-switch-hint" onChange={(event) => {
-                    const overridesEnabled = event.currentTarget.checked;
+                  aria-describedby="agent-prompt-switch-hint" onChange={(e) => {
+                    const overridesEnabled = e.currentTarget.checked;
                     setDraft((prev) => prev && { ...prev, overridesEnabled });
-                    setError('');
-                    setNotice('');
+                    clearFeedback();
                   }} />
               ) : null}
               <small id="agent-prompt-scope-hint">
                 <span>{scopeHint}</span>
                 {isDefaultSelected && !currentCustomized ? ` · ${t(sourceLabelKey)}` : ''}
-                {uncapturedClaude && !hasSavedOverride ? (
-                  <span className="agent-prompt-inline-status">{t('agents.systemPrompt.overrideInactive')}</span>
-                ) : null}
+                {uncapturedClaude && !hasSavedOverride ? <span className="agent-prompt-inline-status">{t('agents.systemPrompt.overrideInactive')}</span> : null}
               </small>
-              {supportsSwitch ? (
-                <small id="agent-prompt-switch-hint">{t('agents.systemPrompt.overridesEnabledHint')}</small>
-              ) : null}
+              {supportsSwitch ? <small id="agent-prompt-switch-hint">{t('agents.systemPrompt.overridesEnabledHint')}</small> : null}
             </div>
 
             <SystemPromptField value={currentPromptValue} disabled={saving} invalid={invalid}
@@ -500,21 +323,19 @@ export function AgentSystemPromptDialog({
               <div className="agent-prompt-options surface-section">
                 <div className="agent-prompt-select">
                   <label htmlFor="agent-prompt-mode">{t('agents.systemPrompt.mode')}</label>
-                  <Select id="agent-prompt-mode" value={currentMode} disabled={saving} onChange={(event) => {
-                    const mode = event.currentTarget.value as PromptRewriteMode;
-                    if (isDefaultSelected) updateDefaultMode(mode);
+                  <Select id="agent-prompt-mode" value={currentMode} disabled={saving} onChange={(e) => {
+                    const mode = e.currentTarget.value as PromptRewriteMode;
+                    if (isDefaultSelected) updateDefault({ defaultMode: mode });
                     else if (activeModel) updateActiveModel((item) => ({ ...item, customized: true, mode, preserveDynamicContext: currentPreserveDynamic }));
                   }}>
-                    <option value="replace">{t('agents.systemPrompt.mode.replace')}</option>
-                    <option value="prepend">{t('agents.systemPrompt.mode.prepend')}</option>
-                    <option value="append">{t('agents.systemPrompt.mode.append')}</option>
+                    {REWRITE_MODES.map((m) => <option key={m} value={m}>{t(`agents.systemPrompt.mode.${m}`)}</option>)}
                   </Select>
                 </div>
                 {currentMode === 'replace' ? (
                   <label className="agent-prompt-context">
-                    <Checkbox checked={currentPreserveDynamic} disabled={saving} onChange={(event) => {
-                      const preserveDynamicContext = event.currentTarget.checked;
-                      if (isDefaultSelected) updateDefaultPreserveDynamic(preserveDynamicContext);
+                    <Checkbox checked={currentPreserveDynamic} disabled={saving} onChange={(e) => {
+                      const preserveDynamicContext = e.currentTarget.checked;
+                      if (isDefaultSelected) updateDefault({ defaultPreserveDynamicContext: preserveDynamicContext });
                       else if (activeModel) updateActiveModel((item) => ({ ...item, customized: true, mode: currentMode, preserveDynamicContext }));
                     }} />
                     <span>{t('agents.systemPrompt.preserveDynamic')}</span>
@@ -522,14 +343,13 @@ export function AgentSystemPromptDialog({
                 ) : null}
               </div>
             ) : null}
+
             <div className="agent-prompt-tools">
-              <button type="button" className="secondary-button" onClick={resetCurrentTarget}
-                disabled={saving || !currentCustomized}>
+              <button type="button" className="secondary-button" onClick={() => resetTargets(false)} disabled={saving || !currentCustomized}>
                 <RotateCcw size={14} aria-hidden="true" />
                 {t(isDefaultSelected ? 'agents.systemPrompt.resetDefault' : 'agents.systemPrompt.resetModel')}
               </button>
-              <button type="button" className="secondary-button" onClick={resetAllTargets}
-                disabled={saving || !hasAnyCustomization}>
+              <button type="button" className="secondary-button" onClick={() => resetTargets(true)} disabled={saving || !hasAnyCustomization}>
                 {t('agents.systemPrompt.resetAll')}
               </button>
             </div>
@@ -541,14 +361,7 @@ export function AgentSystemPromptDialog({
         <div className="agent-prompt-status">
           {error ? <MessageNotice message={error} onDismiss={() => setError('')} /> : null}
           <MessageNotice tone="success" message={!error ? notice : null} onDismiss={() => setNotice('')} />
-          {snapshot?.coreTlsEnabled ? (
-            <div role="note">{t(supportsSwitch ? 'agents.systemPrompt.claudeTlsNotice' : 'agents.systemPrompt.tlsBlockedNotice')}</div>
-          ) : snapshot?.proxyActive ? (
-            <div role="note">{t('agents.systemPrompt.proxyActiveNotice')}</div>
-          ) : supportsSwitch && snapshot ? (
-            <div role="note">{t(!savedSwitchOn && hasSavedRules
-              ? 'agents.systemPrompt.overridesPaused' : 'agents.systemPrompt.proxyInactiveNotice')}</div>
-          ) : null}
+          {footerNoteKey ? <div role="note">{t(footerNoteKey)}</div> : null}
           {supportsSwitch && savedSwitchOn !== switchOn ? (
             <div role="status">{t(savedSwitchOn ? 'agents.systemPrompt.pendingPause' : 'agents.systemPrompt.pendingEnable')}</div>
           ) : null}
@@ -556,15 +369,12 @@ export function AgentSystemPromptDialog({
         </div>
         <div className="agent-prompt-footer-row">
           <div className="agent-prompt-tools">
-            <button type="button" className="secondary-button" onClick={() => void load()}
-              disabled={loading || saving || dirty}>
+            <button type="button" className="secondary-button" onClick={() => void load()} disabled={loading || saving || dirty}>
               <RefreshCw size={15} aria-hidden="true" />{t('agents.catalog.reload')}
             </button>
           </div>
           <div className="agent-prompt-actions">
-            <button type="button" className="secondary-button" onClick={() => void requestClose()} disabled={saving}>
-              {t('common.cancel')}
-            </button>
+            <button type="button" className="secondary-button" onClick={() => void requestClose()} disabled={saving}>{t('common.cancel')}</button>
             <button type="button" className="primary-button" onClick={() => void save()}
               disabled={!snapshot || !dirty || loading || saving || (snapshot.coreTlsEnabled && draftKeepsOverrides(draft))}>
               {saving ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : null}

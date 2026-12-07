@@ -39,34 +39,11 @@ type DialogProps = {
 };
 
 export function Dialog({
-  children,
-  id,
-  className = 'config-dialog',
-  backdropClassName,
-  bodyClassName,
-  size,
-  tone,
-  alert = false,
-  as: Element = 'section',
-  title,
-  subtitle,
-  headerExtra,
-  icon,
-  actions,
-  actionsClassName,
-  scrollable = false,
-  labelledBy,
-  describedBy,
-  label,
-  busy,
-  inert,
-  tabIndex,
-  onClose,
-  onBackdropClose = onClose,
-  closeDisabled = false,
-  dismissOnBackdrop = false,
-  initialFocusRef,
-  onSubmit,
+  children, id, className = 'config-dialog', backdropClassName, bodyClassName, size, tone,
+  alert = false, as: Element = 'section', title, subtitle, headerExtra, icon, actions,
+  actionsClassName, scrollable = false, labelledBy, describedBy, label, busy, inert, tabIndex,
+  onClose, onBackdropClose = onClose, closeDisabled = false, dismissOnBackdrop = false,
+  initialFocusRef, onSubmit,
 }: DialogProps) {
   const { t } = useI18n();
   const titleId = useId();
@@ -75,37 +52,27 @@ export function Dialog({
     preventEscape: closeDisabled,
     initialFocusRef,
   });
-  const classes = [
-    'app-dialog',
-    className,
-    size ? `config-dialog-${size}` : '',
-    scrollable ? 'config-dialog-scrollable' : '',
-  ].filter(Boolean).join(' ');
+  const classes = ['app-dialog', className, size ? `config-dialog-${size}` : '', scrollable ? 'config-dialog-scrollable' : '']
+    .filter(Boolean).join(' ');
   const closeButton = onClose ? (
     <button type="button" className="icon-button quiet" onClick={onClose} disabled={closeDisabled} title={t('common.close')} aria-label={t('common.close')}>
       <X size={18} aria-hidden="true" />
     </button>
   ) : null;
   const content = (
-    <div className={['config-dialog-backdrop', backdropClassName].filter(Boolean).join(' ')} onMouseDown={(event) => {
-      if (event.currentTarget !== event.target || !dismissOnBackdrop || closeDisabled || !onBackdropClose) return;
-      event.preventDefault();
-      onBackdropClose();
-    }}>
+    <div
+      className={['config-dialog-backdrop', backdropClassName].filter(Boolean).join(' ')}
+      onMouseDown={(e) => {
+        if (e.currentTarget === e.target && dismissOnBackdrop && !closeDisabled && onBackdropClose) {
+          e.preventDefault();
+          onBackdropClose();
+        }
+      }}
+    >
       <Element
-        ref={dialogRef as RefObject<never>}
-        id={id}
-        className={classes}
-        role={alert ? 'alertdialog' : 'dialog'}
-        aria-modal="true"
-        aria-labelledby={title ? titleId : labelledBy}
-        aria-describedby={describedBy}
-        aria-label={label}
-        aria-busy={busy}
-        inert={inert}
-        data-tone={tone}
-        tabIndex={tabIndex}
-        onSubmit={onSubmit}
+        ref={dialogRef as RefObject<never>} id={id} className={classes} role={alert ? 'alertdialog' : 'dialog'}
+        aria-modal="true" aria-labelledby={title ? titleId : labelledBy} aria-describedby={describedBy}
+        aria-label={label} aria-busy={busy} inert={inert} data-tone={tone} tabIndex={tabIndex} onSubmit={onSubmit}
       >
         {title ? (
           <div className="config-dialog-heading">
@@ -116,16 +83,9 @@ export function Dialog({
                   <h2 id={titleId}>{title}</h2>
                   <p className="config-dialog-subtitle">{subtitle}</p>
                 </div>
-              ) : (
-                <h2 id={titleId}>{title}</h2>
-              )}
+              ) : <h2 id={titleId}>{title}</h2>}
             </div>
-            {headerExtra ? (
-              <div className="config-dialog-heading-controls">
-                {headerExtra}
-                {closeButton}
-              </div>
-            ) : closeButton}
+            {headerExtra ? <div className="config-dialog-heading-controls">{headerExtra}{closeButton}</div> : closeButton}
           </div>
         ) : null}
         {scrollable ? <div className={['config-dialog-body', bodyClassName].filter(Boolean).join(' ')}>{children}</div> : children}

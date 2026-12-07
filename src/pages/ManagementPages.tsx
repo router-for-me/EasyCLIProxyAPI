@@ -1,871 +1,350 @@
-import { Notice } from '../components/Notice';
-import { copyTextToClipboard } from '../services/clipboard';
-import {
-  getOAuthStatus, startOAuthLogin, openOAuthUrl, submitOAuthCallback, listOAuthBrowsers,
-  loadOAuthBrowserPreference, saveOAuthBrowserPreference, NO_AUTO_OPEN_BROWSER_ID,
-} from '../services/oauth';
-import type { OAuthBrowserOption } from '../services/oauth';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowUpRight,
-  ChevronRight,
-  FileKey,
-  LoaderCircle,
-  LogIn,
-  Plus,
-  Puzzle,
-  RefreshCw,
-  UserRound,
-} from 'lucide-react';
+import { ArrowUpRight, FileKey, Puzzle, RefreshCw } from 'lucide-react';
+import { FloatingNotice, useAppNotice } from '../appNotice';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
 import copilotIcon from '../assets/icons/copilot.svg';
-import grokIcon from '../assets/icons/grok.svg';
 import devinIcon from '../assets/icons/devin.svg';
+import grokIcon from '../assets/icons/grok.svg';
 import kimiIcon from '../assets/icons/kimi-light.svg';
 import metaIcon from '../assets/icons/meta.svg';
-import { useI18n } from '../i18n';
-import { useRuntimeCapabilities } from '../services/platform';
-import { FloatingNotice, useAppNotice } from '../appNotice';
-import { oauthSubpages, type OAuthSubpage } from '../oauthNavigation';
-import {
-  changedOAuthAuthFileNames,
-  groupOAuthAccountsByProvider,
-  snapshotAuthFiles,
-  type AuthFileSnapshot,
-  type OAuthAccountSummary,
-} from '../services/authFiles';
-import { managementApi, responseList } from '../services/managementApi';
-import { createOAuthLoginSuccessCache } from '../services/oauthLoginState';
-import { validateDevinCallback } from '../services/devinOAuth';
+import { Notice } from '../components/Notice';
 import { PageHeader } from '../components/PageHeader';
+import { Select } from '../components/Select';
 import { Tabs } from '../components/Tabs';
-import { OAuthAccountPreview } from './OAuthAccountPreview';
+import { useI18n } from '../i18n';
+import type { MessageKey } from '../i18n/resources';
+import { oauthSubpages, type OAuthSubpage } from '../oauthNavigation';
+import { changedOAuthAuthFileNames, snapshotAuthFiles, type AuthFileSnapshot, type OAuthAccountSummary } from '../services/authFiles';
+import { copyTextToClipboard } from '../services/clipboard';
+import { validateDevinCallback } from '../services/devinOAuth';
+import { managementApi, responseList } from '../services/managementApi';
+import {
+  getOAuthStatus, listOAuthBrowsers, loadOAuthBrowserPreference, NO_AUTO_OPEN_BROWSER_ID,
+  openOAuthUrl, saveOAuthBrowserPreference, startOAuthLogin, submitOAuthCallback, type OAuthBrowserOption,
+} from '../services/oauth';
+import { createOAuthLoginSuccessCache } from '../services/oauthLoginState';
+import { useRuntimeCapabilities } from '../services/platform';
+import { notifyPluginResourcesChanged, PLUGIN_RESOURCES_REFRESH_EVENT } from '../services/pluginResources';
+import { AcpAccessPage } from './AcpAccessPage';
 import { OAuthLoginDialog } from './OAuthLoginDialog';
 import { PluginOAuthProviders } from './PluginOAuthProviders';
-import { notifyPluginResourcesChanged, PLUGIN_RESOURCES_REFRESH_EVENT } from '../services/pluginResources';
+import { fetchOAuthAccounts, OAuthProviderCard } from './PluginShared';
 import { VertexLoginCard } from './VertexLoginCard';
-import { Select } from '../components/Select';
-import { AcpAccessPage } from './AcpAccessPage';
 
 type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'copilot' | 'meta';
-type OAuthFlowStatus = 'idle' | 'waiting' | 'success' | 'error';
-
 type OAuthProviderState = {
-  url?: string;
-  userCode?: string;
-  state?: string;
-  status: OAuthFlowStatus;
-  error?: string;
-  polling?: boolean;
-  callbackUrl?: string;
-  callbackSubmitting?: boolean;
-  callbackStatus?: 'success' | 'error';
-  callbackError?: string;
-  refreshing?: boolean;
+  url?: string; userCode?: string; state?: string; status: 'idle' | 'waiting' | 'success' | 'error';
+  error?: string; polling?: boolean; callbackUrl?: string; callbackSubmitting?: boolean;
+  callbackStatus?: 'success' | 'error'; callbackError?: string; refreshing?: boolean;
 };
 
-const oauthProviders = [
-  { id: 'codex' as const, name: 'Codex OAuth', icon: codexIcon },
-  { id: 'claude' as const, name: 'Claude OAuth', icon: claudeIcon },
-  { id: 'antigravity' as const, name: 'Antigravity OAuth', icon: antigravityIcon },
-  { id: 'kimi' as const, name: 'Kimi OAuth', icon: kimiIcon },
-  { id: 'xai' as const, name: 'xAI OAuth', icon: grokIcon },
-  { id: 'devin' as const, name: 'Devin OAuth', icon: devinIcon },
-  { id: 'copilot' as const, name: 'GitHub Copilot OAuth', icon: copilotIcon },
-  { id: 'meta' as const, name: 'Muse (Meta) OAuth', icon: metaIcon },
+const oauthProviders: readonly {
+  id: OAuthProviderId; name: string; icon: string; monochrome?: boolean; devinLogo?: boolean; supportsCallback?: boolean; flowHintKey?: MessageKey;
+}[] = [
+  { id: 'codex', name: 'Codex OAuth', icon: codexIcon, supportsCallback: true },
+  { id: 'claude', name: 'Claude OAuth', icon: claudeIcon, supportsCallback: true },
+  { id: 'antigravity', name: 'Antigravity OAuth', icon: antigravityIcon, supportsCallback: true },
+  { id: 'kimi', name: 'Kimi OAuth', icon: kimiIcon, monochrome: true },
+  { id: 'xai', name: 'xAI OAuth', icon: grokIcon, monochrome: true, supportsCallback: true },
+  { id: 'devin', name: 'Devin OAuth', icon: devinIcon, devinLogo: true, supportsCallback: true, flowHintKey: 'oauth.devinHint' },
+  { id: 'copilot', name: 'GitHub Copilot OAuth', icon: copilotIcon, monochrome: true, flowHintKey: 'oauth.copilotHint' },
+  { id: 'meta', name: 'Muse (Meta) OAuth', icon: metaIcon, flowHintKey: 'oauth.metaHint' },
 ];
 
-const OAUTH_CALLBACK_SUPPORTED = new Set<OAuthProviderId>([
-  'codex',
-  'claude',
-  'antigravity',
-  'xai',
-  'devin',
-]);
-const BUILTIN_OAUTH_PROVIDER_IDS = oauthProviders.map(provider => provider.id);
+const BUILTIN_IDS = oauthProviders.map(p => p.id);
 const XAI_CALLBACK_URL = 'http://127.0.0.1:56121/callback';
-const OAUTH_POLL_INTERVAL_MS = 3000;
-const oauthLoginSuccessCache = createOAuthLoginSuccessCache<OAuthProviderId>();
-
-const resolveOAuthBrowserSelection = (
-  available: OAuthBrowserOption[],
-  preferred: string,
-): string => {
-  if (preferred === NO_AUTO_OPEN_BROWSER_ID) return preferred;
-  if (available.some((browser) => browser.id === preferred)) return preferred;
-  return available.find((browser) => browser.id !== 'default')?.id
-    ?? available.find((browser) => browser.id === 'default')?.id
-    ?? NO_AUTO_OPEN_BROWSER_ID;
+const successCache = createOAuthLoginSuccessCache<OAuthProviderId>();
+const CLEAR_FLOW: Partial<OAuthProviderState> = {
+  url: undefined, state: undefined, userCode: undefined, error: undefined, polling: false,
+  refreshing: false, callbackUrl: '', callbackSubmitting: false, callbackStatus: undefined, callbackError: undefined,
 };
-
-const cachedOAuthProviderStates = (): Partial<Record<OAuthProviderId, OAuthProviderState>> => (
-  oauthLoginSuccessCache.snapshot().reduce<Partial<Record<OAuthProviderId, OAuthProviderState>>>(
-    (states, provider) => ({ ...states, [provider]: { status: 'success' } }),
-    {},
-  )
-);
+const resolveBrowser = (list: OAuthBrowserOption[], pref: string) =>
+  pref === NO_AUTO_OPEN_BROWSER_ID || list.some(b => b.id === pref)
+    ? pref : list.find(b => b.id !== 'default')?.id ?? list.find(b => b.id === 'default')?.id ?? NO_AUTO_OPEN_BROWSER_ID;
+const cachedStates = (): Partial<Record<OAuthProviderId, OAuthProviderState>> =>
+  Object.fromEntries(successCache.snapshot().map(p => [p, { status: 'success' as const }]));
+const providerLabel = (id: OAuthProviderId) => oauthProviders.find(p => p.id === id)?.name ?? id;
 
 export function OAuthManagementPage() {
   const { t } = useI18n();
-  const [activeSubpage, setActiveSubpage] = useState<OAuthSubpage>('login');
-  const capabilities = useRuntimeCapabilities();
-  const canPickLocalBrowser = capabilities.canOpenLocalBrowser;
+  const [subpage, setSubpage] = useState<OAuthSubpage>('login');
+  const canPick = useRuntimeCapabilities().canOpenLocalBrowser;
   const [browsers, setBrowsers] = useState<OAuthBrowserOption[]>([]);
-  const [browsersLoading, setBrowsersLoading] = useState(canPickLocalBrowser);
-  const [selectedBrowser, setSelectedBrowser] = useState(loadOAuthBrowserPreference);
+  const [loading, setLoading] = useState(canPick);
+  const [browser, setBrowser] = useState(loadOAuthBrowserPreference);
 
   useEffect(() => {
-    if (!canPickLocalBrowser) {
-      setBrowsersLoading(false);
-      return;
-    }
+    if (!canPick) { setLoading(false); return; }
     let active = true;
-    void listOAuthBrowsers()
-      .then((available) => {
-        if (!active) return;
-        setBrowsers(available);
-        setSelectedBrowser((current) => resolveOAuthBrowserSelection(available, current));
-      })
-      .catch((error) => {
-        if (!active) return;
-        console.warn('Failed to detect installed browsers', error);
-        const fallback = [{ id: 'default', label: 'System Default' }];
-        setBrowsers(fallback);
-        setSelectedBrowser((current) => resolveOAuthBrowserSelection(fallback, current));
-      })
-      .finally(() => {
-        if (active) setBrowsersLoading(false);
-      });
+    void listOAuthBrowsers().catch(e => { console.warn('Failed to detect installed browsers', e); return [{ id: 'default', label: 'System Default' }]; })
+      .then(list => { if (active) { setBrowsers(list); setBrowser(cur => resolveBrowser(list, cur)); } })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [canPickLocalBrowser]);
+  }, [canPick]);
+  useEffect(() => saveOAuthBrowserPreference(browser), [browser]);
 
-  useEffect(() => saveOAuthBrowserPreference(selectedBrowser), [selectedBrowser]);
-
-  const openAuthFiles = useCallback((provider?: string) => {
-    window.dispatchEvent(
-      new CustomEvent('app:navigate', {
-        detail: provider ? { page: 'auth-files', provider } : 'auth-files',
-      }),
-    );
-  }, []);
-
-  const openFeaturedPlugins = useCallback(() => {
-    window.dispatchEvent(
-      new CustomEvent('app:navigate', {
-        detail: { page: 'plugins', tab: 'ecpa' },
-      }),
-    );
-  }, []);
+  const nav = useCallback((detail: unknown) => window.dispatchEvent(new CustomEvent('app:navigate', { detail })), []);
+  const openAuthFiles = useCallback((provider?: string) => nav(provider ? { page: 'auth-files', provider } : 'auth-files'), [nav]);
+  const openFeatured = useCallback(() => nav({ page: 'plugins', tab: 'ecpa' }), [nav]);
 
   return (
     <section className="page oauth-management-page">
-      <PageHeader
-        className="oauth-topbar"
-        actionsClassName="oauth-topbar-actions"
-        title={t('oauth.tabs.label')}
-        tabs={
-          <Tabs className="oauth-subpage-tabs secondary-page-tabs" aria-label={t('oauth.tabs.label')} value={activeSubpage}
-            onChange={setActiveSubpage}
-            items={oauthSubpages.map(subpage => ({ value: subpage.id, id: `oauth-subpage-tab-${subpage.id}`, panelId: 'oauth-subpage-panel',
-              label: t(subpage.labelKey) }))} />
-        }
-        actions={activeSubpage === 'login' ? (
-          <>
-            {canPickLocalBrowser ? (
-              <label className="oauth-browser-picker">
-                <span>{t('oauth.browser.label')}</span>
-                <Select
-                  value={selectedBrowser}
-                  onChange={(event) => setSelectedBrowser(event.currentTarget.value)}
-                  aria-label={t('oauth.browser.label')}
-                  disabled={browsersLoading}
-                >
-                  {browsersLoading ? <option value="">{t('oauth.browser.detecting')}</option> : null}
-                  {browsers.map((browser) => (
-                    <option value={browser.id} key={browser.id}>
-                      {browser.id === 'default' ? t('oauth.browser.systemDefault') : browser.label}
-                    </option>
-                  ))}
-                  <option value={NO_AUTO_OPEN_BROWSER_ID}>{t('oauth.browser.noAutoOpen')}</option>
-                </Select>
-              </label>
-            ) : null}
-            <button type="button" className="secondary-button compact-button" onClick={notifyPluginResourcesChanged}>
-              <RefreshCw size={15} aria-hidden="true" />{t('common.refresh')}
-            </button>
-          </>
-        ) : undefined}
+      <PageHeader className="oauth-topbar" actionsClassName="oauth-topbar-actions" title={t('oauth.tabs.label')}
+        tabs={<Tabs className="oauth-subpage-tabs secondary-page-tabs" aria-label={t('oauth.tabs.label')} value={subpage} onChange={setSubpage}
+          items={oauthSubpages.map(s => ({ value: s.id, id: `oauth-subpage-tab-${s.id}`, panelId: 'oauth-subpage-panel', label: t(s.labelKey) }))} />}
+        actions={subpage === 'login' ? <>
+          {canPick ? (
+            <label className="oauth-browser-picker"><span>{t('oauth.browser.label')}</span>
+              <Select value={browser} onChange={e => setBrowser(e.currentTarget.value)} aria-label={t('oauth.browser.label')} disabled={loading}>
+                {loading ? <option value="">{t('oauth.browser.detecting')}</option> : null}
+                {browsers.map(b => <option value={b.id} key={b.id}>{b.id === 'default' ? t('oauth.browser.systemDefault') : b.label}</option>)}
+                <option value={NO_AUTO_OPEN_BROWSER_ID}>{t('oauth.browser.noAutoOpen')}</option>
+              </Select>
+            </label>
+          ) : null}
+          <button type="button" className="secondary-button compact-button" onClick={notifyPluginResourcesChanged}><RefreshCw size={15} aria-hidden="true" />{t('common.refresh')}</button>
+        </> : undefined}
       />
-
-      <div
-        className="oauth-subpage-panel"
-        id="oauth-subpage-panel"
-        role="tabpanel"
-        aria-labelledby={`oauth-subpage-tab-${activeSubpage}`}
-      >
-        {activeSubpage === 'login' ? (
-          <OAuthLoginPage
-            onOpenAuthFiles={openAuthFiles}
-            onOpenFeaturedPlugins={openFeaturedPlugins}
-            selectedBrowser={selectedBrowser}
-            browsersLoading={browsersLoading}
-          />
-        ) : null}
-        {activeSubpage === 'acp' ? <AcpAccessPage /> : null}
+      <div className="oauth-subpage-panel" id="oauth-subpage-panel" role="tabpanel" aria-labelledby={`oauth-subpage-tab-${subpage}`}>
+        {subpage === 'login' ? <OAuthLoginPage onOpenAuthFiles={openAuthFiles} onOpenFeaturedPlugins={openFeatured} selectedBrowser={browser} browsersLoading={loading} /> : <AcpAccessPage />}
       </div>
     </section>
   );
 }
 
 export function OAuthLoginPage({
-  onOpenAuthFiles,
-  onOpenFeaturedPlugins,
-  selectedBrowser = NO_AUTO_OPEN_BROWSER_ID,
-  browsersLoading = false,
+  onOpenAuthFiles, onOpenFeaturedPlugins, selectedBrowser = NO_AUTO_OPEN_BROWSER_ID, browsersLoading = false,
 }: {
-  onOpenAuthFiles?: (provider?: string) => void;
-  onOpenFeaturedPlugins?: () => void;
-  selectedBrowser?: string;
-  browsersLoading?: boolean;
+  onOpenAuthFiles?: (provider?: string) => void; onOpenFeaturedPlugins?: () => void; selectedBrowser?: string; browsersLoading?: boolean;
 } = {}) {
   const { t } = useI18n();
   const [accounts, setAccounts] = useState<Map<string, OAuthAccountSummary[]> | null>(null);
-  const [states, setStates] = useState<Partial<Record<OAuthProviderId, OAuthProviderState>>>(
-    cachedOAuthProviderStates,
-  );
-  const [activeDialogProvider, setActiveDialogProvider] = useState<OAuthProviderId | null>(null);
+  const [states, setStates] = useState<Partial<Record<OAuthProviderId, OAuthProviderState>>>(cachedStates);
+  const [activeId, setActiveId] = useState<OAuthProviderId | null>(null);
   const feedback = useAppNotice();
   const { showNotice } = feedback;
-  const capabilities = useRuntimeCapabilities();
-  const canPickLocalBrowser = capabilities.canOpenLocalBrowser;
-  const pollingTimers = useRef<Partial<Record<OAuthProviderId, number>>>({});
-  const pollingRequests = useRef<Partial<Record<OAuthProviderId, boolean>>>({});
-  const pollingSessions = useRef<Partial<Record<OAuthProviderId, string>>>({});
-  const credentialSnapshots = useRef<Partial<Record<OAuthProviderId, AuthFileSnapshot>>>({});
-  const loginRequestIds = useRef<Partial<Record<OAuthProviderId, number>>>({});
+  const canPick = useRuntimeCapabilities().canOpenLocalBrowser;
+  const timers = useRef<Partial<Record<OAuthProviderId, number>>>({});
+  const inFlight = useRef<Partial<Record<OAuthProviderId, boolean>>>({});
+  const sessions = useRef<Partial<Record<OAuthProviderId, string>>>({});
+  const snapshots = useRef<Partial<Record<OAuthProviderId, AuthFileSnapshot>>>({});
+  const reqIds = useRef<Partial<Record<OAuthProviderId, number>>>({});
 
-  const nextLoginRequestId = useCallback((provider: OAuthProviderId) => {
-    const next = (loginRequestIds.current[provider] ?? 0) + 1;
-    loginRequestIds.current[provider] = next;
-    return next;
+  const nextReq = useCallback((p: OAuthProviderId) => (reqIds.current[p] = (reqIds.current[p] ?? 0) + 1), []);
+  const isLatest = useCallback((p: OAuthProviderId, id: number) => reqIds.current[p] === id, []);
+  const loadAccounts = useCallback(async () => { setAccounts(await fetchOAuthAccounts()); }, []);
+  const updateState = useCallback((p: OAuthProviderId, next: Partial<OAuthProviderState>) => {
+    setStates(cur => ({ ...cur, [p]: { status: 'idle', ...(cur[p] ?? {}), ...next } }));
   }, []);
-
-  const isLatestLoginRequest = useCallback(
-    (provider: OAuthProviderId, requestId: number) => loginRequestIds.current[provider] === requestId,
-    [],
-  );
-
-  const loadAccounts = useCallback(async () => {
-    try {
-      const payload = await managementApi.get('/credentials');
-      setAccounts(groupOAuthAccountsByProvider(responseList(payload, 'files')));
-    } catch (error) {
-      // Counts are informational; keep the login cards usable while the core is unavailable.
-      console.warn('Failed to load saved OAuth accounts', error);
-      setAccounts(null);
-    }
+  const clearTimer = useCallback((p: OAuthProviderId) => {
+    if (timers.current[p] !== undefined) window.clearInterval(timers.current[p]);
+    delete sessions.current[p]; delete timers.current[p]; delete inFlight.current[p];
   }, []);
+  const cancelSession = (state?: string) => { if (state) void managementApi.delete('/oauth/session', { query: { state } }).catch(() => undefined); };
 
   useEffect(() => {
     void loadAccounts();
-    const refresh = () => void loadAccounts();
-    window.addEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, refresh);
-    return () => window.removeEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, refresh);
+    const onRefresh = () => void loadAccounts();
+    window.addEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, onRefresh);
+    return () => {
+      window.removeEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, onRefresh);
+      reqIds.current = {}; sessions.current = {};
+      Object.values(timers.current).forEach(tm => { if (tm !== undefined) window.clearInterval(tm); });
+    };
   }, [loadAccounts]);
 
-  const updateProviderState = useCallback(
-    (provider: OAuthProviderId, next: Partial<OAuthProviderState>) => {
-      setStates((current) => ({
-        ...current,
-        [provider]: {
-          status: 'idle',
-          ...(current[provider] ?? {}),
-          ...next,
-        },
-      }));
-    },
-    [],
-  );
-
-  const clearPollingTimer = useCallback((provider: OAuthProviderId) => {
-    const timer = pollingTimers.current[provider];
-    if (timer !== undefined) window.clearInterval(timer);
-    delete pollingSessions.current[provider];
-    delete pollingTimers.current[provider];
-    delete pollingRequests.current[provider];
-  }, []);
-
-  const completeProviderAuth = useCallback(
-    (provider: OAuthProviderId) => {
-      clearPollingTimer(provider);
-      oauthLoginSuccessCache.mark(provider);
-      updateProviderState(provider, {
-        url: undefined,
-        state: undefined,
-        userCode: undefined,
-        status: 'success',
-        error: undefined,
-        polling: false,
-        callbackUrl: '',
-        callbackSubmitting: false,
-        callbackStatus: undefined,
-        callbackError: undefined,
-      });
-    },
-    [clearPollingTimer, updateProviderState],
-  );
-
-  const captureCredentialSnapshot = useCallback(async (provider: OAuthProviderId) => {
-    const payload = await managementApi.get('/credentials');
-    credentialSnapshots.current[provider] = snapshotAuthFiles(responseList(payload, 'files'));
-  }, []);
-
-  const applyDefaultCredentialPriority = useCallback(async (provider: OAuthProviderId) => {
-    const before = credentialSnapshots.current[provider];
-    delete credentialSnapshots.current[provider];
-    if (!before) return;
-
-    const payload = await managementApi.get('/credentials');
-    const names = changedOAuthAuthFileNames(before, responseList(payload, 'files'), provider);
-    await Promise.all(names.map((name) => managementApi.patch('/credentials/fields', {
-      name,
-      priority: 0,
-    })));
-  }, []);
-
-  const startPolling = useCallback(
-    (provider: OAuthProviderId, state: string) => {
-      clearPollingTimer(provider);
-      pollingSessions.current[provider] = state;
-      const isCurrent = () => pollingSessions.current[provider] === state;
-      const checkStatus = async () => {
-        if (pollingRequests.current[provider]) return;
-        pollingRequests.current[provider] = true;
-        try {
-          const result = await getOAuthStatus({ state });
-          if (!isCurrent()) return;
-          const status = (result.status || '').toLowerCase();
-          if (status === 'ok') {
-            let priorityError = '';
+  const startPolling = useCallback((p: OAuthProviderId, state: string) => {
+    clearTimer(p);
+    sessions.current[p] = state;
+    const isCurrent = () => sessions.current[p] === state;
+    const check = async () => {
+      if (inFlight.current[p]) return;
+      inFlight.current[p] = true;
+      try {
+        const res = await getOAuthStatus({ state });
+        if (!isCurrent()) return;
+        const st = (res.status || '').toLowerCase();
+        if (st === 'ok') {
+          let prioErr = '';
+          const before = snapshots.current[p]; delete snapshots.current[p];
+          if (before) {
             try {
-              await applyDefaultCredentialPriority(provider);
-            } catch (error) {
-              priorityError = String(error);
-            }
-            if (!isCurrent()) return;
-            completeProviderAuth(provider);
-            void loadAccounts();
-            showNotice(
-              priorityError
-                ? t('oauth.priorityApplyFailed', { error: priorityError })
-                : t('oauth.loginSuccess', { provider: providerLabel(provider) }),
-              priorityError ? 'error' : 'success',
-            );
-          } else if (status === 'error') {
-            updateProviderState(provider, {
-              status: 'error',
-              error: result.error || t('oauth.authFailed'),
-              polling: false,
-            });
-            clearPollingTimer(provider);
-            showNotice(
-              { key: 'oauth.loginFailed', variables: {
-                provider: providerLabel(provider),
-                detail: result.error ? `: ${result.error}` : '',
-              } },
-              'error',
-            );
+              const names = changedOAuthAuthFileNames(before, responseList(await managementApi.get('/credentials'), 'files'), p);
+              await Promise.all(names.map(name => managementApi.patch('/credentials/fields', { name, priority: 0 })));
+            } catch (e) { prioErr = String(e); }
           }
-        } catch (error) {
           if (!isCurrent()) return;
-          updateProviderState(provider, {
-            status: 'error',
-            error: String(error),
-            polling: false,
-          });
-          clearPollingTimer(provider);
-          showNotice(String(error), 'error');
-        } finally {
-          if (isCurrent()) delete pollingRequests.current[provider];
+          clearTimer(p); successCache.mark(p); updateState(p, { ...CLEAR_FLOW, status: 'success' }); void loadAccounts();
+          showNotice(prioErr ? t('oauth.priorityApplyFailed', { error: prioErr }) : t('oauth.loginSuccess', { provider: providerLabel(p) }), prioErr ? 'error' : 'success');
+        } else if (st === 'error') {
+          updateState(p, { status: 'error', error: res.error || t('oauth.authFailed'), polling: false }); clearTimer(p);
+          showNotice({ key: 'oauth.loginFailed', variables: { provider: providerLabel(p), detail: res.error ? `: ${res.error}` : '' } }, 'error');
         }
-      };
-      pollingTimers.current[provider] = window.setInterval(
-        () => void checkStatus(),
-        OAUTH_POLL_INTERVAL_MS,
-      );
-    },
-    [applyDefaultCredentialPriority, clearPollingTimer, completeProviderAuth, loadAccounts, showNotice, t, updateProviderState],
-  );
-
-  useEffect(() => {
-    return () => {
-      loginRequestIds.current = {};
-      pollingSessions.current = {};
-      Object.values(pollingTimers.current).forEach((timer) => {
-        if (timer !== undefined) window.clearInterval(timer);
-      });
+      } catch (e) {
+        if (!isCurrent()) return;
+        updateState(p, { status: 'error', error: String(e), polling: false }); clearTimer(p); showNotice(String(e), 'error');
+      } finally { if (isCurrent()) delete inFlight.current[p]; }
     };
-  }, []);
+    timers.current[p] = window.setInterval(() => void check(), 3000);
+  }, [clearTimer, loadAccounts, showNotice, t, updateState]);
 
-  const startLogin = async (provider: OAuthProviderId, options?: { isRefresh?: boolean }) => {
-    const requestId = nextLoginRequestId(provider);
-    clearPollingTimer(provider);
-    updateProviderState(provider, {
-      url: undefined,
-      state: undefined,
-      userCode: undefined,
-      status: 'waiting',
-      polling: true,
-      refreshing: Boolean(options?.isRefresh),
-      error: undefined,
-      callbackUrl: '',
-      callbackStatus: undefined,
-      callbackError: undefined,
-    });
-
+  const startLogin = async (p: OAuthProviderId, isRefresh = false) => {
+    const reqId = nextReq(p);
+    clearTimer(p);
+    updateState(p, { ...CLEAR_FLOW, status: 'waiting', polling: true, refreshing: isRefresh });
     try {
-      await captureCredentialSnapshot(provider);
-      if (!isLatestLoginRequest(provider, requestId)) return;
-      const result = await startOAuthLogin({
-        provider,
-        browser: canPickLocalBrowser ? selectedBrowser : NO_AUTO_OPEN_BROWSER_ID,
-      });
-      if (!isLatestLoginRequest(provider, requestId)) {
-        if (result.state) {
-          void managementApi.delete('/oauth/session', { query: { state: result.state } }).catch(() => undefined);
-        }
-        return;
+      snapshots.current[p] = snapshotAuthFiles(responseList(await managementApi.get('/credentials'), 'files'));
+      if (!isLatest(p, reqId)) return;
+      const res = await startOAuthLogin({ provider: p, browser: canPick ? selectedBrowser : NO_AUTO_OPEN_BROWSER_ID });
+      if (!isLatest(p, reqId)) { cancelSession(res.state ?? undefined); return; }
+      if (!res.state) {
+        updateState(p, { url: res.url, state: undefined, status: 'error', error: t('oauth.missingState'), polling: false, refreshing: false });
+        showNotice({ key: 'oauth.missingStatePolling' }, 'error'); return;
       }
-      if (!result.state) {
-        updateProviderState(provider, {
-          url: result.url,
-          state: undefined,
-          status: 'error',
-          error: t('oauth.missingState'),
-          polling: false,
-          refreshing: false,
-        });
-        showNotice({ key: 'oauth.missingStatePolling' }, 'error');
-        return;
+      updateState(p, { url: res.url, state: res.state, userCode: res.userCode ?? undefined, status: 'waiting', polling: true, refreshing: false });
+      startPolling(p, res.state);
+      if (isRefresh) showNotice({ key: 'oauth.dialog.regenerated' }, 'success');
+      if (!canPick && res.url) window.open(res.url, '_blank', 'noopener,noreferrer');
+      else if (!res.opened && (res.openError || selectedBrowser !== NO_AUTO_OPEN_BROWSER_ID)) {
+        showNotice(res.openError ? t('oauth.openFailedDetail', { error: res.openError }) : t('oauth.openFailed'), 'info');
       }
-
-      updateProviderState(provider, {
-        url: result.url,
-        state: result.state,
-        userCode: result.userCode ?? undefined,
-        status: 'waiting',
-        polling: true,
-        refreshing: false,
-      });
-      startPolling(provider, result.state);
-
-      if (options?.isRefresh) {
-        showNotice({ key: 'oauth.dialog.regenerated' }, 'success');
-      }
-      if (!canPickLocalBrowser && result.url) {
-        window.open(result.url, '_blank', 'noopener,noreferrer');
-      } else if (!result.opened && (result.openError || selectedBrowser !== NO_AUTO_OPEN_BROWSER_ID)) {
-        showNotice(
-          result.openError
-            ? t('oauth.openFailedDetail', { error: result.openError })
-            : t('oauth.openFailed'),
-          'info',
-        );
-      }
-    } catch (error) {
-      if (!isLatestLoginRequest(provider, requestId)) return;
-      delete credentialSnapshots.current[provider];
-      updateProviderState(provider, {
-        status: 'error',
-        error: String(error),
-        polling: false,
-        refreshing: false,
-      });
-      showNotice(String(error), 'error');
+    } catch (e) {
+      if (!isLatest(p, reqId)) return;
+      delete snapshots.current[p];
+      updateState(p, { status: 'error', error: String(e), polling: false, refreshing: false }); showNotice(String(e), 'error');
     }
   };
 
-  const openLoginDialog = (provider: OAuthProviderId) => {
-    setActiveDialogProvider(provider);
-    void startLogin(provider);
+  const closeDialog = () => {
+    const p = activeId; setActiveId(null);
+    if (!p) return;
+    nextReq(p); clearTimer(p);
+    const cur = states[p];
+    if (cur?.status !== 'success') cancelSession(cur?.state);
+    updateState(p, { ...CLEAR_FLOW, status: cur?.status === 'success' ? 'success' : 'idle' });
   };
 
-  const closeLoginDialog = () => {
-    const provider = activeDialogProvider;
-    setActiveDialogProvider(null);
-    if (!provider) return;
-    nextLoginRequestId(provider);
-    const current = states[provider];
-    clearPollingTimer(provider);
-    if (current?.state && current.status !== 'success') {
-      void managementApi.delete('/oauth/session', { query: { state: current.state } }).catch(() => undefined);
+  const refreshLink = async (p: OAuthProviderId) => {
+    const curState = states[p]?.state, cancelReq = nextReq(p);
+    clearTimer(p); updateState(p, { refreshing: true, error: undefined });
+    try { if (curState) await managementApi.delete('/oauth/session', { query: { state: curState } }); }
+    catch (e) {
+      if (!isLatest(p, cancelReq)) return;
+      if (p === 'devin') { updateState(p, { refreshing: false }); if (curState) startPolling(p, curState); showNotice(String(e), 'error'); return; }
+      console.warn('Failed to cancel the previous OAuth session before refreshing', e);
     }
-    updateProviderState(provider, {
-      url: undefined,
-      state: undefined,
-      userCode: undefined,
-      polling: false,
-      refreshing: false,
-      callbackUrl: '',
-      callbackSubmitting: false,
-      callbackStatus: undefined,
-      callbackError: undefined,
-      error: undefined,
-      status: current?.status === 'success' ? 'success' : 'idle',
-    });
+    if (!isLatest(p, cancelReq)) return;
+    try { await startLogin(p, true); } finally { updateState(p, { refreshing: false }); }
   };
 
-  const refreshLoginLink = async (provider: OAuthProviderId) => {
-    const currentState = states[provider]?.state;
-    const cancelRequestId = nextLoginRequestId(provider);
-    clearPollingTimer(provider);
-    updateProviderState(provider, { refreshing: true, error: undefined });
-    try {
-      if (currentState) {
-        await managementApi.delete('/oauth/session', { query: { state: currentState } });
-      }
-    } catch (error) {
-      if (!isLatestLoginRequest(provider, cancelRequestId)) return;
-      if (provider === 'devin') {
-        updateProviderState(provider, { refreshing: false });
-        if (currentState) startPolling(provider, currentState);
-        showNotice(String(error), 'error');
-        return;
-      }
-      console.warn('Failed to cancel the previous OAuth session before refreshing', error);
-    }
-    if (!isLatestLoginRequest(provider, cancelRequestId)) return;
-    try {
-      await startLogin(provider, { isRefresh: true });
-    } finally {
-      updateProviderState(provider, { refreshing: false });
-    }
+  const copyNotice = async (val: string | undefined, ok: MessageKey, err: MessageKey) => {
+    if (!val) return;
+    try { await copyTextToClipboard(val); showNotice({ key: ok }, 'success'); } catch { showNotice({ key: err }, 'error'); }
   };
 
-  const openAuthUrl = async (url?: string) => {
-    if (!url) return;
+  const submitCallback = async (p: OAuthProviderId) => {
+    const cur = states[p], input = (cur?.callbackUrl || '').trim();
+    if (!input) { showNotice(t(p === 'xai' ? 'oauth.pasteXaiCallback' : 'oauth.pasteCallback'), 'error'); return; }
+    if (p === 'devin') {
+      const err = validateDevinCallback(input, cur?.state);
+      if (err) { showNotice(t(err === 'state_mismatch' ? 'oauth.devinStateMismatch' : 'oauth.invalidCallback'), 'error'); return; }
+    }
+    const redirectUrl = p === 'xai' ? buildXaiCallbackUrl(input, cur?.state) : input;
+    if (!redirectUrl) { showNotice(t(p === 'xai' ? 'oauth.invalidXaiCallback' : 'oauth.invalidCallback'), 'error'); return; }
+    updateState(p, { callbackSubmitting: true, callbackStatus: undefined, callbackError: undefined });
     try {
-      await openOAuthUrl({
-        url,
-        browser: selectedBrowser === NO_AUTO_OPEN_BROWSER_ID ? 'default' : selectedBrowser,
-      });
-    } catch (error) {
-      showNotice(String(error), 'error');
-    }
-  };
-
-  const copyAuthUrl = async (url?: string) => {
-    if (!url) return;
-    try {
-      await copyTextToClipboard(url);
-      showNotice({ key: 'oauth.linkCopied' }, 'success');
-    } catch {
-      showNotice({ key: 'oauth.linkCopyFailed' }, 'error');
-    }
-  };
-
-  const copyDeviceCode = async (code?: string) => {
-    if (!code) return;
-    try {
-      await copyTextToClipboard(code);
-      showNotice({ key: 'oauth.deviceCodeCopied' }, 'success');
-    } catch {
-      showNotice({ key: 'oauth.deviceCodeCopyFailed' }, 'error');
-    }
-  };
-
-  const submitCallback = async (provider: OAuthProviderId) => {
-    const current = states[provider];
-    const callbackInput = (current?.callbackUrl || '').trim();
-    if (!callbackInput) {
-      showNotice(
-        provider === 'xai' ? t('oauth.pasteXaiCallback') : t('oauth.pasteCallback'),
-        'error',
-      );
-      return;
-    }
-
-    if (provider === 'devin') {
-      const error = validateDevinCallback(callbackInput, current?.state);
-      if (error) {
-        showNotice(t(error === 'state_mismatch' ? 'oauth.devinStateMismatch' : 'oauth.invalidCallback'), 'error');
-        return;
-      }
-    }
-    const redirectUrl = resolveCallbackUrl(provider, callbackInput, current?.state);
-    if (!redirectUrl) {
-      showNotice(
-        provider === 'xai'
-          ? t('oauth.invalidXaiCallback')
-          : t('oauth.invalidCallback'),
-        'error',
-      );
-      return;
-    }
-
-    updateProviderState(provider, {
-      callbackSubmitting: true,
-      callbackStatus: undefined,
-      callbackError: undefined,
-    });
-    try {
-      await submitOAuthCallback({ provider, redirectUrl });
-      updateProviderState(provider, {
-        callbackSubmitting: false,
-        callbackStatus: 'success',
-      });
+      await submitOAuthCallback({ provider: p, redirectUrl });
+      updateState(p, { callbackSubmitting: false, callbackStatus: 'success' });
       showNotice({ key: 'oauth.callbackSubmittedNotice' }, 'success');
-    } catch (error) {
-      updateProviderState(provider, {
-        callbackSubmitting: false,
-        callbackStatus: 'error',
-        callbackError: String(error),
-      });
-      showNotice(String(error), 'error');
+    } catch (e) {
+      updateState(p, { callbackSubmitting: false, callbackStatus: 'error', callbackError: String(e) }); showNotice(String(e), 'error');
     }
   };
 
-  const activeProvider = activeDialogProvider
-    ? oauthProviders.find((item) => item.id === activeDialogProvider) ?? null
-    : null;
-  const activeDialogState = activeProvider
-    ? states[activeProvider.id] ?? { status: 'idle' as const }
-    : null;
+  const active = activeId ? oauthProviders.find(p => p.id === activeId) ?? null : null;
+  const activeState = active ? states[active.id] ?? { status: 'idle' as const } : null;
 
   return (
     <section className="page management-page oauth-login-page">
       <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
-      <Notice
-        tone="info"
-        variant="box"
-        className="oauth-intro"
-        title={t('oauth.intro.title')}
+      <Notice tone="info" variant="box" className="oauth-intro" title={t('oauth.intro.title')}
         action={(onOpenFeaturedPlugins || onOpenAuthFiles) ? (
           <div className="oauth-intro-actions">
-            {onOpenFeaturedPlugins ? (
-              <button type="button" className="secondary-button compact-button oauth-intro-action" onClick={() => onOpenFeaturedPlugins()}>
-                <Puzzle size={15} aria-hidden="true" />
-                {t('oauth.intro.openPlugins')}
-              </button>
-            ) : null}
-            {onOpenAuthFiles ? (
-              <button type="button" className="secondary-button compact-button oauth-intro-action" onClick={() => onOpenAuthFiles()}>
-                <FileKey size={15} aria-hidden="true" />
-                {t('oauth.intro.viewFiles')}
-              </button>
-            ) : null}
+            {onOpenFeaturedPlugins ? <button type="button" className="secondary-button compact-button oauth-intro-action" onClick={() => onOpenFeaturedPlugins()}><Puzzle size={15} aria-hidden="true" />{t('oauth.intro.openPlugins')}</button> : null}
+            {onOpenAuthFiles ? <button type="button" className="secondary-button compact-button oauth-intro-action" onClick={() => onOpenAuthFiles()}><FileKey size={15} aria-hidden="true" />{t('oauth.intro.viewFiles')}</button> : null}
           </div>
-        ) : null}
-      >
+        ) : null}>
         <p>{t('oauth.intro.body')}</p>
-        {!canPickLocalBrowser ? <p>{t('oauth.dialog.headlessHint')}</p> : null}
+        {!canPick ? <p>{t('oauth.dialog.headlessHint')}</p> : null}
       </Notice>
       <div className="oauth-grid">
-        {oauthProviders.map((provider) => {
-          const state = states[provider.id] ?? { status: 'idle' as const };
-          const providerAccounts = accounts?.get(provider.id) ?? [];
-          const hasAccounts = providerAccounts.length > 0;
-          const isDialogActive = activeDialogProvider === provider.id;
-          const loginLabel = isDialogActive && state.polling
-            ? t('oauth.waitingAuthorization')
-            : hasAccounts || state.status === 'success'
-              ? t('oauth.addAccount')
-              : t('oauth.signIn');
-          const LoginIcon = hasAccounts || state.status === 'success' ? Plus : LogIn;
-
+        {oauthProviders.map(p => {
+          const st = states[p.id] ?? { status: 'idle' as const };
+          const list = accounts?.get(p.id) ?? [];
+          const waiting = activeId === p.id && Boolean(st.polling);
+          const isAdd = list.length > 0 || st.status === 'success';
           return (
-            <section
-              className={`panel surface-panel oauth-card${isDialogActive && state.polling ? ' is-waiting' : ''}${hasAccounts ? ' has-body' : ''}`}
-              key={provider.id}
-            >
-              <div className="oauth-card-head">
-                <div className="provider-title-row">
-                  <div className="oauth-provider-icon">
-                    <img
-                      src={provider.icon}
-                      alt=""
-                      className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
-                      data-monochrome={provider.id === 'kimi' || provider.id === 'xai' || provider.id === 'copilot' ? 'true' : undefined}
-                    />
-                  </div>
-                  <div className="oauth-provider-meta">
-                    <h2 title={provider.name}>{provider.name}</h2>
-                    {accounts === null ? null : hasAccounts ? (
-                      <button
-                        type="button"
-                        className="oauth-account-count has-accounts"
-                        onClick={() => onOpenAuthFiles?.(provider.id)}
-                        disabled={!onOpenAuthFiles}
-                        title={t('oauth.accounts.view', { provider: provider.name })}
-                      >
-                        <UserRound size={12} aria-hidden="true" />
-                        {providerAccounts.length === 1
-                          ? t('oauth.accounts.one')
-                          : t('oauth.accounts.count', { count: providerAccounts.length })}
-                        {onOpenAuthFiles ? <ChevronRight size={12} aria-hidden="true" /> : null}
-                      </button>
-                    ) : (
-                      <span className="oauth-account-count">{t('oauth.accounts.none')}</span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="button-row management-card-actions">
-                  <button
-                    type="button"
-                    className="primary-button compact-button"
-                    disabled={browsersLoading}
-                    aria-haspopup="dialog"
-                    title={browsersLoading ? t('oauth.browser.detecting') : undefined}
-                    onClick={() => openLoginDialog(provider.id)}
-                  >
-                    {browsersLoading ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <LoginIcon size={15} aria-hidden="true" />}
-                    {loginLabel}
-                  </button>
-                </div>
-              </div>
-
-              {hasAccounts ? (
-                <div className="oauth-card-body">
-                  <OAuthAccountPreview
-                    accounts={providerAccounts}
-                    providerName={provider.name}
-                    onOpenAuthFiles={onOpenAuthFiles ? () => onOpenAuthFiles(provider.id) : undefined}
-                  />
-                </div>
-              ) : null}
-            </section>
+            <OAuthProviderCard key={p.id} title={p.name} providerName={p.name}
+              icon={<img src={p.icon} alt="" className={p.devinLogo ? 'provider-logo devin-logo' : 'provider-logo'} data-monochrome={p.monochrome ? 'true' : undefined} />}
+              accounts={accounts} providerAccounts={list} isWaiting={waiting} actionDisabled={browsersLoading} actionHasPopup actionLoading={browsersLoading}
+              actionIsAdd={isAdd} actionTitle={browsersLoading ? t('oauth.browser.detecting') : undefined}
+              actionLabel={waiting ? t('oauth.waitingAuthorization') : t(isAdd ? 'oauth.addAccount' : 'oauth.signIn')}
+              onAction={() => { setActiveId(p.id); void startLogin(p.id); }}
+              onOpenAccounts={onOpenAuthFiles ? () => onOpenAuthFiles(p.id) : undefined} />
           );
         })}
         <VertexLoginCard />
-        <PluginOAuthProviders
-          builtInProviderIds={[...BUILTIN_OAUTH_PROVIDER_IDS, 'vertex']}
-          browser={selectedBrowser || 'default'}
-          onOpenAuthFiles={onOpenAuthFiles}
-        />
+        <PluginOAuthProviders builtInProviderIds={[...BUILTIN_IDS, 'vertex']} browser={selectedBrowser || 'default'} onOpenAuthFiles={onOpenAuthFiles} />
         {onOpenFeaturedPlugins ? (
           <section className="surface-dashed oauth-more-plugins-card">
             <div className="oauth-card-head">
               <div className="provider-title-row">
-                <div className="oauth-provider-icon">
-                  <Puzzle size={20} aria-hidden="true" />
-                </div>
+                <div className="oauth-provider-icon"><Puzzle size={20} aria-hidden="true" /></div>
                 <div className="oauth-provider-meta">
                   <h2 title={t('oauth.morePlugins.title')}>{t('oauth.morePlugins.title')}</h2>
-                  <span className="oauth-provider-subtitle" title={t('oauth.morePlugins.subtitle')}>
-                    {t('oauth.morePlugins.subtitle')}
-                  </span>
+                  <span className="oauth-provider-subtitle" title={t('oauth.morePlugins.subtitle')}>{t('oauth.morePlugins.subtitle')}</span>
                 </div>
               </div>
               <div className="button-row management-card-actions">
-                <button
-                  type="button"
-                  className="secondary-button compact-button"
-                  onClick={() => onOpenFeaturedPlugins()}
-                >
-                  {t('oauth.morePlugins.action')}
-                  <ArrowUpRight size={15} aria-hidden="true" />
-                </button>
+                <button type="button" className="secondary-button compact-button" onClick={() => onOpenFeaturedPlugins()}>{t('oauth.morePlugins.action')}<ArrowUpRight size={15} aria-hidden="true" /></button>
               </div>
             </div>
           </section>
         ) : null}
       </div>
-      {activeProvider && activeDialogState ? (
-        <OAuthLoginDialog
-          provider={{
-            id: activeProvider.id,
-            name: activeProvider.name,
-            icon: activeProvider.icon,
-            monochrome: activeProvider.id === 'kimi' || activeProvider.id === 'xai' || activeProvider.id === 'copilot',
-            devinLogo: activeProvider.id === 'devin',
-          }}
-          state={activeDialogState}
-          canPickLocalBrowser={canPickLocalBrowser}
-          canSubmitCallback={OAUTH_CALLBACK_SUPPORTED.has(activeProvider.id)}
-          flowHintKey={
-            activeProvider.id === 'devin'
-              ? 'oauth.devinHint'
-              : activeProvider.id === 'copilot'
-                ? 'oauth.copilotHint'
-                : activeProvider.id === 'meta'
-                  ? 'oauth.metaHint'
-                  : undefined
-          }
-          browsersLoading={browsersLoading}
-          onClose={closeLoginDialog}
-          onRefresh={() => void refreshLoginLink(activeProvider.id)}
-          onOpenUrl={() => void openAuthUrl(activeDialogState.url)}
-          onCopyUrl={() => void copyAuthUrl(activeDialogState.url)}
-          onCopyDeviceCode={() => void copyDeviceCode(activeDialogState.userCode)}
-          onCallbackChange={(value) => {
-            updateProviderState(activeProvider.id, {
-              callbackUrl: value,
-              callbackStatus: undefined,
-              callbackError: undefined,
-            });
-          }}
-          onSubmitCallback={() => void submitCallback(activeProvider.id)}
-        />
+      {active && activeState ? (
+        <OAuthLoginDialog provider={{ id: active.id, name: active.name, icon: active.icon, monochrome: active.monochrome, devinLogo: active.devinLogo }}
+          state={activeState} canPickLocalBrowser={canPick} canSubmitCallback={Boolean(active.supportsCallback)} flowHintKey={active.flowHintKey}
+          browsersLoading={browsersLoading} onClose={closeDialog} onRefresh={() => void refreshLink(active.id)}
+          onOpenUrl={() => { if (activeState.url) void openOAuthUrl({ url: activeState.url, browser: selectedBrowser === NO_AUTO_OPEN_BROWSER_ID ? 'default' : selectedBrowser }).catch(e => showNotice(String(e), 'error')); }}
+          onCopyUrl={() => void copyNotice(activeState.url, 'oauth.linkCopied', 'oauth.linkCopyFailed')}
+          onCopyDeviceCode={() => void copyNotice(activeState.userCode, 'oauth.deviceCodeCopied', 'oauth.deviceCodeCopyFailed')}
+          onCallbackChange={v => updateState(active.id, { callbackUrl: v, callbackStatus: undefined, callbackError: undefined })}
+          onSubmitCallback={() => void submitCallback(active.id)} />
       ) : null}
     </section>
   );
 }
 
-function providerLabel(provider: OAuthProviderId) {
-  return oauthProviders.find((item) => item.id === provider)?.name ?? provider;
-}
-
-function isAbsoluteUrl(value: string) {
-  try {
-    new URL(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readQueryLikeCallbackInput(value: string) {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const queryStart = trimmed.indexOf('?');
-  const hashStart = trimmed.indexOf('#');
-  const rawParams = queryStart >= 0
-    ? trimmed.slice(queryStart + 1)
-    : hashStart >= 0
-      ? trimmed.slice(hashStart + 1)
-      : trimmed;
-  if (!/(^|[&#?])(code|state|error)=/i.test(rawParams)) return null;
-  return new URLSearchParams(rawParams.replace(/^[?#]/, ''));
-}
-
 function buildXaiCallbackUrl(input: string, state?: string) {
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  if (isAbsoluteUrl(trimmed)) return trimmed;
-  const params = readQueryLikeCallbackInput(trimmed);
-  if (params) {
-    const callbackState = params.get('state')?.trim() || state?.trim();
-    if (!callbackState) return null;
-    const callbackUrl = new URL(XAI_CALLBACK_URL);
-    callbackUrl.searchParams.set('state', callbackState);
-    for (const key of ['code', 'error', 'error_description']) {
-      const value = params.get(key)?.trim();
-      if (value) callbackUrl.searchParams.set(key, value);
-    }
-    return callbackUrl.toString();
+  const s = input.trim();
+  if (!s) return null;
+  try { new URL(s); return s; } catch { /* not absolute */ }
+  const idx = s.indexOf('?') >= 0 ? s.indexOf('?') : s.indexOf('#');
+  const raw = idx >= 0 ? s.slice(idx + 1) : s;
+  const url = new URL(XAI_CALLBACK_URL);
+  if (/(^|[&#?])(code|state|error)=/i.test(raw)) {
+    const p = new URLSearchParams(raw.replace(/^[?#]/, ''));
+    const st = p.get('state')?.trim() || state?.trim();
+    if (!st) return null;
+    url.searchParams.set('state', st);
+    for (const k of ['code', 'error', 'error_description']) { const v = p.get(k)?.trim(); if (v) url.searchParams.set(k, v); }
+    return url.toString();
   }
-  const code = (trimmed.match(/\bcode\s*[:=]\s*([^\s&]+)/i)?.[1] ?? trimmed).trim();
-  const callbackState = state?.trim();
-  if (!code || !callbackState) return null;
-  const callbackUrl = new URL(XAI_CALLBACK_URL);
-  callbackUrl.searchParams.set('code', code);
-  callbackUrl.searchParams.set('state', callbackState);
-  return callbackUrl.toString();
-}
-
-function resolveCallbackUrl(provider: OAuthProviderId, input: string, state?: string) {
-  return provider === 'xai' ? buildXaiCallbackUrl(input, state) : input.trim();
+  const code = (s.match(/\bcode\s*[:=]\s*([^\s&]+)/i)?.[1] ?? s).trim(), st = state?.trim();
+  if (!code || !st) return null;
+  url.searchParams.set('code', code); url.searchParams.set('state', st);
+  return url.toString();
 }

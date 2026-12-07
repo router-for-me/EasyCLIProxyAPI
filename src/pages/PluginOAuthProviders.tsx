@@ -1,22 +1,19 @@
-import { Notice } from '../components/Notice';
-import { getPluginSupport, pluginsApi, type PluginListEntry } from '../services/plugins';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, LogIn, Plus, RefreshCw, UserRound } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
+import { Notice } from '../components/Notice';
 import { PluginLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n';
 import { pluginOAuthText } from '../i18n/pluginOAuth';
+import { normalizeOAuthProvider, type OAuthAccountSummary } from '../services/authFiles';
 import { collectPluginOAuthProviders } from '../services/pluginOAuthProviders';
 import { getPluginTitle, PLUGIN_RESOURCES_REFRESH_EVENT } from '../services/pluginResources';
-import { groupOAuthAccountsByProvider, normalizeOAuthProvider, type OAuthAccountSummary } from '../services/authFiles';
-import { managementApi, responseList } from '../services/managementApi';
-import { OAuthAccountPreview } from './OAuthAccountPreview';
+import { getPluginSupport, pluginsApi, type PluginListEntry } from '../services/plugins';
 import { PluginOAuthDialog } from './PluginOAuthDialog';
+import { fetchOAuthAccounts, OAuthProviderCard } from './PluginShared';
 import './PluginOAuthProviders.css';
 
 export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', onOpenAuthFiles }: {
-  builtInProviderIds: readonly string[];
-  browser?: string;
-  onOpenAuthFiles?: (provider?: string) => void;
+  builtInProviderIds: readonly string[]; browser?: string; onOpenAuthFiles?: (provider?: string) => void;
 }) {
   const { t, locale } = useI18n();
   const [plugins, setPlugins] = useState<PluginListEntry[]>([]);
@@ -29,43 +26,28 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
   const mounted = useRef(false);
   const retryTimer = useRef<number | undefined>(undefined);
 
-  const load = useCallback(() => {
+  const load = useCallback((force = false) => {
     window.clearTimeout(retryTimer.current);
     const current = ++revision.current;
-    setLoading(true);
-    setError(false);
+    setLoading(true); setError(false);
     const active = () => mounted.current && current === revision.current;
     const refresh = async (attempt: number) => {
       try {
         if (attempt === 0) {
           const supported = await getPluginSupport();
           if (!active()) return;
-          if (!supported) {
-            setPlugins([]);
-            setSelectedProvider(null);
-            return;
-          }
+          if (!supported) { setPlugins([]); setSelectedProvider(null); return; }
         }
-        const response = await pluginsApi.list();
+        const response = await pluginsApi.list(force || attempt > 0 ? { force: true } : undefined);
         if (!active()) return;
-        const next = response.pluginsEnabled
-          ? collectPluginOAuthProviders(response.plugins, builtInProviderIds) : [];
+        const next = response.pluginsEnabled ? collectPluginOAuthProviders(response.plugins, builtInProviderIds) : [];
         setPlugins(next);
-        setSelectedProvider(previous => next.some(plugin => plugin.oauthProvider === previous) ? previous : null);
-        // Installation can finish before the core registers the plugin. Keep following
-        // that transition even if the user has already left the plugin manager.
-        if (attempt < 8 && response.pluginsEnabled
-          && response.plugins.some(plugin => plugin.path && plugin.enabled && !plugin.effectiveEnabled)) {
-          retryTimer.current = window.setTimeout(() => {
-            if (active()) void refresh(attempt + 1);
-          }, 1500);
+        setSelectedProvider(prev => (next.some(p => p.oauthProvider === prev) ? prev : null));
+        if (attempt < 8 && response.pluginsEnabled && response.plugins.some(p => p.path && p.enabled && !p.effectiveEnabled)) {
+          retryTimer.current = window.setTimeout(() => { if (active()) void refresh(attempt + 1); }, 1500);
         }
       } catch {
-        if (active()) {
-          setPlugins([]);
-          setSelectedProvider(null);
-          setError(true);
-        }
+        if (active()) { setPlugins([]); setSelectedProvider(null); setError(true); }
       } finally {
         if (active()) setLoading(false);
       }
@@ -74,99 +56,59 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
   }, [builtInProviderIds]);
 
   const loadAccounts = useCallback(async () => {
-    try {
-      const payload = await managementApi.get('/credentials');
-      setAccounts(groupOAuthAccountsByProvider(responseList(payload, 'files')));
-    } catch {
-      setAccounts(null);
-    }
+    const next = await fetchOAuthAccounts();
+    if (mounted.current) setAccounts(next);
   }, []);
 
   useEffect(() => {
     mounted.current = true;
-    const refresh = () => { void load(); void loadAccounts(); };
-    refresh();
-    window.addEventListener('focus', refresh);
-    window.addEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, refresh);
+    const run = (force: boolean) => { void load(force); void loadAccounts(); };
+    run(false);
+    const onRefresh = () => run(true);
+    window.addEventListener('focus', onRefresh);
+    window.addEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, onRefresh);
     return () => {
-      mounted.current = false;
-      ++revision.current;
+      mounted.current = false; ++revision.current;
       window.clearTimeout(retryTimer.current);
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, refresh);
+      window.removeEventListener('focus', onRefresh);
+      window.removeEventListener(PLUGIN_RESOURCES_REFRESH_EVENT, onRefresh);
     };
   }, [load, loadAccounts]);
 
-  const selectedPlugin = plugins.find(plugin => plugin.oauthProvider === selectedProvider);
+  const selectedPlugin = plugins.find(p => p.oauthProvider === selectedProvider);
   return <>
-    {error && <Notice tone="error" icon={false} className="plugin-oauth-provider-status" action={
-      <button type="button" className="secondary-button" disabled={loading} onClick={() => void load()}>
-        <RefreshCw size={16} aria-hidden="true" />{t('common.refresh')}
-      </button>
-    }>{pluginOAuthText('loadFailed', locale)}</Notice>}
+    {error && (
+      <Notice tone="error" icon={false} className="plugin-oauth-provider-status" action={
+        <button type="button" className="secondary-button" disabled={loading} onClick={() => void load(true)}>
+          <RefreshCw size={16} aria-hidden="true" />{t('common.refresh')}
+        </button>
+      }>{pluginOAuthText('loadFailed', locale)}</Notice>
+    )}
     {plugins.map(plugin => {
       const provider = plugin.oauthProvider!;
       const authorized = completed.has(provider);
       const providerAccounts = accounts?.get(normalizeOAuthProvider(provider)) ?? [];
-      const hasAccounts = providerAccounts.length > 0;
-      const LoginIcon = hasAccounts || authorized ? Plus : LogIn;
-      const title = pluginOAuthText('providerTitle', locale).replace('{name}', getPluginTitle(plugin));
-      return <section className={`panel surface-panel oauth-card${hasAccounts ? ' has-body' : ''}`} key={provider}>
-        <div className="oauth-card-head">
-          <div className="provider-title-row">
-            <div className="oauth-provider-icon">
-              <PluginLogo src={plugin.logo || plugin.metadata?.logo} size={22} />
-            </div>
-            <div className="oauth-provider-meta">
-              <h2 title={title}>{title}</h2>
-              {accounts === null ? null : hasAccounts ? (
-                <button
-                  type="button"
-                  className="oauth-account-count has-accounts"
-                  onClick={() => onOpenAuthFiles?.(providerAccounts[0]?.provider ?? provider)}
-                  disabled={!onOpenAuthFiles}
-                  title={t('oauth.accounts.view', { provider: getPluginTitle(plugin) })}
-                >
-                  <UserRound size={12} aria-hidden="true" />
-                  {providerAccounts.length === 1
-                    ? t('oauth.accounts.one')
-                    : t('oauth.accounts.count', { count: providerAccounts.length })}
-                  {onOpenAuthFiles ? <ChevronRight size={12} aria-hidden="true" /> : null}
-                </button>
-              ) : authorized ? (
-                <span className="state-pill success">{t('oauth.status.completed')}</span>
-              ) : (
-                <span className="oauth-account-count">{t('oauth.accounts.none')}</span>
-              )}
-            </div>
-          </div>
-          <div className="button-row management-card-actions">
-            <button type="button" className="primary-button compact-button" onClick={() => setSelectedProvider(provider)}>
-              <LoginIcon size={15} aria-hidden="true" />{t(hasAccounts || authorized ? 'oauth.addAccount' : 'oauth.signIn')}
-            </button>
-          </div>
-        </div>
-        {hasAccounts ? (
-          <div className="oauth-card-body">
-            <OAuthAccountPreview
-              accounts={providerAccounts}
-              providerName={getPluginTitle(plugin)}
-              onOpenAuthFiles={onOpenAuthFiles ? () => onOpenAuthFiles(providerAccounts[0]?.provider ?? provider) : undefined}
-            />
-          </div>
-        ) : null}
-      </section>;
+      const pluginTitle = getPluginTitle(plugin);
+      const hasAdd = providerAccounts.length > 0 || authorized;
+      return (
+        <OAuthProviderCard key={provider}
+          title={pluginOAuthText('providerTitle', locale).replace('{name}', pluginTitle)}
+          icon={<PluginLogo src={plugin.logo || plugin.metadata?.logo} size={22} />}
+          accounts={accounts} providerAccounts={providerAccounts} providerName={pluginTitle}
+          authorized={authorized} actionIsAdd={hasAdd} actionLabel={t(hasAdd ? 'oauth.addAccount' : 'oauth.signIn')}
+          onAction={() => setSelectedProvider(provider)}
+          onOpenAccounts={onOpenAuthFiles ? () => onOpenAuthFiles(providerAccounts[0]?.provider ?? provider) : undefined}
+        />
+      );
     })}
-    {selectedPlugin && <PluginOAuthDialog
-      key={selectedPlugin.oauthProvider}
-      plugin={selectedPlugin}
-      browser={browser}
-      onClose={() => setSelectedProvider(null)}
-      onCompleted={() => {
-        setCompleted(previous => new Set(previous).add(selectedPlugin.oauthProvider!));
-        void loadAccounts();
-        window.setTimeout(() => { void loadAccounts(); }, 800);
-      }}
-    />}
+    {selectedPlugin && (
+      <PluginOAuthDialog key={selectedPlugin.oauthProvider} plugin={selectedPlugin} browser={browser}
+        onClose={() => setSelectedProvider(null)}
+        onCompleted={() => {
+          setCompleted(prev => new Set(prev).add(selectedPlugin.oauthProvider!));
+          void loadAccounts();
+          window.setTimeout(() => { void loadAccounts(); }, 800);
+        }} />
+    )}
   </>;
 }

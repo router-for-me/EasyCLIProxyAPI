@@ -1,4 +1,5 @@
 import { buildPluginResourceRoute, type PluginResourceEntry } from './pluginResources';
+import { readJsonStorage, writeJsonStorage } from './storage';
 
 export type PluginNavEntry = Pick<PluginResourceEntry, 'pluginID' | 'menuIndex' | 'label' | 'description' | 'route'>;
 export type PluginNavLayout = 'expanded' | 'collapsed';
@@ -6,86 +7,54 @@ export type PluginNavOverride = { layout: PluginNavLayout; auto: PluginNavLayout
 
 const CACHE_KEY = 'cpa-gui-plugin-nav-entries';
 const ORDER_KEY = 'cpa-gui-plugin-nav-order';
-
-export function readPluginNavOrder(): string[] {
-  try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(ORDER_KEY) ?? '[]');
-    return Array.isArray(value) ? [...new Set(value.filter((route): route is string => typeof route === 'string' && route.startsWith('/plugin-pages/')))] : [];
-  } catch { return []; }
-}
-
-export function writePluginNavOrder(order: string[]) {
-  try { window.localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch { /* Keep the session order when storage is unavailable. */ }
-}
-
-export function orderPluginNavEntries(entries: PluginNavEntry[], order: string[]): PluginNavEntry[] {
-  const ranks = new Map(order.map((route, index) => [route, index]));
-  return [...entries].sort((a, b) => (ranks.get(a.route) ?? order.length) - (ranks.get(b.route) ?? order.length));
-}
-
-// Retain hidden/disabled pages so enabling a plugin restores its position.
-export function mergePluginNavOrder(order: string[], visible: string[]): string[] {
-  const visibleSet = new Set(visible);
-  let index = 0;
-  const next = order.map(route => visibleSet.has(route) ? visible[index++] : route);
-  return [...next, ...visible.slice(index)];
-}
 const ROUTE_PREFIX = '/plugin-pages/';
 
 export const isPluginRoute = (value: string): boolean => value.startsWith(ROUTE_PREFIX);
-
 export const findPluginNavEntry = (entries: PluginNavEntry[], route: string): PluginNavEntry | undefined =>
-  entries.find((entry) => entry.route === route);
-
+  entries.find(e => e.route === route);
 export const toPluginNavEntry = ({ pluginID, menuIndex, label, description, route }: PluginResourceEntry): PluginNavEntry =>
   ({ pluginID, menuIndex, label, description, route });
 
+export function readPluginNavOrder(): string[] {
+  const value = readJsonStorage<unknown>(ORDER_KEY, []);
+  return Array.isArray(value) ? [...new Set(value.filter((r): r is string => typeof r === 'string' && isPluginRoute(r)))] : [];
+}
+
+export const writePluginNavOrder = (order: string[]) => { writeJsonStorage(ORDER_KEY, order); };
+
+export function orderPluginNavEntries(entries: PluginNavEntry[], order: string[]): PluginNavEntry[] {
+  const ranks = new Map(order.map((r, i) => [r, i]));
+  return [...entries].sort((a, b) => (ranks.get(a.route) ?? order.length) - (ranks.get(b.route) ?? order.length));
+}
+
+export function mergePluginNavOrder(order: string[], visible: string[]): string[] {
+  const visibleSet = new Set(visible);
+  let i = 0;
+  return [...order.map(r => visibleSet.has(r) ? visible[i++] : r), ...visible.slice(i)];
+}
+
 export function pluginNavLayout({ available, rowHeight, gap, padding, staticCount, pluginCount, compact }: {
-  available: number;
-  rowHeight: number;
-  gap: number;
-  padding: number;
-  staticCount: number;
-  pluginCount: number;
-  compact: boolean;
+  available: number; rowHeight: number; gap: number; padding: number; staticCount: number; pluginCount: number; compact: boolean;
 }): PluginNavLayout {
   if (compact || pluginCount <= 0 || rowHeight <= 0) return 'expanded';
   const rows = staticCount + pluginCount;
-  const needed = rows * rowHeight + (rows - 1) * gap + padding;
-  return needed <= available ? 'expanded' : 'collapsed';
+  return rows * rowHeight + (rows - 1) * gap + padding <= available ? 'expanded' : 'collapsed';
 }
 
-export function resolvePluginNavLayout(
-  auto: PluginNavLayout,
-  count: number,
-  override: PluginNavOverride | null,
-): PluginNavLayout {
-  return override && override.auto === auto && override.count === count ? override.layout : auto;
-}
+export const resolvePluginNavLayout = (auto: PluginNavLayout, count: number, override: PluginNavOverride | null): PluginNavLayout =>
+  override && override.auto === auto && override.count === count ? override.layout : auto;
 
-const isNavEntry = (value: unknown): value is PluginNavEntry => {
-  if (typeof value !== 'object' || value === null) return false;
-  const entry = value as Record<string, unknown>;
-  return typeof entry.pluginID === 'string'
-    && Number.isInteger(entry.menuIndex)
-    && typeof entry.label === 'string'
-    && typeof entry.description === 'string'
-    && entry.route === buildPluginResourceRoute(entry.pluginID, entry.menuIndex as number);
+const isNavEntry = (v: unknown): v is PluginNavEntry => {
+  if (typeof v !== 'object' || v === null) return false;
+  const e = v as Record<string, unknown>;
+  return typeof e.pluginID === 'string' && Number.isInteger(e.menuIndex)
+    && typeof e.label === 'string' && typeof e.description === 'string'
+    && e.route === buildPluginResourceRoute(e.pluginID, e.menuIndex as number);
 };
 
 export function readCachedPluginNavEntries(): PluginNavEntry[] {
-  try {
-    const parsed: unknown = JSON.parse(window.localStorage.getItem(CACHE_KEY) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter(isNavEntry) : [];
-  } catch {
-    return [];
-  }
+  const parsed = readJsonStorage<unknown>(CACHE_KEY, []);
+  return Array.isArray(parsed) ? parsed.filter(isNavEntry) : [];
 }
 
-export function writeCachedPluginNavEntries(entries: PluginNavEntry[]) {
-  try {
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify(entries));
-  } catch {
-    return;
-  }
-}
+export const writeCachedPluginNavEntries = (entries: PluginNavEntry[]) => { writeJsonStorage(CACHE_KEY, entries); };

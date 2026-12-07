@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, LogOut } from 'lucide-react';
 import appLogo from '../assets/logo.jpg';
 import { useI18n } from '../i18n';
+import type { MessageKey } from '../i18n/resources';
 import { isWebUi, useWebAuthStatus, webAuth } from '../services/platform';
 import { Dialog } from './Dialog';
 import { Notice } from './Notice';
@@ -17,12 +18,8 @@ export function WebLoginScreen({ version }: { version?: string }) {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!password.trim()) {
-      setError(t('ui.webLogin.emptyPassword'));
-      return;
-    }
-    setSubmitting(true);
-    setError('');
+    if (!password.trim()) { setError(t('ui.webLogin.emptyPassword')); return; }
+    setSubmitting(true); setError('');
     try {
       await webAuth.login(password, remember);
       setPassword('');
@@ -40,120 +37,76 @@ export function WebLoginScreen({ version }: { version?: string }) {
           <img className="web-login-logo" src={appLogo} alt="" aria-hidden="true" />
           <div>
             <h1 className="web-login-title">EasyCLIProxyAPI</h1>
-            <p className="web-login-subtitle">
-              {t('ui.webLogin.subtitle')}
-              {version ? ` · v${version}` : ''}
-            </p>
+            <p className="web-login-subtitle">{t('ui.webLogin.subtitle')}{version ? ` · v${version}` : ''}</p>
           </div>
         </div>
-
         {error ? <Notice tone="error">{error}</Notice> : null}
-
         <form className="web-login-form" onSubmit={(e) => void handleSubmit(e)}>
           <label className="web-login-field">
             <span className="web-login-label">{t('ui.webLogin.passwordLabel')}</span>
             <span className="web-login-input-wrap">
-              <input
-                type={visible ? 'text' : 'password'}
-                className="web-login-input"
-                autoComplete="current-password"
-                autoFocus
-                disabled={submitting}
-                placeholder={t('ui.webLogin.passwordPlaceholder')}
-                value={password}
-                onChange={(event) => {
-                  setPassword(event.target.value);
-                  setError('');
-                }}
-              />
-              <button
-                type="button"
-                className="icon-button quiet ghost tiny-button web-login-toggle-visibility"
-                aria-label={t(visible ? 'ui.webLogin.hidePassword' : 'ui.webLogin.showPassword')}
-                onClick={() => setVisible((v) => !v)}
-              >
+              <input type={visible ? 'text' : 'password'} className="web-login-input" autoComplete="current-password" autoFocus
+                disabled={submitting} placeholder={t('ui.webLogin.passwordPlaceholder')} value={password}
+                onChange={(e) => { setPassword(e.target.value); setError(''); }} />
+              <button type="button" className="icon-button quiet ghost tiny-button web-login-toggle-visibility"
+                aria-label={t(visible ? 'ui.webLogin.hidePassword' : 'ui.webLogin.showPassword')} onClick={() => setVisible((v) => !v)}>
                 {visible ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
               </button>
             </span>
           </label>
-
           <label className="web-login-remember">
-            <input
-              type="checkbox"
-              checked={remember}
-              disabled={submitting}
-              onChange={(event) => setRemember(event.currentTarget.checked)}
-            />
+            <input type="checkbox" checked={remember} disabled={submitting} onChange={(e) => setRemember(e.currentTarget.checked)} />
             <span>{t('ui.webLogin.rememberMe')}</span>
           </label>
-
-          <button
-            type="submit"
-            className="primary-button web-login-submit"
-            disabled={submitting}
-          >
+          <button type="submit" className="primary-button web-login-submit" disabled={submitting}>
             <Lock size={15} aria-hidden="true" />
             <span>{t(submitting ? 'ui.webLogin.signingIn' : 'ui.webLogin.signIn')}</span>
           </button>
         </form>
-
         <p className="web-login-hint">{t('ui.webLogin.firstRunHint')}</p>
       </div>
     </div>
   );
 }
 
-export function WebAccountControls({
-  isRailMode = false,
-  railTooltipHandlers,
-}: {
+const PASSWORD_FIELDS: ReadonlyArray<{ key: 'current' | 'next' | 'confirm'; label: MessageKey; autoComplete: string }> = [
+  { key: 'current', label: 'ui.webLogin.currentPassword', autoComplete: 'current-password' },
+  { key: 'next', label: 'ui.webLogin.newPassword', autoComplete: 'new-password' },
+  { key: 'confirm', label: 'ui.webLogin.confirmPassword', autoComplete: 'new-password' },
+];
+
+export function WebAccountControls({ isRailMode = false, railTooltipHandlers }: {
   isRailMode?: boolean;
   railTooltipHandlers?: (targetId: string, label: string, meta?: string) => Record<string, unknown>;
 } = {}) {
   const { t } = useI18n();
   const auth = useWebAuthStatus();
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [fields, setFields] = useState({ current: '', next: '', confirm: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  if (!isWebUi() || !auth.authRequired) {
-    return null;
-  }
+  if (!isWebUi() || !auth.authRequired) return null;
 
   const changeLabel = t('ui.webLogin.changePassword');
-
+  const logoutLabel = t('ui.webLogin.logout');
   const closeDialog = () => {
     setPasswordDialogOpen(false);
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
-    setError('');
-    setSuccess('');
+    setFields({ current: '', next: '', confirm: '' });
+    setError(''); setSuccess('');
   };
 
   const handleSavePassword = async (event: FormEvent) => {
     event.preventDefault();
-    setError('');
-    setSuccess('');
-    if (newPassword.trim().length < 8) {
-      setError(t('ui.webLogin.tooShort'));
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setError(t('ui.webLogin.mismatch'));
-      return;
-    }
+    setError(''); setSuccess('');
+    if (fields.next.trim().length < 8) { setError(t('ui.webLogin.tooShort')); return; }
+    if (fields.next !== fields.confirm) { setError(t('ui.webLogin.mismatch')); return; }
     setSaving(true);
     try {
-      await webAuth.changePassword(currentPassword, newPassword);
+      await webAuth.changePassword(fields.current, fields.next);
       setSuccess(t('ui.webLogin.updated'));
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
+      setFields({ current: '', next: '', confirm: '' });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -163,87 +116,29 @@ export function WebAccountControls({
 
   return (
     <>
-      <button
-        type="button"
-        className="sidebar-link"
-        aria-label={changeLabel}
-        title={isRailMode ? undefined : changeLabel}
-        onClick={() => setPasswordDialogOpen(true)}
-        {...(railTooltipHandlers ? railTooltipHandlers('footer-web-password', changeLabel) : {})}
-      >
-        <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
-        <span>{changeLabel}</span>
+      <button type="button" className="sidebar-link" aria-label={changeLabel} title={isRailMode ? undefined : changeLabel}
+        onClick={() => setPasswordDialogOpen(true)} {...(railTooltipHandlers?.('footer-web-password', changeLabel) ?? {})}>
+        <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" /><span>{changeLabel}</span>
       </button>
-      <button
-        type="button"
-        className="sidebar-link"
-        aria-label={t('ui.webLogin.logout')}
-        title={isRailMode ? undefined : t('ui.webLogin.logout')}
-        onClick={() => void webAuth.logout()}
-        {...(railTooltipHandlers ? railTooltipHandlers('footer-web-logout', t('ui.webLogin.logout')) : {})}
-      >
-        <LogOut size={14} strokeWidth={1.75} aria-hidden="true" />
-        <span>{t('ui.webLogin.logout')}</span>
+      <button type="button" className="sidebar-link" aria-label={logoutLabel} title={isRailMode ? undefined : logoutLabel}
+        onClick={() => void webAuth.logout()} {...(railTooltipHandlers?.('footer-web-logout', logoutLabel) ?? {})}>
+        <LogOut size={14} strokeWidth={1.75} aria-hidden="true" /><span>{logoutLabel}</span>
       </button>
-
       {passwordDialogOpen ? (
-        <Dialog
-          className="config-dialog web-password-dialog"
-          size="sm"
-          title={changeLabel}
-          onClose={closeDialog}
-          closeDisabled={saving}
-        >
+        <Dialog className="config-dialog web-password-dialog" size="sm" title={changeLabel} onClose={closeDialog} closeDisabled={saving}>
           {error ? <Notice tone="error">{error}</Notice> : null}
           {success ? <Notice tone="success">{success}</Notice> : null}
           <form className="web-login-form" onSubmit={(e) => void handleSavePassword(e)}>
-            <label className="web-login-field">
-              <span className="web-login-label">{t('ui.webLogin.currentPassword')}</span>
-              <input
-                type="password"
-                className="web-login-input"
-                autoComplete="current-password"
-                disabled={saving}
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-              />
-            </label>
-            <label className="web-login-field">
-              <span className="web-login-label">{t('ui.webLogin.newPassword')}</span>
-              <input
-                type="password"
-                className="web-login-input"
-                autoComplete="new-password"
-                disabled={saving}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </label>
-            <label className="web-login-field">
-              <span className="web-login-label">{t('ui.webLogin.confirmPassword')}</span>
-              <input
-                type="password"
-                className="web-login-input"
-                autoComplete="new-password"
-                disabled={saving}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-              />
-            </label>
+            {PASSWORD_FIELDS.map(({ key, label, autoComplete }) => (
+              <label key={key} className="web-login-field">
+                <span className="web-login-label">{t(label)}</span>
+                <input type="password" className="web-login-input" autoComplete={autoComplete} disabled={saving}
+                  value={fields[key]} onChange={(e) => setFields((prev) => ({ ...prev, [key]: e.target.value }))} />
+              </label>
+            ))}
             <div className="web-password-dialog-actions">
-              <button
-                type="button"
-                className="secondary-button compact-button"
-                disabled={saving}
-                onClick={closeDialog}
-              >
-                {t('ui.webLogin.cancel')}
-              </button>
-              <button
-                type="submit"
-                className="primary-button compact-button"
-                disabled={saving || !currentPassword || !newPassword || !confirmPassword}
-              >
+              <button type="button" className="secondary-button compact-button" disabled={saving} onClick={closeDialog}>{t('ui.webLogin.cancel')}</button>
+              <button type="submit" className="primary-button compact-button" disabled={saving || !fields.current || !fields.next || !fields.confirm}>
                 {t(saving ? 'ui.webLogin.saving' : 'ui.webLogin.save')}
               </button>
             </div>

@@ -19,75 +19,30 @@ export type SearchInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size
 };
 
 export function SearchInput({
-  value,
-  onChange,
-  size = 'default',
-  clearable = true,
-  clearLabel,
-  clearButtonClassName,
-  onClear,
-  trailing,
-  containerClassName,
-  containerStyle,
-  inputClassName,
-  disabled,
-  onKeyDown,
-  ref,
-  ...props
+  value, onChange, size = 'default', clearable = true, clearLabel, clearButtonClassName, onClear,
+  trailing, containerClassName, containerStyle, inputClassName, disabled, onKeyDown, ref, ...props
 }: SearchInputProps) {
   const { t } = useI18n();
   const localRef = useRef<HTMLInputElement | null>(null);
   const resolvedClearLabel = clearLabel ?? t('ui.search.clear');
-
-  const assignRef = (node: HTMLInputElement | null) => {
-    localRef.current = node;
-    if (typeof ref === 'function') ref(node);
-    else if (ref) ref.current = node;
-  };
-
-  const handleClear = () => {
-    onChange('');
-    onClear?.();
-    localRef.current?.focus();
-  };
-
+  const handleClear = () => { onChange(''); onClear?.(); localRef.current?.focus(); };
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     onKeyDown?.(event);
-    if (event.defaultPrevented) return;
-    if (event.key === 'Escape' && clearable && value && !disabled) {
-      event.preventDefault();
-      event.stopPropagation();
-      handleClear();
+    if (!event.defaultPrevented && event.key === 'Escape' && clearable && value && !disabled) {
+      event.preventDefault(); event.stopPropagation(); handleClear();
     }
   };
-
   return (
-    <div
-      className={['search-control', containerClassName].filter(Boolean).join(' ')}
-      data-size={size}
-      style={containerStyle}
-    >
+    <div className={['search-control', containerClassName].filter(Boolean).join(' ')} data-size={size} style={containerStyle}>
       <Search size={size === 'compact' ? 14 : 15} aria-hidden="true" />
       <input
         {...props}
-        ref={assignRef}
-        type="search"
-        className={inputClassName}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.value)}
-        onKeyDown={handleKeyDown}
+        ref={(node) => { localRef.current = node; if (typeof ref === 'function') ref(node); else if (ref) ref.current = node; }}
+        type="search" className={inputClassName} value={value} disabled={disabled}
+        onChange={(e) => onChange(e.currentTarget.value)} onKeyDown={handleKeyDown}
       />
       {clearable && value && !disabled ? (
-        <IconButton
-          variant="ghost"
-          size="xs"
-          quiet
-          className={clearButtonClassName}
-          onClick={handleClear}
-          aria-label={resolvedClearLabel}
-          title={resolvedClearLabel}
-        >
+        <IconButton variant="ghost" size="xs" quiet className={clearButtonClassName} onClick={handleClear} aria-label={resolvedClearLabel} title={resolvedClearLabel}>
           <X size={13} aria-hidden="true" />
         </IconButton>
       ) : null}

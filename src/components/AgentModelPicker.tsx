@@ -1,21 +1,8 @@
-import { EmptyState } from './EmptyState';
-import { registerOverlay } from './overlayStack';
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, ChevronDown, LoaderCircle, RefreshCw, Search, X } from 'lucide-react';
-import {
-  agentModelAlias,
-  filterAgentModels,
-  findAgentModel,
-} from '../services/agentModelPicker';
+import { EmptyState } from './EmptyState';
+import { registerOverlay, useOutsideDismiss } from './overlayStack';
+import { agentModelAlias, filterAgentModels, findAgentModel } from '../services/agentModelPicker';
 import type { ModelOption } from '../services/modelService';
 import { useI18n } from '../i18n';
 
@@ -34,40 +21,26 @@ export type AgentModelPickerProps = {
   preserveValue?: boolean;
 };
 
-type AgentModelDropdownLayout = {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-};
+type DropdownLayout = { top: number; left: number; width: number; height: number };
 
 export function AgentModelPicker({
-  models,
-  value,
-  loading = false,
-  error = '',
-  disabled = false,
-  onChange,
-  onRefresh,
-  allowCustomValue = false,
-  editable,
-  menuClassName = '',
-  emptyOption,
-  preserveValue = false,
+  models, value, loading = false, error = '', disabled = false, onChange, onRefresh,
+  allowCustomValue = false, editable, menuClassName = '', emptyOption, preserveValue = false,
 }: AgentModelPickerProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-  const [dropdownLayout, setDropdownLayout] = useState<AgentModelDropdownLayout | null>(null);
+  const [dropdownLayout, setDropdownLayout] = useState<DropdownLayout | null>(null);
   const [dialogOverlay, setDialogOverlay] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const valueRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+
   const visibleModels = useMemo(
-    () => editable && !search.trim() ? models : filterAgentModels(models, search),
+    () => (editable && !search.trim() ? models : filterAgentModels(models, search)),
     [models, search, editable],
   );
   const choices = useMemo(() => {
@@ -78,96 +51,70 @@ export function AgentModelPicker({
     }
     return options;
   }, [visibleModels, allowCustomValue, search, models, t, emptyOption]);
+
   const selectedModel = findAgentModel(models, value);
-  const selectedName = (selectedModel?.name
-    ?? (allowCustomValue || editable || preserveValue ? value.trim() : ''))
+  const selectedName = (selectedModel?.name ?? (allowCustomValue || editable || preserveValue ? value.trim() : ''))
     || (emptyOption && !value.trim() ? emptyOption : '');
   const selectedAlias = selectedName ? agentModelAlias(models, selectedName) : '';
 
   const updateDropdownLayout = useCallback(() => {
     const root = rootRef.current;
     if (!root) return;
-
     const rect = root.getBoundingClientRect();
     const dialog = root.closest('[role="dialog"], [role="alertdialog"]');
-    const footer = dialog?.querySelector('.credential-settings-footer');
-    const heading = dialog?.querySelector('.credential-settings-heading');
     const frame = dialog?.getBoundingClientRect();
-    const footerTop = footer?.getBoundingClientRect().top;
-    const headingBottom = heading?.getBoundingClientRect().bottom;
-    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-    const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
     const edgeGap = 12;
     const triggerGap = 6;
-    const preferredHeight = Math.min(520, Math.max(282, Math.round(viewportHeight * 0.62)));
-    const minimumHeight = 150;
-    const bounds = {
-      top: (headingBottom ?? frame?.top ?? 0) + edgeGap,
-      bottom: (footerTop ?? frame?.bottom ?? viewportHeight) - edgeGap,
-      left: (frame?.left ?? 0) + edgeGap,
-      right: (frame?.right ?? viewportWidth) - edgeGap,
-    };
     const scroller = dialog?.querySelector('.credential-settings-body');
     if (scroller) {
       const view = scroller.getBoundingClientRect();
-      if (rect.bottom < view.top + 4 || rect.top > view.bottom - 4) {
-        setOpen(false);
-        return;
-      }
+      if (rect.bottom < view.top + 4 || rect.top > view.bottom - 4) { setOpen(false); return; }
     }
+    const bounds = {
+      top: (dialog?.querySelector('.credential-settings-heading')?.getBoundingClientRect().bottom ?? frame?.top ?? 0) + edgeGap,
+      bottom: (dialog?.querySelector('.credential-settings-footer')?.getBoundingClientRect().top ?? frame?.bottom ?? vh) - edgeGap,
+      left: (frame?.left ?? 0) + edgeGap,
+      right: (frame?.right ?? vw) - edgeGap,
+    };
     const spaceBelow = Math.max(0, bounds.bottom - rect.bottom - triggerGap);
     const spaceAbove = Math.max(0, rect.top - triggerGap - bounds.top);
-    const placeAbove = spaceBelow < minimumHeight && spaceAbove > spaceBelow;
-    const availableHeight = placeAbove ? spaceAbove : spaceBelow;
+    const placeAbove = spaceBelow < 150 && spaceAbove > spaceBelow;
     const limit = Math.max(0, bounds.bottom - bounds.top);
-    const height = Math.min(preferredHeight, limit, Math.max(Math.min(minimumHeight, limit), availableHeight));
+    const preferredHeight = Math.min(520, Math.max(282, Math.round(vh * 0.62)));
+    const height = Math.min(preferredHeight, limit, Math.max(Math.min(150, limit), placeAbove ? spaceAbove : spaceBelow));
     const width = Math.min(rect.width, Math.max(0, bounds.right - bounds.left));
     const left = Math.min(Math.max(bounds.left, rect.left), Math.max(bounds.left, bounds.right - width));
-    const maxWidth = Math.max(0, viewportWidth - edgeGap * 2);
-    const clampedWidth = Math.min(width, maxWidth);
+    const clampedWidth = Math.min(width, Math.max(0, vw - edgeGap * 2));
     const desiredTop = placeAbove ? rect.top - triggerGap - height : rect.bottom + triggerGap;
     const top = Math.min(Math.max(bounds.top, desiredTop), Math.max(bounds.top, bounds.bottom - height));
-    const offsetParent = ! root.closest('[role="dialog"], [role="alertdialog"]') && menuRef.current?.offsetParent instanceof HTMLElement
-      ? menuRef.current.offsetParent
-      : null;
+    const offsetParent = !dialog && menuRef.current?.offsetParent instanceof HTMLElement ? menuRef.current.offsetParent : null;
     const parentRect = offsetParent?.getBoundingClientRect();
     const parentStyle = offsetParent ? getComputedStyle(offsetParent) : null;
     const offsetX = parentRect ? parentRect.left + (Number.parseFloat(parentStyle?.borderLeftWidth ?? '0') || 0) : 0;
     const offsetY = parentRect ? parentRect.top + (Number.parseFloat(parentStyle?.borderTopWidth ?? '0') || 0) : 0;
-
     setDropdownLayout({ top: top - offsetY, left: left - offsetX, width: clampedWidth, height });
   }, []);
 
   useLayoutEffect(() => {
-    if (!open) {
-      setDropdownLayout(null);
-      setDialogOverlay(false);
-      return undefined;
-    }
+    if (!open) { setDropdownLayout(null); setDialogOverlay(false); return undefined; }
     const inDialog = Boolean(rootRef.current?.closest('[role="dialog"], [role="alertdialog"]'));
-    if (inDialog !== dialogOverlay) {
-      setDialogOverlay(inDialog);
-      return undefined;
-    }
-
+    if (inDialog !== dialogOverlay) { setDialogOverlay(inDialog); return undefined; }
     updateDropdownLayout();
     const menu = menuRef.current;
     if (menu && typeof menu.showPopover === 'function' && menu.hasAttribute('popover') && !menu.matches(':popover-open')) menu.showPopover();
-    const onScroll = (event: Event) => {
-      if (menuRef.current?.contains(event.target as Node)) return;
-      updateDropdownLayout();
-    };
+    const onScroll = (event: Event) => { if (!menuRef.current?.contains(event.target as Node)) updateDropdownLayout(); };
     window.addEventListener('resize', updateDropdownLayout);
     window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('resize', updateDropdownLayout);
-      window.removeEventListener('scroll', onScroll, true);
-    };
+    return () => { window.removeEventListener('resize', updateDropdownLayout); window.removeEventListener('scroll', onScroll, true); };
   }, [open, dialogOverlay, updateDropdownLayout]);
+
+  useOutsideDismiss(open, () => [rootRef.current, menuRef.current], () => setOpen(false));
 
   useEffect(() => {
     if (!open) return undefined;
-    const unregisterOverlay = registerOverlay({
+    return registerOverlay({
       kind: 'listbox',
       element: () => menuRef.current,
       onEscape: () => {
@@ -175,23 +122,12 @@ export function AgentModelPicker({
         (editable ? valueRef.current : rootRef.current?.querySelector<HTMLButtonElement>('.agent-model-trigger'))?.focus();
       },
     });
-    const close = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
-    };
-    document.addEventListener('mousedown', close);
-    return () => {
-      unregisterOverlay();
-      document.removeEventListener('mousedown', close);
-    };
   }, [open, editable]);
 
   useEffect(() => {
     if (!open) return;
     if (!editable) setSearch('');
-    const selectedIndex = choices.findIndex(
-      (model) => model.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase(),
-    );
+    const selectedIndex = choices.findIndex((model) => model.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase());
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
     if (!editable) requestAnimationFrame(() => searchRef.current?.focus());
   }, [open]);
@@ -200,26 +136,12 @@ export function AgentModelPicker({
     setActiveIndex((current) => Math.min(current, Math.max(choices.length - 1, 0)));
   }, [choices.length]);
 
-  const choose = (name: string) => {
-    onChange(name);
-    setOpen(false);
-    if (editable) valueRef.current?.focus();
-  };
-
-  const moveActive = (offset: number) => {
-    if (choices.length === 0) return;
-    setActiveIndex((current) => (current + offset + choices.length) % choices.length);
-  };
-
+  const choose = (name: string) => { onChange(name); setOpen(false); if (editable) valueRef.current?.focus(); };
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) setOpen(true);
-      else moveActive(1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (!open) setOpen(true);
-      else moveActive(-1);
+      else if (choices.length) setActiveIndex((c) => (c + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length);
     } else if (event.key === 'Enter' && open && choices[activeIndex]) {
       event.preventDefault();
       choose(choices[activeIndex].name);
@@ -227,104 +149,82 @@ export function AgentModelPicker({
   };
 
   return (
-    <div className={`agent-model-picker ${open ? 'open' : ''}`} ref={rootRef}
+    <div
+      className={`agent-model-picker ${open ? 'open' : ''}`}
+      ref={rootRef}
       onMouseDown={(event) => {
         if (event.button === 0 && event.currentTarget.contains(document.activeElement)
-          && event.target instanceof Element && event.target.closest('button')) {
-          event.preventDefault();
-        }
+          && event.target instanceof Element && event.target.closest('button')) event.preventDefault();
       }}
       onBlur={(event) => {
         const next = event.relatedTarget as Node | null;
         if (!event.currentTarget.contains(next) && !menuRef.current?.contains(next)) setOpen(false);
-      }}>
+      }}
+    >
       {editable ? (
         <div className="agent-model-trigger agent-model-editable-trigger">
-          <input ref={valueRef} type="text" value={value} aria-label={editable.label}
-            placeholder={editable.placeholder} maxLength={editable.maxLength} disabled={disabled}
-            spellCheck={false} autoComplete="off" role="combobox" aria-autocomplete="list"
-            aria-controls={listboxId} aria-expanded={open}
+          <input
+            ref={valueRef} type="text" value={value} aria-label={editable.label} placeholder={editable.placeholder}
+            maxLength={editable.maxLength} disabled={disabled} spellCheck={false} autoComplete="off"
+            role="combobox" aria-autocomplete="list" aria-controls={listboxId} aria-expanded={open}
             onClick={() => { setSearch(''); setOpen(true); }} onKeyDown={handleSearchKeyDown}
-            onChange={(event) => {
-              onChange(event.currentTarget.value);
-              setSearch(event.currentTarget.value);
-              setActiveIndex(0);
-              setOpen(true);
-            }} />
-          <button type="button" className="icon-button quiet ghost tiny-button" aria-label={editable.label}
-            aria-haspopup="listbox" aria-expanded={open} aria-controls={listboxId}
-            disabled={disabled} onClick={() => { setSearch(''); setOpen((current) => !current); }}>
+            onChange={(e) => { onChange(e.currentTarget.value); setSearch(e.currentTarget.value); setActiveIndex(0); setOpen(true); }}
+          />
+          <button
+            type="button" className="icon-button quiet ghost tiny-button" aria-label={editable.label}
+            aria-haspopup="listbox" aria-expanded={open} aria-controls={listboxId} disabled={disabled}
+            onClick={() => { setSearch(''); setOpen((c) => !c); }}
+          >
             <ChevronDown size={17} aria-hidden />
           </button>
         </div>
-      ) : <button
-        type="button"
-        className="agent-model-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={listboxId}
-        disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
-        onKeyDown={(event) => {
-          if (!open && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
-            event.preventDefault();
-            setOpen(true);
-          }
-        }}
-      >
-        <span>
-          <strong title={selectedName || undefined}>
-            {selectedName || (loading ? t('agents.model.loading') : error ? t('agents.model.loadFailed') : models.length ? t('agents.model.select') : t('agents.model.none'))}
-          </strong>
-          {selectedAlias ? <small title={selectedAlias}>{selectedAlias}</small> : null}
-        </span>
-        <ChevronDown size={17} aria-hidden />
-      </button>}
+      ) : (
+        <button
+          type="button" className="agent-model-trigger" aria-haspopup="listbox" aria-expanded={open}
+          aria-controls={listboxId} disabled={disabled} onClick={() => setOpen((c) => !c)}
+          onKeyDown={(e) => { if (!open && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) { e.preventDefault(); setOpen(true); } }}
+        >
+          <span>
+            <strong title={selectedName || undefined}>
+              {selectedName || (loading ? t('agents.model.loading') : error ? t('agents.model.loadFailed') : models.length ? t('agents.model.select') : t('agents.model.none'))}
+            </strong>
+            {selectedAlias ? <small title={selectedAlias}>{selectedAlias}</small> : null}
+          </span>
+          <ChevronDown size={17} aria-hidden />
+        </button>
+      )}
 
       {open ? (
         <div
-          ref={menuRef}
-          popover="manual"
+          ref={menuRef} popover="manual" data-theme-surface="overlay"
           className={`agent-model-dropdown${editable ? ' agent-model-dropdown-editable' : ''}${menuClassName ? ` ${menuClassName}` : ''}`}
-          data-theme-surface="overlay"
-          style={dropdownLayout
-            ? { top: dropdownLayout.top, left: dropdownLayout.left, width: dropdownLayout.width, height: dropdownLayout.height }
-            : { top: 0, left: 0, width: 0, height: 0, visibility: 'hidden' }}
+          style={dropdownLayout ?? { top: 0, left: 0, width: 0, height: 0, visibility: 'hidden' }}
         >
-          {!editable ? <div className="agent-model-search search-control" data-size="default">
-            <Search size={15} aria-hidden />
-            <input
-              ref={searchRef}
-              value={search}
-              onChange={(event) => {
-                setSearch(event.currentTarget.value);
-                setActiveIndex(0);
-              }}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={t('agents.model.search')}
-              role="combobox"
-              aria-controls={listboxId}
-              aria-expanded="true"
-            />
-            {search ? (
-              <button
-                type="button"
-                className="icon-button quiet"
-                onClick={() => {
-                  setSearch('');
-                  setActiveIndex(0);
-                  searchRef.current?.focus();
-                }}
-                title={t('agents.model.clearSearch')}
-                aria-label={t('agents.model.clearSearch')}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            ) : null}
-            {onRefresh ? <button type="button" className="icon-button quiet" onClick={onRefresh} disabled={loading} title={t('agents.model.refresh')} aria-label={t('agents.model.refresh')}>
-              <RefreshCw size={14} className={loading ? 'spin' : ''} aria-hidden="true" />
-            </button> : null}
-          </div> : null}
+          {!editable ? (
+            <div className="agent-model-search search-control" data-size="default">
+              <Search size={15} aria-hidden />
+              <input
+                ref={searchRef} value={search} placeholder={t('agents.model.search')}
+                role="combobox" aria-controls={listboxId} aria-expanded="true"
+                onChange={(e) => { setSearch(e.currentTarget.value); setActiveIndex(0); }}
+                onKeyDown={handleSearchKeyDown}
+              />
+              {search ? (
+                <button
+                  type="button" className="icon-button quiet"
+                  onClick={() => { setSearch(''); setActiveIndex(0); searchRef.current?.focus(); }}
+                  title={t('agents.model.clearSearch')} aria-label={t('agents.model.clearSearch')}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              ) : null}
+              {onRefresh ? (
+                <button type="button" className="icon-button quiet" onClick={onRefresh} disabled={loading} title={t('agents.model.refresh')} aria-label={t('agents.model.refresh')}>
+                  <RefreshCw size={14} className={loading ? 'spin' : ''} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="agent-model-list" id={listboxId} role="listbox">
             {loading && models.length === 0 && choices.length === 0 ? (
@@ -335,19 +235,15 @@ export function AgentModelPicker({
               editable
                 ? <EmptyState variant="compact" className="agent-model-empty">{t('agents.claudeDesktopMapping.customAliasHint')}</EmptyState>
                 : <EmptyState variant="compact" className="agent-model-empty" title={search.trim() ? t('agents.model.noMatch') : t('agents.model.unavailable')}>
-                  {search.trim() ? t('agents.model.tryKeywords') : t('agents.model.connectFirst')}
-                </EmptyState>
+                    {search.trim() ? t('agents.model.tryKeywords') : t('agents.model.connectFirst')}
+                  </EmptyState>
             ) : choices.map((choice, index) => {
               const selected = choice.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase();
               return (
                 <button
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
+                  type="button" role="option" aria-selected={selected} key={choice.name}
                   className={`agent-model-option ${selected ? 'selected' : ''} ${index === activeIndex ? 'active' : ''}`}
-                  key={choice.name}
-                  onMouseEnter={() => setActiveIndex(index)}
-                  onClick={() => choose(choice.name)}
+                  onMouseEnter={() => setActiveIndex(index)} onClick={() => choose(choice.name)}
                 >
                   <span>
                     <strong title={choice.name}>{choice.name || emptyOption}</strong>
