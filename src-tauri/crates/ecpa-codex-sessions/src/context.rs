@@ -5,110 +5,58 @@ use std::io::Write;
 
 const MAX_RAW_JSONL_BYTES: u64 = 10 * 1024 * 1024;
 const THREAD_HISTORY_TABLES: [(&str, &str); 3] = [
-    ("thread_items", "thread_id"),
-    ("thread_turns", "thread_id"),
-    ("thread_history_projection_state", "thread_id"),
+    ("thread_items", "thread_id"), ("thread_turns", "thread_id"), ("thread_history_projection_state", "thread_id"),
 ];
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct GetCodexSessionContextRequest {
-    pub(crate) session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CodexSessionMessageItem {
-    pub(crate) id: String,
-    pub(crate) line_number: usize,
-    pub(crate) role: String,
-    pub(crate) timestamp: Option<String>,
-    pub(crate) content: String,
-    pub(crate) raw_type: String,
-    pub(crate) model: Option<String>,
-    pub(crate) call_id: Option<String>,
-    #[serde(default)]
-    pub(crate) signature_stripped: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CodexSessionContextStats {
-    pub(crate) total_lines: usize,
-    pub(crate) message_count: usize,
-    pub(crate) user_message_count: usize,
-    pub(crate) assistant_message_count: usize,
-    pub(crate) tool_count: usize,
-    #[serde(default)]
-    pub(crate) reasoning_count: usize,
-    pub(crate) file_size_bytes: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CodexSessionContextDetail {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) cwd: String,
-    pub(crate) model_provider: String,
-    pub(crate) model: Option<String>,
-    pub(crate) archived: bool,
-    pub(crate) updated_at_ms: Option<i64>,
-    pub(crate) rollout_path: Option<String>,
-    pub(crate) database_path: Option<String>,
-    pub(crate) messages: Vec<CodexSessionMessageItem>,
-    pub(crate) stats: CodexSessionContextStats,
-    pub(crate) raw_jsonl: Option<String>,
-    pub(crate) raw_jsonl_available: bool,
-    pub(crate) rollout_sha256: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CodexSessionMessageUpdate {
-    pub(crate) line_number: usize,
-    pub(crate) role: Option<String>,
-    pub(crate) content: Option<String>,
-    pub(crate) deleted: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct CodexSessionNewMessage {
-    pub(crate) role: String,
-    pub(crate) content: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SaveCodexSessionContextRequest {
-    pub(crate) session_id: String,
-    pub(crate) expected_rollout_sha256: Option<String>,
-    pub(crate) title: Option<String>,
-    pub(crate) cwd: Option<String>,
-    pub(crate) model_provider: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) archived: Option<bool>,
-    pub(crate) message_updates: Option<Vec<CodexSessionMessageUpdate>>,
-    pub(crate) new_messages: Option<Vec<CodexSessionNewMessage>>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SaveCodexSessionContextResult {
-    pub(crate) success: bool,
-    pub(crate) session_id: String,
-    pub(crate) backup_path: Option<String>,
-    pub(crate) message: String,
+camel_dto! {
+    #[derive(Deserialize)]
+    pub(crate) struct GetCodexSessionContextRequest { pub(crate) session_id: String }
+    #[derive(Serialize, Deserialize)]
+    pub(crate) struct CodexSessionMessageItem {
+        pub(crate) id: String, pub(crate) line_number: usize, pub(crate) role: String,
+        pub(crate) timestamp: Option<String>, pub(crate) content: String, pub(crate) raw_type: String,
+        pub(crate) model: Option<String>, pub(crate) call_id: Option<String>,
+        #[serde(default)] pub(crate) signature_stripped: Option<bool>,
+    }
+    #[derive(Serialize, Deserialize)]
+    pub(crate) struct CodexSessionContextStats {
+        pub(crate) total_lines: usize, pub(crate) message_count: usize, pub(crate) user_message_count: usize,
+        pub(crate) assistant_message_count: usize, pub(crate) tool_count: usize,
+        #[serde(default)] pub(crate) reasoning_count: usize, pub(crate) file_size_bytes: u64,
+    }
+    #[derive(Serialize, Deserialize)]
+    pub(crate) struct CodexSessionContextDetail {
+        pub(crate) id: String, pub(crate) title: String, pub(crate) cwd: String,
+        pub(crate) model_provider: String, pub(crate) model: Option<String>, pub(crate) archived: bool,
+        pub(crate) updated_at_ms: Option<i64>, pub(crate) rollout_path: Option<String>,
+        pub(crate) database_path: Option<String>, pub(crate) messages: Vec<CodexSessionMessageItem>,
+        pub(crate) stats: CodexSessionContextStats, pub(crate) raw_jsonl: Option<String>,
+        pub(crate) raw_jsonl_available: bool, pub(crate) rollout_sha256: Option<String>,
+    }
+    #[derive(Deserialize)]
+    pub(crate) struct CodexSessionMessageUpdate {
+        pub(crate) line_number: usize, pub(crate) role: Option<String>,
+        pub(crate) content: Option<String>, pub(crate) deleted: Option<bool>,
+    }
+    #[derive(Deserialize)]
+    pub(crate) struct CodexSessionNewMessage { pub(crate) role: String, pub(crate) content: String }
+    #[derive(Deserialize)]
+    pub(crate) struct SaveCodexSessionContextRequest {
+        pub(crate) session_id: String, pub(crate) expected_rollout_sha256: Option<String>,
+        pub(crate) title: Option<String>, pub(crate) cwd: Option<String>,
+        pub(crate) model_provider: Option<String>, pub(crate) model: Option<String>,
+        pub(crate) archived: Option<bool>, pub(crate) message_updates: Option<Vec<CodexSessionMessageUpdate>>,
+        pub(crate) new_messages: Option<Vec<CodexSessionNewMessage>>,
+    }
+    #[derive(Serialize)]
+    pub(crate) struct SaveCodexSessionContextResult {
+        pub(crate) success: bool, pub(crate) session_id: String,
+        pub(crate) backup_path: Option<String>, pub(crate) message: String,
+    }
 }
 
 #[derive(Debug, Clone, Default)]
-struct RolloutItemSync {
-    item_id: String,
-    turn_id: String,
-    item_type: String,
-    text: String,
-}
+struct RolloutItemSync { item_id: String, turn_id: String, item_type: String, text: String }
 
 #[derive(Debug, Clone, Default)]
 struct RolloutSyncPlan {
@@ -124,131 +72,96 @@ struct RolloutSyncPlan {
 
 #[derive(Debug, Clone)]
 struct RolloutTurnPosition {
-    ordinal: i64,
-    byte_offset: i64,
-    end_ordinal: Option<i64>,
-    end_byte_offset: Option<i64>,
-    status: &'static str,
-    started_at: Option<i64>,
-    completed_at: Option<i64>,
-    duration_ms: Option<i64>,
-    error_json: Option<String>,
-    root_turn_id: Option<String>,
+    ordinal: i64, byte_offset: i64, end_ordinal: Option<i64>, end_byte_offset: Option<i64>,
+    status: &'static str, started_at: Option<i64>, completed_at: Option<i64>,
+    duration_ms: Option<i64>, error_json: Option<String>, root_turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RolloutProjectionCursor {
-    byte_offset: i64,
-    next_ordinal: i64,
-}
+struct RolloutProjectionCursor { byte_offset: i64, next_ordinal: i64 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TrackedItemKind {
-    UserMessage,
-    AgentMessage,
-    Reasoning,
+enum TrackedItemKind { UserMessage, AgentMessage, Reasoning }
+
+impl TrackedItemKind {
+    fn from_item_type(s: &str) -> Option<Self> {
+        match s {
+            "UserMessage" => Some(Self::UserMessage),
+            "AgentMessage" => Some(Self::AgentMessage),
+            "Reasoning" | "reasoning" => Some(Self::Reasoning),
+            _ => None,
+        }
+    }
+    fn from_role(s: &str) -> Option<Self> {
+        match s { "user" => Some(Self::UserMessage), "assistant" => Some(Self::AgentMessage), _ => None }
+    }
+    fn role(self) -> &'static str {
+        match self { Self::UserMessage => "user", Self::AgentMessage => "assistant", Self::Reasoning => "reasoning" }
+    }
+    fn sqlite_type(self) -> &'static str {
+        match self { Self::UserMessage => "userMessage", Self::AgentMessage => "agentMessage", Self::Reasoning => "reasoning" }
+    }
 }
 
 #[derive(Debug, Clone)]
 struct TrackedCopy {
-    line_index: usize,
-    kind: TrackedItemKind,
-    text: String,
-    is_event_copy: bool,
-    is_legacy_copy: bool,
-    turn_id: String,
-    explicit_id: Option<String>,
+    line_index: usize, kind: TrackedItemKind, text: String,
+    is_event_copy: bool, is_legacy_copy: bool, turn_id: String, explicit_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-struct TrackedGroup {
-    id: Option<String>,
-    kind: TrackedItemKind,
-    copies: Vec<TrackedCopy>,
-}
+struct TrackedGroup { id: Option<String>, kind: TrackedItemKind, copies: Vec<TrackedCopy> }
 
 impl TrackedGroup {
-    fn first_line_index(&self) -> usize {
-        self.copies.iter().map(|c| c.line_index).min().unwrap_or_default()
-    }
+    fn first_line_index(&self) -> usize { self.copies.iter().map(|c| c.line_index).min().unwrap_or_default() }
     fn canonical_copy(&self) -> Option<&TrackedCopy> {
-        self.copies
-            .iter()
-            .find(|c| c.is_event_copy && !c.is_legacy_copy)
+        self.copies.iter().find(|c| c.is_event_copy && !c.is_legacy_copy)
             .or_else(|| self.copies.iter().find(|c| !c.is_event_copy))
             .or_else(|| self.copies.first())
     }
 }
 
-struct SessionIndexTitleUpdate {
-    path: PathBuf,
-    original: Vec<u8>,
-    previous: Value,
-    next: Value,
-}
+struct SessionIndexTitleUpdate { path: PathBuf, original: Vec<u8>, previous: Value, next: Value }
 
 #[inline]
-fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
+fn str_field<'a>(value: &'a Value, key: &str) -> &'a str { value.get(key).and_then(Value::as_str).unwrap_or_default() }
 #[inline]
-fn non_empty_string(value: Option<&Value>) -> Option<String> {
-    value.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+fn non_empty_string(value: Option<&Value>) -> Option<String> { value.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string) }
+#[inline]
+fn is_turn_event(ev: &str) -> bool { matches!(ev, "task_started" | "item_completed" | "task_complete" | "turn_aborted") }
+#[inline]
+fn record_ordinal(record: &Value, fallback: usize) -> i64 { record.get("ordinal").and_then(Value::as_i64).unwrap_or(fallback as i64) }
+#[inline]
+fn advance_turn(payload: &Value, current: &mut String) -> String {
+    let turn = non_empty_string(payload.get("turn_id")).unwrap_or_else(|| current.clone());
+    if str_field(payload, "type") == "task_started" && !turn.is_empty() { *current = turn.clone(); }
+    turn
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn get_codex_session_context(
-    app: ecpa_runtime::runtime::AppHandle,
-    request: GetCodexSessionContextRequest,
-) -> Result<CodexSessionContextDetail, String> {
-    run_codex_task(&app, "Failed to read Codex session context", move |home| {
-        get_codex_session_context_from_home(&home, &request.session_id)
-    })
-    .await
+pub(crate) async fn get_codex_session_context(app: ecpa_runtime::runtime::AppHandle, request: GetCodexSessionContextRequest) -> Result<CodexSessionContextDetail, String> {
+    run_codex_task(&app, "Failed to read Codex session context", move |home| get_codex_session_context_from_home(&home, &request.session_id)).await
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn save_codex_session_context(
-    app: ecpa_runtime::runtime::AppHandle,
-    request: SaveCodexSessionContextRequest,
-) -> Result<SaveCodexSessionContextResult, String> {
-    run_codex_task(&app, "Failed to save Codex session context", move |home| {
-        save_codex_session_context_from_home(&home, request)
-    })
-    .await
+pub(crate) async fn save_codex_session_context(app: ecpa_runtime::runtime::AppHandle, request: SaveCodexSessionContextRequest) -> Result<SaveCodexSessionContextResult, String> {
+    run_codex_task(&app, "Failed to save Codex session context", move |home| save_codex_session_context_from_home(&home, request)).await
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn open_codex_session_rollout(
-    app: ecpa_runtime::runtime::AppHandle,
-    request: GetCodexSessionContextRequest,
-) -> Result<(), String> {
+pub(crate) async fn open_codex_session_rollout(app: ecpa_runtime::runtime::AppHandle, request: GetCodexSessionContextRequest) -> Result<(), String> {
     let session_id = validate_session_id(&normalize_thread_id(&request.session_id))?;
     let path = run_codex_task(&app, "Failed to locate session rollout", move |home| {
-        find_rollout_for_session(&home, &session_id)?
-            .ok_or_else(|| "This session has no rollout file to open".to_string())
-    })
-    .await?;
-    app.host()
-        .open_path(&path)
-        .map_err(|e| format!("Failed to open rollout with the default application: {e}"))
+        find_rollout_for_session(&home, &session_id)?.ok_or_else(|| "This session has no rollout file to open".to_string())
+    }).await?;
+    app.host().open_path(&path).map_err(|e| format!("Failed to open rollout with the default application: {e}"))
 }
 
 fn discover_thread_history_databases(codex_home: &Path) -> Vec<PathBuf> {
     let sqlite_home = resolve_sqlite_home(codex_home);
     let mut candidates = Vec::new();
     for dir in [codex_home.to_path_buf(), sqlite_home.clone(), sqlite_home.join("sqlite")] {
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for path in entries.flatten().map(|e| e.path()) {
-                if path.is_file()
-                    && sqlite_candidate(&path)
-                    && path.file_name().and_then(OsStr::to_str).is_some_and(|n| n.starts_with("thread_history"))
-                    && !candidates.contains(&path)
-                {
-                    candidates.push(path);
-                }
-            }
-        }
+        walk_sqlite_files(&dir, |p| p.file_name().and_then(OsStr::to_str).is_some_and(|n| n.starts_with("thread_history")), &mut candidates);
     }
     candidates.sort();
     candidates
@@ -257,16 +170,13 @@ fn discover_thread_history_databases(codex_home: &Path) -> Vec<PathBuf> {
 fn acquire_session_writer_lock(codex_home: &Path, session_id: &str) -> Result<fs::File, String> {
     let lock_dir = codex_home.join("thread-writer-locks");
     ensure_context_path_in_home(codex_home, &lock_dir)?;
-    fs::create_dir_all(&lock_dir)
-        .map_err(|e| format!("Failed to create session writer lock directory {}: {e}", lock_dir.display()))?;
+    fs::create_dir_all(&lock_dir).map_err(|e| format!("Failed to create session writer lock directory {}: {e}", lock_dir.display()))?;
     let _coordination = acquire_context_lock_file(
-        codex_home,
-        &lock_dir.join(".coordination.lock"),
+        codex_home, &lock_dir.join(".coordination.lock"),
         "Codex writer coordination is busy. Retry after current writes finish",
     )?;
     acquire_context_lock_file(
-        codex_home,
-        &lock_dir.join(format!("{session_id}.lock")),
+        codex_home, &lock_dir.join(format!("{session_id}.lock")),
         &format!("Session {session_id} is currently active. Close the session before editing its context"),
     )
 }
@@ -274,11 +184,7 @@ fn acquire_session_writer_lock(codex_home: &Path, session_id: &str) -> Result<fs
 fn acquire_context_lock_file(codex_home: &Path, lock_path: &Path, busy_msg: &str) -> Result<fs::File, String> {
     ensure_context_path_in_home(codex_home, lock_path)?;
     let map_io = |e: std::io::Error| {
-        if is_locked_io_error(&e) {
-            busy_msg.to_string()
-        } else {
-            format!("Failed to verify the session writer lock {}: {e}", lock_path.display())
-        }
+        if is_locked_io_error(&e) { busy_msg.to_string() } else { format!("Failed to verify the session writer lock {}: {e}", lock_path.display()) }
     };
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path).map_err(map_io)?;
     match file.try_lock() {
@@ -304,51 +210,30 @@ fn validate_session_id(id: &str) -> Result<String, String> {
 fn extract_content_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
-        Value::Array(arr) => arr
-            .iter()
-            .filter_map(|item| item.get("text").and_then(Value::as_str).or_else(|| item.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Value::Array(arr) => arr.iter().filter_map(|i| i.get("text").and_then(Value::as_str).or_else(|| i.as_str())).collect::<Vec<_>>().join("\n"),
         Value::Object(obj) => obj.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
         _ => String::new(),
     }
 }
 
 fn extract_reasoning_text(payload: &Value) -> String {
-    if let Some(text) = payload.get("thinking").and_then(Value::as_str) {
-        return text.to_string();
-    }
+    if let Some(text) = payload.get("thinking").and_then(Value::as_str) { return text.to_string(); }
     for field in ["summary_text", "raw_content", "summary", "content"] {
         if let Some(value) = payload.get(field) {
             let text = extract_content_text(value);
-            if !text.is_empty() {
-                return text;
-            }
+            if !text.is_empty() { return text; }
         }
     }
-    if payload.get("encrypted_content").is_some() {
-        "[Encrypted reasoning block]".to_string()
-    } else {
-        String::new()
-    }
+    if payload.get("encrypted_content").is_some() { "[Encrypted reasoning block]".to_string() } else { String::new() }
 }
 
-fn message_content_type(role: Option<&str>) -> &'static str {
-    if role == Some("assistant") { "output_text" } else { "input_text" }
-}
-
-fn is_tool_response(payload_type: &str) -> bool {
-    matches!(payload_type, "function_call" | "function_call_output") || payload_type.contains("tool")
-}
+fn message_content_type(role: Option<&str>) -> &'static str { if role == Some("assistant") { "output_text" } else { "input_text" } }
+fn is_tool_response(payload_type: &str) -> bool { matches!(payload_type, "function_call" | "function_call_output") || payload_type.contains("tool") }
 
 fn set_text_object_fields(obj: &mut Map<String, Value>, new_text: &str, content_type: &str) {
     obj.insert("text".to_string(), json!(new_text));
-    if obj.contains_key("text_elements") {
-        obj.insert("text_elements".to_string(), json!([]));
-    }
-    if obj.contains_key("type") {
-        obj.insert("type".to_string(), json!(content_type));
-    }
+    if obj.contains_key("text_elements") { obj.insert("text_elements".to_string(), json!([])); }
+    if obj.contains_key("type") { obj.insert("type".to_string(), json!(content_type)); }
 }
 
 fn update_content_text(content: &mut Value, new_text: &str, content_type: &str) {
@@ -356,30 +241,20 @@ fn update_content_text(content: &mut Value, new_text: &str, content_type: &str) 
         Value::String(_) => *content = Value::String(new_text.to_string()),
         Value::Array(arr) => {
             let original = std::mem::take(arr);
-            let mut replacement = Vec::with_capacity(original.len());
-            let mut updated = false;
+            let (mut replacement, mut updated) = (Vec::with_capacity(original.len()), false);
             for mut item in original {
                 if item.is_string() {
-                    if !updated {
-                        replacement.push(json!(new_text));
-                        updated = true;
-                    }
+                    if !updated { replacement.push(json!(new_text)); updated = true; }
                     continue;
                 }
-                if let Some(obj) = item.as_object_mut() {
-                    if obj.contains_key("text") {
-                        if updated {
-                            continue;
-                        }
-                        set_text_object_fields(obj, new_text, content_type);
-                        updated = true;
-                    }
+                if let Some(obj) = item.as_object_mut().filter(|o| o.contains_key("text")) {
+                    if updated { continue; }
+                    set_text_object_fields(obj, new_text, content_type);
+                    updated = true;
                 }
                 replacement.push(item);
             }
-            if !updated {
-                replacement.push(json!({"type": content_type, "text": new_text}));
-            }
+            if !updated { replacement.push(json!({"type": content_type, "text": new_text})); }
             *arr = replacement;
         }
         Value::Object(obj) if obj.contains_key("text") => set_text_object_fields(obj, new_text, content_type),
@@ -388,18 +263,12 @@ fn update_content_text(content: &mut Value, new_text: &str, content_type: &str) 
 }
 
 fn validate_raw_jsonl(raw_jsonl: &str, session_id: &str) -> Result<Vec<(usize, Value)>, String> {
-    let mut records = Vec::new();
-    let mut matching_session_meta = false;
+    let (mut records, mut matching_session_meta) = (Vec::new(), false);
     for (idx, line) in raw_jsonl.lines().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let record = serde_json::from_str::<Value>(trimmed)
-            .map_err(|e| format!("Validation error at line {}: {e}", idx + 1))?;
-        if !record.is_object() {
-            return Err(format!("Validation error at line {}: Each JSONL record must be an object", idx + 1));
-        }
+        if trimmed.is_empty() { continue; }
+        let record = serde_json::from_str::<Value>(trimmed).map_err(|e| format!("Validation error at line {}: {e}", idx + 1))?;
+        if !record.is_object() { return Err(format!("Validation error at line {}: Each JSONL record must be an object", idx + 1)); }
         if str_field(&record, "type") == "session_meta" {
             if record.pointer("/payload/id").and_then(Value::as_str) != Some(session_id) {
                 return Err(format!("Validation error at line {}: session_meta belongs to a different session", idx + 1));
@@ -408,12 +277,8 @@ fn validate_raw_jsonl(raw_jsonl: &str, session_id: &str) -> Result<Vec<(usize, V
         }
         records.push((idx, record));
     }
-    if records.is_empty() {
-        return Err("Raw JSONL cannot be empty".to_string());
-    }
-    if !matching_session_meta {
-        return Err(format!("Raw JSONL does not contain session_meta for session {session_id}"));
-    }
+    if records.is_empty() { return Err("Raw JSONL cannot be empty".to_string()); }
+    if !matching_session_meta { return Err(format!("Raw JSONL does not contain session_meta for session {session_id}")); }
     Ok(records)
 }
 
@@ -423,9 +288,7 @@ fn apply_rollout_metadata(record: &mut Value, request: &SaveCodexSessionContextR
     let set_fields = |map: &mut Map<String, Value>, fields: &[(&str, Option<&String>)], only_existing: bool| {
         for &(k, v) in fields {
             if let Some(val) = v {
-                if !only_existing || map.contains_key(k) {
-                    map.insert(k.to_string(), json!(val));
-                }
+                if !only_existing || map.contains_key(k) { map.insert(k.to_string(), json!(val)); }
             }
         }
     };
@@ -452,15 +315,13 @@ fn serialize_jsonl(records: &[Value], line_ending: &str) -> Result<Vec<u8>, Stri
 
 fn find_rollout_for_session(codex_home: &Path, session_id: &str) -> Result<Option<PathBuf>, String> {
     for db_path in candidate_database_paths(codex_home) {
-        let Ok(conn) = open_read_only(&db_path) else { continue };
+        let Ok(conn) = open_db(&db_path, false) else { continue };
         if table_exists(&conn, "threads").unwrap_or(false) {
             if let Ok(Some(Some(path_str))) = conn
                 .query_row("SELECT rollout_path FROM threads WHERE id = ?1 LIMIT 1", [session_id], |r| r.get::<_, Option<String>>(0))
                 .optional()
             {
-                if let Some(valid) = validated_rollout_path(codex_home, Path::new(&path_str))? {
-                    return Ok(Some(valid));
-                }
+                if let Some(valid) = validated_rollout_path(codex_home, Path::new(&path_str))? { return Ok(Some(valid)); }
             }
         }
     }
@@ -475,10 +336,8 @@ fn find_rollout_for_session(codex_home: &Path, session_id: &str) -> Result<Optio
 }
 
 fn prune_context_edit_backups(codex_home: &Path) -> Result<(), String> {
-    let root = codex_home.join("backups_state/easy-cli-proxy-api/session-context-edits");
-    if !root.is_dir() {
-        return Ok(());
-    }
+    let root = backup_category_root(codex_home, "session-context-edits");
+    if !root.is_dir() { return Ok(()); }
     ensure_context_path_in_home(codex_home, &root)?;
     prune_operation_backups(codex_home, "session-context-edits", 10, true)
 }
@@ -490,21 +349,13 @@ fn find_session_database_path(codex_home: &Path, session_id: &str) -> Result<Opt
     }
     let mut matches = Vec::new();
     for path in database_paths {
-        let conn = open_read_only(&path)?;
-        if !table_columns(&conn, "threads")?.contains("id") {
-            continue;
-        }
-        let exists = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)", [session_id], |r| r.get::<_, i64>(0))
-            .map_err(|e| format!("Failed to locate session {session_id} in {}: {e}", path.display()))?
-            != 0;
-        if exists {
+        let conn = open_db(&path, false)?;
+        if !table_columns(&conn, "threads")?.contains("id") { continue; }
+        if query_exists(&conn, "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)", session_id, &format!("Failed to locate session {session_id} in {}", path.display()))? {
             matches.push(path);
         }
     }
-    if matches.len() > 1 {
-        return Err(format!("Session {session_id} exists in multiple Codex databases; refusing an ambiguous update"));
-    }
+    if matches.len() > 1 { return Err(format!("Session {session_id} exists in multiple Codex databases; refusing an ambiguous update")); }
     Ok(matches.pop())
 }
 
@@ -512,19 +363,12 @@ fn rollout_archive_target(codex_home: &Path, current_path: &Path, archived: Opti
     let Some(archived) = archived else { return Ok(current_path.to_path_buf()) };
     let archived_root = validated_session_root(codex_home, "archived_sessions")?;
     let sessions_root = validated_session_root(codex_home, "sessions")?;
-    if archived == is_archived_rollout_path(codex_home, current_path) {
-        return Ok(current_path.to_path_buf());
-    }
-    let file_name = current_path
-        .file_name()
-        .ok_or_else(|| format!("Rollout path has no file name: {}", current_path.display()))?;
-    if archived {
-        return Ok(archived_root.join(file_name));
-    }
+    if archived == is_archived_rollout_path(codex_home, current_path) { return Ok(current_path.to_path_buf()); }
+    let file_name = current_path.file_name().ok_or_else(|| format!("Rollout path has no file name: {}", current_path.display()))?;
+    if archived { return Ok(archived_root.join(file_name)); }
     let name = file_name.to_string_lossy();
-    let date = name.strip_prefix("rollout-").and_then(|v| v.get(..10)).filter(|v| {
-        v.bytes().enumerate().all(|(i, b)| match i { 4 | 7 => b == b'-', _ => b.is_ascii_digit() })
-    });
+    let date = name.strip_prefix("rollout-").and_then(|v| v.get(..10))
+        .filter(|v| v.bytes().enumerate().all(|(i, b)| match i { 4 | 7 => b == b'-', _ => b.is_ascii_digit() }));
     let dir = date.map_or(sessions_root.clone(), |d| sessions_root.join(&d[0..4]).join(&d[5..7]).join(&d[8..10]));
     Ok(dir.join(file_name))
 }
@@ -545,11 +389,8 @@ fn ensure_context_path_in_home(codex_home: &Path, path: &Path) -> Result<(), Str
     loop {
         match fs::symlink_metadata(ancestor) {
             Ok(_) => {
-                let canonical = fs::canonicalize(ancestor)
-                    .map_err(|e| format!("Failed to resolve context path {}: {e}", ancestor.display()))?;
-                if !canonical.starts_with(&home) {
-                    return Err(format!("Context path {} resolves outside Codex home", path.display()));
-                }
+                let canonical = fs::canonicalize(ancestor).map_err(|e| format!("Failed to resolve context path {}: {e}", ancestor.display()))?;
+                if !canonical.starts_with(&home) { return Err(format!("Context path {} resolves outside Codex home", path.display())); }
                 return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -561,36 +402,27 @@ fn ensure_context_path_in_home(codex_home: &Path, path: &Path) -> Result<(), Str
 }
 
 fn backup_db_tables_entry(path: &Path, session_id: &str, specs: &[(&str, &str)]) -> Result<Value, String> {
-    let conn = open_read_only(path)?;
+    let conn = open_db(path, false)?;
     let mut tables = Map::new();
     for &(table, col) in specs {
         let rows = select_rows_if_supported(&conn, table, &[col], &format!("{col} = ?1"), &[&session_id])
             .map_err(|e| format!("Failed to back up {table} from {}: {e}", path.display()))?;
-        if !rows.is_empty() {
-            tables.insert(table.to_string(), Value::Array(rows));
-        }
+        if !rows.is_empty() { tables.insert(table.to_string(), Value::Array(rows)); }
     }
     Ok(json!({ "databasePath": path.to_string_lossy(), "tables": tables }))
 }
 
 fn create_context_edit_backup(
-    codex_home: &Path,
-    session_id: &str,
-    rollout_path: Option<&Path>,
-    rollout_bytes: Option<&[u8]>,
-    database_path: Option<&Path>,
-    session_index_bytes: Option<&[u8]>,
-    thread_history_databases: &[PathBuf],
+    codex_home: &Path, session_id: &str, rollout_path: Option<&Path>, rollout_bytes: Option<&[u8]>,
+    database_path: Option<&Path>, session_index_bytes: Option<&[u8]>, thread_history_databases: &[PathBuf],
 ) -> Result<PathBuf, String> {
-    ensure_context_path_in_home(codex_home, &codex_home.join("backups_state/easy-cli-proxy-api/session-context-edits"))?;
+    ensure_context_path_in_home(codex_home, &backup_category_root(codex_home, "session-context-edits"))?;
     let dir = create_operation_directory(codex_home, "session-context-edits", session_id)?;
     let mut rollout_backup = Value::Null;
     if let (Some(path), Some(bytes)) = (rollout_path, rollout_bytes) {
-        let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("rollout.jsonl");
-        let relative = PathBuf::from("rollouts").join(file_name);
+        let relative = PathBuf::from("rollouts").join(path.file_name().and_then(OsStr::to_str).unwrap_or("rollout.jsonl"));
         let target = dir.join(&relative);
-        fs::create_dir_all(target.parent().unwrap_or(&dir))
-            .map_err(|e| format!("Failed to create context backup directory: {e}"))?;
+        fs::create_dir_all(target.parent().unwrap_or(&dir)).map_err(|e| format!("Failed to create context backup directory: {e}"))?;
         ecpa_runtime::write_bytes_atomically(&target, bytes)?;
         rollout_backup = json!({
             "originalPath": path.to_string_lossy(),
@@ -604,15 +436,11 @@ fn create_context_edit_backup(
         write_json_atomically(&dir.join("database-rows.json"), &database_backup)?;
     }
     if !thread_history_databases.is_empty() {
-        let history_backups: Vec<Value> = thread_history_databases
-            .iter()
-            .map(|p| backup_db_tables_entry(p, session_id, &THREAD_HISTORY_TABLES))
-            .collect::<Result<_, _>>()?;
+        let history_backups: Vec<Value> = thread_history_databases.iter()
+            .map(|p| backup_db_tables_entry(p, session_id, &THREAD_HISTORY_TABLES)).collect::<Result<_, _>>()?;
         write_json_atomically(&dir.join("thread-history-rows.json"), &Value::Array(history_backups))?;
     }
-    if let Some(bytes) = session_index_bytes {
-        ecpa_runtime::write_bytes_atomically(&dir.join("session_index.jsonl.bak"), bytes)?;
-    }
+    if let Some(bytes) = session_index_bytes { ecpa_runtime::write_bytes_atomically(&dir.join("session_index.jsonl.bak"), bytes)?; }
     write_backup_metadata(&dir, "session-context-edit", json!({
         "sessionId": session_id, "rollout": rollout_backup, "database": database_backup,
         "threadHistoryBackedUp": !thread_history_databases.is_empty(),
@@ -624,9 +452,7 @@ fn create_context_edit_backup(
 fn sqlite_param_for_json(value: Option<&Value>) -> Box<dyn ToSql> {
     match value {
         Some(Value::String(s)) => Box::new(s.clone()),
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .map(|i| Box::new(i) as Box<dyn ToSql>)
+        Some(Value::Number(n)) => n.as_i64().map(|i| Box::new(i) as Box<dyn ToSql>)
             .or_else(|| n.as_f64().map(|f| Box::new(f) as Box<dyn ToSql>))
             .unwrap_or_else(|| Box::new(None::<String>)),
         Some(Value::Bool(b)) => Box::new(*b),
@@ -636,56 +462,40 @@ fn sqlite_param_for_json(value: Option<&Value>) -> Box<dyn ToSql> {
 
 fn restore_db_tables_entry(entry: &Value, clear_thread_tables: Option<&str>) -> Result<(), String> {
     let Some(db_path) = entry.get("databasePath").and_then(Value::as_str).map(PathBuf::from) else { return Ok(()) };
-    if !db_path.exists() {
-        return Ok(());
-    }
-    let mut conn = open_read_write(&db_path)?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("Failed to start rollback transaction for {}: {e}", db_path.display()))?;
-    if let Some(session_id) = clear_thread_tables {
-        for (table, _) in THREAD_HISTORY_TABLES {
-            if table_exists(&tx, table)? {
-                tx.execute(&format!("DELETE FROM \"{table}\" WHERE thread_id = ?1"), [session_id])
-                    .map_err(|e| format!("Failed to clear {table} in {} during rollback: {e}", db_path.display()))?;
+    if !db_path.exists() { return Ok(()); }
+    in_tx(&db_path, "rollback transaction", |tx| {
+        if let Some(session_id) = clear_thread_tables {
+            for (table, _) in THREAD_HISTORY_TABLES {
+                if table_exists(tx, table)? {
+                    tx.execute(&format!("DELETE FROM \"{table}\" WHERE thread_id = ?1"), [session_id])
+                        .map_err(|e| format!("Failed to clear {table} in {} during rollback: {e}", db_path.display()))?;
+                }
             }
         }
-    }
-    if let Some(tables) = entry.get("tables").and_then(Value::as_object) {
-        for (table, rows_val) in tables {
-            if !table_exists(&tx, table)? {
-                continue;
-            }
-            let Some(rows) = rows_val.as_array() else { continue };
-            for row in rows {
-                let Some(row_map) = row.as_object() else { continue };
-                let cols: Vec<&str> = row_map.keys().map(String::as_str).collect();
-                let placeholders: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
-                let sql = format!(
-                    "INSERT OR REPLACE INTO \"{}\" ({}) VALUES ({})",
-                    table.replace('"', "\"\""),
-                    cols.join(", "),
-                    placeholders.join(", ")
-                );
-                let params: Vec<Box<dyn ToSql>> = cols.iter().map(|c| sqlite_param_for_json(row_map.get(*c))).collect();
-                let refs: Vec<&dyn ToSql> = params.iter().map(|p| p.as_ref()).collect();
-                tx.execute(&sql, refs.as_slice())
-                    .map_err(|e| format!("Failed to restore {table} in {} during rollback: {e}", db_path.display()))?;
+        if let Some(tables) = entry.get("tables").and_then(Value::as_object) {
+            for (table, rows_val) in tables {
+                if !table_exists(tx, table)? { continue; }
+                let Some(rows) = rows_val.as_array() else { continue };
+                for row in rows {
+                    let Some(row_map) = row.as_object() else { continue };
+                    let cols: Vec<&str> = row_map.keys().map(String::as_str).collect();
+                    let ph: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
+                    let sql = format!("INSERT OR REPLACE INTO {} ({}) VALUES ({})", quoted_ident(table), cols.join(", "), ph.join(", "));
+                    let params: Vec<Box<dyn ToSql>> = cols.iter().map(|c| sqlite_param_for_json(row_map.get(*c))).collect();
+                    let refs: Vec<&dyn ToSql> = params.iter().map(|p| p.as_ref()).collect();
+                    tx.execute(&sql, refs.as_slice())
+                        .map_err(|e| format!("Failed to restore {table} in {} during rollback: {e}", db_path.display()))?;
+                }
             }
         }
-    }
-    tx.commit()
-        .map_err(|e| format!("Failed to commit rollback transaction for {}: {e}", db_path.display()))
+        Ok(())
+    })
 }
 
 fn read_json_backup<T: serde::de::DeserializeOwned>(file: &Path, label: &str) -> Result<Option<T>, String> {
-    if !file.is_file() {
-        return Ok(None);
-    }
+    if !file.is_file() { return Ok(None); }
     let content = fs::read_to_string(file).map_err(|e| format!("Failed to read {label} {}: {e}", file.display()))?;
-    serde_json::from_str(&content)
-        .map(Some)
-        .map_err(|e| format!("Failed to parse {label} {}: {e}", file.display()))
+    serde_json::from_str(&content).map(Some).map_err(|e| format!("Failed to parse {label} {}: {e}", file.display()))
 }
 
 fn restore_session_database_backup(backup_dir: &Path) -> Result<(), String> {
@@ -697,31 +507,20 @@ fn restore_session_database_backup(backup_dir: &Path) -> Result<(), String> {
 
 fn restore_thread_history_backup(backup_dir: &Path, session_id: &str) -> Result<(), String> {
     if let Some(entries) = read_json_backup::<Vec<Value>>(&backup_dir.join("thread-history-rows.json"), "thread history backup")? {
-        for entry in &entries {
-            restore_db_tables_entry(entry, Some(session_id))?;
-        }
+        for entry in &entries { restore_db_tables_entry(entry, Some(session_id))?; }
     }
     Ok(())
 }
 
-fn response_item_retained_id(record: &Value) -> Option<String> {
-    non_empty_string(record.pointer("/metadata/retained_source/id/message_id"))
-}
+fn response_item_retained_id(record: &Value) -> Option<String> { non_empty_string(record.pointer("/metadata/retained_source/id/message_id")) }
 
 fn tracked_item_text(item: &Value, kind: TrackedItemKind) -> String {
-    if kind == TrackedItemKind::Reasoning {
-        return extract_reasoning_text(item);
-    }
-    if let Some(text) = item.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        return text.to_string();
-    }
-    extract_content_text(item.get("content").unwrap_or(&Value::Null))
+    if kind == TrackedItemKind::Reasoning { return extract_reasoning_text(item); }
+    non_empty_string(item.get("text")).unwrap_or_else(|| extract_content_text(item.get("content").unwrap_or(&Value::Null)))
 }
 
 fn response_item_text(record: &Value) -> Option<String> {
-    if str_field(record, "type") != "response_item" {
-        return None;
-    }
+    if str_field(record, "type") != "response_item" { return None; }
     let payload = record.get("payload")?;
     match str_field(payload, "type") {
         "message" => Some(extract_content_text(payload.get("content").unwrap_or(&Value::Null))),
@@ -735,56 +534,26 @@ fn write_reasoning_text(payload: &mut Map<String, Value>, text: &str) {
         payload.insert("thinking".to_string(), json!(text));
     } else if payload.contains_key("summary") || !payload.contains_key("content") {
         payload.insert("summary".to_string(), json!([{ "type": "summary_text", "text": text }]));
-        if payload.contains_key("content") {
-            payload.insert("content".to_string(), json!([]));
-        }
+        if payload.contains_key("content") { payload.insert("content".to_string(), json!([])); }
     } else {
         payload.insert("content".to_string(), json!([{ "type": "text", "text": text }]));
     }
 }
 
-fn tracked_kind_from_item_type(item_type: &str) -> Option<TrackedItemKind> {
-    match item_type {
-        "UserMessage" => Some(TrackedItemKind::UserMessage),
-        "AgentMessage" => Some(TrackedItemKind::AgentMessage),
-        "Reasoning" | "reasoning" => Some(TrackedItemKind::Reasoning),
-        _ => None,
-    }
-}
-
-fn tracked_kind_from_role(role: &str) -> Option<TrackedItemKind> {
-    match role {
-        "user" => Some(TrackedItemKind::UserMessage),
-        "assistant" => Some(TrackedItemKind::AgentMessage),
-        _ => None,
-    }
-}
-
 fn tracked_copies(records: &[Value]) -> Vec<TrackedCopy> {
-    let mut copies = Vec::new();
-    let mut current_turn_id = String::new();
+    let (mut copies, mut current_turn_id) = (Vec::new(), String::new());
     for (line_index, record) in records.iter().enumerate() {
         let Some(payload) = record.get("payload") else { continue };
         match str_field(record, "type") {
             "event_msg" => {
                 let ev_type = str_field(payload, "type");
-                if ev_type == "task_started" {
-                    if let Some(tid) = non_empty_string(payload.get("turn_id")) { current_turn_id = tid; }
-                    continue;
-                }
-                let turn_id = non_empty_string(payload.get("turn_id")).unwrap_or_else(|| current_turn_id.clone());
+                let turn_id = advance_turn(payload, &mut current_turn_id);
                 if matches!(ev_type, "user_message" | "agent_message") {
                     let kind = if ev_type == "user_message" { TrackedItemKind::UserMessage } else { TrackedItemKind::AgentMessage };
-                    copies.push(TrackedCopy {
-                        line_index, kind, text: str_field(payload, "message").to_string(),
-                        is_event_copy: true, is_legacy_copy: true, turn_id, explicit_id: None,
-                    });
+                    copies.push(TrackedCopy { line_index, kind, text: str_field(payload, "message").to_string(), is_event_copy: true, is_legacy_copy: true, turn_id, explicit_id: None });
                 } else if ev_type == "item_completed" {
-                    if let Some((item, kind)) = payload.get("item").and_then(|i| Some((i, tracked_kind_from_item_type(str_field(i, "type"))?))) {
-                        copies.push(TrackedCopy {
-                            line_index, kind, text: tracked_item_text(item, kind),
-                            is_event_copy: true, is_legacy_copy: false, turn_id, explicit_id: non_empty_string(item.get("id")),
-                        });
+                    if let Some((item, kind)) = payload.get("item").and_then(|i| Some((i, TrackedItemKind::from_item_type(str_field(i, "type"))?))) {
+                        copies.push(TrackedCopy { line_index, kind, text: tracked_item_text(item, kind), is_event_copy: true, is_legacy_copy: false, turn_id, explicit_id: non_empty_string(item.get("id")) });
                     }
                 }
             }
@@ -792,16 +561,13 @@ fn tracked_copies(records: &[Value]) -> Vec<TrackedCopy> {
                 let turn_id = non_empty_string(record.pointer("/metadata/retained_source/id/turn_id")).unwrap_or_else(|| current_turn_id.clone());
                 let (kind, explicit_id) = match str_field(payload, "type") {
                     "message" => {
-                        let Some(k) = tracked_kind_from_role(str_field(payload, "role")) else { continue };
+                        let Some(k) = TrackedItemKind::from_role(str_field(payload, "role")) else { continue };
                         (k, response_item_retained_id(record))
                     }
                     "reasoning" | "thinking" => (TrackedItemKind::Reasoning, non_empty_string(payload.get("id")).or_else(|| response_item_retained_id(record))),
                     _ => continue,
                 };
-                copies.push(TrackedCopy {
-                    line_index, kind, text: tracked_item_text(payload, kind),
-                    is_event_copy: false, is_legacy_copy: false, turn_id, explicit_id,
-                });
+                copies.push(TrackedCopy { line_index, kind, text: tracked_item_text(payload, kind), is_event_copy: false, is_legacy_copy: false, turn_id, explicit_id });
             }
             _ => {}
         }
@@ -810,19 +576,13 @@ fn tracked_copies(records: &[Value]) -> Vec<TrackedCopy> {
 }
 
 fn group_tracked_copies(copies: Vec<TrackedCopy>) -> Vec<TrackedGroup> {
-    let mut groups: Vec<TrackedGroup> = Vec::new();
-    let mut by_key: HashMap<(String, String), usize> = HashMap::new();
-    let mut orphans = Vec::new();
+    let (mut groups, mut by_key, mut orphans): (Vec<TrackedGroup>, HashMap<(String, String), usize>, Vec<TrackedCopy>) = (Vec::new(), HashMap::new(), Vec::new());
     for copy in copies {
         match copy.explicit_id.clone() {
             Some(id) => {
                 let key = (id.clone(), copy.turn_id.clone());
-                if let Some(&idx) = by_key.get(&key) {
-                    groups[idx].copies.push(copy);
-                } else {
-                    by_key.insert(key, groups.len());
-                    groups.push(TrackedGroup { id: Some(id), kind: copy.kind, copies: vec![copy] });
-                }
+                if let Some(&idx) = by_key.get(&key) { groups[idx].copies.push(copy); }
+                else { by_key.insert(key, groups.len()); groups.push(TrackedGroup { id: Some(id), kind: copy.kind, copies: vec![copy] }); }
             }
             None => orphans.push(copy),
         }
@@ -839,9 +599,7 @@ fn group_tracked_copies(copies: Vec<TrackedCopy>) -> Vec<TrackedGroup> {
             None => groups.push(TrackedGroup { id: None, kind: orphan.kind, copies: vec![orphan] }),
         }
     }
-    for g in &mut groups {
-        g.copies.sort_by_key(|c| c.line_index);
-    }
+    for g in &mut groups { g.copies.sort_by_key(|c| c.line_index); }
     groups.sort_by_key(TrackedGroup::first_line_index);
     groups
 }
@@ -850,30 +608,23 @@ fn group_turn_id(group: &TrackedGroup, fallback: &str) -> String {
     group.copies.iter().map(|c| c.turn_id.as_str()).find(|t| !t.is_empty()).unwrap_or(fallback).to_string()
 }
 
-fn group_ordinal(records: &[Value], group: &TrackedGroup) -> Option<i64> {
-    let copy = group.canonical_copy()?;
-    Some(records.get(copy.line_index)?.get("ordinal").and_then(Value::as_i64).unwrap_or(copy.line_index as i64))
-}
-
 fn collect_projection_positions(records: &[Value], serialized: &[u8], plan: &mut RolloutSyncPlan) {
     let fallback_turn = rollout_last_turn_id(records, "");
     for group in group_tracked_copies(tracked_copies(records)) {
-        if let (Some(id), Some(ordinal)) = (group.id.as_ref(), group_ordinal(records, &group)) {
-            plan.item_ordinals.insert((id.clone(), group_turn_id(&group, &fallback_turn)), ordinal);
+        if let (Some(id), Some(copy)) = (group.id.as_ref(), group.canonical_copy()) {
+            if let Some(rec) = records.get(copy.line_index) {
+                plan.item_ordinals.insert((id.clone(), group_turn_id(&group, &fallback_turn)), record_ordinal(rec, copy.line_index));
+            }
         }
     }
     let (mut byte_offset, mut current_turn) = (0i64, String::new());
     for (idx, (record, line)) in records.iter().zip(serialized.split_inclusive(|&b| b == b'\n')).enumerate() {
-        let end_offset = byte_offset + line.len() as i64;
-        let ordinal = record.get("ordinal").and_then(Value::as_i64).unwrap_or(idx as i64);
+        let (end_offset, ordinal) = (byte_offset + line.len() as i64, record_ordinal(record, idx));
         if str_field(record, "type") == "event_msg" {
             if let Some(payload) = record.get("payload") {
                 let ev = str_field(payload, "type");
-                let turn_id = payload.get("turn_id").and_then(Value::as_str).unwrap_or(&current_turn).to_string();
-                if ev == "task_started" {
-                    current_turn = turn_id.clone();
-                }
-                if !turn_id.is_empty() && matches!(ev, "task_started" | "item_completed" | "task_complete" | "turn_aborted") {
+                let turn_id = advance_turn(payload, &mut current_turn);
+                if !turn_id.is_empty() && is_turn_event(ev) {
                     let pos = plan.turn_positions.entry(turn_id.clone()).or_insert(RolloutTurnPosition {
                         ordinal, byte_offset, end_ordinal: None, end_byte_offset: None, status: "inProgress",
                         started_at: None, completed_at: None, duration_ms: None, error_json: None, root_turn_id: None,
@@ -901,39 +652,24 @@ fn collect_projection_positions(records: &[Value], serialized: &[u8], plan: &mut
 }
 
 fn refresh_task_complete_messages(records: &mut [Value], turns: &HashSet<String>, session_id: &str) {
-    let mut agents_by_line = HashMap::new();
-    for group in group_tracked_copies(tracked_copies(records)) {
-        if group.kind == TrackedItemKind::AgentMessage {
-            if let Some(copy) = group.canonical_copy() {
-                agents_by_line.insert(copy.line_index, (group_turn_id(&group, session_id), copy.text.clone()));
-            }
-        }
-    }
+    let agents_by_line: HashMap<usize, (String, String)> = group_tracked_copies(tracked_copies(records))
+        .into_iter()
+        .filter(|g| g.kind == TrackedItemKind::AgentMessage)
+        .filter_map(|g| {
+            let copy = g.canonical_copy()?;
+            Some((copy.line_index, (group_turn_id(&g, session_id), copy.text.clone())))
+        })
+        .collect();
     let (mut last_by_turn, mut current_turn) = (HashMap::new(), session_id.to_string());
     for (idx, record) in records.iter_mut().enumerate() {
-        if let Some((turn, text)) = agents_by_line.get(&idx) {
-            last_by_turn.insert(turn.clone(), text.clone());
-        }
-        if str_field(record, "type") != "event_msg" {
-            continue;
-        }
-        let Some(payload) = record.get_mut("payload").and_then(Value::as_object_mut) else { continue };
-        match payload.get("type").and_then(Value::as_str) {
-            Some("task_started") => {
-                if let Some(t) = non_empty_string(payload.get("turn_id")) {
-                    current_turn = t;
-                }
+        if let Some((turn, text)) = agents_by_line.get(&idx) { last_by_turn.insert(turn.clone(), text.clone()); }
+        if str_field(record, "type") != "event_msg" { continue; }
+        let Some(payload) = record.get_mut("payload") else { continue };
+        let turn = advance_turn(payload, &mut current_turn);
+        if str_field(payload, "type") == "task_complete" && turns.contains(&turn) {
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("last_agent_message".to_string(), last_by_turn.get(&turn).cloned().map(Value::String).unwrap_or(Value::Null));
             }
-            Some("task_complete") => {
-                let turn = non_empty_string(payload.get("turn_id")).unwrap_or_else(|| current_turn.clone());
-                if turns.contains(&turn) {
-                    payload.insert(
-                        "last_agent_message".to_string(),
-                        last_by_turn.get(&turn).cloned().map(Value::String).unwrap_or(Value::Null),
-                    );
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -945,19 +681,11 @@ fn strip_reasoning_signature(object: &mut Map<String, Value>) {
 }
 
 fn rollout_last_turn_id(records: &[Value], session_id: &str) -> String {
-    let mut last = String::new();
-    for record in records {
-        if str_field(record, "type") == "event_msg" {
-            if let Some(payload) = record.get("payload") {
-                if matches!(str_field(payload, "type"), "task_started" | "item_completed" | "task_complete" | "turn_aborted") {
-                    if let Some(tid) = non_empty_string(payload.get("turn_id")) {
-                        last = tid;
-                    }
-                }
-            }
-        }
-    }
-    if last.is_empty() { session_id.to_string() } else { last }
+    records.iter()
+        .filter(|r| str_field(r, "type") == "event_msg")
+        .filter_map(|r| r.get("payload").filter(|p| is_turn_event(str_field(p, "type"))).and_then(|p| non_empty_string(p.get("turn_id"))))
+        .last()
+        .unwrap_or_else(|| session_id.to_string())
 }
 
 fn rewrite_event_item_text(item_object: &mut Map<String, Value>, kind: TrackedItemKind, text: &str) {
@@ -967,11 +695,8 @@ fn rewrite_event_item_text(item_object: &mut Map<String, Value>, kind: TrackedIt
         strip_reasoning_signature(item_object);
         return;
     }
-    if item_object.contains_key("text") {
-        item_object.insert("text".to_string(), json!(text));
-    }
-    let content = item_object.entry("content").or_insert_with(|| json!([]));
-    update_content_text(content, text, if kind == TrackedItemKind::UserMessage { "text" } else { "Text" });
+    if item_object.contains_key("text") { item_object.insert("text".to_string(), json!(text)); }
+    update_content_text(item_object.entry("content").or_insert_with(|| json!([])), text, if kind == TrackedItemKind::UserMessage { "text" } else { "Text" });
 }
 
 fn stamp_rollout_ordinals(mut records: Vec<Value>) -> (Vec<Value>, i64) {
@@ -981,21 +706,15 @@ fn stamp_rollout_ordinals(mut records: Vec<Value>) -> (Vec<Value>, i64) {
     };
     let mut next_ordinal = highest + 1;
     for record in &mut records {
-        if let Some(map) = record.as_object_mut() {
-            if !map.contains_key("ordinal") {
-                map.insert("ordinal".to_string(), json!(next_ordinal));
-                next_ordinal += 1;
-            }
+        if let Some(map) = record.as_object_mut().filter(|m| !m.contains_key("ordinal")) {
+            map.insert("ordinal".to_string(), json!(next_ordinal));
+            next_ordinal += 1;
         }
     }
     (records, next_ordinal)
 }
 
-fn build_updated_rollout(
-    original: &[u8],
-    session_id: &str,
-    request: &SaveCodexSessionContextRequest,
-) -> Result<(Vec<u8>, RolloutSyncPlan), String> {
+fn build_updated_rollout(original: &[u8], session_id: &str, request: &SaveCodexSessionContextRequest) -> Result<(Vec<u8>, RolloutSyncPlan), String> {
     let source = std::str::from_utf8(original).map_err(|e| format!("Rollout JSONL is not UTF-8: {e}"))?;
     let line_ending = if source.contains("\r\n") { "\r\n" } else { "\n" };
     let parsed = validate_raw_jsonl(source, session_id)?;
@@ -1014,15 +733,13 @@ fn build_updated_rollout(
         byte_offset: original.len() as i64,
         next_ordinal: original_records.iter().filter_map(|r| r["ordinal"].as_i64()).max().map_or(original_records.len() as i64, |o| o + 1),
     });
-    let groups = group_tracked_copies(tracked_copies(&original_records));
     let last_turn_id = rollout_last_turn_id(&original_records, session_id);
     let mut response_to_sync = HashMap::new();
-    for group in &groups {
-        let turn = group_turn_id(group, &last_turn_id);
-        let role = match group.kind { TrackedItemKind::UserMessage => "user", TrackedItemKind::AgentMessage => "assistant", TrackedItemKind::Reasoning => "reasoning" };
+    for group in group_tracked_copies(tracked_copies(&original_records)) {
+        let turn = group_turn_id(&group, &last_turn_id);
         let events: Vec<usize> = group.copies.iter().filter(|c| c.is_event_copy).map(|c| parsed[c.line_index].0).collect();
         for copy in group.copies.iter().filter(|c| !c.is_event_copy) {
-            response_to_sync.insert(parsed[copy.line_index].0, (turn.clone(), role, group.id.clone(), events.clone()));
+            response_to_sync.insert(parsed[copy.line_index].0, (turn.clone(), group.kind, group.id.clone(), events.clone()));
         }
     }
 
@@ -1034,27 +751,23 @@ fn build_updated_rollout(
         let update = updates[&ln];
         if update.deleted == Some(true) {
             deleted_lines.insert(ln);
-            if let Some((turn_id, role, item_id, ev_lines)) = response_to_sync.get(&ln) {
+            if let Some((turn_id, kind, item_id, ev_lines)) = response_to_sync.get(&ln) {
                 deleted_lines.extend(ev_lines);
                 if let Some(id) = item_id { sync_plan.deleted_item_keys.insert((id.clone(), turn_id.clone())); }
-                if *role == "assistant" { touched_agent_turns.insert(turn_id.clone()); }
+                if *kind == TrackedItemKind::AgentMessage { touched_agent_turns.insert(turn_id.clone()); }
             }
         } else if update.content.is_some() || update.role.is_some() {
-            if let Some((turn_id, orig_role, item_id, ev_lines)) = response_to_sync.get(&ln) {
-                if let Some(req_role) = update.role.as_deref().filter(|r| *r != *orig_role) {
-                    return Err(format!("Line {} cannot change the message role from {orig_role} to {req_role}; remove the message and add a new one instead", ln + 1));
+            if let Some((turn_id, kind, item_id, ev_lines)) = response_to_sync.get(&ln) {
+                if let Some(req_role) = update.role.as_deref().filter(|r| *r != kind.role()) {
+                    return Err(format!("Line {} cannot change the message role from {} to {req_role}; remove the message and add a new one instead", ln + 1, kind.role()));
                 }
                 let new_text = update.content.clone().or_else(|| original_line_text.get(&ln).cloned())
                     .ok_or_else(|| format!("Line {} has no editable text", ln + 1))?;
-                for ev in ev_lines { updated_event_content.insert(*ev, new_text.clone()); }
+                for &ev in ev_lines { updated_event_content.insert(ev, new_text.clone()); }
                 if let Some(id) = item_id {
-                    sync_plan.updated_items.push(RolloutItemSync {
-                        item_id: id.clone(), turn_id: turn_id.clone(),
-                        item_type: match *orig_role { "user" => "userMessage", "reasoning" => "reasoning", _ => "agentMessage" }.to_string(),
-                        text: new_text,
-                    });
+                    sync_plan.updated_items.push(RolloutItemSync { item_id: id.clone(), turn_id: turn_id.clone(), item_type: kind.sqlite_type().to_string(), text: new_text });
                 }
-                if *orig_role == "assistant" { touched_agent_turns.insert(turn_id.clone()); }
+                if *kind == TrackedItemKind::AgentMessage { touched_agent_turns.insert(turn_id.clone()); }
             }
         }
     }
@@ -1062,20 +775,16 @@ fn build_updated_rollout(
     let mut tool_turn_id = String::new();
     for (idx, record) in &parsed {
         match str_field(record, "type") {
-            "response_item" => {
-                if let Some(cid) = record.pointer("/payload/call_id").and_then(Value::as_str).filter(|c| removed_call_ids.contains(*c) && !tool_turn_id.is_empty()) {
-                    sync_plan.deleted_item_keys.insert((cid.to_string(), tool_turn_id.clone()));
-                }
-            }
+            "response_item" => if let Some(cid) = record.pointer("/payload/call_id").and_then(Value::as_str).filter(|c| removed_call_ids.contains(*c) && !tool_turn_id.is_empty()) {
+                sync_plan.deleted_item_keys.insert((cid.to_string(), tool_turn_id.clone()));
+            },
             "event_msg" => if let Some(payload) = record.get("payload") {
-                match str_field(payload, "type") {
-                    "task_started" => tool_turn_id = str_field(payload, "turn_id").to_string(),
-                    "item_completed" => if let Some(id) = payload.pointer("/item/id").and_then(Value::as_str).filter(|id| removed_call_ids.contains(*id)) {
+                let tid = advance_turn(payload, &mut tool_turn_id);
+                if str_field(payload, "type") == "item_completed" {
+                    if let Some(id) = payload.pointer("/item/id").and_then(Value::as_str).filter(|id| removed_call_ids.contains(*id)) {
                         deleted_lines.insert(*idx);
-                        let tid = payload.get("turn_id").and_then(Value::as_str).unwrap_or(&tool_turn_id);
-                        if !tid.is_empty() { sync_plan.deleted_item_keys.insert((id.to_string(), tid.to_string())); }
-                    },
-                    _ => {}
+                        if !tid.is_empty() { sync_plan.deleted_item_keys.insert((id.to_string(), tid)); }
+                    }
                 }
             },
             _ => {}
@@ -1116,11 +825,9 @@ fn build_updated_rollout(
         match str_field(&record, "type") {
             "response_item" if record.get("payload").is_some_and(|p| is_tool_response(str_field(p, "type")) && p.get("call_id").and_then(Value::as_str).is_some_and(|c| removed_call_ids.contains(c))) => continue,
             "event_msg" => if let Some(new_text) = updated_event_content.get(&ln) {
-                if matches!(record["payload"]["type"].as_str(), Some("user_message" | "agent_message")) {
-                    record["payload"]["message"] = json!(new_text);
-                }
+                if matches!(record["payload"]["type"].as_str(), Some("user_message" | "agent_message")) { record["payload"]["message"] = json!(new_text); }
                 if let Some(item_obj) = record.pointer_mut("/payload/item").and_then(Value::as_object_mut) {
-                    let kind = tracked_kind_from_item_type(item_obj.get("type").and_then(Value::as_str).unwrap_or_default()).unwrap_or(TrackedItemKind::AgentMessage);
+                    let kind = TrackedItemKind::from_item_type(item_obj.get("type").and_then(Value::as_str).unwrap_or_default()).unwrap_or(TrackedItemKind::AgentMessage);
                     rewrite_event_item_text(item_obj, kind, new_text);
                 }
             },
@@ -1137,30 +844,19 @@ fn build_updated_rollout(
     for (idx, msg) in request.new_messages.as_deref().unwrap_or_default().iter().enumerate() {
         if msg.content.trim().is_empty() { continue; }
         if !matches!(msg.role.as_str(), "user" | "assistant") { return Err(format!("Unsupported new message role: {}", msg.role)); }
-        let (is_user, now_ts, now_ms) = (msg.role == "user", Utc::now().to_rfc3339(), Utc::now().timestamp_millis());
+        let (is_user, now) = (msg.role == "user", Utc::now());
+        let (now_ts, now_ms) = (now.to_rfc3339(), now.timestamp_millis());
         let item_id = format!("msg-added-{now_ms:x}-{idx:x}");
-        let response = json!({
-            "timestamp": now_ts, "type": "response_item",
-            "payload": { "type": "message", "role": msg.role, "content": [{ "type": message_content_type(Some(&msg.role)), "text": msg.content }] }
-        });
-        let event = json!({
-            "timestamp": now_ts, "type": "event_msg",
-            "payload": { "type": "item_completed", "thread_id": session_id, "turn_id": last_turn_id, "completed_at_ms": now_ms, "started_at_ms": now_ms,
-                "item": { "id": item_id, "type": if is_user { "UserMessage" } else { "AgentMessage" }, "content": [{ "type": if is_user { "text" } else { "Text" }, "text": msg.content }] } }
-        });
+        let response = json!({ "timestamp": now_ts, "type": "response_item", "payload": { "type": "message", "role": msg.role, "content": [{ "type": message_content_type(Some(&msg.role)), "text": msg.content }] } });
+        let event = json!({ "timestamp": now_ts, "type": "event_msg", "payload": { "type": "item_completed", "thread_id": session_id, "turn_id": last_turn_id, "completed_at_ms": now_ms, "started_at_ms": now_ms, "item": { "id": item_id, "type": if is_user { "UserMessage" } else { "AgentMessage" }, "content": [{ "type": if is_user { "text" } else { "Text" }, "text": msg.content }] } } });
         if is_user { added.extend([response, event]); } else { added.extend([event, response]); touched_agent_turns.insert(last_turn_id.clone()); }
-        sync_plan.new_items.push(RolloutItemSync {
-            item_id, turn_id: last_turn_id.clone(),
-            item_type: if is_user { "userMessage" } else { "agentMessage" }.to_string(),
-            text: msg.content.clone(),
-        });
+        sync_plan.new_items.push(RolloutItemSync { item_id, turn_id: last_turn_id.clone(), item_type: if is_user { "userMessage" } else { "agentMessage" }.to_string(), text: msg.content.clone() });
     }
 
     if !added.is_empty() {
         let has_turn = original_records.iter().any(|r| {
-            r["type"] == "event_msg"
-                && matches!(r["payload"]["type"].as_str(), Some("task_started" | "item_completed" | "task_complete" | "turn_aborted"))
-                && r["payload"]["turn_id"].as_str() == Some(last_turn_id.as_str())
+            str_field(r, "type") == "event_msg"
+                && r.get("payload").is_some_and(|p| is_turn_event(str_field(p, "type")) && p["turn_id"].as_str() == Some(last_turn_id.as_str()))
         });
         if !has_turn {
             let ts = Utc::now();
@@ -1169,11 +865,9 @@ fn build_updated_rollout(
         }
         let (mut insertion, mut cur_turn) = (records.len(), session_id.to_string());
         for (idx, r) in records.iter().enumerate() {
-            if r["type"] != "event_msg" { continue; }
+            if str_field(r, "type") != "event_msg" { continue; }
             let p = &r["payload"];
-            if p["type"] == "task_started" { if let Some(t) = non_empty_string(p.get("turn_id")) { cur_turn = t; } }
-            let turn = p["turn_id"].as_str().filter(|t| !t.is_empty()).unwrap_or(&cur_turn);
-            if turn == last_turn_id && matches!(p["type"].as_str(), Some("task_complete" | "turn_aborted")) { insertion = idx; }
+            if advance_turn(p, &mut cur_turn) == last_turn_id && matches!(p["type"].as_str(), Some("task_complete" | "turn_aborted")) { insertion = idx; }
         }
         let (mut stamped, _) = stamp_rollout_ordinals(records);
         if let Some(first) = stamped.get(insertion).and_then(|r| r["ordinal"].as_i64()) {
@@ -1193,125 +887,73 @@ fn build_updated_rollout(
     Ok((serialized, sync_plan))
 }
 
-fn exec_dynamic_update(
-    tx: &rusqlite::Transaction<'_>,
-    table: &str,
-    id_col: &str,
-    session_id: &str,
-    mut updates: Vec<String>,
-    mut params: Vec<Box<dyn ToSql>>,
-    err_ctx: &str,
-) -> Result<usize, String> {
-    params.push(Box::new(session_id.to_string()));
-    let sql = format!("UPDATE {table} SET {} WHERE {id_col} = ?", updates.drain(..).collect::<Vec<_>>().join(", "));
-    let refs: Vec<&dyn ToSql> = params.iter().map(|v| v.as_ref()).collect();
-    tx.execute(&sql, refs.as_slice()).map_err(|e| format!("{err_ctx}: {e}"))
+#[derive(Default)]
+struct ColUpdates { sets: Vec<String>, params: Vec<Box<dyn ToSql>> }
+
+impl ColUpdates {
+    fn opt(&mut self, cols: &HashSet<String>, fields: &[(&str, Option<&String>)]) {
+        for &(c, v) in fields { if let Some(val) = v { self.set(cols, c, val.clone()); } }
+    }
+    fn set<T: ToSql + 'static>(&mut self, cols: &HashSet<String>, col: &str, val: T) {
+        if cols.contains(col) { self.sets.push(format!("{col} = ?")); self.params.push(Box::new(val)); }
+    }
+    fn exec(mut self, tx: &rusqlite::Transaction<'_>, table: &str, id_col: &str, id: &str, err_ctx: &str) -> Result<usize, String> {
+        self.params.push(Box::new(id.to_string()));
+        let sql = format!("UPDATE {table} SET {} WHERE {id_col} = ?", self.sets.join(", "));
+        let refs: Vec<&dyn ToSql> = self.params.iter().map(|v| v.as_ref()).collect();
+        tx.execute(&sql, refs.as_slice()).map_err(|e| format!("{err_ctx}: {e}"))
+    }
 }
 
-fn push_opt_cols(
-    cols: &HashSet<String>,
-    updates: &mut Vec<String>,
-    params: &mut Vec<Box<dyn ToSql>>,
-    fields: &[(&str, Option<&String>)],
-) {
-    for &(col, val) in fields {
-        if cols.contains(col) {
-            if let Some(v) = val {
-                updates.push(format!("{col} = ?"));
-                params.push(Box::new(v.clone()));
+fn update_session_database(path: &Path, session_id: &str, request: &SaveCodexSessionContextRequest, rollout_path: Option<&Path>) -> Result<(), String> {
+    in_tx(path, "session context transaction", |tx| {
+        let cols = table_columns(tx, "threads")?;
+        let mut u = ColUpdates::default();
+        let title_col = if cols.contains("title") { "title" } else { "name" };
+        u.opt(&cols, &[(title_col, request.title.as_ref()), ("cwd", request.cwd.as_ref()), ("model", request.model.as_ref()), ("model_provider", request.model_provider.as_ref())]);
+        let (now_ts, now_ms) = (Utc::now().timestamp(), Utc::now().timestamp_millis());
+        if let Some(archived) = request.archived {
+            u.set(&cols, "archived", i64::from(archived));
+            u.set(&cols, "archived_at", archived.then_some(now_ts));
+        }
+        if let Some(rp) = rollout_path { u.set(&cols, "rollout_path", rp.to_string_lossy().to_string()); }
+        u.set(&cols, "updated_at", now_ts);
+        u.set(&cols, "updated_at_ms", now_ms);
+        if u.sets.is_empty() { return Err(format!("Database {} has no supported thread columns", path.display())); }
+        if u.exec(tx, "threads", "id", session_id, &format!("Failed to update session database {}", path.display()))? != 1 {
+            return Err(format!("Session {session_id} disappeared from database {} during the update", path.display()));
+        }
+        if table_exists(tx, "local_thread_catalog")? {
+            let cols = table_columns(tx, "local_thread_catalog")?;
+            let mut cu = ColUpdates::default();
+            cu.opt(&cols, &[("display_title", request.title.as_ref()), ("cwd", request.cwd.as_ref()), ("model_provider", request.model_provider.as_ref())]);
+            cu.set(&cols, "source_updated_at", now_ts as f64);
+            if !cu.sets.is_empty() {
+                cu.exec(tx, "local_thread_catalog", "thread_id", session_id, &format!("Failed to update local session catalog {}", path.display()))?;
             }
         }
-    }
-}
-
-fn push_col<T: ToSql + 'static>(
-    cols: &HashSet<String>,
-    updates: &mut Vec<String>,
-    params: &mut Vec<Box<dyn ToSql>>,
-    col: &str,
-    val: T,
-) {
-    if cols.contains(col) {
-        updates.push(format!("{col} = ?"));
-        params.push(Box::new(val));
-    }
-}
-
-fn update_session_database(
-    path: &Path,
-    session_id: &str,
-    request: &SaveCodexSessionContextRequest,
-    rollout_path: Option<&Path>,
-) -> Result<(), String> {
-    let mut conn = open_read_write(path)?;
-    let tx = conn.transaction().map_err(|e| format!("Failed to begin session context transaction {}: {e}", path.display()))?;
-    let cols = table_columns(&tx, "threads")?;
-    let (mut updates, mut params) = (Vec::new(), Vec::new());
-    let title_col = if cols.contains("title") { "title" } else { "name" };
-    push_opt_cols(&cols, &mut updates, &mut params, &[
-        (title_col, request.title.as_ref()), ("cwd", request.cwd.as_ref()),
-        ("model", request.model.as_ref()), ("model_provider", request.model_provider.as_ref()),
-    ]);
-    let (now_ts, now_ms) = (Utc::now().timestamp(), Utc::now().timestamp_millis());
-    if let Some(archived) = request.archived {
-        push_col(&cols, &mut updates, &mut params, "archived", i64::from(archived));
-        push_col(&cols, &mut updates, &mut params, "archived_at", archived.then_some(now_ts));
-    }
-    if let Some(rp) = rollout_path {
-        push_col(&cols, &mut updates, &mut params, "rollout_path", rp.to_string_lossy().to_string());
-    }
-    push_col(&cols, &mut updates, &mut params, "updated_at", now_ts);
-    push_col(&cols, &mut updates, &mut params, "updated_at_ms", now_ms);
-    if updates.is_empty() {
-        return Err(format!("Database {} has no supported thread columns", path.display()));
-    }
-    let changed = exec_dynamic_update(&tx, "threads", "id", session_id, updates, params, &format!("Failed to update session database {}", path.display()))?;
-    if changed != 1 {
-        return Err(format!("Session {session_id} disappeared from database {} during the update", path.display()));
-    }
-    if table_exists(&tx, "local_thread_catalog")? {
-        let cols = table_columns(&tx, "local_thread_catalog")?;
-        let (mut u, mut p) = (Vec::new(), Vec::new());
-        push_opt_cols(&cols, &mut u, &mut p, &[
-            ("display_title", request.title.as_ref()), ("cwd", request.cwd.as_ref()), ("model_provider", request.model_provider.as_ref()),
-        ]);
-        push_col(&cols, &mut u, &mut p, "source_updated_at", now_ts as f64);
-        if !u.is_empty() {
-            exec_dynamic_update(&tx, "local_thread_catalog", "thread_id", session_id, u, p, &format!("Failed to update local session catalog {}", path.display()))?;
-        }
-    }
-    tx.commit().map_err(|e| format!("Failed to commit session context transaction {}: {e}", path.display()))
+        Ok(())
+    })
 }
 
 fn latest_session_index_entry(bytes: &[u8], session_id: &str) -> Result<Option<Value>, String> {
     let text = std::str::from_utf8(bytes).map_err(|e| format!("session_index.jsonl is not UTF-8: {e}"))?;
     let target = normalize_thread_id(session_id);
-    Ok(text
-        .lines()
+    Ok(text.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|r| r.get("id").and_then(Value::as_str).is_some_and(|id| normalize_thread_id(id) == target))
         .last())
 }
 
-fn build_session_index_title_update(
-    codex_home: &Path,
-    session_id: &str,
-    new_title: &str,
-) -> Result<Option<SessionIndexTitleUpdate>, String> {
+fn build_session_index_title_update(codex_home: &Path, session_id: &str, new_title: &str) -> Result<Option<SessionIndexTitleUpdate>, String> {
     let path = codex_home.join("session_index.jsonl");
-    if !path.is_file() {
-        return Ok(None);
-    }
+    if !path.is_file() { return Ok(None); }
     let home = fs::canonicalize(codex_home).map_err(|e| format!("Failed to resolve Codex home: {e}"))?;
     let path = fs::canonicalize(&path).map_err(|e| format!("Failed to resolve session_index.jsonl: {e}"))?;
-    if !path.starts_with(&home) {
-        return Err("session_index.jsonl resolves outside Codex home".to_string());
-    }
+    if !path.starts_with(&home) { return Err("session_index.jsonl resolves outside Codex home".to_string()); }
     let original = fs::read(&path).map_err(|e| format!("Failed to read session_index.jsonl: {e}"))?;
     let Some(previous) = latest_session_index_entry(&original, session_id)? else { return Ok(None) };
-    if previous["thread_name"].as_str() == Some(new_title) {
-        return Ok(None);
-    }
+    if previous["thread_name"].as_str() == Some(new_title) { return Ok(None); }
     let mut next = previous.clone();
     next["thread_name"] = json!(new_title);
     next["updated_at"] = json!(Utc::now().to_rfc3339());
@@ -1322,23 +964,16 @@ fn append_session_index_entry(path: &Path, current: &[u8], entry: &Value) -> Res
     if !current.is_empty() && !current.ends_with(b"\n") {
         return Err("session_index.jsonl has an unterminated record; reload after its writer finishes".to_string());
     }
-    let newline = if current.ends_with(b"\r\n") { "\r\n" } else { "\n" };
-    let bytes = format!("{entry}{newline}");
-    OpenOptions::new()
-        .append(true)
-        .open(path)
-        .and_then(|mut file| {
-            file.write_all(bytes.as_bytes())?;
-            file.sync_all()
-        })
+    let bytes = format!("{entry}{}", if current.ends_with(b"\r\n") { "\r\n" } else { "\n" });
+    OpenOptions::new().append(true).open(path)
+        .and_then(|mut f| { f.write_all(bytes.as_bytes())?; f.sync_all() })
         .map_err(|e| format!("Failed to append session_index.jsonl: {e}"))?;
     invalidate_session_index_cache(path);
     Ok(())
 }
 
 fn apply_session_index_title_update(update: &SessionIndexTitleUpdate) -> Result<(), String> {
-    let current = fs::read(&update.path)
-        .map_err(|e| format!("Failed to reread session_index.jsonl before saving: {e}"))?;
+    let current = fs::read(&update.path).map_err(|e| format!("Failed to reread session_index.jsonl before saving: {e}"))?;
     if latest_session_index_entry(&current, str_field(&update.previous, "id"))?.as_ref() != Some(&update.previous) {
         return Err("The session index entry changed during saving; reload before editing".to_string());
     }
@@ -1346,12 +981,9 @@ fn apply_session_index_title_update(update: &SessionIndexTitleUpdate) -> Result<
 }
 
 fn restore_session_index(update: &SessionIndexTitleUpdate) -> Result<(), String> {
-    let current = fs::read(&update.path)
-        .map_err(|e| format!("Failed to reread session_index.jsonl before rollback: {e}"))?;
+    let current = fs::read(&update.path).map_err(|e| format!("Failed to reread session_index.jsonl before rollback: {e}"))?;
     let latest = latest_session_index_entry(&current, str_field(&update.previous, "id"))?;
-    if latest.as_ref() == Some(&update.previous) {
-        return Ok(());
-    }
+    if latest.as_ref() == Some(&update.previous) { return Ok(()); }
     if latest.as_ref() != Some(&update.next) {
         return Err("session_index.jsonl changed externally; refusing to overwrite newer index records".to_string());
     }
@@ -1360,201 +992,128 @@ fn restore_session_index(update: &SessionIndexTitleUpdate) -> Result<(), String>
     append_session_index_entry(&update.path, &current, &restored)
 }
 
-fn sync_thread_history_projection_databases(
-    database_paths: &[PathBuf],
-    session_id: &str,
-    plan: &RolloutSyncPlan,
-) -> Result<usize, String> {
+fn item_kind_sql(kind: &str) -> String {
+    format!("(item_type = '{kind}' OR (item_type = '' AND json_extract(item_json, '$.type') = '{kind}'))")
+}
+
+fn sync_thread_history_projection_databases(database_paths: &[PathBuf], session_id: &str, plan: &RolloutSyncPlan) -> Result<usize, String> {
     let mut total_rows = 0;
     for db_path in database_paths {
-        let mut conn = open_read_write(db_path)?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| format!("Failed to start transaction for {}: {e}", db_path.display()))?;
-        validate_projection_cursor(&tx, session_id, plan.original_projection_cursor)?;
-        if !table_exists(&tx, "thread_items")? {
-            continue;
-        }
-        let turn_cols = table_columns(&tx, "thread_turns")?;
+        total_rows += in_tx(db_path, "thread history transaction", |tx| {
+            let mut rows = 0;
+            validate_projection_cursor(tx, session_id, plan.original_projection_cursor)?;
+            if !table_exists(tx, "thread_items")? { return Ok(0); }
+            let turn_cols = table_columns(tx, "thread_turns")?;
 
-        if !plan.updated_items.is_empty() {
-            let mut sel = tx.prepare("SELECT item_json FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND item_id = ?3")
-                .map_err(|e| format!("Failed to prepare thread item lookup: {e}"))?;
-            let mut upd = tx.prepare("UPDATE thread_items SET item_json = ?1 WHERE thread_id = ?2 AND turn_id = ?3 AND item_id = ?4")
-                .map_err(|e| format!("Failed to prepare thread item update: {e}"))?;
-            for item in &plan.updated_items {
-                let raw: Option<String> = sel
-                    .query_row(rusqlite::params![session_id, item.turn_id, item.item_id], |r| r.get(0))
-                    .optional()
-                    .map_err(|e| format!("Failed to read thread item {}: {e}", item.item_id))?;
-                if let Some(Ok(mut val)) = raw.as_deref().map(serde_json::from_str::<Value>) {
-                    let changed = val.as_object_mut().is_some_and(|obj| match item.item_type.as_str() {
-                        "agentMessage" => { obj.insert("text".to_string(), json!(item.text)); true }
-                        "userMessage" => { update_content_text(obj.entry("content").or_insert_with(|| json!([])), &item.text, "text"); true }
-                        "reasoning" => {
-                            strip_reasoning_signature(obj);
-                            obj.insert("summary".to_string(), json!([item.text]));
-                            obj.insert("content".to_string(), json!([]));
-                            true
-                        }
-                        _ => false,
-                    });
-                    if changed {
-                        if let Ok(json_str) = serde_json::to_string(&val) {
-                            total_rows += upd
-                                .execute(rusqlite::params![json_str, session_id, item.turn_id, item.item_id])
-                                .map_err(|e| format!("Failed to update thread item {}: {e}", item.item_id))?;
+            if !plan.updated_items.is_empty() {
+                let mut sel = tx.prepare("SELECT item_json FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND item_id = ?3").map_err(|e| format!("Failed to prepare thread item lookup: {e}"))?;
+                let mut upd = tx.prepare("UPDATE thread_items SET item_json = ?1 WHERE thread_id = ?2 AND turn_id = ?3 AND item_id = ?4").map_err(|e| format!("Failed to prepare thread item update: {e}"))?;
+                for item in &plan.updated_items {
+                    let raw: Option<String> = sel.query_row(rusqlite::params![session_id, item.turn_id, item.item_id], |r| r.get(0)).optional().map_err(|e| format!("Failed to read thread item {}: {e}", item.item_id))?;
+                    if let Some(Ok(mut val)) = raw.as_deref().map(serde_json::from_str::<Value>) {
+                        let changed = val.as_object_mut().is_some_and(|obj| match item.item_type.as_str() {
+                            "agentMessage" => { obj.insert("text".into(), json!(item.text)); true }
+                            "userMessage" => { update_content_text(obj.entry("content").or_insert_with(|| json!([])), &item.text, "text"); true }
+                            "reasoning" => { strip_reasoning_signature(obj); obj.insert("summary".into(), json!([item.text])); obj.insert("content".into(), json!([])); true }
+                            _ => false,
+                        });
+                        if changed {
+                            if let Ok(json_str) = serde_json::to_string(&val) {
+                                rows += upd.execute(rusqlite::params![json_str, session_id, item.turn_id, item.item_id]).map_err(|e| format!("Failed to update thread item {}: {e}", item.item_id))?;
+                            }
                         }
                     }
                 }
             }
-        }
-
-        if !plan.deleted_item_keys.is_empty() {
-            let mut del = tx.prepare("DELETE FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND item_id = ?3")
-                .map_err(|e| format!("Failed to prepare thread item delete: {e}"))?;
-            for (item_id, turn_id) in &plan.deleted_item_keys {
-                total_rows += del
-                    .execute(rusqlite::params![session_id, turn_id, item_id])
-                    .map_err(|e| format!("Failed to delete thread item {item_id}: {e}"))?;
-            }
-        }
-
-        let mut new_turns = HashSet::new();
-        for new_item in &plan.new_items {
-            if !new_turns.insert(new_item.turn_id.as_str()) || turn_cols.is_empty() {
-                continue;
-            }
-            let pos = plan.turn_positions.get(&new_item.turn_id)
-                .ok_or_else(|| format!("Missing rollout position for new turn {}", new_item.turn_id))?;
-            let mut cols = vec!["thread_id", "turn_id"];
-            let mut vals: Vec<Box<dyn ToSql>> = vec![Box::new(session_id.to_string()), Box::new(new_item.turn_id.clone())];
-            for (c, v) in [
-                ("rollout_ordinal", json!(pos.ordinal)), ("rollout_byte_offset", json!(pos.byte_offset)),
-                ("rollout_end_ordinal", json!(pos.end_ordinal)), ("rollout_end_byte_offset", json!(pos.end_byte_offset)),
-                ("status", json!(pos.status)), ("started_at", json!(pos.started_at)),
-                ("completed_at", json!(pos.completed_at)), ("duration_ms", json!(pos.duration_ms)),
-                ("error_json", json!(pos.error_json)), ("root_turn_id", json!(pos.root_turn_id)),
-            ] {
-                if turn_cols.contains(c) {
-                    cols.push(c);
-                    vals.push(sqlite_param_for_json(Some(&v)));
+            if !plan.deleted_item_keys.is_empty() {
+                let mut del = tx.prepare("DELETE FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND item_id = ?3").map_err(|e| format!("Failed to prepare thread item delete: {e}"))?;
+                for (item_id, turn_id) in &plan.deleted_item_keys {
+                    rows += del.execute(rusqlite::params![session_id, turn_id, item_id]).map_err(|e| format!("Failed to delete thread item {item_id}: {e}"))?;
                 }
             }
-            let ph = vec!["?"; cols.len()].join(", ");
-            let refs: Vec<&dyn ToSql> = vals.iter().map(|v| v.as_ref()).collect();
-            total_rows += tx.execute(
-                &format!("INSERT INTO thread_turns ({}) SELECT {ph} WHERE NOT EXISTS (SELECT 1 FROM thread_turns WHERE thread_id = ? AND turn_id = ?)", cols.join(", ")),
-                rusqlite::params_from_iter(refs.into_iter().chain([&session_id as &dyn ToSql, &new_item.turn_id as &dyn ToSql])),
-            ).map_err(|e| format!("Failed to create thread turn {}: {e}", new_item.turn_id))?;
-        }
-
-        if !plan.new_items.is_empty() {
-            let mut ins = tx.prepare(
-                "INSERT OR REPLACE INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type, updated_at_ordinal, started_at_ms, completed_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            ).map_err(|e| format!("Failed to prepare thread item insert: {e}"))?;
-            let now_ms = Utc::now().timestamp_millis();
-            for (idx, item) in plan.new_items.iter().enumerate() {
-                let item_json = if item.item_type == "agentMessage" {
-                    json!({ "type": "agentMessage", "id": item.item_id, "text": item.text, "phase": null, "memoryCitation": null })
-                } else {
-                    json!({ "type": "userMessage", "id": item.item_id, "clientId": null, "content": [{"type": "text", "text": item.text}] })
-                };
-                let ordinal = plan.item_ordinals
-                    .get(&(item.item_id.clone(), item.turn_id.clone()))
-                    .copied()
-                    .unwrap_or(plan.appended_ordinal + idx as i64);
-                total_rows += ins
-                    .execute(rusqlite::params![session_id, item.turn_id, item.item_id, ordinal, now_ms, item_json.to_string(), item.item_type, 0i64, now_ms, now_ms])
-                    .map_err(|e| format!("Failed to insert thread item {}: {e}", item.item_id))?;
+            let mut new_turns = HashSet::new();
+            for new_item in &plan.new_items {
+                if !new_turns.insert(new_item.turn_id.as_str()) || turn_cols.is_empty() { continue; }
+                let pos = plan.turn_positions.get(&new_item.turn_id).ok_or_else(|| format!("Missing rollout position for new turn {}", new_item.turn_id))?;
+                let (mut cols, mut vals): (Vec<&str>, Vec<Box<dyn ToSql>>) = (vec!["thread_id", "turn_id"], vec![Box::new(session_id.to_string()), Box::new(new_item.turn_id.clone())]);
+                for (c, v) in [
+                    ("rollout_ordinal", json!(pos.ordinal)), ("rollout_byte_offset", json!(pos.byte_offset)),
+                    ("rollout_end_ordinal", json!(pos.end_ordinal)), ("rollout_end_byte_offset", json!(pos.end_byte_offset)),
+                    ("status", json!(pos.status)), ("started_at", json!(pos.started_at)), ("completed_at", json!(pos.completed_at)),
+                    ("duration_ms", json!(pos.duration_ms)), ("error_json", json!(pos.error_json)), ("root_turn_id", json!(pos.root_turn_id)),
+                ] {
+                    if turn_cols.contains(c) { cols.push(c); vals.push(sqlite_param_for_json(Some(&v))); }
+                }
+                let refs: Vec<&dyn ToSql> = vals.iter().map(|v| v.as_ref()).collect();
+                rows += tx.execute(
+                    &format!("INSERT INTO thread_turns ({}) SELECT {} WHERE NOT EXISTS (SELECT 1 FROM thread_turns WHERE thread_id = ? AND turn_id = ?)", cols.join(", "), vec!["?"; cols.len()].join(", ")),
+                    rusqlite::params_from_iter(refs.into_iter().chain([&session_id as &dyn ToSql, &new_item.turn_id as &dyn ToSql])),
+                ).map_err(|e| format!("Failed to create thread turn {}: {e}", new_item.turn_id))?;
             }
-        }
-
-        if !plan.item_ordinals.is_empty() {
-            let mut upd_ord = tx.prepare("UPDATE thread_items SET rollout_ordinal = ?1 WHERE thread_id = ?2 AND turn_id = ?3 AND item_id = ?4")
-                .map_err(|e| format!("Failed to prepare rollout ordinal update: {e}"))?;
-            for ((item_id, turn_id), ordinal) in &plan.item_ordinals {
-                total_rows += upd_ord
-                    .execute(rusqlite::params![ordinal, session_id, turn_id, item_id])
-                    .map_err(|e| format!("Failed to update rollout ordinal for thread item {item_id}: {e}"))?;
-            }
-        }
-
-        let affected_turns: HashSet<&str> = plan.deleted_item_keys.iter().map(|(_, t)| t.as_str())
-            .chain(plan.new_items.iter().map(|i| i.turn_id.as_str())).collect();
-        for turn_id in affected_turns {
-            let user_t = "(item_type = 'userMessage' OR (item_type = '' AND json_extract(item_json, '$.type') = 'userMessage'))";
-            let agent_t = "(item_type = 'agentMessage' OR (item_type = '' AND json_extract(item_json, '$.type') = 'agentMessage'))";
-            if turn_cols.contains("first_user_item_id") {
-                total_rows += tx.execute(
-                    &format!("UPDATE thread_turns SET first_user_item_id = (SELECT item_id FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND {user_t} ORDER BY rollout_ordinal LIMIT 1) WHERE thread_id = ?1 AND turn_id = ?2"),
-                    rusqlite::params![session_id, turn_id],
-                ).map_err(|e| format!("Failed to refresh the first user item for {turn_id}: {e}"))?;
-            }
-            if turn_cols.contains("final_agent_item_id") {
-                let terminal = if turn_cols.contains("status") { "status IN ('completed', 'interrupted', 'failed')" } else { "1" };
-                total_rows += tx.execute(
-                    &format!("UPDATE thread_turns SET final_agent_item_id = COALESCE((SELECT item_id FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND {agent_t} AND json_extract(item_json, '$.phase') = 'final_answer' ORDER BY rollout_ordinal DESC LIMIT 1), CASE WHEN {terminal} THEN (SELECT item_id FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND {agent_t} AND json_extract(item_json, '$.phase') IS NULL ORDER BY rollout_ordinal DESC LIMIT 1) END) WHERE thread_id = ?1 AND turn_id = ?2"),
-                    rusqlite::params![session_id, turn_id],
-                ).map_err(|e| format!("Failed to refresh the final agent item for {turn_id}: {e}"))?;
-            }
-        }
-
-        let pos_cols: Vec<&str> = ["rollout_ordinal", "rollout_byte_offset", "rollout_end_ordinal", "rollout_end_byte_offset"]
-            .into_iter().filter(|c| turn_cols.contains(*c)).collect();
-        if !pos_cols.is_empty() && !plan.turn_positions.is_empty() {
-            let set_clause = pos_cols.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 1)).collect::<Vec<_>>().join(", ");
-            let sql = format!("UPDATE thread_turns SET {set_clause} WHERE thread_id = ?{} AND turn_id = ?{}", pos_cols.len() + 1, pos_cols.len() + 2);
-            let mut stmt = tx.prepare(&sql).map_err(|e| format!("Failed to prepare turn position update: {e}"))?;
-            for (turn_id, pos) in &plan.turn_positions {
-                let mut params: Vec<Box<dyn ToSql>> = pos_cols.iter().map(|&c| match c {
-                    "rollout_ordinal" => Box::new(Some(pos.ordinal)) as Box<dyn ToSql>,
-                    "rollout_byte_offset" => Box::new(Some(pos.byte_offset)),
-                    "rollout_end_ordinal" => Box::new(pos.end_ordinal),
-                    _ => Box::new(pos.end_byte_offset),
-                }).collect();
-                params.push(Box::new(session_id.to_string()));
-                params.push(Box::new(turn_id.clone()));
-                let refs: Vec<&dyn ToSql> = params.iter().map(|v| v.as_ref()).collect();
-                total_rows += stmt.execute(refs.as_slice())
-                    .map_err(|e| format!("Failed to update rollout position for turn {turn_id}: {e}"))?;
-            }
-        }
-
-        if table_exists(&tx, "thread_history_projection_state")? {
-            if let Some(cursor) = plan.projection_cursor {
-                let has_state: bool = tx
-                    .query_row("SELECT EXISTS(SELECT 1 FROM thread_history_projection_state WHERE thread_id = ?1)", [session_id], |r| r.get(0))
-                    .map_err(|e| format!("Failed to read the thread history projection cursor for {session_id}: {e}"))?;
-                if has_state {
-                    tx.execute(
-                        "UPDATE thread_history_projection_state SET next_rollout_byte_offset = ?1, next_rollout_ordinal = ?2 WHERE thread_id = ?3",
-                        rusqlite::params![cursor.byte_offset, cursor.next_ordinal, session_id],
-                    ).map_err(|e| format!("Failed to update the thread history projection cursor for {session_id}: {e}"))?;
+            if !plan.new_items.is_empty() {
+                let mut ins = tx.prepare("INSERT OR REPLACE INTO thread_items (thread_id, turn_id, item_id, rollout_ordinal, created_at_ms, item_json, item_type, updated_at_ordinal, started_at_ms, completed_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)").map_err(|e| format!("Failed to prepare thread item insert: {e}"))?;
+                let now_ms = Utc::now().timestamp_millis();
+                for (idx, item) in plan.new_items.iter().enumerate() {
+                    let item_json = if item.item_type == "agentMessage" {
+                        json!({ "type": "agentMessage", "id": item.item_id, "text": item.text, "phase": null, "memoryCitation": null })
+                    } else {
+                        json!({ "type": "userMessage", "id": item.item_id, "clientId": null, "content": [{"type": "text", "text": item.text}] })
+                    };
+                    let ord = plan.item_ordinals.get(&(item.item_id.clone(), item.turn_id.clone())).copied().unwrap_or(plan.appended_ordinal + idx as i64);
+                    rows += ins.execute(rusqlite::params![session_id, item.turn_id, item.item_id, ord, now_ms, item_json.to_string(), item.item_type, 0i64, now_ms, now_ms]).map_err(|e| format!("Failed to insert thread item {}: {e}", item.item_id))?;
                 }
             }
-        }
-
-        tx.commit().map_err(|e| format!("Failed to commit thread history transaction {}: {e}", db_path.display()))?;
+            if !plan.item_ordinals.is_empty() {
+                let mut upd_ord = tx.prepare("UPDATE thread_items SET rollout_ordinal = ?1 WHERE thread_id = ?2 AND turn_id = ?3 AND item_id = ?4").map_err(|e| format!("Failed to prepare rollout ordinal update: {e}"))?;
+                for ((item_id, turn_id), ordinal) in &plan.item_ordinals {
+                    rows += upd_ord.execute(rusqlite::params![ordinal, session_id, turn_id, item_id]).map_err(|e| format!("Failed to update rollout ordinal for thread item {item_id}: {e}"))?;
+                }
+            }
+            let (user_t, agent_t) = (item_kind_sql("userMessage"), item_kind_sql("agentMessage"));
+            let terminal = if turn_cols.contains("status") { "status IN ('completed', 'interrupted', 'failed')" } else { "1" };
+            for turn_id in plan.deleted_item_keys.iter().map(|(_, t)| t.as_str()).chain(plan.new_items.iter().map(|i| i.turn_id.as_str())).collect::<HashSet<_>>() {
+                if turn_cols.contains("first_user_item_id") {
+                    rows += tx.execute(&format!("UPDATE thread_turns SET first_user_item_id = (SELECT item_id FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND {user_t} ORDER BY rollout_ordinal LIMIT 1) WHERE thread_id = ?1 AND turn_id = ?2"), rusqlite::params![session_id, turn_id]).map_err(|e| format!("Failed to refresh the first user item for {turn_id}: {e}"))?;
+                }
+                if turn_cols.contains("final_agent_item_id") {
+                    rows += tx.execute(&format!("UPDATE thread_turns SET final_agent_item_id = COALESCE((SELECT item_id FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND {agent_t} AND json_extract(item_json, '$.phase') = 'final_answer' ORDER BY rollout_ordinal DESC LIMIT 1), CASE WHEN {terminal} THEN (SELECT item_id FROM thread_items WHERE thread_id = ?1 AND turn_id = ?2 AND {agent_t} AND json_extract(item_json, '$.phase') IS NULL ORDER BY rollout_ordinal DESC LIMIT 1) END) WHERE thread_id = ?1 AND turn_id = ?2"), rusqlite::params![session_id, turn_id]).map_err(|e| format!("Failed to refresh the final agent item for {turn_id}: {e}"))?;
+                }
+            }
+            let pos_cols: Vec<&str> = ["rollout_ordinal", "rollout_byte_offset", "rollout_end_ordinal", "rollout_end_byte_offset"].into_iter().filter(|c| turn_cols.contains(*c)).collect();
+            if !pos_cols.is_empty() && !plan.turn_positions.is_empty() {
+                let set_clause = pos_cols.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 1)).collect::<Vec<_>>().join(", ");
+                let mut stmt = tx.prepare(&format!("UPDATE thread_turns SET {set_clause} WHERE thread_id = ?{} AND turn_id = ?{}", pos_cols.len() + 1, pos_cols.len() + 2)).map_err(|e| format!("Failed to prepare turn position update: {e}"))?;
+                for (turn_id, pos) in &plan.turn_positions {
+                    let mut params: Vec<Box<dyn ToSql>> = pos_cols.iter().map(|&c| match c {
+                        "rollout_ordinal" => Box::new(Some(pos.ordinal)) as Box<dyn ToSql>,
+                        "rollout_byte_offset" => Box::new(Some(pos.byte_offset)),
+                        "rollout_end_ordinal" => Box::new(pos.end_ordinal),
+                        _ => Box::new(pos.end_byte_offset),
+                    }).collect();
+                    params.extend([Box::new(session_id.to_string()) as Box<dyn ToSql>, Box::new(turn_id.clone())]);
+                    let refs: Vec<&dyn ToSql> = params.iter().map(|v| v.as_ref()).collect();
+                    rows += stmt.execute(refs.as_slice()).map_err(|e| format!("Failed to update rollout position for turn {turn_id}: {e}"))?;
+                }
+            }
+            if table_exists(tx, "thread_history_projection_state")? {
+                if let Some(cursor) = plan.projection_cursor {
+                    if query_exists(tx, "SELECT EXISTS(SELECT 1 FROM thread_history_projection_state WHERE thread_id = ?1)", session_id, &format!("Failed to read the thread history projection cursor for {session_id}"))? {
+                        tx.execute("UPDATE thread_history_projection_state SET next_rollout_byte_offset = ?1, next_rollout_ordinal = ?2 WHERE thread_id = ?3", rusqlite::params![cursor.byte_offset, cursor.next_ordinal, session_id])
+                            .map_err(|e| format!("Failed to update the thread history projection cursor for {session_id}: {e}"))?;
+                    }
+                }
+            }
+            Ok(rows)
+        })?;
     }
     Ok(total_rows)
 }
 
-fn validate_projection_cursor(
-    conn: &Connection,
-    session_id: &str,
-    expected: Option<RolloutProjectionCursor>,
-) -> Result<(), String> {
+fn validate_projection_cursor(conn: &Connection, session_id: &str, expected: Option<RolloutProjectionCursor>) -> Result<(), String> {
     let Some(expected) = expected else { return Ok(()) };
-    if !table_exists(conn, "thread_history_projection_state")? {
-        return Ok(());
-    }
+    if !table_exists(conn, "thread_history_projection_state")? { return Ok(()); }
     let current: Option<(i64, i64)> = conn
-        .query_row(
-            "SELECT next_rollout_byte_offset, next_rollout_ordinal FROM thread_history_projection_state WHERE thread_id = ?1",
-            [session_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row("SELECT next_rollout_byte_offset, next_rollout_ordinal FROM thread_history_projection_state WHERE thread_id = ?1", [session_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .map_err(|e| format!("Failed to inspect the projection cursor: {e}"))?;
     if current.is_some_and(|c| c != (expected.byte_offset, expected.next_ordinal)) {
@@ -1563,33 +1122,12 @@ fn validate_projection_cursor(
     Ok(())
 }
 
-fn format_save_rollback_error(
-    base_error: String,
-    rollout_rb: Option<Result<(), String>>,
-    index_rb: Option<Result<(), String>>,
-    database_rb: Option<Result<(), String>>,
-    history_rb: Option<Result<(), String>>,
-    backup_dir: &Path,
-) -> String {
-    let details: Vec<String> = [
-        ("rollout", rollout_rb),
-        ("session index", index_rb),
-        ("thread history", history_rb),
-        ("session database", database_rb),
-    ]
-    .into_iter()
-    .filter_map(|(name, res)| {
-        res.map(|r| match r {
-            Ok(()) => format!("{name} restored"),
-            Err(e) => format!("{name} rollback failed: {e}"),
-        })
-    })
-    .collect();
-    if details.is_empty() {
-        format!("{base_error}. Backup: {}", backup_dir.display())
-    } else {
-        format!("{base_error}; {}. Backup: {}", details.join("; "), backup_dir.display())
-    }
+fn format_save_rollback_error(base_error: String, results: [(&str, Option<Result<(), String>>); 4], backup_dir: &Path) -> String {
+    let details: Vec<String> = results.into_iter().filter_map(|(name, res)| {
+        res.map(|r| match r { Ok(()) => format!("{name} restored"), Err(e) => format!("{name} rollback failed: {e}") })
+    }).collect();
+    if details.is_empty() { format!("{base_error}. Backup: {}", backup_dir.display()) }
+    else { format!("{base_error}; {}. Backup: {}", details.join("; "), backup_dir.display()) }
 }
 
 fn rollback_rollout(original_path: &Path, current_path: &Path, original_bytes: &[u8]) -> Result<(), String> {
@@ -1597,38 +1135,29 @@ fn rollback_rollout(original_path: &Path, current_path: &Path, original_bytes: &
         if let Some(parent) = original_path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Failed to recreate rollout directory during rollback: {e}"))?;
         }
-        fs::rename(current_path, original_path)
-            .map_err(|e| format!("Failed to restore rollout path {}: {e}", original_path.display()))?;
+        fs::rename(current_path, original_path).map_err(|e| format!("Failed to restore rollout path {}: {e}", original_path.display()))?;
     }
     ecpa_runtime::write_bytes_atomically(original_path, original_bytes)
 }
 
+#[derive(Default)]
 struct ContextScan {
-    title: String,
-    cwd: String,
-    model_provider: String,
-    db_model: Option<String>,
-    rollout_model: Option<String>,
-    messages: Vec<CodexSessionMessageItem>,
-    total_lines: usize,
-    counts: [usize; 4], // [user, assistant, tool, reasoning]
+    title: String, cwd: String, model_provider: String,
+    db_model: Option<String>, rollout_model: Option<String>,
+    messages: Vec<CodexSessionMessageItem>, total_lines: usize, counts: [usize; 4],
 }
 
 impl ContextScan {
     fn scan_line(&mut self, line: &[u8]) {
         let idx = self.total_lines;
         self.total_lines += 1;
-        if !bytes_contains(line, b"response_item") && !bytes_contains(line, b"session_meta") && !bytes_contains(line, b"turn_context") {
-            return;
-        }
+        if !bytes_contains(line, b"response_item") && !bytes_contains(line, b"session_meta") && !bytes_contains(line, b"turn_context") { return; }
         let Ok(record) = serde_json::from_slice::<Value>(line) else { return };
         let rec_type = str_field(&record, "type");
         let Some(payload) = record.get("payload") else { return };
         match rec_type {
             "session_meta" => {
-                if self.title.is_empty() {
-                    self.title = payload.get("title").or_else(|| payload.get("name")).and_then(Value::as_str).unwrap_or_default().to_string();
-                }
+                if self.title.is_empty() { self.title = payload.get("title").or_else(|| payload.get("name")).and_then(Value::as_str).unwrap_or_default().to_string(); }
                 if self.cwd.is_empty() { self.cwd = str_field(payload, "cwd").to_string(); }
                 if self.model_provider.is_empty() { self.model_provider = str_field(payload, "model_provider").to_string(); }
             }
@@ -1658,12 +1187,8 @@ impl ContextScan {
                     _ => return,
                 };
                 self.messages.push(CodexSessionMessageItem {
-                    id: format!("{prefix}-{idx}"),
-                    line_number: idx,
-                    role: role.to_string(),
-                    timestamp: record["timestamp"].as_str().map(str::to_string),
-                    content,
-                    raw_type: rec_type.to_string(),
+                    id: format!("{prefix}-{idx}"), line_number: idx, role: role.to_string(),
+                    timestamp: record["timestamp"].as_str().map(str::to_string), content, raw_type: rec_type.to_string(),
                     model: self.rollout_model.clone().or_else(|| self.db_model.clone()),
                     call_id: (role == "tool").then(|| payload["call_id"].as_str().map(str::to_string)).flatten(),
                     signature_stripped: (role == "reasoning").then(|| payload["signature_stripped"].as_bool()).flatten(),
@@ -1676,32 +1201,24 @@ impl ContextScan {
 
 fn get_codex_session_context_from_home(codex_home: &Path, raw_session_id: &str) -> Result<CodexSessionContextDetail, String> {
     let session_id = validate_session_id(&normalize_thread_id(raw_session_id))?;
-    let mut scan = ContextScan {
-        title: String::new(), cwd: String::new(), model_provider: String::new(),
-        db_model: None, rollout_model: None, messages: Vec::new(), total_lines: 0, counts: [0; 4],
-    };
+    let mut scan = ContextScan::default();
     let (mut archived, mut updated_at_ms, mut matched_db, mut rollout_path) = (false, None, None, None);
 
     for db_path in candidate_database_paths(codex_home) {
-        let Ok(conn) = open_read_only(&db_path) else { continue };
+        let Ok(conn) = open_db(&db_path, false) else { continue };
         let Ok(cols) = table_columns(&conn, "threads") else { continue };
         if cols.is_empty() { continue; }
         let sql = format!(
             "SELECT {}, {}, {}, {}, {}, {}, {} FROM threads WHERE id = ?1 LIMIT 1",
             optional_column(&cols, "title", optional_column(&cols, "name", "id")),
-            optional_column(&cols, "cwd", "''"),
-            optional_column(&cols, "model_provider", "''"),
-            optional_column(&cols, "model", "''"),
-            optional_column(&cols, "archived", "0"),
+            optional_column(&cols, "cwd", "''"), optional_column(&cols, "model_provider", "''"),
+            optional_column(&cols, "model", "''"), optional_column(&cols, "archived", "0"),
             optional_column(&cols, "rollout_path", "''"),
             optional_column(&cols, "updated_at_ms", optional_column(&cols, "updated_at", "NULL")),
         );
         if let Ok(Some(d)) = conn.query_row(&sql, [&session_id], |r| {
-            Ok((
-                r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-            ))
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<i64>>(6)?))
         }).optional() {
             matched_db = Some(db_path.to_string_lossy().to_string());
             if let Some(v) = d.0.filter(|s| !s.trim().is_empty()) { scan.title = v; }
@@ -1715,15 +1232,11 @@ fn get_codex_session_context_from_home(codex_home: &Path, raw_session_id: &str) 
         }
     }
 
-    if rollout_path.is_none() {
-        rollout_path = find_rollout_for_session(codex_home, &session_id)?;
-    }
+    if rollout_path.is_none() { rollout_path = find_rollout_for_session(codex_home, &session_id)?; }
     if scan.title.is_empty() {
         if let Some(meta) = read_session_index_metadata(codex_home)?.get(&session_id) { scan.title = meta.title.clone(); }
     }
-    if let Some(p) = rollout_path.as_deref() {
-        archived = archived || is_archived_rollout_path(codex_home, p);
-    }
+    if let Some(p) = rollout_path.as_deref() { archived = archived || is_archived_rollout_path(codex_home, p); }
 
     let (mut file_size_bytes, mut raw_jsonl, mut rollout_sha256) = (0u64, None, None);
     if let Some(ref path) = rollout_path {
@@ -1732,23 +1245,18 @@ fn get_codex_session_context_from_home(codex_home: &Path, raw_session_id: &str) 
             let bytes = fs::read(path).map_err(|e| format!("Failed to read rollout {}: {e}", path.display()))?;
             file_size_bytes = bytes.len() as u64;
             rollout_sha256 = Some(sha256_hex(&bytes));
-            for line in bytes.split_inclusive(|&b| b == b'\n') {
-                scan.scan_line(line);
-            }
-            if file_size_bytes <= MAX_RAW_JSONL_BYTES {
-                raw_jsonl = String::from_utf8(bytes).ok();
-            }
+            for line in bytes.split_inclusive(|&b| b == b'\n') { scan.scan_line(line); }
+            if file_size_bytes <= MAX_RAW_JSONL_BYTES { raw_jsonl = String::from_utf8(bytes).ok(); }
         } else {
-            let file = File::open(path).map_err(|e| format!("Failed to read rollout {}: {e}", path.display()))?;
-            let (mut hasher, mut reader, mut line) = (Sha256::new(), BufReader::with_capacity(BUF_READ_CAP, file), Vec::with_capacity(4096));
-            loop {
-                line.clear();
-                let read = reader.read_until(b'\n', &mut line).map_err(|e| format!("Failed to read rollout {}: {e}", path.display()))?;
-                if read == 0 { break; }
-                hasher.update(&line);
-                file_size_bytes += read as u64;
-                scan.scan_line(&line);
-            }
+            let err_ctx = format!("Failed to read rollout {}", path.display());
+            let file = File::open(path).map_err(|e| format!("{err_ctx}: {e}"))?;
+            let mut hasher = Sha256::new();
+            stream_file_lines(file, &err_ctx, |line| {
+                hasher.update(line);
+                file_size_bytes += line.len() as u64;
+                scan.scan_line(line);
+                Ok(())
+            })?;
             rollout_sha256 = Some(format!("{:x}", hasher.finalize()));
         }
     } else if matched_db.is_none() {
@@ -1758,28 +1266,17 @@ fn get_codex_session_context_from_home(codex_home: &Path, raw_session_id: &str) 
     Ok(CodexSessionContextDetail {
         id: session_id, title: scan.title, cwd: scan.cwd, model_provider: scan.model_provider,
         model: scan.db_model.or(scan.rollout_model), archived, updated_at_ms,
-        rollout_path: rollout_path.map(|p| p.to_string_lossy().to_string()),
-        database_path: matched_db,
-        messages: scan.messages,
+        rollout_path: rollout_path.map(|p| p.to_string_lossy().to_string()), database_path: matched_db, messages: scan.messages,
         stats: CodexSessionContextStats {
-            total_lines: scan.total_lines,
-            message_count: scan.counts[0] + scan.counts[1] + scan.counts[3],
-            user_message_count: scan.counts[0],
-            assistant_message_count: scan.counts[1],
-            tool_count: scan.counts[2],
-            reasoning_count: scan.counts[3],
-            file_size_bytes,
+            total_lines: scan.total_lines, message_count: scan.counts[0] + scan.counts[1] + scan.counts[3],
+            user_message_count: scan.counts[0], assistant_message_count: scan.counts[1],
+            tool_count: scan.counts[2], reasoning_count: scan.counts[3], file_size_bytes,
         },
-        raw_jsonl_available: raw_jsonl.is_some(),
-        raw_jsonl,
-        rollout_sha256,
+        raw_jsonl_available: raw_jsonl.is_some(), raw_jsonl, rollout_sha256,
     })
 }
 
-fn save_codex_session_context_from_home(
-    codex_home: &Path,
-    request: SaveCodexSessionContextRequest,
-) -> Result<SaveCodexSessionContextResult, String> {
+fn save_codex_session_context_from_home(codex_home: &Path, request: SaveCodexSessionContextRequest) -> Result<SaveCodexSessionContextResult, String> {
     let session_id = validate_session_id(&normalize_thread_id(&request.session_id))?;
     let _guard = lock_codex_writes()?;
     let rollout_path = find_rollout_for_session(codex_home, &session_id)?;
@@ -1789,14 +1286,9 @@ fn save_codex_session_context_from_home(
     if rollout_path.is_none() && database_path.is_none() && thread_history_paths.is_empty() {
         return Err(format!("Session {session_id} was not found"));
     }
-    let has_structured = request.message_updates.as_ref().is_some_and(|u| !u.is_empty())
-        || request.new_messages.as_ref().is_some_and(|m| !m.is_empty());
-    if rollout_path.is_none() && has_structured {
-        return Err("This session has no rollout file to edit".to_string());
-    }
-    if rollout_path.is_none() && request.archived.is_some() {
-        return Err("This session has no rollout file to archive or restore".to_string());
-    }
+    let has_structured = request.message_updates.as_ref().is_some_and(|u| !u.is_empty()) || request.new_messages.as_ref().is_some_and(|m| !m.is_empty());
+    if rollout_path.is_none() && has_structured { return Err("This session has no rollout file to edit".to_string()); }
+    if rollout_path.is_none() && request.archived.is_some() { return Err("This session has no rollout file to archive or restore".to_string()); }
 
     let (mut original_rollout, mut next_rollout, mut target_rollout, mut sync_plan) = (None, None, None, RolloutSyncPlan::default());
     if let Some(path) = rollout_path.as_deref() {
@@ -1809,52 +1301,32 @@ fn save_codex_session_context_from_home(
         let (next, plan) = build_updated_rollout(&original, &session_id, &request)?;
         let target = rollout_archive_target(codex_home, path, request.archived)?;
         ensure_context_path_in_home(codex_home, &target)?;
-        if target != path && target.exists() {
-            return Err(format!("The archive destination already exists: {}", target.display()));
-        }
-        original_rollout = Some(original);
-        next_rollout = Some(next);
-        target_rollout = Some(target);
-        sync_plan = plan;
+        if target != path && target.exists() { return Err(format!("The archive destination already exists: {}", target.display())); }
+        (original_rollout, next_rollout, target_rollout, sync_plan) = (Some(original), Some(next), Some(target), plan);
     }
 
-    let session_index_update = request.title.as_deref()
-        .map(|t| build_session_index_title_update(codex_home, &session_id, t))
-        .transpose()?
-        .flatten();
-
+    let session_index_update = request.title.as_deref().map(|t| build_session_index_title_update(codex_home, &session_id, t)).transpose()?.flatten();
     for path in &thread_history_paths {
-        validate_projection_cursor(&open_read_only(path)?, &session_id, sync_plan.original_projection_cursor)
+        validate_projection_cursor(&open_db(path, false)?, &session_id, sync_plan.original_projection_cursor)
             .map_err(|e| format!("Failed to inspect thread history projection before saving: {e}"))?;
     }
 
     let backup_dir = create_context_edit_backup(
-        codex_home,
-        &session_id,
-        rollout_path.as_deref(),
-        original_rollout.as_deref(),
-        database_path.as_deref(),
-        session_index_update.as_ref().map(|u| u.original.as_slice()),
-        &thread_history_paths,
+        codex_home, &session_id, rollout_path.as_deref(), original_rollout.as_deref(),
+        database_path.as_deref(), session_index_update.as_ref().map(|u| u.original.as_slice()), &thread_history_paths,
     )?;
 
     let mut written_rollout = rollout_path.clone();
     if let (Some(source), Some(original), Some(next), Some(target)) = (
         rollout_path.as_deref(), original_rollout.as_deref(), next_rollout.as_deref(), target_rollout.as_deref(),
     ) {
-        let current = fs::read(source).map_err(|e| format!("Failed to reread rollout {} before saving: {e}", source.display()))?;
-        if current != original {
+        if fs::read(source).map_err(|e| format!("Failed to reread rollout {} before saving: {e}", source.display()))? != original {
             return Err(format!("The rollout changed during the save operation; nothing was overwritten. Backup: {}", backup_dir.display()));
         }
-        if next != original {
-            ecpa_runtime::write_bytes_atomically(source, next)?;
-        }
+        if next != original { ecpa_runtime::write_bytes_atomically(source, next)?; }
         if target != source {
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    let _ = rollback_rollout(source, source, original);
-                    format!("Failed to create archive directory {}: {e}", parent.display())
-                })?;
+                fs::create_dir_all(parent).map_err(|e| { let _ = rollback_rollout(source, source, original); format!("Failed to create archive directory {}: {e}", parent.display()) })?;
             }
             if let Err(e) = fs::rename(source, target) {
                 return Err(match rollback_rollout(source, source, original) {
@@ -1871,10 +1343,12 @@ fn save_codex_session_context_from_home(
             (Some(orig_p), Some(cur_p), Some(orig_b)) => Some(rollback_rollout(orig_p, cur_p, orig_b)),
             _ => None,
         };
-        let index_rb = include_index.then(|| session_index_update.as_ref().map(restore_session_index)).flatten();
-        let db_rb = include_db.then(|| restore_session_database_backup(&backup_dir));
-        let history_rb = Some(restore_thread_history_backup(&backup_dir, &session_id));
-        format_save_rollback_error(base_err, rollout_rb, index_rb, db_rb, history_rb, &backup_dir)
+        format_save_rollback_error(base_err, [
+            ("rollout", rollout_rb),
+            ("session index", include_index.then(|| session_index_update.as_ref().map(restore_session_index)).flatten()),
+            ("thread history", Some(restore_thread_history_backup(&backup_dir, &session_id))),
+            ("session database", include_db.then(|| restore_session_database_backup(&backup_dir))),
+        ], &backup_dir)
     };
 
     if let Some(update) = session_index_update.as_ref() {
@@ -1895,8 +1369,7 @@ fn save_codex_session_context_from_home(
 
     let _ = prune_context_edit_backups(codex_home);
     Ok(SaveCodexSessionContextResult {
-        success: true,
-        session_id,
+        success: true, session_id,
         backup_path: Some(backup_dir.to_string_lossy().to_string()),
         message: "Session context successfully updated".to_string(),
     })

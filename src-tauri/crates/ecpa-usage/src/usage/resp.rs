@@ -24,8 +24,7 @@ const SUBSCRIPTION_LIMITS: RespLimits = RespLimits {
 fn queue_limits(max_array_length: usize) -> RespLimits {
     let max_array_length = max_array_length.min(QUEUE_MAX_ARRAY_LENGTH);
     RespLimits {
-        max_frame_bytes: QUEUE_MAX_TOTAL_BULK_BYTES
-            .saturating_add((max_array_length + 1).saturating_mul(MAX_RESP_LINE_BYTES + 3)),
+        max_frame_bytes: QUEUE_MAX_TOTAL_BULK_BYTES.saturating_add((max_array_length + 1).saturating_mul(MAX_RESP_LINE_BYTES + 3)),
         max_array_length,
         max_total_bulk_bytes: QUEUE_MAX_TOTAL_BULK_BYTES,
     }
@@ -78,32 +77,26 @@ impl UsageSubscription {
         loop {
             let frame = self.read_frame().await?;
             if let Some(payload) = subscription_payload(&frame) { return Ok(payload); }
-            if let RespValue::Error(e) = frame {
-                return Err(format!("CPA usage subscription returned an error: {e}"));
-            }
+            if let RespValue::Error(e) = frame { return Err(format!("CPA usage subscription returned an error: {e}")); }
         }
     }
 
     async fn send_command(&mut self, parts: &[&str]) -> Result<(), String> {
         let mut cmd = format!("*{}\r\n", parts.len()).into_bytes();
-        for part in parts {
-            cmd.extend_from_slice(format!("${}\r\n", part.len()).as_bytes());
-            cmd.extend_from_slice(part.as_bytes());
-            cmd.extend_from_slice(b"\r\n");
+        for p in parts {
+            cmd.extend_from_slice(format!("${}\r\n{p}\r\n", p.len()).as_bytes());
         }
         timeout(IO_TIMEOUT, self.stream.write_all(&cmd)).await
             .map_err(|_| "Timed out writing CPA usage subscription command".to_string())?
             .map_err(|e| format!("Failed to write CPA usage subscription command: {e}"))
     }
 
-    async fn read_frame(&mut self) -> Result<RespValue, String> {
-        self.read_frame_with_limits(SUBSCRIPTION_LIMITS).await
-    }
+    async fn read_frame(&mut self) -> Result<RespValue, String> { self.read_frame_with_limits(SUBSCRIPTION_LIMITS).await }
 
     async fn read_frame_with_limits(&mut self, limits: RespLimits) -> Result<RespValue, String> {
         let mut parser = StreamParser::new(limits);
         loop {
-            if let Some(value) = parser.step(&mut self.read_buf)? { return Ok(value); }
+            if let Some(v) = parser.step(&mut self.read_buf)? { return Ok(v); }
             if parser.frame_bytes.saturating_add(self.read_buf.available().len()) >= limits.max_frame_bytes {
                 return Err("CPA usage RESP response exceeds the size limit".to_string());
             }
@@ -111,28 +104,22 @@ impl UsageSubscription {
             let read = timeout(IO_TIMEOUT, self.stream.read_buf(&mut self.read_buf.data)).await
                 .map_err(|_| "Timed out reading CPA usage subscription response".to_string())?
                 .map_err(|e| format!("Failed to read CPA usage subscription response: {e}"))?;
-            if read == 0 {
-                return Err("CPA usage subscription connection was closed".to_string());
-            }
+            if read == 0 { return Err("CPA usage subscription connection was closed".to_string()); }
         }
     }
 }
 
-pub(super) async fn pull_usage_queue(
-    port: u16, management_key: &str, queue_key: &str, count: usize,
-) -> Result<Vec<String>, String> {
+pub(super) async fn pull_usage_queue(port: u16, management_key: &str, queue_key: &str, count: usize) -> Result<Vec<String>, String> {
     if count == 0 || count > QUEUE_MAX_ARRAY_LENGTH {
         return Err(format!("CPA usage queue batch size must be between 1..={QUEUE_MAX_ARRAY_LENGTH}"));
     }
     let mut conn = UsageSubscription::connect_authenticated(port, management_key).await?;
-    let count_arg = count.to_string();
-    conn.send_command(&["LPOP", queue_key, &count_arg]).await?;
+    conn.send_command(&["LPOP", queue_key, &count.to_string()]).await?;
     match conn.read_frame_with_limits(queue_limits(count)).await? {
         RespValue::Array(Some(values)) => values.into_iter()
             .map(|v| v.into_text().ok_or_else(|| "CPA usage queue contains a non-text message".to_string()))
             .collect(),
-        RespValue::Bulk(Some(v)) => String::from_utf8(v)
-            .map(|s| vec![s]).map_err(|_| "CPA usage queue message is not UTF-8".to_string()),
+        RespValue::Bulk(Some(v)) => String::from_utf8(v).map(|s| vec![s]).map_err(|_| "CPA usage queue message is not UTF-8".to_string()),
         RespValue::Array(None) | RespValue::Bulk(None) => Ok(Vec::new()),
         RespValue::Error(e) => Err(format!("CPA usage queue LPOP failed: {e}")),
         v => Err(format!("Invalid CPA usage queue LPOP response: {}", v.kind())),
@@ -144,83 +131,48 @@ enum RespValue { Simple(String), Error(String), Integer(i64), Bulk(Option<Vec<u8
 
 impl RespValue {
     fn kind(&self) -> &'static str {
-        match self {
-            Self::Simple(_) => "simple string",
-            Self::Error(_) => "error",
-            Self::Integer(_) => "integer",
-            Self::Bulk(_) => "bulk string",
-            Self::Array(_) => "array",
-        }
+        match self { Self::Simple(_) => "simple string", Self::Error(_) => "error", Self::Integer(_) => "integer", Self::Bulk(_) => "bulk string", Self::Array(_) => "array" }
     }
     fn text(&self) -> Option<String> {
-        match self {
-            Self::Simple(v) | Self::Error(v) => Some(v.clone()),
-            Self::Bulk(Some(v)) => String::from_utf8(v.clone()).ok(),
-            Self::Integer(v) => Some(v.to_string()),
-            Self::Bulk(None) | Self::Array(_) => None,
-        }
+        match self { Self::Simple(v) | Self::Error(v) => Some(v.clone()), Self::Bulk(Some(v)) => std::str::from_utf8(v).ok().map(str::to_string), Self::Integer(v) => Some(v.to_string()), _ => None }
     }
     fn into_text(self) -> Option<String> {
-        match self {
-            Self::Simple(v) | Self::Error(v) => Some(v),
-            Self::Bulk(Some(v)) => String::from_utf8(v).ok(),
-            Self::Integer(v) => Some(v.to_string()),
-            Self::Bulk(None) | Self::Array(_) => None,
-        }
+        match self { Self::Simple(v) | Self::Error(v) => Some(v), Self::Bulk(Some(v)) => String::from_utf8(v).ok(), Self::Integer(v) => Some(v.to_string()), _ => None }
     }
 }
 
 struct ArrayFrame { remaining: usize, items: Vec<RespValue> }
 enum ParserState { ExpectValue, BulkBody { data: Vec<u8>, remaining: usize } }
-
-struct StreamParser {
-    limits: RespLimits,
-    frame_bytes: usize,
-    remaining_bulk_bytes: usize,
-    stack: Vec<ArrayFrame>,
-    state: ParserState,
-}
+struct StreamParser { limits: RespLimits, frame_bytes: usize, remaining_bulk_bytes: usize, stack: Vec<ArrayFrame>, state: ParserState }
 
 impl StreamParser {
     fn new(limits: RespLimits) -> Self {
         Self { limits, frame_bytes: 0, remaining_bulk_bytes: limits.max_total_bulk_bytes, stack: Vec::new(), state: ParserState::ExpectValue }
     }
-
     fn account_bytes(&mut self, buf: &mut ReadBuf, count: usize) -> Result<(), String> {
         buf.consume(count);
         self.frame_bytes = self.frame_bytes.saturating_add(count);
-        if self.frame_bytes > self.limits.max_frame_bytes {
-            return Err("CPA usage RESP response exceeds the size limit".to_string());
-        }
-        Ok(())
+        (self.frame_bytes <= self.limits.max_frame_bytes).then_some(()).ok_or_else(|| "CPA usage RESP response exceeds the size limit".to_string())
     }
-
     fn emit(&mut self, mut value: RespValue) -> Option<RespValue> {
         while let Some(top) = self.stack.last_mut() {
             top.items.push(value);
             top.remaining -= 1;
-            if top.remaining == 0 {
-                value = RespValue::Array(Some(self.stack.pop().unwrap().items));
-            } else {
-                return None;
-            }
+            if top.remaining == 0 { value = RespValue::Array(Some(self.stack.pop().unwrap().items)); } else { return None; }
         }
         Some(value)
     }
-
     fn step(&mut self, buf: &mut ReadBuf) -> Result<Option<RespValue>, String> {
         loop {
             match &mut self.state {
                 ParserState::BulkBody { data, remaining } => {
-                    let take = if *remaining > 0 {
+                    if *remaining > 0 {
                         let avail = buf.available();
                         if avail.is_empty() { return Ok(None); }
                         let n = avail.len().min(*remaining);
                         data.extend_from_slice(&avail[..n]);
                         *remaining -= n;
-                        Some((n, *remaining > 0))
-                    } else { None };
-                    if let Some((n, need_more)) = take {
+                        let need_more = *remaining > 0;
                         self.account_bytes(buf, n)?;
                         if need_more { return Ok(None); }
                     }
@@ -232,16 +184,13 @@ impl StreamParser {
                     if let Some(frame) = self.emit(RespValue::Bulk(Some(data))) { return Ok(Some(frame)); }
                 }
                 ParserState::ExpectValue => {
-                    if self.stack.len() > MAX_NESTING_DEPTH {
-                        return Err("CPA usage RESP response nesting is too deep".to_string());
-                    }
+                    if self.stack.len() > MAX_NESTING_DEPTH { return Err("CPA usage RESP response nesting is too deep".to_string()); }
                     let avail = buf.available();
                     let Some(&prefix) = avail.first() else { return Ok(None); };
                     match prefix {
                         b'+' | b'-' | b':' => {
                             let Some((end, consumed)) = find_resp_line(avail, 1)? else { return Ok(None); };
-                            let text = String::from_utf8(avail[1..end].to_vec())
-                                .map_err(|_| "CPA usage RESP text response is not UTF-8".to_string())?;
+                            let text = String::from_utf8(avail[1..end].to_vec()).map_err(|_| "CPA usage RESP text response is not UTF-8".to_string())?;
                             self.account_bytes(buf, consumed)?;
                             let val = match prefix {
                                 b'+' => RespValue::Simple(text),
@@ -310,25 +259,23 @@ fn find_resp_line(input: &[u8], start: usize) -> Result<Option<(usize, usize)>, 
         if rem.len() > MAX_RESP_LINE_BYTES + 1 { return Err("CPA usage RESP line exceeds the size limit".to_string()); }
         return Ok(None);
     };
-    if rel > MAX_RESP_LINE_BYTES { return Err("CPA usage RESP line exceeds the size limit".to_string()); }
-    Ok(Some((start + rel, start + rel + 2)))
+    (rel <= MAX_RESP_LINE_BYTES).then_some(Some((start + rel, start + rel + 2)))
+        .ok_or_else(|| "CPA usage RESP line exceeds the size limit".to_string())
 }
 
 fn parse_resp_length(value: &[u8]) -> Result<i64, String> {
     std::str::from_utf8(value).map_err(|_| "CPA usage RESP length is not UTF-8".to_string())?
-        .parse::<i64>().map_err(|_| "Invalid CPA usage RESP length".to_string())
+        .parse().map_err(|_| "Invalid CPA usage RESP length".to_string())
 }
 
 fn is_subscription_ack(value: &RespValue) -> bool {
     matches!(value, RespValue::Array(Some(v)) if v.len() >= 2
-        && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("subscribe"))
-        && v[1].text().as_deref() == Some(USAGE_CHANNEL))
+        && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("subscribe")) && v[1].text().as_deref() == Some(USAGE_CHANNEL))
 }
 
 fn subscription_payload(value: &RespValue) -> Option<String> {
     let RespValue::Array(Some(v)) = value else { return None; };
-    (v.len() >= 3 && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("message"))
-        && v[1].text().as_deref() == Some(USAGE_CHANNEL))
+    (v.len() >= 3 && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("message")) && v[1].text().as_deref() == Some(USAGE_CHANNEL))
         .then(|| v[2].text())?
 }
 
@@ -338,26 +285,32 @@ mod tests {
     use tokio::net::TcpListener;
 
     fn parse_slice(input: &[u8], limits: RespLimits) -> Result<Option<(RespValue, usize)>, String> {
-        let mut buf = ReadBuf { data: input.to_vec(), pos: 0 };
-        let mut parser = StreamParser::new(limits);
+        let (mut buf, mut parser) = (ReadBuf { data: input.to_vec(), pos: 0 }, StreamParser::new(limits));
         Ok(parser.step(&mut buf)?.map(|v| (v, parser.frame_bytes)))
     }
 
+    async fn mock_resp_server(expected_cmd: &'static [u8], reply: Vec<u8>) -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut auth = [0u8; 26]; s.read_exact(&mut auth).await.unwrap();
+            assert_eq!(&auth, b"*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n");
+            s.write_all(b"+OK\r\n").await.unwrap();
+            let mut cmd = vec![0u8; expected_cmd.len()]; s.read_exact(&mut cmd).await.unwrap();
+            assert_eq!(cmd, expected_cmd);
+            s.write_all(&reply).await.unwrap();
+        });
+        (port, h)
+    }
+
     #[test]
-    fn parses_usage_subscription_message() {
+    fn parses_valid_rejects_oversized_and_streams_chunked_arrays() {
         let input = b"*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n$16\r\n{\"request_id\":1}\r\n";
         let (val, consumed) = parse_slice(input, SUBSCRIPTION_LIMITS).unwrap().unwrap();
-        assert_eq!(consumed, input.len());
-        assert_eq!(subscription_payload(&val).as_deref(), Some("{\"request_id\":1}"));
-    }
-
-    #[test]
-    fn rejects_oversized_arrays() {
+        assert_eq!((consumed, subscription_payload(&val).as_deref()), (input.len(), Some("{\"request_id\":1}")));
         assert!(parse_slice(b"*17\r\n", SUBSCRIPTION_LIMITS).unwrap_err().contains("RESP array exceeds the size limit"));
-    }
 
-    #[test]
-    fn streams_large_chunked_array_in_linear_time() {
         let count = 2_000;
         let mut raw = format!("*{count}\r\n").into_bytes();
         for i in 0..count {
@@ -370,52 +323,25 @@ mod tests {
             if let Some(frame) = parser.step(&mut buf).unwrap() { result = Some(frame); }
         }
         let RespValue::Array(Some(items)) = result.expect("complete streamed frame") else { panic!() };
-        assert_eq!(items.len(), count);
+        assert_eq!((items.len(), parser.frame_bytes), (count, raw.len()));
         assert_eq!(items.first().and_then(RespValue::text).as_deref(), Some("{\"request_id\":0,\"model\":\"gpt-5\"}"));
         assert_eq!(items.last().and_then(RespValue::text).as_deref(), Some("{\"request_id\":1999,\"model\":\"gpt-5\"}"));
-        assert_eq!(parser.frame_bytes, raw.len());
     }
 
     #[tokio::test]
-    async fn authenticates_subscribes_and_receives_usage_payload() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut s, _) = listener.accept().await.unwrap();
-            let mut auth = [0u8; 26]; s.read_exact(&mut auth).await.unwrap();
-            assert_eq!(&auth, b"*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n");
-            s.write_all(b"+OK\r\n").await.unwrap();
-            let mut sub = [0u8; 30]; s.read_exact(&mut sub).await.unwrap();
-            assert_eq!(&sub, b"*2\r\n$9\r\nSUBSCRIBE\r\n$5\r\nusage\r\n");
-            s.write_all(b"*3\r\n$9\r\nsubscribe\r\n$5\r\nusage\r\n:1\r\n*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n$16\r\n{\"request_id\":1}\r\n").await.unwrap();
-        });
-        let mut sub = UsageSubscription::connect(port, "secret").await.unwrap();
-        assert_eq!(sub.next_message().await.unwrap(), "{\"request_id\":1}");
-        server.await.unwrap();
-    }
+    async fn authenticates_subscribes_and_pulls_queue_batch() {
+        let (port, s1) = mock_resp_server(
+            b"*2\r\n$9\r\nSUBSCRIBE\r\n$5\r\nusage\r\n",
+            b"*3\r\n$9\r\nsubscribe\r\n$5\r\nusage\r\n:1\r\n*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n$16\r\n{\"request_id\":1}\r\n".to_vec(),
+        ).await;
+        assert_eq!(UsageSubscription::connect(port, "secret").await.unwrap().next_message().await.unwrap(), "{\"request_id\":1}");
+        s1.await.unwrap();
 
-    #[tokio::test]
-    async fn authenticates_and_pulls_usage_queue_batch() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut s, _) = listener.accept().await.unwrap();
-            let mut auth = [0u8; 26]; s.read_exact(&mut auth).await.unwrap();
-            assert_eq!(&auth, b"*2\r\n$4\r\nAUTH\r\n$6\r\nsecret\r\n");
-            s.write_all(b"+OK\r\n").await.unwrap();
-            let mut pop = [0u8; 33]; s.read_exact(&mut pop).await.unwrap();
-            assert_eq!(&pop, b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$2\r\n17\r\n");
-            let mut resp = "*17\r\n".to_string();
-            for i in 0..17 {
-                let m = format!("{{\"request_id\":{i}}}");
-                resp.push_str(&format!("${}\r\n{m}\r\n", m.len()));
-            }
-            s.write_all(resp.as_bytes()).await.unwrap();
-        });
+        let mut resp = "*17\r\n".to_string();
+        for i in 0..17 { let m = format!("{{\"request_id\":{i}}}"); resp.push_str(&format!("${}\r\n{m}\r\n", m.len())); }
+        let (port, s2) = mock_resp_server(b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$2\r\n17\r\n", resp.into_bytes()).await;
         let msgs = pull_usage_queue(port, "secret", "usage", 17).await.unwrap();
-        assert_eq!(msgs.len(), 17);
-        assert_eq!(msgs.first().map(String::as_str), Some("{\"request_id\":0}"));
-        assert_eq!(msgs.last().map(String::as_str), Some("{\"request_id\":16}"));
-        server.await.unwrap();
+        assert_eq!((msgs.len(), msgs.first().map(String::as_str), msgs.last().map(String::as_str)), (17, Some("{\"request_id\":0}"), Some("{\"request_id\":16}")));
+        s2.await.unwrap();
     }
 }

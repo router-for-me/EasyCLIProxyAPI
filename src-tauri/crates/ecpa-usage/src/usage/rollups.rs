@@ -3,13 +3,14 @@ use chrono::{Local, TimeZone, Timelike};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row};
 
 use super::{
-    api_key_category_label, build_usage_filter, from_sql_i64, load_model_price_index,
-    parse_timestamp_millis, query_window_minutes, sorted_usage_categories, sum_usage_cost_indexed,
-    usage_api_key_labels, usage_source_display, usage_upstream_label, CostTokens, GuiConfigFile,
-    UsageAnalysis, UsageCategory, UsageCostGroup, UsageOverview, UsageQuery, UsageSqlFilter,
-    UsageTimelineModel, UsageTimelinePoint, UsageUpstream, GROK_47_LONG_CONTEXT_INPUT_TOKEN_THRESHOLD,
-    GROK_47_MODEL_SQL, LONG_CONTEXT_INPUT_TOKEN_THRESHOLD, TPS_MIN_GENERATION_MS,
-    USAGE_DISPLAY_MODEL_SQL, USAGE_UPSTREAM_SQL,
+    api_key_category_label, build_usage_filter, db_err, from_sql_i64, load_model_price_index,
+    parse_timestamp_millis, query_vec, query_window_minutes, sorted_usage_categories,
+    sum_usage_cost_indexed, usage_api_key_labels, usage_source_display, usage_upstream_label,
+    CostTokens, GuiConfigFile, UsageAnalysis, UsageCategory, UsageCostGroup, UsageOverview,
+    UsageQuery, UsageSqlFilter, UsageTimelineModel, UsageTimelinePoint, UsageUpstream,
+    GROK_47_LONG_CONTEXT_INPUT_TOKEN_THRESHOLD, GROK_47_MODEL_SQL,
+    LONG_CONTEXT_INPUT_TOKEN_THRESHOLD, TPS_MIN_GENERATION_MS, USAGE_DISPLAY_MODEL_SQL,
+    USAGE_UPSTREAM_SQL,
 };
 
 pub(super) const ROLLUP_CHECKPOINT_NAME: &str = "usage_rollups_v1";
@@ -62,7 +63,7 @@ const ROLLUP_30M_COLS: &str = "\
     long_cache_read_tokens, long_cache_creation_tokens, min_ts, max_ts";
 
 pub(super) fn ensure_usage_rollup_triggers(connection: &Connection) -> Result<(), String> {
-    connection.execute_batch(ROLLUP_TRIGGERS_SQL).map_err(|e| format!("Failed to initialize SQLite usage rollup triggers: {e}"))
+    connection.execute_batch(ROLLUP_TRIGGERS_SQL).map_err(db_err("Failed to initialize SQLite usage rollup triggers"))
 }
 
 pub(super) fn clear_usage_rollups(connection: &Connection) -> Result<(), String> {
@@ -70,7 +71,7 @@ pub(super) fn clear_usage_rollups(connection: &Connection) -> Result<(), String>
         "DELETE FROM usage_rollups_30m; DELETE FROM usage_rollups_analysis; \
          INSERT INTO usage_aggregation_checkpoints (name, last_usage_event_id, updated_at) VALUES ('usage_rollups_v1', -1, '') \
          ON CONFLICT(name) DO UPDATE SET last_usage_event_id = -1, updated_at = '';",
-    ).map_err(|e| format!("Failed to clear usage rollup tables: {e}"))
+    ).map_err(db_err("Failed to clear usage rollup tables"))
 }
 
 fn long_ctx_sql() -> String {
@@ -78,13 +79,13 @@ fn long_ctx_sql() -> String {
 }
 
 fn rollup_30m_select_sql(where_clause: &str, use_sql_local_bucket: bool) -> String {
-    let long_ctx = long_ctx_sql();
+    let lc = long_ctx_sql();
     let lat = "failed = 0 AND canceled = 0 AND generate != 0 AND output_tokens > 0 AND latency_ms > 0";
     let ttft = format!("failed = 0 AND canceled = 0 AND generate != 0 AND output_tokens > 0 AND ttft_ms IS NOT NULL AND ttft_ms > 0 AND latency_ms > ttft_ms AND latency_ms - ttft_ms >= {TPS_MIN_GENERATION_MS}");
     let (b_col, fh_col) = if use_sql_local_bucket {
-        ("-2".to_string(), "CASE WHEN timestamp_ms > 0 THEN strftime('%Y-%m-%d-%H-', datetime(timestamp_ms / 1000, 'unixepoch', 'localtime')) || CASE WHEN CAST(strftime('%M', datetime(timestamp_ms / 1000, 'unixepoch', 'localtime')) AS INTEGER) < 30 THEN '00' ELSE '30' END ELSE local_hour || '-00' END".to_string())
+        ("-2".to_string(), "CASE WHEN timestamp_ms > 0 THEN strftime('%Y-%m-%d-%H-', datetime(timestamp_ms / 1000, 'unixepoch', 'localtime')) || CASE WHEN CAST(strftime('%M', datetime(timestamp_ms / 1000, 'unixepoch', 'localtime')) AS INTEGER) < 30 THEN '00' ELSE '30' END ELSE local_hour || '-00' END")
     } else {
-        (format!("CASE WHEN timestamp_ms > 0 THEN timestamp_ms / {BUCKET_30M_MS} ELSE -1 END"), "CASE WHEN timestamp_ms > 0 THEN '' ELSE local_hour END".to_string())
+        (format!("CASE WHEN timestamp_ms > 0 THEN timestamp_ms / {BUCKET_30M_MS} ELSE -1 END"), "CASE WHEN timestamp_ms > 0 THEN '' ELSE local_hour END")
     };
     format!(
         "SELECT {b_col}, {fh_col}, {USAGE_DISPLAY_MODEL_SQL}, model, alias, provider, service_tier, response_service_tier, executor_type, auth_type, \
@@ -93,8 +94,8 @@ fn rollup_30m_select_sql(where_clause: &str, use_sql_local_bucket: bool) -> Stri
          COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(latency_ms),0), \
          COALESCE(SUM(CASE WHEN {lat} THEN output_tokens ELSE 0 END),0), COALESCE(SUM(CASE WHEN {lat} THEN latency_ms ELSE 0 END),0), COALESCE(SUM(CASE WHEN {lat} THEN 1 ELSE 0 END),0), \
          COALESCE(SUM(CASE WHEN {ttft} THEN output_tokens ELSE 0 END),0), COALESCE(SUM(CASE WHEN {ttft} THEN latency_ms - ttft_ms ELSE 0 END),0), COALESCE(SUM(CASE WHEN {ttft} THEN 1 ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN ({long_ctx}) THEN input_tokens ELSE 0 END),0), COALESCE(SUM(CASE WHEN ({long_ctx}) THEN output_tokens ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN ({long_ctx}) THEN cache_read_tokens ELSE 0 END),0), COALESCE(SUM(CASE WHEN ({long_ctx}) THEN cache_creation_tokens ELSE 0 END),0), \
+         COALESCE(SUM(CASE WHEN ({lc}) THEN input_tokens ELSE 0 END),0), COALESCE(SUM(CASE WHEN ({lc}) THEN output_tokens ELSE 0 END),0), \
+         COALESCE(SUM(CASE WHEN ({lc}) THEN cache_read_tokens ELSE 0 END),0), COALESCE(SUM(CASE WHEN ({lc}) THEN cache_creation_tokens ELSE 0 END),0), \
          MIN(timestamp_ms), MAX(timestamp_ms) FROM usage_events{where_clause} GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12"
     )
 }
@@ -115,10 +116,7 @@ fn rollup_analysis_dim_sql(dim: i64, where_clause: &str) -> String {
 
 pub(super) fn sync_usage_rollups(connection: &Connection) -> Result<bool, String> {
     let Ok(max_id) = connection.query_row("SELECT COALESCE(MAX(id), 0) FROM usage_events", [], |r| r.get::<_, i64>(0)) else { return Ok(false); };
-    let Ok(checkpoint) = connection.query_row(
-        "SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1",
-        params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0),
-    ).optional() else { return Ok(false); };
+    let Ok(checkpoint) = connection.query_row("SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1", params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0)).optional() else { return Ok(false); };
     if checkpoint == Some(max_id) && max_id >= 0 { return Ok(true); }
     let need_rebuild = !matches!(checkpoint, Some(id) if id >= 0 && id <= max_id);
     let from_id = if need_rebuild { 0 } else { checkpoint.unwrap_or(0) };
@@ -129,16 +127,16 @@ pub(super) fn sync_usage_rollups(connection: &Connection) -> Result<bool, String
             connection.execute("DELETE FROM usage_rollups_analysis", [])?;
         }
         if max_id > from_id {
-            let select_30m = rollup_30m_select_sql(" WHERE id > ?1 AND id <= ?2", false);
             let sum_cols = [
                 "requests", "input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_creation_tokens",
                 "total_tokens", "latency_ms_sum", "tps_out_latency", "tps_dur_latency", "tps_cnt_latency", "tps_out_ttft",
                 "tps_dur_ttft", "tps_cnt_ttft", "long_input_tokens", "long_output_tokens", "long_cache_read_tokens", "long_cache_creation_tokens",
             ].iter().map(|c| format!("{c}=usage_rollups_30m.{c}+excluded.{c}")).collect::<Vec<_>>().join(",");
             let upsert_30m = format!(
-                "INSERT INTO usage_rollups_30m ({ROLLUP_30M_COLS}) {select_30m} \
+                "INSERT INTO usage_rollups_30m ({ROLLUP_30M_COLS}) {} \
                  ON CONFLICT(bucket_30m,fallback_hour,display_model,model,alias,provider,service_tier,response_service_tier,executor_type,auth_type,failed,canceled) \
-                 DO UPDATE SET {sum_cols},min_ts=MIN(usage_rollups_30m.min_ts,excluded.min_ts),max_ts=MAX(usage_rollups_30m.max_ts,excluded.max_ts)"
+                 DO UPDATE SET {sum_cols},min_ts=MIN(usage_rollups_30m.min_ts,excluded.min_ts),max_ts=MAX(usage_rollups_30m.max_ts,excluded.max_ts)",
+                rollup_30m_select_sql(" WHERE id > ?1 AND id <= ?2", false)
             );
             connection.prepare_cached(&upsert_30m)?.execute(params![from_id, max_id])?;
             for dim in 0..4 {
@@ -152,15 +150,11 @@ pub(super) fn sync_usage_rollups(connection: &Connection) -> Result<bool, String
                 connection.prepare_cached(&upsert)?.execute(params![from_id, max_id])?;
             }
         }
-        connection.prepare_cached(
-            "INSERT INTO usage_aggregation_checkpoints (name,last_usage_event_id,updated_at) VALUES (?1,?2,?3) \
-             ON CONFLICT(name) DO UPDATE SET last_usage_event_id=excluded.last_usage_event_id,updated_at=excluded.updated_at",
-        )?.execute(params![ROLLUP_CHECKPOINT_NAME, max_id, Local::now().to_rfc3339()])?;
+        connection.prepare_cached("INSERT INTO usage_aggregation_checkpoints (name,last_usage_event_id,updated_at) VALUES (?1,?2,?3) ON CONFLICT(name) DO UPDATE SET last_usage_event_id=excluded.last_usage_event_id,updated_at=excluded.updated_at")?
+            .execute(params![ROLLUP_CHECKPOINT_NAME, max_id, Local::now().to_rfc3339()])?;
         Ok(())
     })();
-    if res.is_ok() && connection.execute_batch("RELEASE SAVEPOINT usage_rollup_sync").is_ok() {
-        Ok(true)
-    } else {
+    if res.is_ok() && connection.execute_batch("RELEASE SAVEPOINT usage_rollup_sync").is_ok() { Ok(true) } else {
         let _ = connection.execute_batch("ROLLBACK TO SAVEPOINT usage_rollup_sync; RELEASE SAVEPOINT usage_rollup_sync;");
         Ok(false)
     }
@@ -170,26 +164,18 @@ struct BucketSplit { full_buckets: Option<(Option<i64>, Option<i64>)>, edges: Ve
 
 fn plan_bucket_split(start: Option<i64>, end: Option<i64>, width: i64) -> Option<BucketSplit> {
     if start.is_some_and(|s| s < 0) || end.is_some_and(|e| e <= 0) { return None; }
-    if let (Some(s), Some(e)) = (start, end) {
-        if s > e { return Some(BucketSplit { full_buckets: None, edges: Vec::new() }); }
-    }
+    if let (Some(s), Some(e)) = (start, end) { if s > e { return Some(BucketSplit { full_buckets: None, edges: Vec::new() }); } }
     let b_start = |b: i64| if b == 0 { 1 } else { b.saturating_mul(width) };
     let b_end = |b: i64| b.saturating_add(1).saturating_mul(width).saturating_sub(1);
     let mut edges = Vec::with_capacity(2);
     let min_b = match start {
         None => None,
         Some(0) => { edges.push((0, 0)); Some(0) }
-        Some(s) => {
-            let b = s / width;
-            if s == b_start(b) { Some(b) } else { edges.push((s, b_end(b))); Some(b + 1) }
-        }
+        Some(s) => { let b = s / width; if s == b_start(b) { Some(b) } else { edges.push((s, b_end(b))); Some(b + 1) } }
     };
     let max_b = match end {
         None => None,
-        Some(e) => {
-            let b = e / width;
-            if e == b_end(b) { Some(b) } else { edges.push((b_start(b), e)); Some(b - 1) }
-        }
+        Some(e) => { let b = e / width; if e == b_end(b) { Some(b) } else { edges.push((b_start(b), e)); Some(b - 1) } }
     };
     if let (Some(lo), Some(hi)) = (min_b, max_b) {
         if lo > hi { return Some(BucketSplit { full_buckets: None, edges: vec![(start.unwrap(), end.unwrap())] }); }
@@ -197,39 +183,40 @@ fn plan_bucket_split(start: Option<i64>, end: Option<i64>, width: i64) -> Option
     Some(BucketSplit { full_buckets: Some((min_b, max_b)), edges })
 }
 
+fn query_split(q: &UsageQuery, width: i64) -> Option<BucketSplit> {
+    plan_bucket_split(q.start.as_deref().and_then(parse_timestamp_millis), q.end.as_deref().and_then(parse_timestamp_millis), width)
+}
 fn local_tz_aligns_with_30m() -> bool { Local::now().offset().local_minus_utc() % 1800 == 0 }
 fn has_text(v: &Option<String>) -> bool { v.as_deref().is_some_and(|s| !s.trim().is_empty()) }
 fn can_use_rollup_30m(q: &UsageQuery) -> bool { !has_text(&q.source) && !has_text(&q.upstream) && !has_text(&q.api_key_hash) }
 fn can_use_rollup_analysis(q: &UsageQuery) -> bool { !has_text(&q.model) && !has_text(&q.provider) && can_use_rollup_30m(q) }
 
 fn format_bucket_30m(bucket_30m: i64, fallback_hour: &str) -> String {
-    if bucket_30m == -2 { return fallback_hour.to_string(); }
+    if bucket_30m == -2 { return fallback_hour.into(); }
     if bucket_30m < 0 { return format!("{fallback_hour}-00"); }
     let dt = Local.timestamp_opt(bucket_30m.saturating_mul(1800), 0).earliest().unwrap_or_else(Local::now);
     format!("{}-{}", dt.format("%Y-%m-%d-%H"), if dt.minute() < 30 { "00" } else { "30" })
 }
 
-fn build_rollup_filter(q: &UsageQuery, bucket_col: &str, min_b: Option<i64>, max_b: Option<i64>, include_model_provider: bool) -> UsageSqlFilter {
+fn build_rollup_filter(q: &UsageQuery, bucket_col: &str, min_b: Option<i64>, max_b: Option<i64>, include_mp: bool) -> UsageSqlFilter {
     let (mut clauses, mut params) = (Vec::new(), Vec::new());
     if let Some(lo) = min_b { clauses.push(format!("{bucket_col} >= ?")); params.push(SqlValue::Integer(lo)); }
     if let Some(hi) = max_b { clauses.push(format!("{bucket_col} <= ?")); params.push(SqlValue::Integer(hi)); }
-    if include_model_provider {
+    if include_mp {
         for (col, val) in [("display_model", q.model.as_deref()), ("provider", q.provider.as_deref())] {
             if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
-                clauses.push(format!("{col} = ? COLLATE NOCASE"));
-                params.push(SqlValue::Text(v.to_string()));
+                clauses.push(format!("{col} = ? COLLATE NOCASE")); params.push(SqlValue::Text(v.into()));
             }
         }
     }
-    if let Some(c) = q.canceled { clauses.push("canceled = ?".to_string()); params.push(SqlValue::Integer(i64::from(c))); }
-    if let Some(f) = q.failed { clauses.push(if f { "failed != 0 AND canceled = 0" } else { "failed = 0" }.to_string()); }
+    if let Some(c) = q.canceled { clauses.push("canceled = ?".into()); params.push(SqlValue::Integer(i64::from(c))); }
+    if let Some(f) = q.failed { clauses.push(if f { "failed != 0 AND canceled = 0" } else { "failed = 0" }.into()); }
     UsageSqlFilter { clause: if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) }, params }
 }
 
 fn build_edge_filter(query: &UsageQuery, start_ms: i64, end_ms: i64) -> UsageSqlFilter {
     let mut eq = query.clone();
-    eq.start = None;
-    eq.end = None;
+    eq.start = None; eq.end = None;
     let mut f = build_usage_filter(&eq);
     f.clause.push_str(if f.clause.is_empty() { " WHERE timestamp_ms >= ? AND timestamp_ms <= ?" } else { " AND timestamp_ms >= ? AND timestamp_ms <= ?" });
     f.params.extend([SqlValue::Integer(start_ms), SqlValue::Integer(end_ms)]);
@@ -243,10 +230,8 @@ fn cost_group_from_row(r: &Row<'_>) -> rusqlite::Result<UsageCostGroup> {
         model: r.get(0)?, alias: r.get(1)?, service_tier: r.get(2)?, response_service_tier: r.get(3)?,
         executor_type: r.get(4)?, provider: r.get(5)?, auth_type: r.get(6)?, requests: from_sql_i64(r.get(7)?),
         tokens: CostTokens {
-            input: from_sql_i64(r.get(8)?), output: from_sql_i64(r.get(9)?),
-            cache_read: from_sql_i64(r.get(10)?), cache_creation: from_sql_i64(r.get(11)?),
-            long_input: from_sql_i64(r.get(12)?), long_output: from_sql_i64(r.get(13)?),
-            long_cache_read: from_sql_i64(r.get(14)?), long_cache_creation: from_sql_i64(r.get(15)?),
+            input: from_sql_i64(r.get(8)?), output: from_sql_i64(r.get(9)?), cache_read: from_sql_i64(r.get(10)?), cache_creation: from_sql_i64(r.get(11)?),
+            long_input: from_sql_i64(r.get(12)?), long_output: from_sql_i64(r.get(13)?), long_cache_read: from_sql_i64(r.get(14)?), long_cache_creation: from_sql_i64(r.get(15)?),
         },
         total_tokens: from_sql_i64(r.get(16)?),
     })
@@ -261,9 +246,8 @@ fn finalize_cost_groups(map: HashMap<CostKey, (u64, CostTokens, u64)>) -> Vec<Us
 #[derive(Default)]
 struct OverviewAcc {
     total_requests: u64, success_count: u64, failure_count: u64, canceled_count: u64,
-    input_tokens: u64, output_tokens: u64, reasoning_tokens: u64, cache_read_tokens: u64,
-    cache_creation_tokens: u64, total_tokens: u64, latency_ms_sum: u64,
-    tps_out_sum: u64, tps_dur_sum: u64, tps_sample_count: u64,
+    input_tokens: u64, output_tokens: u64, reasoning_tokens: u64, cache_read_tokens: u64, cache_creation_tokens: u64, total_tokens: u64,
+    latency_ms_sum: u64, tps_out_sum: u64, tps_dur_sum: u64, tps_sample_count: u64,
     min_ts: Option<i64>, max_ts: Option<i64>,
     cost_groups: HashMap<CostKey, (u64, CostTokens, u64)>,
     timeline: BTreeMap<String, UsageTimelinePoint>,
@@ -273,79 +257,61 @@ struct OverviewAcc {
 impl OverviewAcc {
     fn ingest(&mut self, r: &Row<'_>, ttft: bool) -> rusqlite::Result<()> {
         let (bucket_30m, fallback_hour, display_model): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        let failed = r.get::<_, i64>(10)? != 0;
-        let canceled = r.get::<_, i64>(11)? != 0;
-        let requests = from_sql_i64(r.get(12)?);
+        let (failed, canceled, req) = (r.get::<_, i64>(10)? != 0, r.get::<_, i64>(11)? != 0, from_sql_i64(r.get(12)?));
         let (input, output, reasoning, cache_read, cache_creation, total, latency) = (
             from_sql_i64(r.get(13)?), from_sql_i64(r.get(14)?), from_sql_i64(r.get(15)?),
             from_sql_i64(r.get(16)?), from_sql_i64(r.get(17)?), from_sql_i64(r.get(18)?), from_sql_i64(r.get(19)?),
         );
-        let tps_off = if ttft { 23 } else { 20 };
+        let tps = if ttft { 23 } else { 20 };
         let tokens = CostTokens {
             input, output, cache_read, cache_creation,
             long_input: from_sql_i64(r.get(26)?), long_output: from_sql_i64(r.get(27)?),
             long_cache_read: from_sql_i64(r.get(28)?), long_cache_creation: from_sql_i64(r.get(29)?),
         };
         let (min_ts, max_ts): (i64, i64) = (r.get(30)?, r.get(31)?);
-        let (success, failure, canc) = (if !failed { requests } else { 0 }, if failed && !canceled { requests } else { 0 }, if canceled { requests } else { 0 });
-        self.total_requests = self.total_requests.saturating_add(requests);
-        self.success_count = self.success_count.saturating_add(success);
-        self.failure_count = self.failure_count.saturating_add(failure);
-        self.canceled_count = self.canceled_count.saturating_add(canc);
-        self.input_tokens = self.input_tokens.saturating_add(input);
-        self.output_tokens = self.output_tokens.saturating_add(output);
-        self.reasoning_tokens = self.reasoning_tokens.saturating_add(reasoning);
-        self.cache_read_tokens = self.cache_read_tokens.saturating_add(cache_read);
-        self.cache_creation_tokens = self.cache_creation_tokens.saturating_add(cache_creation);
-        self.total_tokens = self.total_tokens.saturating_add(total);
+        let (ok, fail, canc) = (if !failed { req } else { 0 }, if failed && !canceled { req } else { 0 }, if canceled { req } else { 0 });
+        self.total_requests = self.total_requests.saturating_add(req);
+        self.success_count = self.success_count.saturating_add(ok); self.failure_count = self.failure_count.saturating_add(fail); self.canceled_count = self.canceled_count.saturating_add(canc);
+        self.input_tokens = self.input_tokens.saturating_add(input); self.output_tokens = self.output_tokens.saturating_add(output);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(reasoning); self.cache_read_tokens = self.cache_read_tokens.saturating_add(cache_read);
+        self.cache_creation_tokens = self.cache_creation_tokens.saturating_add(cache_creation); self.total_tokens = self.total_tokens.saturating_add(total);
         self.latency_ms_sum = self.latency_ms_sum.saturating_add(latency);
-        self.tps_out_sum = self.tps_out_sum.saturating_add(from_sql_i64(r.get(tps_off)?));
-        self.tps_dur_sum = self.tps_dur_sum.saturating_add(from_sql_i64(r.get(tps_off + 1)?));
-        self.tps_sample_count = self.tps_sample_count.saturating_add(from_sql_i64(r.get(tps_off + 2)?));
+        self.tps_out_sum = self.tps_out_sum.saturating_add(from_sql_i64(r.get(tps)?));
+        self.tps_dur_sum = self.tps_dur_sum.saturating_add(from_sql_i64(r.get(tps + 1)?));
+        self.tps_sample_count = self.tps_sample_count.saturating_add(from_sql_i64(r.get(tps + 2)?));
         self.min_ts = Some(self.min_ts.map_or(min_ts, |c| c.min(min_ts)));
         self.max_ts = Some(self.max_ts.map_or(max_ts, |c| c.max(max_ts)));
-        let key = (r.get(3)?, r.get(4)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(5)?, r.get(9)?);
-        let cg = self.cost_groups.entry(key).or_insert_with(|| (0, CostTokens::default(), 0));
-        cg.0 = cg.0.saturating_add(requests);
-        cg.1.add_assign(&tokens);
-        cg.2 = cg.2.saturating_add(total);
+        let cg = self.cost_groups.entry((r.get(3)?, r.get(4)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(5)?, r.get(9)?)).or_insert_with(|| (0, CostTokens::default(), 0));
+        cg.0 = cg.0.saturating_add(req); cg.1.add_assign(&tokens); cg.2 = cg.2.saturating_add(total);
         let hour = self.hour_cache.entry((bucket_30m, fallback_hour)).or_insert_with_key(|(b, fh)| format_bucket_30m(*b, fh)).clone();
-        let pt = self.timeline.entry(hour.clone()).or_insert_with(|| UsageTimelinePoint { hour, ..UsageTimelinePoint::default() });
-        pt.requests = pt.requests.saturating_add(requests);
-        pt.success = pt.success.saturating_add(success);
-        pt.failure = pt.failure.saturating_add(failure);
-        pt.canceled = pt.canceled.saturating_add(canc);
-        pt.tokens = pt.tokens.saturating_add(total);
+        let pt = self.timeline.entry(hour.clone()).or_insert_with(|| UsageTimelinePoint { hour, ..Default::default() });
+        pt.requests = pt.requests.saturating_add(req); pt.success = pt.success.saturating_add(ok);
+        pt.failure = pt.failure.saturating_add(fail); pt.canceled = pt.canceled.saturating_add(canc); pt.tokens = pt.tokens.saturating_add(total);
         if let Some(ex) = pt.models.iter_mut().find(|m| m.key == display_model) {
-            ex.requests = ex.requests.saturating_add(requests);
-            ex.tokens = ex.tokens.saturating_add(total);
+            ex.requests = ex.requests.saturating_add(req); ex.tokens = ex.tokens.saturating_add(total);
         } else {
-            pt.models.push(UsageTimelineModel { key: display_model.clone(), label: display_model, tokens: total, requests });
+            pt.models.push(UsageTimelineModel { key: display_model.clone(), label: display_model, tokens: total, requests: req });
         }
         Ok(())
     }
 
     fn run_query(&mut self, conn: &Connection, sql: &str, params: &[SqlValue], ttft: bool) -> Result<(), String> {
-        let mut stmt = conn.prepare_cached(sql).map_err(|e| format!("Failed to prepare usage overview query: {e}"))?;
-        let mut rows = stmt.query(params_from_iter(params.iter())).map_err(|e| format!("Failed to query usage overview: {e}"))?;
-        while let Some(row) = rows.next().map_err(|e| format!("Failed to read usage overview: {e}"))? {
-            self.ingest(row, ttft).map_err(|e| format!("Failed to parse usage overview: {e}"))?;
+        let mut stmt = conn.prepare_cached(sql).map_err(db_err("Failed to prepare usage overview query"))?;
+        let mut rows = stmt.query(params_from_iter(params.iter())).map_err(db_err("Failed to query usage overview"))?;
+        while let Some(row) = rows.next().map_err(db_err("Failed to read usage overview"))? {
+            self.ingest(row, ttft).map_err(db_err("Failed to parse usage overview"))?;
         }
         Ok(())
     }
 
     fn finish(self, connection: &Connection, query: &UsageQuery) -> Result<UsageOverview, String> {
         let (estimated_cost, priced_requests) = sum_usage_cost_indexed(&finalize_cost_groups(self.cost_groups), load_model_price_index(connection)?.as_ref());
-        let timeline = self.timeline.into_values().map(|mut p| {
-            p.models.sort_by(|l, r| r.tokens.cmp(&l.tokens).then_with(|| l.key.cmp(&r.key)));
-            p
-        }).collect();
+        let timeline = self.timeline.into_values().map(|mut p| { p.models.sort_by(|l, r| r.tokens.cmp(&l.tokens).then_with(|| l.key.cmp(&r.key))); p }).collect();
         let mut ov = UsageOverview {
-            total_requests: self.total_requests, success_count: self.success_count, failure_count: self.failure_count,
-            canceled_count: self.canceled_count, input_tokens: self.input_tokens, output_tokens: self.output_tokens,
-            reasoning_tokens: self.reasoning_tokens, cache_read_tokens: self.cache_read_tokens,
-            cache_creation_tokens: self.cache_creation_tokens, total_tokens: self.total_tokens,
-            estimated_cost, priced_requests, timeline, ..UsageOverview::default()
+            total_requests: self.total_requests, success_count: self.success_count, failure_count: self.failure_count, canceled_count: self.canceled_count,
+            input_tokens: self.input_tokens, output_tokens: self.output_tokens, reasoning_tokens: self.reasoning_tokens,
+            cache_read_tokens: self.cache_read_tokens, cache_creation_tokens: self.cache_creation_tokens, total_tokens: self.total_tokens,
+            estimated_cost, priced_requests, timeline, ..Default::default()
         };
         if ov.total_requests > 0 {
             let completed = ov.success_count.saturating_add(ov.failure_count);
@@ -354,20 +320,17 @@ impl OverviewAcc {
             ov.tps = if self.tps_dur_sum > 0 { self.tps_out_sum as f64 * 1000.0 / self.tps_dur_sum as f64 } else { 0.0 };
             ov.tps_sample_count = self.tps_sample_count;
             if ov.input_tokens > 0 { ov.cache_hit_rate = (ov.cache_read_tokens as f64 / ov.input_tokens as f64).min(1.0); }
-            let minutes = query_window_minutes(query, self.min_ts, self.max_ts);
-            ov.rpm = ov.total_requests as f64 / minutes;
-            ov.tpm = ov.total_tokens as f64 / minutes;
+            let mins = query_window_minutes(query, self.min_ts, self.max_ts);
+            ov.rpm = ov.total_requests as f64 / mins; ov.tpm = ov.total_tokens as f64 / mins;
         }
         Ok(ov)
     }
 }
 
 pub(super) fn load_usage_overview(connection: &Connection, query: &UsageQuery) -> Result<UsageOverview, String> {
-    let ttft = query.speed_mode.as_deref() == Some("ttft");
-    let tz_aligned = local_tz_aligns_with_30m();
-    let mut acc = OverviewAcc::default();
+    let (ttft, tz_aligned, mut acc) = (query.speed_mode.as_deref() == Some("ttft"), local_tz_aligns_with_30m(), OverviewAcc::default());
     if tz_aligned && can_use_rollup_30m(query) && sync_usage_rollups(connection)? {
-        if let Some(split) = plan_bucket_split(query.start.as_deref().and_then(parse_timestamp_millis), query.end.as_deref().and_then(parse_timestamp_millis), BUCKET_30M_MS) {
+        if let Some(split) = query_split(query, BUCKET_30M_MS) {
             if let Some((lo, hi)) = split.full_buckets {
                 let rf = build_rollup_filter(query, "bucket_30m", lo, hi, true);
                 acc.run_query(connection, &format!("SELECT {ROLLUP_30M_COLS} FROM usage_rollups_30m{}", rf.clause), &rf.params, ttft)?;
@@ -391,25 +354,18 @@ pub(super) fn load_usage_cost_groups(connection: &Connection, filter: &UsageSqlF
          COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),COALESCE(SUM(cache_read_tokens),0),COALESCE(SUM(cache_creation_tokens),0),\
          COALESCE(SUM(CASE WHEN ({lc}) THEN input_tokens ELSE 0 END),0),COALESCE(SUM(CASE WHEN ({lc}) THEN output_tokens ELSE 0 END),0),\
          COALESCE(SUM(CASE WHEN ({lc}) THEN cache_read_tokens ELSE 0 END),0),COALESCE(SUM(CASE WHEN ({lc}) THEN cache_creation_tokens ELSE 0 END),0),\
-         COALESCE(SUM(total_tokens),0) FROM usage_events{} GROUP BY 1,2,3,4,5,6,7",
-        filter.clause
+         COALESCE(SUM(total_tokens),0) FROM usage_events{} GROUP BY 1,2,3,4,5,6,7", filter.clause
     );
-    connection.prepare_cached(&sql).map_err(|e| format!("Failed to prepare usage cost query: {e}"))?
-        .query_map(params_from_iter(filter.params.iter()), cost_group_from_row)
-        .map_err(|e| format!("Failed to query usage costs: {e}"))?
-        .collect::<Result<Vec<_>, _>>().map_err(|e| format!("Failed to read usage costs: {e}"))
+    query_vec(connection, &sql, params_from_iter(filter.params.iter()), "Failed to read usage costs", cost_group_from_row)
 }
 
 pub(super) fn load_usage_cost_groups_for_query(connection: &Connection, query: &UsageQuery) -> Result<Vec<UsageCostGroup>, String> {
     if can_use_rollup_30m(query) && sync_usage_rollups(connection)? {
-        if let Some(split) = plan_bucket_split(query.start.as_deref().and_then(parse_timestamp_millis), query.end.as_deref().and_then(parse_timestamp_millis), BUCKET_30M_MS) {
+        if let Some(split) = query_split(query, BUCKET_30M_MS) {
             let mut merged = HashMap::<CostKey, (u64, CostTokens, u64)>::new();
             let mut absorb = |g: UsageCostGroup| {
-                let e = merged.entry((g.model, g.alias, g.service_tier, g.response_service_tier, g.executor_type, g.provider, g.auth_type))
-                    .or_insert_with(|| (0, CostTokens::default(), 0));
-                e.0 = e.0.saturating_add(g.requests);
-                e.1.add_assign(&g.tokens);
-                e.2 = e.2.saturating_add(g.total_tokens);
+                let e = merged.entry((g.model, g.alias, g.service_tier, g.response_service_tier, g.executor_type, g.provider, g.auth_type)).or_insert_with(|| (0, CostTokens::default(), 0));
+                e.0 = e.0.saturating_add(g.requests); e.1.add_assign(&g.tokens); e.2 = e.2.saturating_add(g.total_tokens);
             };
             if let Some((lo, hi)) = split.full_buckets {
                 let rf = build_rollup_filter(query, "bucket_30m", lo, hi, true);
@@ -419,14 +375,9 @@ pub(super) fn load_usage_cost_groups_for_query(connection: &Connection, query: &
                      SUM(long_input_tokens),SUM(long_output_tokens),SUM(long_cache_read_tokens),SUM(long_cache_creation_tokens),SUM(total_tokens) \
                      FROM usage_rollups_30m{} GROUP BY 1,2,3,4,5,6,7", rf.clause
                 );
-                for g in connection.prepare_cached(&sql).map_err(|e| format!("Failed to prepare rollup cost query: {e}"))?
-                    .query_map(params_from_iter(rf.params.iter()), cost_group_from_row)
-                    .map_err(|e| format!("Failed to query rollup costs: {e}"))?
-                { absorb(g.map_err(|e| format!("Failed to read rollup costs: {e}"))?); }
+                for g in query_vec(connection, &sql, params_from_iter(rf.params.iter()), "Failed to read rollup costs", cost_group_from_row)? { absorb(g); }
             }
-            for (s, e) in split.edges {
-                for g in load_usage_cost_groups(connection, &build_edge_filter(query, s, e))? { absorb(g); }
-            }
+            for (s, e) in split.edges { for g in load_usage_cost_groups(connection, &build_edge_filter(query, s, e))? { absorb(g); } }
             return Ok(finalize_cost_groups(merged));
         }
     }
@@ -434,29 +385,25 @@ pub(super) fn load_usage_cost_groups_for_query(connection: &Connection, query: &
 }
 
 pub(super) fn count_usage_events_for_query(connection: &Connection, query: &UsageQuery, filter: &UsageSqlFilter) -> Result<usize, String> {
-    if can_use_rollup_30m(query) && sync_usage_rollups(connection)? {
-        if let Some(split) = plan_bucket_split(query.start.as_deref().and_then(parse_timestamp_millis), query.end.as_deref().and_then(parse_timestamp_millis), BUCKET_30M_MS) {
-            let mut total = 0_u64;
+    let count_sql = |sql: &str, params: &[SqlValue], ctx: &str| -> Result<u64, String> {
+        connection.prepare_cached(sql).and_then(|mut s| s.query_row(params_from_iter(params.iter()), |r| r.get::<_, i64>(0)))
+            .map(from_sql_i64).map_err(db_err(ctx))
+    };
+    let total = if can_use_rollup_30m(query) && sync_usage_rollups(connection)? {
+        if let Some(split) = query_split(query, BUCKET_30M_MS) {
+            let mut sum = 0_u64;
             if let Some((lo, hi)) = split.full_buckets {
                 let rf = build_rollup_filter(query, "bucket_30m", lo, hi, true);
-                let c: i64 = connection.prepare_cached(&format!("SELECT COALESCE(SUM(requests),0) FROM usage_rollups_30m{}", rf.clause))
-                    .and_then(|mut s| s.query_row(params_from_iter(rf.params.iter()), |r| r.get(0)))
-                    .map_err(|e| format!("Failed to count usage rollup events: {e}"))?;
-                total = total.saturating_add(from_sql_i64(c));
+                sum = sum.saturating_add(count_sql(&format!("SELECT COALESCE(SUM(requests),0) FROM usage_rollups_30m{}", rf.clause), &rf.params, "Failed to count usage rollup events")?);
             }
             for (s, e) in split.edges {
                 let ef = build_edge_filter(query, s, e);
-                let c: i64 = connection.prepare_cached(&format!("SELECT COUNT(*) FROM usage_events{}", ef.clause))
-                    .and_then(|mut st| st.query_row(params_from_iter(ef.params.iter()), |r| r.get(0)))
-                    .map_err(|e| format!("Failed to count usage edge events: {e}"))?;
-                total = total.saturating_add(from_sql_i64(c));
+                sum = sum.saturating_add(count_sql(&format!("SELECT COUNT(*) FROM usage_events{}", ef.clause), &ef.params, "Failed to count usage edge events")?);
             }
-            return Ok(total.min(usize::MAX as u64) as usize);
-        }
-    }
-    connection.query_row(&format!("SELECT COUNT(*) FROM usage_events{}", filter.clause), params_from_iter(filter.params.iter()), |r| r.get::<_, i64>(0))
-        .map(|v| from_sql_i64(v).min(usize::MAX as u64) as usize)
-        .map_err(|e| format!("Failed to count SQLite usage events: {e}"))
+            sum
+        } else { count_sql(&format!("SELECT COUNT(*) FROM usage_events{}", filter.clause), &filter.params, "Failed to count SQLite usage events")? }
+    } else { count_sql(&format!("SELECT COUNT(*) FROM usage_events{}", filter.clause), &filter.params, "Failed to count SQLite usage events")? };
+    Ok(total.min(usize::MAX as u64) as usize)
 }
 
 #[derive(Default)]
@@ -473,51 +420,39 @@ struct AnalysisAcc {
 
 impl AnalysisAcc {
     fn add_cat(&mut self, idx: usize, key: String, req: u64, fail: u64, tok: u64) {
-        let c = self.cats[idx].entry(key.clone()).or_insert_with(|| UsageCategory { label: key.clone(), key, ..UsageCategory::default() });
-        c.requests = c.requests.saturating_add(req);
-        c.failures = c.failures.saturating_add(fail);
-        c.tokens = c.tokens.saturating_add(tok);
+        let c = self.cats[idx].entry(key.clone()).or_insert_with(|| UsageCategory { label: key.clone(), key, ..Default::default() });
+        c.requests = c.requests.saturating_add(req); c.failures = c.failures.saturating_add(fail); c.tokens = c.tokens.saturating_add(tok);
     }
-
     fn add_key_label(&mut self, key: &str, remark: String, display: String) {
-        let l = self.key_labels.entry(key.to_string()).or_default();
+        let l = self.key_labels.entry(key.into()).or_default();
         if remark > l.0 { l.0 = remark; }
         if display > l.1 { l.1 = display; }
     }
-
-    fn add_source_meta(&mut self, config: &GuiConfigFile, notes: &HashMap<String, String>, source_key: &str, provider_disp: &str, auth: &str) {
+    fn add_source_meta(&mut self, config: &GuiConfigFile, notes: &HashMap<String, String>, src: &str, prov: &str, auth: &str) {
         if let Some(note) = notes.get(auth) {
-            self.source_notes.entry(source_key.to_string())
-                .and_modify(|cur| { if cur.as_ref() != Some(note) { *cur = None; } })
-                .or_insert_with(|| Some(note.clone()));
+            self.source_notes.entry(src.into()).and_modify(|cur| { if cur.as_ref() != Some(note) { *cur = None; } }).or_insert_with(|| Some(note.clone()));
         }
-        let label = usage_source_display(config, provider_disp, source_key);
-        self.source_labels.entry(source_key.to_string())
-            .and_modify(|cur| { if *cur != label { *cur = usage_source_display(config, "", source_key); } })
-            .or_insert(label);
+        let label = usage_source_display(config, prov, src);
+        self.source_labels.entry(src.into()).and_modify(|cur| { if *cur != label { *cur = usage_source_display(config, "", src); } }).or_insert(label);
     }
-
-    fn add_upstream(&mut self, key: String, provider: &str, source: &str, auth: &str, req: u64, fail: u64, tok: u64) {
+    fn add_upstream(&mut self, key: String, prov: &str, src: &str, auth: &str, req: u64, fail: u64, tok: u64) {
         let u = self.upstreams.entry(key).or_default();
-        if !u.seen {
-            u.max_provider = provider.to_string(); u.max_source = source.to_string(); u.max_auth = auth.to_string(); u.seen = true;
-        } else {
-            if provider > u.max_provider.as_str() { u.max_provider = provider.to_string(); }
-            if source > u.max_source.as_str() { u.max_source = source.to_string(); }
-            if auth > u.max_auth.as_str() { u.max_auth = auth.to_string(); }
+        if !u.seen { u.max_provider = prov.into(); u.max_source = src.into(); u.max_auth = auth.into(); u.seen = true; } else {
+            if prov > u.max_provider.as_str() { u.max_provider = prov.into(); }
+            if src > u.max_source.as_str() { u.max_source = src.into(); }
+            if auth > u.max_auth.as_str() { u.max_auth = auth.into(); }
         }
-        u.requests = u.requests.saturating_add(req);
-        u.failures = u.failures.saturating_add(fail);
-        u.tokens = u.tokens.saturating_add(tok);
+        u.requests = u.requests.saturating_add(req); u.failures = u.failures.saturating_add(fail); u.tokens = u.tokens.saturating_add(tok);
     }
-
-    fn ingest_dim(&mut self, config: &GuiConfigFile, notes: &HashMap<String, String>, dim: i64, k1: String, k2: String, k3: String, failed: i64, canceled: i64, req: u64, tok: u64, e1: String, e2: String) {
+    fn ingest_dim_row(&mut self, config: &GuiConfigFile, notes: &HashMap<String, String>, r: &Row<'_>, off: usize) -> rusqlite::Result<()> {
+        let (dim, k1, k2, k3): (i64, String, String, String) = (r.get(off)?, r.get(off + 1)?, r.get(off + 2)?, r.get(off + 3)?);
+        let (failed, canceled, req, tok) = (r.get::<_, i64>(off + 4)?, r.get::<_, i64>(off + 5)?, from_sql_i64(r.get(off + 6)?), from_sql_i64(r.get(off + 7)?));
+        let (e1, e2): (String, String) = (r.get(off + 8)?, r.get(off + 9)?);
         let fail = if failed != 0 && canceled == 0 { req } else { 0 };
         match dim {
-            0 => self.add_cat(0, k1, req, fail, tok),
-            1 => self.add_cat(1, k1, req, fail, tok),
+            0 | 1 => self.add_cat(dim as usize, k1, req, fail, tok),
             2 => {
-                let src_key = if k1.is_empty() { "Unknown source".to_string() } else { k1 };
+                let src_key = if k1.is_empty() { "Unknown source".into() } else { k1 };
                 let prov_disp = if k2.trim().is_empty() { "Unknown Provider" } else { k2.trim() };
                 self.add_source_meta(config, notes, &src_key, prov_disp, &k3);
                 self.add_cat(2, src_key, req, fail, tok);
@@ -527,13 +462,21 @@ impl AnalysisAcc {
             3 => { self.add_key_label(&k1, e1, e2); self.add_cat(3, k1, req, fail, tok); }
             _ => {}
         }
+        Ok(())
     }
-
+    fn run_dim_query(&mut self, conn: &Connection, sql: &str, params: &[SqlValue], off: usize, config: &GuiConfigFile, notes: &HashMap<String, String>) -> Result<(), String> {
+        let mut stmt = conn.prepare_cached(sql).map_err(db_err("Failed to prepare usage analysis query"))?;
+        let mut rows = stmt.query(params_from_iter(params.iter())).map_err(db_err("Failed to query usage analysis"))?;
+        while let Some(r) = rows.next().map_err(db_err("Failed to read usage analysis"))? {
+            self.ingest_dim_row(config, notes, r, off).map_err(db_err("Failed to parse usage analysis"))?;
+        }
+        Ok(())
+    }
     fn finish(mut self, config: &GuiConfigFile) -> UsageAnalysis {
         let [models, providers, sources, api_keys] = self.cats.map(sorted_usage_categories);
         let sources = sources.into_iter().map(|mut c| {
-            if let Some(Some(note)) = self.source_notes.get(&c.key) { c.label = note.clone(); }
-            else if let Some(label) = self.source_labels.get(&c.key) { c.label = label.clone(); }
+            if let Some(Some(n)) = self.source_notes.get(&c.key) { c.label = n.clone(); }
+            else if let Some(l) = self.source_labels.get(&c.key) { c.label = l.clone(); }
             c
         }).collect();
         let current_keys = usage_api_key_labels(config);
@@ -554,25 +497,15 @@ impl AnalysisAcc {
 pub(super) fn load_usage_analysis_with_notes(connection: &Connection, query: &UsageQuery, config: &GuiConfigFile, notes: &HashMap<String, String>) -> Result<UsageAnalysis, String> {
     let mut acc = AnalysisAcc::default();
     if can_use_rollup_analysis(query) && sync_usage_rollups(connection)? {
-        if let Some(split) = plan_bucket_split(query.start.as_deref().and_then(parse_timestamp_millis), query.end.as_deref().and_then(parse_timestamp_millis), BUCKET_ANALYSIS_MS) {
+        if let Some(split) = query_split(query, BUCKET_ANALYSIS_MS) {
             if let Some((lo, hi)) = split.full_buckets {
                 let rf = build_rollup_filter(query, "bucket_hour", lo, hi, false);
                 let sql = format!("SELECT dim,k1,k2,k3,failed,canceled,SUM(requests),SUM(tokens),MAX(extra1),MAX(extra2) FROM usage_rollups_analysis{} GROUP BY 1,2,3,4,5,6", rf.clause);
-                let mut stmt = connection.prepare_cached(&sql).map_err(|e| format!("Failed to prepare usage analysis rollup query: {e}"))?;
-                let mut rows = stmt.query(params_from_iter(rf.params.iter())).map_err(|e| format!("Failed to query usage analysis rollups: {e}"))?;
-                while let Some(r) = rows.next().map_err(|e| format!("Failed to read usage analysis rollups: {e}"))? {
-                    acc.ingest_dim(config, notes, r.get(0).map_err(|e| e.to_string())?, r.get(1).map_err(|e| e.to_string())?, r.get(2).map_err(|e| e.to_string())?, r.get(3).map_err(|e| e.to_string())?, r.get(4).map_err(|e| e.to_string())?, r.get(5).map_err(|e| e.to_string())?, from_sql_i64(r.get(6).map_err(|e| e.to_string())?), from_sql_i64(r.get(7).map_err(|e| e.to_string())?), r.get(8).map_err(|e| e.to_string())?, r.get(9).map_err(|e| e.to_string())?);
-                }
+                acc.run_dim_query(connection, &sql, &rf.params, 0, config, notes)?;
             }
             for (s, e) in split.edges {
                 let ef = build_edge_filter(query, s, e);
-                for dim in 0..4 {
-                    let mut stmt = connection.prepare_cached(&rollup_analysis_dim_sql(dim, &ef.clause)).map_err(|e| format!("Failed to prepare usage analysis edge query: {e}"))?;
-                    let mut rows = stmt.query(params_from_iter(ef.params.iter())).map_err(|e| format!("Failed to query usage analysis edge: {e}"))?;
-                    while let Some(r) = rows.next().map_err(|e| format!("Failed to read usage analysis edge: {e}"))? {
-                        acc.ingest_dim(config, notes, r.get(1).map_err(|e| e.to_string())?, r.get(2).map_err(|e| e.to_string())?, r.get(3).map_err(|e| e.to_string())?, r.get(4).map_err(|e| e.to_string())?, r.get(5).map_err(|e| e.to_string())?, r.get(6).map_err(|e| e.to_string())?, from_sql_i64(r.get(7).map_err(|e| e.to_string())?), from_sql_i64(r.get(8).map_err(|e| e.to_string())?), r.get(9).map_err(|e| e.to_string())?, r.get(10).map_err(|e| e.to_string())?);
-                    }
-                }
+                for dim in 0..4 { acc.run_dim_query(connection, &rollup_analysis_dim_sql(dim, &ef.clause), &ef.params, 1, config, notes)?; }
             }
             return Ok(acc.finish(config));
         }
@@ -584,23 +517,20 @@ pub(super) fn load_usage_analysis_with_notes(connection: &Connection, query: &Us
          COUNT(*), COALESCE(SUM(CASE WHEN failed != 0 AND canceled = 0 THEN 1 ELSE 0 END),0), COALESCE(SUM(total_tokens),0), TRIM(auth_index), \
          {USAGE_UPSTREAM_SQL}, MAX(provider), MAX(source) FROM usage_events{} GROUP BY 1,2,3,4,10,11", f.clause
     );
-    let mut stmt = connection.prepare_cached(&sql).map_err(|e| format!("Failed to prepare usage analytics query: {e}"))?;
-    let mut rows = stmt.query(params_from_iter(f.params.iter())).map_err(|e| format!("Failed to query usage analytics: {e}"))?;
+    let mut stmt = connection.prepare_cached(&sql).map_err(db_err("Failed to prepare usage analytics query"))?;
+    let mut rows = stmt.query(params_from_iter(f.params.iter())).map_err(db_err("Failed to query usage analytics"))?;
     (|| -> rusqlite::Result<()> {
         while let Some(r) = rows.next()? {
             let (req, fail, tok) = (from_sql_i64(r.get(6)?), from_sql_i64(r.get(7)?), from_sql_i64(r.get(8)?));
             let (prov, src, auth): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(9)?);
             acc.add_source_meta(config, notes, &src, &prov, &auth);
-            acc.add_cat(0, r.get(0)?, req, fail, tok);
-            acc.add_cat(1, prov, req, fail, tok);
-            acc.add_cat(2, src, req, fail, tok);
+            acc.add_cat(0, r.get(0)?, req, fail, tok); acc.add_cat(1, prov, req, fail, tok); acc.add_cat(2, src, req, fail, tok);
             let k3: String = r.get(3)?;
-            acc.add_key_label(&k3, r.get(4)?, r.get(5)?);
-            acc.add_cat(3, k3, req, fail, tok);
+            acc.add_key_label(&k3, r.get(4)?, r.get(5)?); acc.add_cat(3, k3, req, fail, tok);
             acc.add_upstream(r.get(10)?, &r.get::<_, String>(11)?, &r.get::<_, String>(12)?, &auth, req, fail, tok);
         }
         Ok(())
-    })().map_err(|e| format!("Failed to read usage analytics: {e}"))?;
+    })().map_err(db_err("Failed to read usage analytics"))?;
     Ok(acc.finish(config))
 }
 
@@ -611,8 +541,7 @@ mod tests {
     use std::time::Instant;
 
     fn load_raw_overview(conn: &Connection, q: &UsageQuery) -> Result<UsageOverview, String> {
-        let mut acc = OverviewAcc::default();
-        let f = build_usage_filter(q);
+        let (mut acc, f) = (OverviewAcc::default(), build_usage_filter(q));
         acc.run_query(conn, &rollup_30m_select_sql(&f.clause, true), &f.params, q.speed_mode.as_deref() == Some("ttft"))?;
         acc.finish(conn, q)
     }
@@ -622,16 +551,13 @@ mod tests {
         for k in ["totalRequests", "successCount", "failureCount", "canceledCount", "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheCreationTokens", "totalTokens", "tpsSampleCount", "pricedRequests", "timeline"] {
             assert_eq!(va[k], vb[k], "mismatch on {k}");
         }
-        assert!((a.estimated_cost - b.estimated_cost).abs() < 1e-9);
-        assert!((a.tps - b.tps).abs() < 1e-6);
-        assert!((a.rpm - b.rpm).abs() < 1e-6);
+        assert!((a.estimated_cost - b.estimated_cost).abs() < 1e-9 && (a.tps - b.tps).abs() < 1e-6 && (a.rpm - b.rpm).abs() < 1e-6);
     }
 
     #[test]
     fn rollups_match_raw_queries_across_boundaries_filters_and_mutations() {
-        let mut conn = Connection::open_in_memory().unwrap();
+        let (mut conn, config) = (Connection::open_in_memory().unwrap(), GuiConfigFile::default());
         initialize_usage_schema(&conn).unwrap();
-        let config = GuiConfigFile::default();
         let ts = ["2026-09-25T00:05:00Z", "2026-09-25T00:29:59Z", "2026-09-25T00:30:00Z", "2026-09-25T01:15:00Z", "2026-09-25T01:45:00Z", "2026-09-25T02:10:00Z", "2026-09-25T07:55:00Z"];
         let batch: Vec<_> = ts.iter().enumerate().map(|(i, t)| {
             let mut r = sample_record(&format!("r-{i}"), t, if i % 2 == 0 { "gpt-5" } else { "claude-sonnet-4-5" });
@@ -677,12 +603,9 @@ mod tests {
     #[test]
     #[ignore = "Run explicitly with `cargo test --release -p ecpa-usage benchmark_usage_dashboard -- --ignored --nocapture`"]
     fn benchmark_usage_dashboard_10k_100k_300k() {
-        let mut conn = Connection::open_in_memory().unwrap();
+        let (mut conn, config, base_ms) = (Connection::open_in_memory().unwrap(), GuiConfigFile::default(), 1_788_566_400_000_i64);
         initialize_usage_schema(&conn).unwrap();
-        let config = GuiConfigFile::default();
-        let base_ms: i64 = 1_788_566_400_000;
-        let models = ["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro", "deepseek-chat", "o3-mini"];
-        let providers = ["openai", "anthropic", "google", "deepseek", "xai"];
+        let (models, providers) = (["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro", "deepseek-chat", "o3-mini"], ["openai", "anthropic", "google", "deepseek", "xai"]);
         let mut inserted = 0usize;
         for size in [10_000usize, 100_000, 300_000] {
             let tx = conn.transaction().unwrap();
