@@ -72,8 +72,10 @@ fn assert_cpa_mode(home: &TestHome, oauth: bool) {
     let cfg = home.config();
     let p = &cfg["model_providers"]["cpa-gui"];
     assert_eq!((cfg["model_provider"].as_str(), p["base_url"].as_str(), p["experimental_bearer_token"].as_str(),
-        p.get("requires_openai_auth").and_then(toml::Value::as_bool), p.get("env_key").is_none()),
-        (Some("cpa-gui"), Some("http://127.0.0.1:8317/v1"), Some("test-api-key"), oauth.then_some(true), true));
+        p.get("requires_openai_auth").and_then(toml::Value::as_bool),
+        p.get("supports_standalone_web_search").and_then(toml::Value::as_bool),
+        p.get("env_key").is_none()),
+        (Some("cpa-gui"), Some("http://127.0.0.1:8317/v1"), Some("test-api-key"), oauth.then_some(true), Some(true), true));
     assert_eq!(home.inspected(), (true, Some("cpa-alias".into()), oauth));
 }
 
