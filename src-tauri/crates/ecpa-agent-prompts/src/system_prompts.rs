@@ -36,7 +36,7 @@ const MAX_REWRITE_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// kernel would downgrade the client connection, so both activation paths refuse it.
 const TLS_LOOPBACK_UNSUPPORTED: &str = "Custom system prompts need the loopback prompt proxy, which only listens over plain HTTP. Turn off TLS for the local kernel first, then save the prompt again.";
 
-pub(crate) const SYSTEM_PROMPT_CLIENTS: [&str; 15] = [
+pub(crate) const SYSTEM_PROMPT_CLIENTS: [&str; 16] = [
     "claude-code",
     "claude-desktop",
     "deepseek-harness",
@@ -52,6 +52,7 @@ pub(crate) const SYSTEM_PROMPT_CLIENTS: [&str; 15] = [
     "kimi-code",
     "openclaw",
     "hermes",
+    "stepcode",
 ];
 
 const ZCODE_DEFAULT_SYSTEM_PROMPT: &str = "\
@@ -542,6 +543,9 @@ Use your configured tools and workspace context to complete tasks accurately and
         "hermes" => "\
 You are Hermes Agent, an autonomous AI agent.
 Execute tasks methodically using available tools, verify results, and communicate concisely.",
+        "stepcode" => "\
+You are StepCode, an interactive terminal coding agent developed by StepFun.
+You help with software engineering tasks in the current workspace: reading and changing code, running commands, and answering questions about the codebase. Optimize for correctness first, concision second, speed third.",
         _ => "You are a helpful AI coding assistant.",
     }
 }
@@ -751,8 +755,17 @@ pub(crate) async fn sync_zcode_catalog_model_prompts(
     Ok(())
 }
 
+fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 fn record_observed_prompt(client_id: &str, observed: &str) {
-    let trimmed = observed.trim();
+    let normalized = normalize_line_endings(observed);
+    let trimmed = normalized.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_PROMPT_BYTES {
         return;
     }
@@ -771,6 +784,7 @@ fn is_dynamic_context_text(text: &str) -> bool {
     let trimmed = text.trim_start();
     trimmed.starts_with("<env>")
         || trimmed.starts_with("<environment_context>")
+        || trimmed.starts_with("<project_context>")
         || trimmed.starts_with("Here is useful information about the environment")
         || trimmed.starts_with("# Environment\n")
         || trimmed.starts_with("# Environment\r\n")
@@ -778,6 +792,7 @@ fn is_dynamic_context_text(text: &str) -> bool {
         || trimmed.starts_with("# Memory\r\n")
         || trimmed.starts_with("# ZCode Desktop Context")
         || trimmed.starts_with("Current date:")
+        || trimmed.starts_with("Current working directory:")
         || trimmed.starts_with("Today's date is ")
         || trimmed.starts_with("gitStatus:")
         || trimmed.starts_with("<system-reminder>")
@@ -800,6 +815,153 @@ fn split_inline_dynamic_tail(text: &str) -> (&str, Option<&str>) {
         }
     }
     (text, None)
+}
+
+// Extracts a block bounded by full-line opening and closing markers in LF-normalized text.
+fn take_line_bounded_section(
+    text: &str,
+    start_line: &str,
+    end_line: &str,
+    stop_before_line: Option<&str>,
+    match_last_end: bool,
+    join_with_single_newline: bool,
+) -> (String, Option<String>) {
+    let mut line_spans: Vec<(usize, usize, &str)> = Vec::new();
+    let mut offset = 0;
+    for raw_line in text.split('\n') {
+        let start = offset;
+        let end = start + raw_line.len();
+        line_spans.push((start, end, raw_line.trim()));
+        offset = end + 1;
+    }
+
+    let search_limit = stop_before_line
+        .and_then(|stop| {
+            line_spans
+                .iter()
+                .position(|(_, _, trimmed)| *trimmed == stop)
+        })
+        .unwrap_or(line_spans.len());
+    let slice = &line_spans[..search_limit];
+
+    let Some(open_idx) = slice
+        .iter()
+        .position(|(_, _, trimmed)| *trimmed == start_line)
+    else {
+        return (text.to_string(), None);
+    };
+    let rel_close = if match_last_end {
+        slice[open_idx + 1..]
+            .iter()
+            .rposition(|(_, _, trimmed)| *trimmed == end_line)
+    } else {
+        slice[open_idx + 1..]
+            .iter()
+            .position(|(_, _, trimmed)| *trimmed == end_line)
+    };
+    let Some(rel_close) = rel_close else {
+        return (text.to_string(), None);
+    };
+    let close_idx = open_idx + 1 + rel_close;
+
+    let byte_start = slice[open_idx].0;
+    let byte_end = slice[close_idx].1;
+    let extracted = text[byte_start..byte_end].trim().to_string();
+    let before = text[..byte_start].trim_end_matches('\n');
+    let after = text[byte_end..].trim_start_matches('\n');
+    let joined = match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => after.to_string(),
+        (false, true) => before.to_string(),
+        (false, false) => {
+            let sep = if join_with_single_newline {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            format!("{before}{sep}{after}")
+        }
+    };
+    (joined, (!extracted.is_empty()).then_some(extracted))
+}
+
+// Splits StepCode's static operating contract from dynamic workspace instructions, skills, environment, and cwd.
+fn split_stepcode_system_prompt(normalized: &str) -> Option<(String, Option<String>)> {
+    let trimmed = normalized.trim_end_matches('\n');
+    let last_line = trimmed.rsplit('\n').next().unwrap_or(trimmed).trim();
+    let has_trailing_cwd = last_line.starts_with("Current working directory: ");
+    let has_stepcode_markers = trimmed.contains("# StepCode operating contract")
+        || trimmed
+            .lines()
+            .any(|line| line.trim() == "<project_context>")
+        || has_trailing_cwd;
+    if !has_stepcode_markers {
+        return None;
+    }
+
+    let mut remaining = trimmed.to_string();
+    let mut trailing_cwd: Option<String> = None;
+    if has_trailing_cwd {
+        trailing_cwd = Some(last_line.to_string());
+        if let Some(idx) = remaining.rfind('\n') {
+            remaining.truncate(idx);
+        } else {
+            remaining.clear();
+        }
+    }
+
+    let mut dynamic_parts: Vec<String> = Vec::new();
+    let (next, project_ctx) = take_line_bounded_section(
+        &remaining,
+        "<project_context>",
+        "</project_context>",
+        Some("# StepCode operating contract"),
+        true,
+        false,
+    );
+    remaining = next;
+    if let Some(part) = project_ctx {
+        dynamic_parts.push(part);
+    }
+
+    let (next, skills_ctx) = take_line_bounded_section(
+        &remaining,
+        "The following skills provide specialized instructions for specific tasks.",
+        "</available_skills>",
+        Some("# StepCode operating contract"),
+        false,
+        false,
+    );
+    remaining = next;
+    if let Some(part) = skills_ctx {
+        dynamic_parts.push(part);
+    }
+
+    let (next, env_ctx) =
+        take_line_bounded_section(&remaining, "<env>", "</env>", None, false, true);
+    remaining = next;
+    if let Some(part) = env_ctx {
+        dynamic_parts.push(part);
+    }
+
+    if let Some(cwd_line) = trailing_cwd.filter(|line| !line.is_empty()) {
+        dynamic_parts.push(cwd_line);
+    }
+
+    let base = remaining.trim().to_string();
+    let tail = (!dynamic_parts.is_empty()).then(|| dynamic_parts.join("\n\n"));
+    Some((base, tail))
+}
+
+fn split_client_inline_dynamic(client_id: &str, text: &str) -> (String, Option<String>) {
+    let normalized = normalize_line_endings(text);
+    if client_id == "stepcode" {
+        if let Some(split) = split_stepcode_system_prompt(&normalized) {
+            return split;
+        }
+    }
+    let (base, tail) = split_inline_dynamic_tail(&normalized);
+    (base.to_string(), tail.map(str::to_string))
 }
 
 fn apply_rule_text(existing_base: &str, rule: &AgentSystemPromptRule) -> String {
@@ -831,6 +993,10 @@ fn is_utility_system_prompt(text: &str) -> bool {
         || lower.starts_with("write a concise")
         || lower.starts_with("summarize this coding conversation")
         || lower.starts_with("you are a helpful ai assistant tasked with summarizing")
+        || lower.starts_with("you are a context summarization assistant")
+        || lower.starts_with(
+            "you are a prompt engineering expert specializing in improving user prompts",
+        )
 }
 
 /// System prompts of helper calls that only reshape content: web search, titles, summaries.
@@ -953,8 +1119,8 @@ fn rewrite_anthropic_messages_json(
             if is_utility_system_prompt(s) {
                 return None;
             }
-            let (base, tail) = split_inline_dynamic_tail(s);
-            static_parts.push(base.to_string());
+            let (base, tail) = split_client_inline_dynamic(client_id, s);
+            static_parts.push(base);
             if let Some(tail_text) = tail {
                 dynamic_blocks.push(json!({ "type": "text", "text": tail_text }));
             }
@@ -1083,10 +1249,10 @@ fn rewrite_openai_chat_json(
         if saw_dynamic {
             dynamic_messages.push(messages[msg_idx].clone());
         } else if pos == 0 && sys_indices.len() == 1 {
-            let (base, tail) = split_inline_dynamic_tail(&text);
-            static_parts.push(base.to_string());
+            let (base, tail) = split_client_inline_dynamic(client_id, &text);
+            static_parts.push(base);
             if let Some(t) = tail {
-                inline_dynamic_tail = Some(t.to_string());
+                inline_dynamic_tail = Some(t);
             }
         } else if !text.is_empty() {
             static_parts.push(text);
@@ -1149,15 +1315,15 @@ fn rewrite_openai_responses_json(
             return None;
         }
         let rule = cfg.resolve_rule(model.as_deref())?;
-        let (base, tail) = split_inline_dynamic_tail(&existing);
-        let mut rewritten = apply_rule_text(base, rule);
+        let (base, tail) = split_client_inline_dynamic(client_id, &existing);
+        let mut rewritten = apply_rule_text(&base, rule);
         if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context)
             && tail.is_some()
         {
             rewritten = format!("{rewritten}\n\n{}", tail.unwrap());
         }
         root.insert("instructions".to_string(), Value::String(rewritten));
-        return Some((!base.trim().is_empty()).then_some(base.to_string()));
+        return Some((!base.trim().is_empty()).then_some(base));
     }
 
     let rule = cfg.resolve_rule(model.as_deref())?;
@@ -1172,8 +1338,8 @@ fn rewrite_openai_responses_json(
                 if is_utility_system_prompt(&existing) {
                     return None;
                 }
-                let (base, tail) = split_inline_dynamic_tail(&existing);
-                let mut rewritten = apply_rule_text(base, rule);
+                let (base, tail) = split_client_inline_dynamic(client_id, &existing);
+                let mut rewritten = apply_rule_text(&base, rule);
                 if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context)
                     && tail.is_some()
                 {
@@ -1182,7 +1348,7 @@ fn rewrite_openai_responses_json(
                 if let Some(obj) = first.as_object_mut() {
                     obj.insert("content".to_string(), Value::String(rewritten));
                 }
-                return Some((!base.trim().is_empty()).then_some(base.to_string()));
+                return Some((!base.trim().is_empty()).then_some(base));
             }
         }
     }
@@ -1237,7 +1403,8 @@ fn rewrite_gemini_json(
     }
 
     let rule = cfg.resolve_rule(model.as_deref())?;
-    let (base, tail) = split_inline_dynamic_tail(&existing);
+    let normalized_existing = normalize_line_endings(&existing);
+    let (base, tail) = split_inline_dynamic_tail(&normalized_existing);
     let mut rewritten = apply_rule_text(base, rule);
     if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context) && tail.is_some()
     {
@@ -2104,7 +2271,23 @@ fn sync_configured_agent_origin(
                 }
             }
         }
-        AgentClient::Codex | AgentClient::StepCode => {}
+        AgentClient::StepCode => {
+            if after.len() >= 2 {
+                if let Some(text) = before
+                    .get(1)
+                    .and_then(|(_, b)| b.as_deref())
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                {
+                    if let Ok(Some(rendered)) =
+                        sync_stepcode_managed_origin(text, old_origin, new_origin)
+                    {
+                        after[1].1 = Some(rendered.into_bytes());
+                        any_changed = true;
+                    }
+                }
+            }
+        }
+        AgentClient::Codex => {}
     }
 
     if !any_changed {
