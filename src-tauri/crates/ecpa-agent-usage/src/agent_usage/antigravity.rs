@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use super::{
-    collect_files_under, env_path, file_mtime, file_name_str, first_timestamp,
+    collect_files_under, env_path, estimated_latency_ms, file_mtime, file_name_str, first_timestamp,
     for_each_jsonl_bytes, for_each_sqlite_row, has_ext, is_non_empty_regular_file,
     is_regular_dir, opt_u64, par_map, record_sample, sanitize_model_name, sqlite_table_exists,
     with_sqlite_readonly, FileDelta, UsageCounter, MAX_MODEL_NAME_CHARS,
@@ -256,6 +256,7 @@ struct NativeModelIndex {
     exact_by_step: HashMap<u64, String>,
     range_by_step: BTreeMap<u64, String>,
     default: Option<String>,
+    timing_by_step: HashMap<u64, u64>,
 }
 
 impl NativeModelIndex {
@@ -268,6 +269,10 @@ impl NativeModelIndex {
         }
         self.default.as_deref()
     }
+
+    fn timing_for_step(&self, step: Option<u64>) -> Option<u64> {
+        self.timing_by_step.get(&step?).copied()
+    }
 }
 
 fn load_native_model_index(path: &Path) -> Option<NativeModelIndex> {
@@ -277,19 +282,24 @@ fn load_native_model_index(path: &Path) -> Option<NativeModelIndex> {
 
 fn read_native_database(conn: &Connection) -> Result<Option<NativeModelIndex>, ()> {
     if !sqlite_table_exists(conn, "gen_metadata") { return Ok(None); }
-    let (mut gen_models, mut range_by_step, mut counts) = (HashMap::new(), BTreeMap::new(), BTreeMap::<String, u64>::new());
+    let (mut gen_models, mut gen_timings, mut range_by_step, mut counts) =
+        (HashMap::new(), HashMap::new(), BTreeMap::new(), BTreeMap::<String, u64>::new());
     for_each_sqlite_row(
         conn, "SELECT idx, data FROM gen_metadata ORDER BY idx",
         |r| Ok((r.get::<_, i64>(0)?, match r.get_ref(1)? { ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(), _ => Vec::new() })),
         |(idx, data)| {
-            if let Some((Some(model), last_step)) = parse_generation_blob(&data) {
+            let parsed = parse_generation_blob(&data);
+            if let Some(model) = parsed.model {
                 *counts.entry(model.clone()).or_default() += 1;
                 if let Ok(u) = u64::try_from(idx) { gen_models.insert(u, model.clone()); }
-                if let Some(ls) = last_step { range_by_step.insert(ls, model); }
+                if let Some(ls) = parsed.last_step { range_by_step.insert(ls, model); }
+            }
+            if let (Ok(u), Some(latency_ms)) = (u64::try_from(idx), parsed.latency_ms) {
+                gen_timings.insert(u, latency_ms);
             }
         },
     )?;
-    let mut exact_by_step = HashMap::new();
+    let (mut exact_by_step, mut timing_by_step) = (HashMap::new(), HashMap::new());
     if sqlite_table_exists(conn, "steps") {
         let _ = for_each_sqlite_row(
             conn, "SELECT idx, metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL",
@@ -297,12 +307,14 @@ fn read_native_database(conn: &Connection) -> Result<Option<NativeModelIndex>, (
             |(step_idx, bytes)| {
                 if let (Ok(step), Some(gen_idx)) = (u64::try_from(step_idx), decode_step_generation_index(&bytes)) {
                     if let Some(model) = gen_models.get(&gen_idx) { exact_by_step.insert(step, model.clone()); }
+                    if let Some(&latency_ms) = gen_timings.get(&gen_idx) { timing_by_step.insert(step, latency_ms); }
                 }
             },
         );
     }
     let default = counts.into_iter().max_by(|l, r| l.1.cmp(&r.1).then_with(|| r.0.cmp(&l.0))).map(|(m, _)| m);
-    Ok((!exact_by_step.is_empty() || !range_by_step.is_empty() || default.is_some()).then_some(NativeModelIndex { exact_by_step, range_by_step, default }))
+    let has_any = !exact_by_step.is_empty() || !range_by_step.is_empty() || default.is_some() || !timing_by_step.is_empty();
+    Ok(has_any.then_some(NativeModelIndex { exact_by_step, range_by_step, default, timing_by_step }))
 }
 
 fn decode_step_generation_index(data: &[u8]) -> Option<u64> {
@@ -321,9 +333,16 @@ fn decode_step_generation_index(data: &[u8]) -> Option<u64> {
     None
 }
 
-fn parse_generation_blob(data: &[u8]) -> Option<(Option<String>, Option<u64>)> {
-    let (mut base, mut tiered, mut last_step) = (None, None, None);
-    scan_gen_response(data, 0, &mut base, &mut tiered, &mut last_step);
+#[derive(Default)]
+struct ParsedGeneration {
+    model: Option<String>,
+    last_step: Option<u64>,
+    latency_ms: Option<u64>,
+}
+
+fn parse_generation_blob(data: &[u8]) -> ParsedGeneration {
+    let (mut base, mut tiered, mut last_step, mut first_token_ms, mut streaming_ms) = (None, None, None, None, None);
+    scan_gen_response(data, 0, &mut base, &mut tiered, &mut last_step, &mut first_token_ms, &mut streaming_ms);
     let orch_mapped = match base.as_deref() {
         Some("gemini-flash-worker-agy") => Some("gemini-4-hydrogen"),
         Some(b) if b.starts_with("gemini-pro-orchestrator") => orchestrator_base_model(b),
@@ -335,10 +354,17 @@ fn parse_generation_blob(data: &[u8]) -> Option<(Option<String>, Option<u64>)> {
     });
     let model = [tiered.map(|m| model_id_of(&m)), orch_mapped.map(str::to_string), base.map(|m| model_id_of(&m))]
         .into_iter().flatten().find(|m| is_valid_model_id(m));
-    (model.is_some() || last_step.is_some()).then_some((model, last_step))
+    let latency_ms = first_token_ms
+        .zip(streaming_ms)
+        .and_then(|(first, stream)| first.checked_add(stream))
+        .and_then(|total| estimated_latency_ms(0, total));
+    ParsedGeneration { model, last_step, latency_ms }
 }
 
-fn scan_gen_response(data: &[u8], depth: usize, base: &mut Option<String>, tiered: &mut Option<String>, last_step: &mut Option<u64>) {
+fn scan_gen_response(
+    data: &[u8], depth: usize, base: &mut Option<String>, tiered: &mut Option<String>,
+    last_step: &mut Option<u64>, first_token_ms: &mut Option<i64>, streaming_ms: &mut Option<i64>,
+) {
     if depth > 1 { return; }
     let mut cursor = 0;
     let non_placeholder = |p: &[u8]| std::str::from_utf8(p).ok().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("MODEL_PLACEHOLDER_")).map(str::to_string);
@@ -346,13 +372,29 @@ fn scan_gen_response(data: &[u8], depth: usize, base: &mut Option<String>, tiere
         let Some((field, wire, payload, _)) = read_pb_field(data, &mut cursor) else { break };
         if wire != 2 { continue; }
         match field {
+            11 if first_token_ms.is_none() => *first_token_ms = decode_pb_duration_ms(payload),
+            12 if streaming_ms.is_none() => *streaming_ms = decode_pb_duration_ms(payload),
             19 if base.is_none() => *base = non_placeholder(payload),
             21 if tiered.is_none() => *tiered = non_placeholder(payload),
             20 => if let Some((k, v)) = parse_pb_map_entry(payload) { if k == "last_step_index" { *last_step = v.parse().ok(); } }
-            1 if depth == 0 => scan_gen_response(payload, depth + 1, base, tiered, last_step),
+            1 if depth == 0 => scan_gen_response(payload, depth + 1, base, tiered, last_step, first_token_ms, streaming_ms),
             _ => {}
         }
     }
+}
+
+/// Decodes `google.protobuf.Duration` (field 1: int64 seconds, field 2: int32 nanos) into milliseconds.
+fn decode_pb_duration_ms(data: &[u8]) -> Option<i64> {
+    let (mut seconds, mut nanos, mut cursor) = (0i64, 0i32, 0);
+    while cursor < data.len() {
+        let (field, wire, _, varint) = read_pb_field(data, &mut cursor)?;
+        if wire == 0 {
+            if field == 1 { seconds = varint? as i64; }
+            else if field == 2 { nanos = (varint? as u32) as i32; }
+        }
+    }
+    let ms = seconds.checked_mul(1000)?.checked_add(i64::from(nanos) / 1_000_000)?;
+    (ms >= 0).then_some(ms)
 }
 
 fn parse_pb_map_entry(data: &[u8]) -> Option<(String, String)> {
@@ -421,6 +463,8 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
     for (step, row) in ordered {
         if !row.is_countable() { continue; }
         let Some(counter) = row.extract_tokens() else { continue };
+        let latency_ms = native_index.as_ref().and_then(|idx| idx.timing_for_step(step));
+        let counter = counter.with_estimated_latency_ms(latency_ms);
         let Some(time) = first_timestamp(&[&row.timestamp, &row.time, &row.created_at, &row.created_at_camel, &row.date], mtime) else { continue };
         let explicit = row.model.as_deref().and_then(parse_model_label);
         let selected = step.and_then(|s| selection_by_step.range(..=s).next_back().map(|(_, m)| m.clone())).or_else(|| fallback_selection.clone());
@@ -434,4 +478,77 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         record_sample(delta, time, resolved, counter);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    fn pb_varint(mut v: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 { b |= 0x80; }
+            out.push(b);
+            if v == 0 { return out; }
+        }
+    }
+    fn pb_len(f: u64, p: &[u8]) -> Vec<u8> { [pb_varint((f << 3) | 2), pb_varint(p.len() as u64), p.to_vec()].concat() }
+    fn pb_u64(f: u64, v: u64) -> Vec<u8> { [pb_varint(f << 3), pb_varint(v)].concat() }
+    fn pb_duration(seconds: u64, nanos: u64) -> Vec<u8> {
+        let mut buf = Vec::new();
+        if seconds > 0 { buf.extend(pb_u64(1, seconds)); }
+        if nanos > 0 { buf.extend(pb_u64(2, nanos)); }
+        buf
+    }
+
+    #[test]
+    fn extracts_protobuf_first_token_and_streaming_latency_per_step() {
+        let dir = std::env::temp_dir().join(format!("ecpa-agy-speed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let logs = dir.join("brain/sess-speed/.system_generated/logs");
+        let convs = dir.join("conversations");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&convs).unwrap();
+
+        let ts = chrono::Local.with_ymd_and_hms(2026, 10, 29, 12, 0, 0).unwrap().to_rfc3339();
+        let transcript = logs.join("transcript.jsonl");
+        let lines = [
+            json!({"type": "PLANNER_RESPONSE", "status": "DONE", "step_index": 1, "model": "gemini-3.1-pro-preview", "timestamp": ts, "input_tokens": 800, "output_tokens": 400}),
+            json!({"type": "PLANNER_RESPONSE", "status": "DONE", "step_index": 2, "model": "gemini-3.1-pro-preview", "timestamp": ts, "input_tokens": 500, "output_tokens": 150}),
+            json!({"type": "PLANNER_RESPONSE", "status": "DONE", "step_index": 3, "model": "gemini-3.1-pro-preview", "timestamp": ts, "input_tokens": 500, "output_tokens": 300}),
+        ];
+        fs::write(&transcript, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+
+        let conn = Connection::open(convs.join("sess-speed.db")).unwrap();
+        conn.execute_batch("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);").unwrap();
+        // gen 0: first_token = 5.220s, streaming = 0.435s => 5655ms
+        let mut inner0 = pb_len(19, b"gemini-3.1-pro-preview");
+        inner0.extend(pb_len(11, &pb_duration(5, 220_000_000)));
+        inner0.extend(pb_len(12, &pb_duration(0, 435_000_000)));
+        let gen0 = pb_len(1, &inner0);
+        // gen 1: first_token = 1s, streaming = 1s => 2000ms (step 2 has only 150 output tokens -> filtered by 200-token guard)
+        let mut inner1 = pb_len(19, b"gemini-3.1-pro-preview");
+        inner1.extend(pb_len(11, &pb_duration(1, 0)));
+        inner1.extend(pb_len(12, &pb_duration(1, 0)));
+        let gen1 = pb_len(1, &inner1);
+        conn.execute("INSERT INTO gen_metadata (idx, data) VALUES (0, ?1), (1, ?2)", (&gen0, &gen1)).unwrap();
+        // step 1 -> gen 0 (omitted varint = 0), step 2 -> gen 1, step 3 has no native step row (no timing)
+        let step1_meta = pb_len(20, &[]);
+        let step2_meta = pb_len(20, &pb_u64(3, 1));
+        conn.execute("INSERT INTO steps (idx, step_type, metadata) VALUES (1, 15, ?1), (2, 15, ?2)", (&step1_meta, &step2_meta)).unwrap();
+        drop(conn);
+
+        let mut delta = FileDelta::default();
+        read_file(&transcript, &mut delta).unwrap();
+        let c = delta.daily.get(&("2026-10-29".into(), "gemini-3.1-pro-preview".into())).unwrap();
+        assert_eq!(c.output_tokens, 850);
+        assert_eq!(c.est_speed_output_tokens, 400);
+        assert_eq!(c.est_speed_duration_ms, 5655);
+        assert_eq!((c.speed_output_tokens, c.speed_generation_ms), (0, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

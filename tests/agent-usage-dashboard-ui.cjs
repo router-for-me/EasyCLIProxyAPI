@@ -12,12 +12,27 @@ const now = new Date();
 const key = value => [value.getFullYear(), String(value.getMonth() + 1).padStart(2, '0'), String(value.getDate()).padStart(2, '0')].join('-');
 const date = key(now);
 const previous = key(new Date(now.getTime() - 86400000));
-const counter = { inputTokens: 12000, outputTokens: 5000, cacheReadTokens: 1500, cacheCreationTokens: 500, reasoningOutputTokens: 0, totalTokens: 19000, costUSD: 0.1234, samples: 12, days: 1 };
+const counter = { inputTokens: 12000, outputTokens: 5000, cacheReadTokens: 1500, cacheCreationTokens: 500, reasoningOutputTokens: 0, totalTokens: 19000, costUSD: 0.1234, samples: 12, days: 1, speedOutputTokens: 0, speedGenerationMs: 0, estSpeedOutputTokens: 0, estSpeedDurationMs: 0 };
 const zero = { ...counter, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, costUSD: 0, samples: 0, days: 0 };
+const speedFor = source => source === 'codex'
+  ? { speedOutputTokens: 4200, speedGenerationMs: 100000, estSpeedOutputTokens: 2000, estSpeedDurationMs: 80000 }
+  : source === 'claude'
+    ? { speedOutputTokens: 0, speedGenerationMs: 0, estSpeedOutputTokens: 2500, estSpeedDurationMs: 100000 }
+    : { speedOutputTokens: 0, speedGenerationMs: 0, estSpeedOutputTokens: 0, estSpeedDurationMs: 0 };
 const days = Array.from({ length: 7 }, (_, index) => key(new Date(now.getTime() - (6 - index) * 86400000)));
 const active = new Set([previous, date]);
-const timeline = days.map(day => ({ bucket: day, ...(active.has(day) ? counter : zero) }));
-const model = (name, priced) => ({ model: name, ...counter, priced, prompt: priced ? 3 : null, completion: priced ? 15 : null, cacheRead: priced ? 0.3 : null, cacheCreation: priced ? 3.75 : null, costUSD: priced ? 0.1234 : 0 });
+const timeline = days.map(day => ({
+  bucket: day,
+  ...(active.has(day)
+    ? {
+      ...counter,
+      ...(day === date
+        ? { speedOutputTokens: 4200, speedGenerationMs: 100000 }
+        : { estSpeedOutputTokens: 500, estSpeedDurationMs: 1000000 }),
+    }
+    : zero),
+}));
+const model = (name, priced, speed = {}) => ({ model: name, ...counter, ...speed, priced, prompt: priced ? 3 : null, completion: priced ? 15 : null, cacheRead: priced ? 0.3 : null, cacheCreation: priced ? 3.75 : null, costUSD: priced ? 0.1234 : 0 });
 const statusOf = source => source === 'codex' || source === 'claude' ? 'ok' : source === 'zcode' ? 'error' : source === 'pi' ? 'archived' : 'empty';
 window.syncCount = 0;
 window.queries = [];
@@ -44,13 +59,14 @@ window.__TAURI_INTERNALS__ = { transformCallback: (callback) => {
       const status = statusOf(source);
       const withData = status === 'ok' || status === 'archived';
       const priced = source !== 'pi';
+      const speed = speedFor(source);
       return {
         source, status,
         archivedAt: status === 'archived' ? new Date(now.getTime() - 86400000 * 21).toISOString() : '',
         error: status === 'error' ? 'Cannot read local records' : '',
-        totals: withData ? { ...counter, costUSD: priced ? 0.2468 : 0, totalTokens: 38000, days: 2 } : zero,
-        models: withData && included(source) ? [model(source === 'pi' ? 'deepseek-v4.1-flash' : source + '-model', priced)] : [],
-        series: withData && included(source) ? [previous, date].map(day => ({ bucket: day, ...counter })) : [],
+        totals: withData ? { ...counter, ...speed, costUSD: priced ? 0.2468 : 0, totalTokens: 38000, days: 2 } : zero,
+        models: withData && included(source) ? [model(source === 'pi' ? 'deepseek-v4.1-flash' : source + '-model', priced, speed)] : [],
+        series: withData && included(source) ? [previous, date].map(day => ({ bucket: day, ...counter, ...speed })) : [],
       };
     });
     const count = sources.filter(source => source.series.length).length;
@@ -176,7 +192,29 @@ createRoot(document.getElementById('root')).render(element(I18nProvider, null,
     await page.locator('.agent-usage-metric-tabs [data-value="totalTokens"]').click();
     await page.locator('.agent-usage-group-tabs [data-value="source"]').click();
 
+    assert.equal(await page.locator('.agent-usage-ranking-tabs').evaluate(node => !node.classList.contains('usage-analysis-metric') && getComputedStyle(node).borderTopWidth !== '0px'), true, 'ranking tabs render inside a bordered segmented container');
+    assert.deepEqual(
+      await page.locator('.agent-usage-ranking-tabs [data-value]').evaluateAll(nodes => nodes.map(node => ({
+        value: node.dataset.value,
+        label: node.querySelector('.agent-usage-tab-label > span:first-child')?.textContent,
+        count: node.querySelector('.agent-usage-tab-count')?.textContent,
+      }))),
+      [
+        { value: 'models', label: 'By model', count: '3' },
+        { value: 'sources', label: 'By agent source', count: '3' },
+        { value: 'details', label: 'By time details', count: '2' },
+      ],
+    );
+    assert.equal(await page.locator('.agent-usage-table[data-table="models"] thead th').count(), 5);
+    assert.match(await page.locator('.agent-usage-table[data-table="models"] thead th.speed').getAttribute('title'), /Weighted average/);
     assert.equal(await page.locator('.agent-usage-table[data-table="models"] tbody tr').count(), 3);
+    assert.equal(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="codex-model"] td.speed').textContent(), '42tok/s');
+    assert.equal(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="codex-model"] td.speed').getAttribute('data-tps-kind'), 'exact');
+    assert.match(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="codex-model"] td.speed').getAttribute('title'), /Generation speed: 4,200 output tokens \/ 100\.0s/);
+    assert.equal(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="claude-model"] td.speed').textContent(), '≈ 25tok/s');
+    assert.equal(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="claude-model"] td.speed').getAttribute('data-tps-kind'), 'estimated');
+    assert.match(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="claude-model"] td.speed').getAttribute('title'), /Estimated speed: 2,500 output tokens \/ ~100\.0s/);
+    assert.equal(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="deepseek-v4.1-flash"] td.speed').textContent(), '—');
     assert.equal(await page.locator('.agent-usage-table[data-table="models"] tr[data-model="deepseek-v4.1-flash"] td.unpriced').textContent(), '$0.00');
 
     await active.click();
@@ -185,8 +223,13 @@ createRoot(document.getElementById('root')).render(element(I18nProvider, null,
     assert.equal(await page.locator('.agent-usage-chip:not([data-source])').getAttribute('aria-pressed'), 'false');
     await page.waitForFunction(() => JSON.stringify(window.queries.at(-1).sources) === JSON.stringify(['codex', 'pi']));
     await page.waitForFunction(() => document.querySelectorAll('.agent-usage-table[data-table="models"] tbody tr').length === 2);
+    assert.equal(await page.locator('.agent-usage-ranking-tabs [data-value="models"] .agent-usage-tab-count').textContent(), '2');
     await page.locator('.agent-usage-ranking-tabs [data-value="sources"]').click();
+    assert.equal(await page.locator('.agent-usage-table[data-table="sources"] thead th').count(), 6);
     assert.equal(await page.locator('.agent-usage-table[data-table="sources"] tbody tr').count(), 3);
+    assert.equal(await page.locator('.agent-usage-table[data-table="sources"] tr[data-source="codex"] td.speed').textContent(), '42tok/s');
+    assert.equal(await page.locator('.agent-usage-table[data-table="sources"] tr[data-source="claude"] td.speed').textContent(), '≈ 25tok/s');
+    assert.equal(await page.locator('.agent-usage-table[data-table="sources"] tr[data-source="pi"] td.speed').textContent(), '—');
     assert.equal(await page.locator('.agent-usage-table[data-table="sources"] tr[data-source="claude"]').evaluate(node => node.classList.contains('dimmed')), true);
     await page.locator('.agent-usage-chip:not([data-source])').click();
     await page.waitForFunction(() => window.queries.at(-1).sources.length === 0);
@@ -340,7 +383,11 @@ createRoot(document.getElementById('root')).render(element(I18nProvider, null,
 
     await page.locator('.agent-usage-ranking-tabs [data-value="details"]').click();
     assert.equal(await page.locator('.agent-usage-table[data-table="details"] tbody tr').count(), 2);
-    assert.equal(await page.locator('.agent-usage-table[data-table="details"] thead th').count(), 7);
+    assert.equal(await page.locator('.agent-usage-table[data-table="details"] thead th').count(), 8);
+    assert.deepEqual(
+      await page.locator('.agent-usage-table[data-table="details"] tbody td.speed').allTextContents(),
+      ['42tok/s', '≈ 0.5tok/s'],
+    );
     await page.locator('.agent-usage-ranking-tabs [data-value="models"]').click();
 
     const before = await page.evaluate(() => window.syncCount);

@@ -2,7 +2,12 @@ import { formatCachedNumber } from './intlCache';
 import { isRecord, readNumber, readString } from './managementApi';
 import { invoke } from './platform';
 
-type TokenBreakdown = {
+export type AgentUsageSpeedMetrics = {
+  speedOutputTokens: number; speedGenerationMs: number;
+  estSpeedOutputTokens: number; estSpeedDurationMs: number;
+};
+
+type TokenBreakdown = AgentUsageSpeedMetrics & {
   inputTokens: number; outputTokens: number; cacheCreationTokens: number; cacheReadTokens: number;
   reasoningTokens: number; totalTokens: number; costUSD: number;
 };
@@ -90,6 +95,10 @@ const normalizeTokens = (value: Record<string, unknown>): TokenBreakdown => ({
   reasoningTokens: tokenValue(value, 'reasoningOutputTokens', 'reasoningTokens'),
   totalTokens: tokenValue(value, 'totalTokens'),
   costUSD: costValue(value, 'costUSD'),
+  speedOutputTokens: tokenValue(value, 'speedOutputTokens'),
+  speedGenerationMs: tokenValue(value, 'speedGenerationMs'),
+  estSpeedOutputTokens: tokenValue(value, 'estSpeedOutputTokens'),
+  estSpeedDurationMs: tokenValue(value, 'estSpeedDurationMs'),
 });
 
 const normalizeTotals = (value: unknown): AgentUsageTotals => {

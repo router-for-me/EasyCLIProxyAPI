@@ -1,4 +1,7 @@
-import type { AgentUsageBucketRow, AgentUsageCalendarRow, AgentUsageHourRow, AgentUsageSource, AgentUsageTotals } from './agentUsage';
+import type {
+  AgentUsageBucketRow, AgentUsageCalendarRow, AgentUsageHourRow, AgentUsageSource,
+  AgentUsageSpeedMetrics, AgentUsageTotals,
+} from './agentUsage';
 
 export type AgentUsageMetric = 'totalTokens' | 'costUSD';
 export type AgentUsageStackInput = { key: string; label: string; rows: AgentUsageBucketRow[] };
@@ -6,7 +9,8 @@ export type AgentUsageStackPoint = { bucket: string; total: number; segments: { 
 export type AgentUsageStack = { keys: string[]; points: AgentUsageStackPoint[]; max: number };
 export type AgentUsageCalendarCell = { date: string; value: number };
 export type AgentUsageTokenStructureRow = { bucket: string; input: number; output: number; cacheRead: number; cacheCreation: number; cacheHitRate: number };
-export type AgentUsageModelRank = { model: string; totalTokens: number; costUSD: number; priced: boolean; sources: string[] };
+export type AgentUsageModelRank = AgentUsageSpeedMetrics & { model: string; totalTokens: number; costUSD: number; priced: boolean; sources: string[] };
+export type AgentUsageResolvedTps = { tps: number; estimated: boolean; outputTokens: number; durationMs: number };
 
 const OTHER_KEY = '__other__';
 
@@ -99,15 +103,52 @@ export function buildModelRanking(sources: AgentUsageSource[]): AgentUsageModelR
     for (const row of source.models) {
       if (row.totalTokens <= 0) continue;
       const key = row.model.trim();
-      const cur = models.get(key) ?? { model: key, totalTokens: 0, costUSD: 0, priced: false, sources: [] };
+      const cur = models.get(key) ?? {
+        model: key, totalTokens: 0, costUSD: 0, priced: false, sources: [],
+        speedOutputTokens: 0, speedGenerationMs: 0, estSpeedOutputTokens: 0, estSpeedDurationMs: 0,
+      };
       cur.totalTokens += Math.max(0, row.totalTokens);
       cur.costUSD += Math.max(0, row.costUSD);
+      cur.speedOutputTokens += Math.max(0, row.speedOutputTokens || 0);
+      cur.speedGenerationMs += Math.max(0, row.speedGenerationMs || 0);
+      cur.estSpeedOutputTokens += Math.max(0, row.estSpeedOutputTokens || 0);
+      cur.estSpeedDurationMs += Math.max(0, row.estSpeedDurationMs || 0);
       cur.priced ||= row.priced;
       if (!cur.sources.includes(source.source)) cur.sources.push(source.source);
       models.set(key, cur);
     }
   }
   return [...models.values()].sort((a, b) => b.totalTokens - a.totalTokens || a.model.localeCompare(b.model));
+}
+
+export function resolveAgentTps(metrics: Partial<AgentUsageSpeedMetrics> | null | undefined): AgentUsageResolvedTps | null {
+  if (!metrics) return null;
+  const speedOutputTokens = Number(metrics.speedOutputTokens ?? 0);
+  const speedGenerationMs = Number(metrics.speedGenerationMs ?? 0);
+  if (Number.isFinite(speedOutputTokens) && Number.isFinite(speedGenerationMs) && speedOutputTokens > 0 && speedGenerationMs > 0) {
+    return {
+      tps: (speedOutputTokens * 1000) / speedGenerationMs,
+      estimated: false,
+      outputTokens: speedOutputTokens,
+      durationMs: speedGenerationMs,
+    };
+  }
+  const estSpeedOutputTokens = Number(metrics.estSpeedOutputTokens ?? 0);
+  const estSpeedDurationMs = Number(metrics.estSpeedDurationMs ?? 0);
+  if (Number.isFinite(estSpeedOutputTokens) && Number.isFinite(estSpeedDurationMs) && estSpeedOutputTokens > 0 && estSpeedDurationMs > 0) {
+    return {
+      tps: (estSpeedOutputTokens * 1000) / estSpeedDurationMs,
+      estimated: true,
+      outputTokens: estSpeedOutputTokens,
+      durationMs: estSpeedDurationMs,
+    };
+  }
+  return null;
+}
+
+export function formatAgentTpsNumber(tps: number): string {
+  if (!Number.isFinite(tps) || tps <= 0) return '0';
+  return tps >= 1 ? String(Math.round(tps)) : tps.toFixed(1);
 }
 
 export const periodChange = (current: number, previous: number): number | null => (previous > 0 ? (current - previous) / previous : null);

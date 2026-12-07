@@ -4,9 +4,9 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::{
-    claim_dedup_id, collect_named_from_roots, env_path, first_counter, for_each_jsonl_value,
-    local_from_epoch_ms, record_sample, sample_time, sanitize_opt, FileDelta, SourceSyncContext,
-    UsageCounter,
+    claim_dedup_id, collect_named_from_roots, env_path, estimated_latency_ms, first_counter,
+    for_each_jsonl_value, local_from_epoch_ms, record_sample, sample_time, sanitize_opt, FileDelta,
+    SourceSyncContext, UsageCounter, SPEED_ESTIMATE_MAX_DURATION_MS,
 };
 
 type UsageKey = (u64, u64, u64, u64);
@@ -38,7 +38,9 @@ fn valid_model(value: &Value) -> Option<&str> {
 }
 
 fn duration_ms(value: &Value) -> Option<i64> {
-    value.as_f64().filter(|v| v.is_finite() && (0.0..=3_600_000.0).contains(v)).map(|v| v.round() as i64)
+    value.as_f64()
+        .filter(|v| v.is_finite() && (0.0..=SPEED_ESTIMATE_MAX_DURATION_MS as f64).contains(v))
+        .map(|v| v.round() as i64)
 }
 
 #[derive(Default)]
@@ -82,13 +84,16 @@ impl RequestIndex {
                         if self.step.as_ref().is_some_and(|s| ev["uuid"].as_str() != Some(s.uuid.as_str())) { return; }
                         let step = self.step.take().unwrap_or_default();
                         let Some(id) = ev["messageId"].as_str().filter(|id| !id.is_empty()) else { return };
-                        let native_lat = duration_ms(&ev["llmFirstTokenLatencyMs"]).zip(duration_ms(&ev["llmStreamDurationMs"])).map(|(f, s)| f.saturating_add(s)).filter(|ms| *ms > 0);
+                        let native_lat = duration_ms(&ev["llmFirstTokenLatencyMs"])
+                            .zip(duration_ms(&ev["llmStreamDurationMs"]))
+                            .and_then(|(f, s)| f.checked_add(s))
+                            .and_then(|total| estimated_latency_ms(0, total));
                         let end_ms = step.response_ms.or_else(|| (!step.has_tools).then(|| timestamp_ms(&record["time"])).flatten());
-                        let est_lat = step.request_ms.zip(end_ms).and_then(|(s, e)| (e > s && e - s <= 3_600_000).then_some(e - s));
+                        let est_lat = step.request_ms.zip(end_ms).and_then(|(s, e)| estimated_latency_ms(s, e));
                         let info = self.messages.entry(id.into()).or_default();
                         info.model = step.model.or_else(|| info.model.take());
                         info.request_ms = step.request_ms.or(info.request_ms);
-                        if let Some(lat) = native_lat.or(est_lat) { info.latency_ms = lat; }
+                        if let Some(lat) = native_lat.or(est_lat) { info.latency_ms = lat as i64; }
                     }
                     _ => {}
                 }
@@ -177,9 +182,61 @@ pub(super) fn read_file(path: &Path, ctx: &mut SourceSyncContext, delta: &mut Fi
             (Some(ms), None) | (None, Some(ms)) => local_from_epoch_ms(ms),
             (None, None) => sample_time(&fallback, path),
         };
-        if let (Some(time), Some(counter)) = (time, UsageCounter::new(input, output, cache_read, cache_creation, 0)) {
+        let latency_ms = info.and_then(|i| (i.latency_ms > 0).then_some(i.latency_ms as u64));
+        if let (Some(time), Some(counter)) = (
+            time,
+            UsageCounter::new(input, output, cache_read, cache_creation, 0)
+                .map(|c| c.with_estimated_latency_ms(latency_ms)),
+        ) {
             record_sample(delta, time, model, counter);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    #[test]
+    fn attaches_native_and_fallback_latency_to_usage_counter() {
+        let dir = std::env::temp_dir().join(format!("ecpa-kimi-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let agent_dir = dir.join("ws/sess/agents/main");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let wire = agent_dir.join("wire.jsonl");
+        let base_ms = chrono::Local.with_ymd_and_hms(2026, 10, 29, 12, 0, 0).unwrap().timestamp_millis();
+
+        let lines = [
+            // Request 1: native llmFirstTokenLatencyMs (600) + llmStreamDurationMs (2400) = 3000ms
+            json!({"type": "context.append_loop_event", "time": base_ms, "event": {"type": "step.begin", "uuid": "s1", "turnId": "t1", "step": 1}}),
+            json!({"type": "llm.request", "time": base_ms + 10, "kind": "loop", "turnStep": "t1.1", "model": "kimi-k2.5"}),
+            json!({"type": "context.append_loop_event", "time": base_ms + 10_000, "event": {
+                "type": "step.end", "uuid": "s1", "messageId": "m1",
+                "llmFirstTokenLatencyMs": 600, "llmStreamDurationMs": 2400,
+                "usage": {"inputOther": 500, "output": 300, "inputCacheRead": 0, "inputCacheCreation": 0}
+            }}),
+            // Request 2: fallback content.part end_ms - request_ms = 4000ms (excludes later tool.call & step.end)
+            json!({"type": "context.append_loop_event", "time": base_ms + 20_000, "event": {"type": "step.begin", "uuid": "s2", "turnId": "t1", "step": 2}}),
+            json!({"type": "llm.request", "time": base_ms + 20_100, "kind": "loop", "turnStep": "t1.2", "model": "kimi-k2.5"}),
+            json!({"type": "context.append_loop_event", "time": base_ms + 24_100, "event": {"type": "content.part", "stepUuid": "s2"}}),
+            json!({"type": "context.append_loop_event", "time": base_ms + 30_000, "event": {"type": "tool.call", "stepUuid": "s2"}}),
+            json!({"type": "context.append_loop_event", "time": base_ms + 40_000, "event": {
+                "type": "step.end", "uuid": "s2", "messageId": "m2",
+                "usage": {"inputOther": 400, "output": 250, "inputCacheRead": 0, "inputCacheCreation": 0}
+            }}),
+        ];
+        std::fs::write(&wire, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+
+        let (mut ctx, mut delta) = (SourceSyncContext::default(), FileDelta::default());
+        read_file(&wire, &mut ctx, &mut delta).unwrap();
+        let c = delta.daily.get(&("2026-10-29".into(), "kimi-k2.5".into())).unwrap();
+        assert_eq!(c.output_tokens, 550);
+        assert_eq!(c.est_speed_output_tokens, 550);
+        assert_eq!(c.est_speed_duration_ms, 7_000);
+        assert_eq!((c.speed_output_tokens, c.speed_generation_ms), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

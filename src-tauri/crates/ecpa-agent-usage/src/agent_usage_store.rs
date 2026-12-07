@@ -18,12 +18,12 @@ use ecpa_usage::{load_agent_usage_prices, resolve_agent_usage_price, ModelPrice}
 
 const STORE_DIRECTORY: &str = "agent-usage";
 const STORE_DATABASE: &str = "agent_usage.db";
-const STORE_SCHEMA_VERSION: i64 = 2;
+const STORE_SCHEMA_VERSION: i64 = 3;
 const HOURLY_RETENTION_DAYS: i64 = 30;
 const PROXY_FILE_KEY: &str = "codex:proxy-usage-db";
 const SYNC_BATCH_FILES: usize = 32;
 const MODEL_ROUTE_PREFIXES: &[&str] = &["workbuddyglobal-"];
-const COUNTER_COLS: &str = "input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, samples, cache_creation_1h_tokens, reported_cost_usd, reported_samples";
+const COUNTER_COLS: &str = "input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, samples, cache_creation_1h_tokens, reported_cost_usd, reported_samples, speed_output_tokens, speed_generation_ms, est_speed_output_tokens, est_speed_duration_ms";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -36,7 +36,7 @@ pub(crate) struct AgentUsageQuery {
     pub(crate) end: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TokenMetrics {
     pub(crate) input_tokens: u64,
@@ -47,6 +47,14 @@ pub(crate) struct TokenMetrics {
     pub(crate) total_tokens: u64,
     #[serde(rename = "costUSD")]
     pub(crate) cost_usd: f64,
+    #[serde(default)]
+    pub(crate) speed_output_tokens: u64,
+    #[serde(default)]
+    pub(crate) speed_generation_ms: u64,
+    #[serde(default)]
+    pub(crate) est_speed_output_tokens: u64,
+    #[serde(default)]
+    pub(crate) est_speed_duration_ms: u64,
 }
 
 impl TokenMetrics {
@@ -55,6 +63,8 @@ impl TokenMetrics {
             input_tokens: c.input_tokens, output_tokens: c.output_tokens,
             cache_creation_tokens: c.cache_creation_tokens, cache_read_tokens: c.cache_read_tokens,
             reasoning_tokens: c.reasoning_tokens, total_tokens: c.total_tokens, cost_usd,
+            speed_output_tokens: c.speed_output_tokens, speed_generation_ms: c.speed_generation_ms,
+            est_speed_output_tokens: c.est_speed_output_tokens, est_speed_duration_ms: c.est_speed_duration_ms,
         }
     }
     fn add(&mut self, c: &UsageCounter, cost: f64) {
@@ -65,6 +75,10 @@ impl TokenMetrics {
         self.reasoning_tokens = self.reasoning_tokens.saturating_add(c.reasoning_tokens);
         self.total_tokens = self.total_tokens.saturating_add(c.total_tokens);
         self.cost_usd += cost;
+        self.speed_output_tokens = self.speed_output_tokens.saturating_add(c.speed_output_tokens);
+        self.speed_generation_ms = self.speed_generation_ms.saturating_add(c.speed_generation_ms);
+        self.est_speed_output_tokens = self.est_speed_output_tokens.saturating_add(c.est_speed_output_tokens);
+        self.est_speed_duration_ms = self.est_speed_duration_ms.saturating_add(c.est_speed_duration_ms);
     }
 }
 
@@ -232,6 +246,8 @@ fn initialize_schema(conn: &Connection) -> Result<(), String> {
              cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
              samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
              reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0,
+             speed_output_tokens INTEGER NOT NULL DEFAULT 0, speed_generation_ms INTEGER NOT NULL DEFAULT 0,
+             est_speed_output_tokens INTEGER NOT NULL DEFAULT 0, est_speed_duration_ms INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (file_key, day, model)) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_agent_usage_daily_source_day ON agent_usage_daily(source, day);
          CREATE INDEX IF NOT EXISTS idx_agent_usage_daily_day ON agent_usage_daily(day);
@@ -241,6 +257,8 @@ fn initialize_schema(conn: &Connection) -> Result<(), String> {
              cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
              samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
              reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0,
+             speed_output_tokens INTEGER NOT NULL DEFAULT 0, speed_generation_ms INTEGER NOT NULL DEFAULT 0,
+             est_speed_output_tokens INTEGER NOT NULL DEFAULT 0, est_speed_duration_ms INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (file_key, day, hour, model)) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_agent_usage_hourly_day ON agent_usage_hourly(day);
          CREATE TABLE IF NOT EXISTS agent_usage_seen_ids (
@@ -254,6 +272,10 @@ fn initialize_schema(conn: &Connection) -> Result<(), String> {
                 ("cache_creation_1h_tokens", "INTEGER NOT NULL DEFAULT 0"),
                 ("reported_cost_usd", "REAL NOT NULL DEFAULT 0"),
                 ("reported_samples", "INTEGER NOT NULL DEFAULT 0"),
+                ("speed_output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+                ("speed_generation_ms", "INTEGER NOT NULL DEFAULT 0"),
+                ("est_speed_output_tokens", "INTEGER NOT NULL DEFAULT 0"),
+                ("est_speed_duration_ms", "INTEGER NOT NULL DEFAULT 0"),
             ] {
                 if !sqlite_has_column(conn, table, col) {
                     conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"), [])
@@ -261,9 +283,11 @@ fn initialize_schema(conn: &Connection) -> Result<(), String> {
                 }
             }
         }
-        migrate_v1_keys_and_retire_duplicates(conn)?;
-        conn.execute("UPDATE agent_usage_files SET size = -1, mtime_ns = -1 WHERE present = 1", [])
-            .map_err(err("schedule v2 agent usage rescan"))?;
+        if prev < 2 {
+            migrate_v1_keys_and_retire_duplicates(conn)?;
+        }
+        conn.execute("UPDATE agent_usage_files SET size = -1, mtime_ns = -1", [])
+            .map_err(err("schedule agent usage rescan"))?;
     }
     conn.pragma_update(None, "user_version", STORE_SCHEMA_VERSION).map_err(err("update agent usage schema version"))
 }
@@ -438,18 +462,18 @@ fn replace_file_rows(tx: &rusqlite::Transaction<'_>, source: &str, key: &str, de
         tx.execute(&format!("DELETE FROM {table} WHERE file_key = ?1"), [key]).map_err(err("replace agent usage rows"))?;
     }
     if !delta.daily.is_empty() {
-        let mut stmt = tx.prepare_cached(&format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"))
+        let mut stmt = tx.prepare_cached(&format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"))
             .map_err(err("prepare agent usage insert"))?;
         for ((day, model), c) in &delta.daily {
-            stmt.execute(params![key, source, day, model, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_creation_tokens, c.reasoning_tokens, c.total_tokens, c.samples, c.cache_creation_1h_tokens, c.reported_cost_usd, c.reported_samples])
+            stmt.execute(params![key, source, day, model, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_creation_tokens, c.reasoning_tokens, c.total_tokens, c.samples, c.cache_creation_1h_tokens, c.reported_cost_usd, c.reported_samples, c.speed_output_tokens, c.speed_generation_ms, c.est_speed_output_tokens, c.est_speed_duration_ms])
                 .map_err(err("store agent usage row"))?;
         }
     }
     if !delta.hourly.is_empty() {
-        let mut stmt = tx.prepare_cached(&format!("INSERT INTO agent_usage_hourly (file_key, source, day, hour, model, {COUNTER_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)"))
+        let mut stmt = tx.prepare_cached(&format!("INSERT INTO agent_usage_hourly (file_key, source, day, hour, model, {COUNTER_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"))
             .map_err(err("prepare agent usage insert"))?;
         for ((day, hour, model), c) in &delta.hourly {
-            stmt.execute(params![key, source, day, hour, model, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_creation_tokens, c.reasoning_tokens, c.total_tokens, c.samples, c.cache_creation_1h_tokens, c.reported_cost_usd, c.reported_samples])
+            stmt.execute(params![key, source, day, hour, model, c.input_tokens, c.output_tokens, c.cache_read_tokens, c.cache_creation_tokens, c.reasoning_tokens, c.total_tokens, c.samples, c.cache_creation_1h_tokens, c.reported_cost_usd, c.reported_samples, c.speed_output_tokens, c.speed_generation_ms, c.est_speed_output_tokens, c.est_speed_duration_ms])
                 .map_err(err("store agent usage row"))?;
         }
     }
@@ -672,7 +696,7 @@ pub(crate) fn clear(conn: &Connection) -> Result<(), String> {
 }
 
 fn query_rows(conn: &Connection, hourly: bool, start: &str, end: &str) -> Vec<AggregatedRow> {
-    const SUMS: &str = "SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_creation_tokens), SUM(reasoning_tokens), SUM(total_tokens), SUM(samples), SUM(cache_creation_1h_tokens), SUM(reported_cost_usd), SUM(reported_samples)";
+    const SUMS: &str = "SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_creation_tokens), SUM(reasoning_tokens), SUM(total_tokens), SUM(samples), SUM(cache_creation_1h_tokens), SUM(reported_cost_usd), SUM(reported_samples), SUM(speed_output_tokens), SUM(speed_generation_ms), SUM(est_speed_output_tokens), SUM(est_speed_duration_ms)";
     let sql = if hourly {
         format!("SELECT source, day, hour, model, {SUMS} FROM agent_usage_hourly WHERE day BETWEEN ?1 AND ?2 GROUP BY source, day, hour, model")
     } else {
@@ -689,6 +713,8 @@ fn query_rows(conn: &Connection, hourly: bool, start: &str, end: &str) -> Vec<Ag
                 cache_creation_tokens: row_u64(r, 7), reasoning_tokens: row_u64(r, 8), total_tokens: row_u64(r, 9),
                 samples: row_u64(r, 10), cache_creation_1h_tokens: row_u64(r, 11), cost_usd: 0.0,
                 reported_cost_usd: if rc.is_finite() && rc > 0.0 { rc } else { 0.0 }, reported_samples: row_u64(r, 13),
+                speed_output_tokens: row_u64(r, 14), speed_generation_ms: row_u64(r, 15),
+                est_speed_output_tokens: row_u64(r, 16), est_speed_duration_ms: row_u64(r, 17),
             },
         })
     }).map(|rows| rows.flatten().filter(|r| r.counter.total_tokens > 0).collect()).unwrap_or_default()
@@ -947,3 +973,143 @@ pub(crate) fn report(conn: &Connection, query: &AgentUsageQuery) -> Result<Agent
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    fn temp_dir(name: &str) -> TempDir {
+        let p = std::env::temp_dir().join("ecpa-agent-usage-speed-tests").join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        TempDir(p)
+    }
+
+    #[test]
+    fn migrates_v2_to_v3_rescans_live_and_preserves_archived_and_dedup() {
+        let root = temp_dir("v2-to-v3");
+        let (home, db_path) = (root.0.join("home"), root.0.join("agent_usage.db"));
+        let ts = Local.with_ymd_and_hms(2026, 10, 29, 12, 0, 0).unwrap().to_rfc3339();
+
+        // Live Claude files with cross-file shared message id
+        let shared = json!({"type": "assistant", "timestamp": ts, "message": {"id": "msg-shared", "model": "claude-sonnet-4-6", "stop_reason": "end_turn", "usage": {"input_tokens": 100, "output_tokens": 250}}});
+        let fork_only = json!({"type": "assistant", "timestamp": ts, "message": {"id": "msg-fork", "model": "claude-sonnet-4-6", "stop_reason": "end_turn", "usage": {"input_tokens": 50, "output_tokens": 220}}});
+        let parent_path = home.join(".claude/projects/p/parent.jsonl");
+        let fork_path = home.join(".claude/projects/p/fork.jsonl");
+        fs::create_dir_all(parent_path.parent().unwrap()).unwrap();
+        fs::write(&parent_path, format!("{shared}\n")).unwrap();
+        fs::write(&fork_path, format!("{shared}\n{fork_only}\n")).unwrap();
+        let (p_sz, p_mt) = file_stamp(&parent_path).unwrap();
+        let (f_sz, f_mt) = file_stamp(&fork_path).unwrap();
+        let p_key = file_key("claude", &parent_path);
+        let f_key = file_key("claude", &fork_path);
+
+        // Seed a schema v2 database (without the 4 speed columns)
+        let raw = Connection::open(&db_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE agent_usage_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+             CREATE TABLE agent_usage_sources (source TEXT PRIMARY KEY NOT NULL, last_present_at INTEGER NOT NULL DEFAULT 0, last_scan_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'empty', error TEXT NOT NULL DEFAULT '');
+             CREATE TABLE agent_usage_files (file_key TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, scanned_at INTEGER NOT NULL, present INTEGER NOT NULL DEFAULT 1);
+             CREATE TABLE agent_usage_daily (file_key TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0, reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_key, day, model)) WITHOUT ROWID;
+             CREATE TABLE agent_usage_hourly (file_key TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0, reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_key, day, hour, model)) WITHOUT ROWID;
+             CREATE TABLE agent_usage_seen_ids (source TEXT NOT NULL, msg_id TEXT NOT NULL, owner_file_key TEXT NOT NULL, PRIMARY KEY (source, msg_id)) WITHOUT ROWID;
+             PRAGMA user_version = 2;",
+        ).unwrap();
+        raw.execute("INSERT INTO agent_usage_files VALUES (?1, 'claude', ?2, ?3, ?4, 1, 1)", params![p_key, parent_path.to_string_lossy().to_string(), p_sz, p_mt]).unwrap();
+        raw.execute("INSERT INTO agent_usage_files VALUES (?1, 'claude', ?2, ?3, ?4, 1, 1)", params![f_key, fork_path.to_string_lossy().to_string(), f_sz, f_mt]).unwrap();
+        // Deliberately stale token values on live rows to prove rescan runs and replaces them
+        raw.execute("INSERT INTO agent_usage_daily VALUES (?1, 'claude', '2026-10-29', 'claude-sonnet-4-6', 9999, 0, 0, 0, 0, 9999, 1, 0, 0, 0)", [&p_key]).unwrap();
+        raw.execute("INSERT INTO agent_usage_daily VALUES (?1, 'claude', '2026-10-29', 'claude-sonnet-4-6', 8888, 0, 0, 0, 0, 8888, 1, 0, 0, 0)", [&f_key]).unwrap();
+        raw.execute("INSERT INTO agent_usage_seen_ids VALUES ('claude', 'msg-shared', ?1)", [&p_key]).unwrap();
+        raw.execute("INSERT INTO agent_usage_seen_ids VALUES ('claude', 'msg-fork', ?1)", [&f_key]).unwrap();
+        // Archived file absent from disk
+        raw.execute("INSERT INTO agent_usage_files VALUES ('pi:deleted-session', 'pi', 'deleted-session', 100, 100, 1, 0)", []).unwrap();
+        raw.execute("INSERT INTO agent_usage_daily VALUES ('pi:deleted-session', 'pi', '2026-10-20', 'gpt-5', 300, 200, 0, 0, 0, 500, 1, 0, 0, 0)", []).unwrap();
+        drop(raw);
+
+        let mut conn = open_store_at(&db_path).unwrap();
+        let ver: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(ver, 3);
+        for table in ["agent_usage_daily", "agent_usage_hourly"] {
+            for col in ["speed_output_tokens", "speed_generation_ms", "est_speed_output_tokens", "est_speed_duration_ms"] {
+                assert!(sqlite_has_column(&conn, table, col), "missing {col} on {table}");
+            }
+        }
+        let res = sync(&mut conn, &home, None, |_| {}).unwrap();
+        assert_eq!(res.changed_files, 2);
+
+        let rep = report(&conn, &AgentUsageQuery { range: "all".into(), ..Default::default() }).unwrap();
+        let cl = rep.sources.iter().find(|s| s.source == "claude").unwrap();
+        let pi = rep.sources.iter().find(|s| s.source == "pi").unwrap();
+        // Live claude files re-parsed cleanly: (100+250) + (50+220) = 620, 2 samples (no drop, no double count)
+        assert_eq!((cl.totals.samples, cl.totals.total_tokens), (2, 620));
+        // Archived pi row untouched
+        assert_eq!(pi.totals.total_tokens, 500);
+    }
+
+    #[test]
+    fn report_aggregates_speed_columns_and_serializes_camel_case_with_defaults() {
+        let root = temp_dir("speed-report");
+        let db_path = root.0.join("agent_usage.db");
+        let conn = open_store_at(&db_path).unwrap();
+        let today = fmt_day(Local::now().date_naive());
+        let yesterday = fmt_day(Local::now().date_naive() - Duration::days(1));
+
+        conn.execute(
+            &format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES ('f1', 'codex', ?1, 'gpt-5', 100, 400, 0, 0, 0, 500, 1, 0, 0, 0, 400, 2000, 0, 0)"),
+            [&today],
+        ).unwrap();
+        conn.execute(
+            &format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES ('f2', 'codex', ?1, 'gpt-5', 100, 600, 0, 0, 0, 700, 1, 0, 0, 0, 600, 3000, 300, 1500)"),
+            [&yesterday],
+        ).unwrap();
+        conn.execute(
+            &format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES ('f3', 'claude', ?1, 'claude-sonnet-4-6', 100, 500, 0, 0, 0, 600, 1, 0, 0, 0, 0, 0, 500, 5000)"),
+            [&today],
+        ).unwrap();
+
+        let rep = report(&conn, &AgentUsageQuery { range: "7d".into(), ..Default::default() }).unwrap();
+        // Global totals sum across all sources
+        assert_eq!(
+            (rep.totals.speed_output_tokens, rep.totals.speed_generation_ms, rep.totals.est_speed_output_tokens, rep.totals.est_speed_duration_ms),
+            (1000, 5000, 800, 6500)
+        );
+        // Source totals & model rows
+        let codex = rep.sources.iter().find(|s| s.source == "codex").unwrap();
+        assert_eq!(
+            (codex.totals.speed_output_tokens, codex.totals.speed_generation_ms, codex.totals.est_speed_output_tokens, codex.totals.est_speed_duration_ms),
+            (1000, 5000, 300, 1500)
+        );
+        assert_eq!(
+            (codex.models[0].speed_output_tokens, codex.models[0].speed_generation_ms, codex.models[0].est_speed_output_tokens, codex.models[0].est_speed_duration_ms),
+            (1000, 5000, 300, 1500)
+        );
+        // Timeline bucket sums
+        let today_bucket = rep.timeline.iter().find(|b| b.bucket == today).unwrap();
+        assert_eq!(
+            (today_bucket.speed_output_tokens, today_bucket.speed_generation_ms, today_bucket.est_speed_output_tokens, today_bucket.est_speed_duration_ms),
+            (400, 2000, 500, 5000)
+        );
+
+        // Verify camelCase JSON contract across totals, sources[].totals, sources[].models[], timeline[]
+        let val = serde_json::to_value(&rep).unwrap();
+        let codex_json = val["sources"].as_array().unwrap().iter().find(|s| s["source"] == "codex").unwrap();
+        for obj in [&val["totals"], &val["timeline"][0], &codex_json["totals"], &codex_json["models"][0]] {
+            for key in ["speedOutputTokens", "speedGenerationMs", "estSpeedOutputTokens", "estSpeedDurationMs"] {
+                assert!(obj.get(key).is_some(), "missing camelCase key `{key}` in {obj}");
+            }
+        }
+
+        // Backwards compatibility: old TokenMetrics JSON without speed fields defaults to 0
+        let legacy: TokenMetrics = serde_json::from_value(json!({
+            "inputTokens": 10, "outputTokens": 20, "cacheCreationTokens": 0,
+            "cacheReadTokens": 0, "reasoningTokens": 0, "totalTokens": 30, "costUSD": 0.1
+        })).unwrap();
+        assert_eq!((legacy.speed_output_tokens, legacy.speed_generation_ms, legacy.est_speed_output_tokens, legacy.est_speed_duration_ms), (0, 0, 0, 0));
+    }
+}

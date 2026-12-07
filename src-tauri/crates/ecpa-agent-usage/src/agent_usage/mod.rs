@@ -37,6 +37,13 @@ pub(super) const MAX_JSON_LINE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_MODEL_NAME_CHARS: usize = 120;
 const MAX_WALK_DEPTH: usize = 16;
 
+pub(crate) const SPEED_MIN_OUTPUT_TOKENS: u64 = 100;
+pub(crate) const SPEED_MIN_GENERATION_MS: u64 = 100;
+pub(crate) const SPEED_ESTIMATE_MIN_OUTPUT_TOKENS: u64 = 200;
+pub(crate) const SPEED_ESTIMATE_MIN_DURATION_MS: u64 = 1000;
+pub(crate) const SPEED_MAX_TPS: u64 = 10_000;
+pub(crate) const SPEED_ESTIMATE_MAX_DURATION_MS: u64 = 3_600_000;
+
 const SYNC_PROGRESS_EVENT: &str = "agent-usage-sync-progress";
 const SYNCED_EVENT: &str = "agent-usage-synced";
 const SYNC_INTERVAL_PREFERENCE: &str = "cpa-gui.usage-agent-refresh-interval.v1";
@@ -63,6 +70,10 @@ pub(crate) struct UsageCounter {
     pub(crate) reported_cost_usd: f64,
     pub(crate) reported_samples: u64,
     pub(crate) samples: u64,
+    pub(crate) speed_output_tokens: u64,
+    pub(crate) speed_generation_ms: u64,
+    pub(crate) est_speed_output_tokens: u64,
+    pub(crate) est_speed_duration_ms: u64,
 }
 
 impl UsageCounter {
@@ -88,6 +99,39 @@ impl UsageCounter {
         self.cache_creation_1h_tokens = cc_1h.min(self.cache_creation_tokens);
         self
     }
+
+    pub(super) fn with_estimated_latency_ms(mut self, latency_ms: Option<u64>) -> Self {
+        if let Some(ms) = latency_ms {
+            if self.output_tokens >= SPEED_ESTIMATE_MIN_OUTPUT_TOKENS
+                && ms >= SPEED_ESTIMATE_MIN_DURATION_MS
+                && ms <= SPEED_ESTIMATE_MAX_DURATION_MS
+                && self.output_tokens.saturating_mul(1000) <= SPEED_MAX_TPS.saturating_mul(ms)
+            {
+                self.est_speed_output_tokens = self.output_tokens;
+                self.est_speed_duration_ms = ms;
+            }
+        }
+        self
+    }
+
+    pub(super) fn with_exact_generation_ms(mut self, generation_ms: Option<u64>) -> Self {
+        if let Some(ms) = generation_ms {
+            if self.output_tokens >= SPEED_MIN_OUTPUT_TOKENS
+                && ms >= SPEED_MIN_GENERATION_MS
+                && ms <= SPEED_ESTIMATE_MAX_DURATION_MS
+                && self.output_tokens.saturating_mul(1000) <= SPEED_MAX_TPS.saturating_mul(ms)
+            {
+                self.speed_output_tokens = self.output_tokens;
+                self.speed_generation_ms = ms;
+            }
+        }
+        self
+    }
+}
+
+pub(super) fn estimated_latency_ms(start_ms: i64, end_ms: i64) -> Option<u64> {
+    let diff = end_ms.checked_sub(start_ms)?;
+    (100..=SPEED_ESTIMATE_MAX_DURATION_MS as i64).contains(&diff).then_some(diff as u64)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -392,23 +436,41 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
         },
     );
     let mut delta = FileDelta::default();
-    let sql = "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex') OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC";
+    let latency_expr = if sqlite_has_column(&conn, "usage_events", "latency_ms") { "latency_ms" } else { "0" };
+    let ttft_expr = if sqlite_has_column(&conn, "usage_events", "ttft_ms") { "ttft_ms" } else { "NULL" };
+    let sql = format!(
+        "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, {latency_expr}, {ttft_expr} FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex') OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC"
+    );
     for_each_sqlite_row(
-        &conn, sql,
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, [row_u64(r, 3), row_u64(r, 4), row_u64(r, 5), row_u64(r, 6), row_u64(r, 7), row_u64(r, 8)])),
-        |(ts, model, resp, [input, output, reasoning, cache_read, cache_creation, total])| {
+        &conn, &sql,
+        |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            [row_u64(r, 3), row_u64(r, 4), row_u64(r, 5), row_u64(r, 6), row_u64(r, 7), row_u64(r, 8)],
+            r.get::<_, Option<i64>>(9).ok().flatten().unwrap_or(0),
+            r.get::<_, Option<i64>>(10).ok().flatten(),
+        )),
+        |(ts, model, resp, [input, output, reasoning, cache_read, cache_creation, total], latency_ms, ttft_ms)| {
             let Ok(time) = DateTime::parse_from_rfc3339(&ts).map(|t| t.with_timezone(&Local)) else { return };
             let model = if model.trim().is_empty() { resp } else { model };
             let fresh = input.saturating_sub(cache_read.saturating_add(cache_creation));
             let cost_usd = prices.get(&model.to_ascii_lowercase()).map_or(0.0, |[p, c, cr, cc]| {
                 (fresh as f64 * p + output as f64 * c + cache_read as f64 * cr + cache_creation as f64 * cc) / 1_000_000.0
             });
-            record_sample(&mut delta, time, Some(model), UsageCounter {
+            let mut counter = UsageCounter {
                 input_tokens: fresh, output_tokens: output, reasoning_tokens: reasoning,
                 cache_read_tokens: cache_read, cache_creation_tokens: cache_creation,
                 total_tokens: if total == 0 { input.saturating_add(output) } else { total },
                 cost_usd, samples: 1, ..Default::default()
-            });
+            };
+            counter = match ttft_ms {
+                Some(ttft) if ttft >= 0 && latency_ms > ttft => {
+                    counter.with_exact_generation_ms(Some((latency_ms - ttft) as u64))
+                }
+                _ => counter.with_estimated_latency_ms((latency_ms > 0).then_some(latency_ms as u64)),
+            };
+            record_sample(&mut delta, time, Some(model), counter);
         },
     ).ok()?;
     (!delta.daily.is_empty()).then_some(delta)
@@ -646,6 +708,10 @@ pub(crate) fn add_counter(target: &mut UsageCounter, delta: &UsageCounter) {
     target.reported_cost_usd += delta.reported_cost_usd;
     target.reported_samples = target.reported_samples.saturating_add(delta.reported_samples);
     target.samples = target.samples.saturating_add(delta.samples);
+    target.speed_output_tokens = target.speed_output_tokens.saturating_add(delta.speed_output_tokens);
+    target.speed_generation_ms = target.speed_generation_ms.saturating_add(delta.speed_generation_ms);
+    target.est_speed_output_tokens = target.est_speed_output_tokens.saturating_add(delta.est_speed_output_tokens);
+    target.est_speed_duration_ms = target.est_speed_duration_ms.saturating_add(delta.est_speed_duration_ms);
 }
 
 pub(super) fn record_sample(delta: &mut FileDelta, time: DateTime<Local>, model: Option<String>, mut counter: UsageCounter) {

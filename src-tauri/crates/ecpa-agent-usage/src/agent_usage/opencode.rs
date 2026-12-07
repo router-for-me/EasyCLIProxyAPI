@@ -4,9 +4,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use super::{
-    env_path, extract_standard_tokens, first_cost, first_counter, for_each_sqlite_row,
-    local_from_epoch_ms, model_opt, read_sqlite_file, record_sample, sample_time,
-    sqlite_has_column, sqlite_table_exists, string_field, FileDelta, UsageCounter,
+    env_path, estimated_latency_ms, extract_standard_tokens, first_cost, first_counter,
+    for_each_sqlite_row, local_from_epoch_ms, model_opt, read_sqlite_file, record_sample,
+    sample_time, sqlite_has_column, sqlite_table_exists, string_field, FileDelta, UsageCounter,
     MAX_JSON_LINE_BYTES,
 };
 
@@ -104,12 +104,70 @@ fn extract_opencode_message(
     let cache_read = cache.and_then(|c| first_counter(c, &["read"])).unwrap_or(flat_cr);
     let cache_write = cache.and_then(|c| first_counter(c, &["write"])).unwrap_or(flat_cw);
 
+    let latency_ms = value.pointer("/time/created").and_then(Value::as_i64).filter(|&start| start > 0).and_then(|start_ms| {
+        let end_ms = value.pointer("/time/streamed").and_then(Value::as_i64)
+            .filter(|&end| end > start_ms)
+            .or_else(|| value.pointer("/time/completed").and_then(Value::as_i64))?;
+        estimated_latency_ms(start_ms, end_ms)
+    });
     let counter = UsageCounter::new(input, output.saturating_add(reasoning), cache_read, cache_write, reasoning)?
-        .with_cost(first_cost(obj, &["cost", "costUSD", "cost_usd"]));
+        .with_cost(first_cost(obj, &["cost", "costUSD", "cost_usd"]))
+        .with_estimated_latency_ms(latency_ms);
     let model = model_opt(string_field(obj, &["modelID", "modelId", "model"])
         .or_else(|| obj.get("model").and_then(Value::as_object).and_then(|m| string_field(m, &["modelID", "modelId", "id"]))));
     let time = value.pointer("/time/completed").and_then(Value::as_i64)
         .or_else(|| value.pointer("/time/created").and_then(Value::as_i64))
         .or(row_created).and_then(local_from_epoch_ms).or_else(|| sample_time(value, path))?;
     Some((counter, model, time))
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+
+    #[test]
+    fn prefers_time_streamed_and_falls_back_to_time_completed() {
+        let dir = std::env::temp_dir().join(format!("ecpa-opencode-speed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("opencode.db");
+        let base_ms = chrono::Local.with_ymd_and_hms(2026, 10, 29, 12, 0, 0).unwrap().timestamp_millis();
+
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE message (id TEXT PRIMARY KEY, time_updated INTEGER, time_created INTEGER, data TEXT);").unwrap();
+        // m1: has time.streamed (+4000ms) earlier than time.completed (+15000ms with tools) -> uses 4000ms; output+reasoning = 250
+        let m1 = json!({
+            "role": "assistant", "modelID": "claude-sonnet-4-5",
+            "time": {"created": base_ms, "streamed": base_ms + 4_000, "completed": base_ms + 15_000},
+            "tokens": {"input": 500, "output": 180, "reasoning": 70, "cache": {"read": 100, "write": 0}}
+        });
+        // m2: no time.streamed -> falls back to time.completed - time.created (6000ms)
+        let m2 = json!({
+            "role": "assistant", "modelID": "claude-sonnet-4-5",
+            "time": {"created": base_ms + 20_000, "completed": base_ms + 26_000},
+            "tokens": {"input": 300, "output": 300, "reasoning": 0}
+        });
+        // m3: inverted time.streamed (< created) -> falls back to time.completed (+3000ms)
+        let m3 = json!({
+            "role": "assistant", "modelID": "claude-sonnet-4-5",
+            "time": {"created": base_ms + 30_000, "streamed": base_ms + 29_000, "completed": base_ms + 33_000},
+            "tokens": {"input": 200, "output": 200, "reasoning": 0}
+        });
+        conn.execute(
+            "INSERT INTO message VALUES ('m1', 1, ?1, ?2), ('m2', 2, ?1, ?3), ('m3', 3, ?1, ?4)",
+            (base_ms, m1.to_string(), m2.to_string(), m3.to_string()),
+        ).unwrap();
+        drop(conn);
+
+        let mut delta = FileDelta::default();
+        read_file(&db, &mut delta).unwrap();
+        let c = delta.daily.get(&("2026-10-29".into(), "claude-sonnet-4-5".into())).unwrap();
+        assert_eq!(c.output_tokens, 750);
+        assert_eq!(c.est_speed_output_tokens, 750);
+        assert_eq!(c.est_speed_duration_ms, 13_000);
+        assert_eq!((c.speed_output_tokens, c.speed_generation_ms), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

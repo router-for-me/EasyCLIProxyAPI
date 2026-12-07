@@ -14,9 +14,11 @@ import {
   AGENT_USAGE_GRANULARITIES, AGENT_USAGE_GROUP_BY, AGENT_USAGE_TIME_RANGES, agentUsageHourAvailable,
   formatAgentUsageBucket, formatAgentUsageCompact, formatAgentUsageNumber, getAgentUsage, rangeGranularity, syncAgentUsage,
   type AgentUsageGranularity, type AgentUsageGroupBy, type AgentUsageMetric, type AgentUsageReport,
-  type AgentUsageSource, type AgentUsageSyncProgress, type AgentUsageTimeRange,
+  type AgentUsageSource, type AgentUsageSpeedMetrics, type AgentUsageSyncProgress, type AgentUsageTimeRange,
 } from '../services/agentUsage';
-import { buildModelRanking, cacheHitRate, periodChange, shareOf, sparklinePoints } from '../services/agentUsageCharts';
+import {
+  buildModelRanking, cacheHitRate, formatAgentTpsNumber, periodChange, resolveAgentTps, shareOf, sparklinePoints,
+} from '../services/agentUsageCharts';
 import { loadAgentUsageRefreshInterval, shouldSyncAgentUsageOnOpen } from '../services/agentUsagePreferences';
 import { onAgentUsageSynced, onAgentUsageSyncProgress } from '../services/events';
 import { formatCachedDate, formatCachedNumber } from '../services/intlCache';
@@ -34,6 +36,7 @@ const PROGRESS_RELOAD_MS = 1200;
 const TOKEN_KINDS = ['cacheRead', 'cacheCreation', 'input', 'output'] as const;
 const PCT_0_OPTS: Intl.NumberFormatOptions = { style: 'percent', maximumFractionDigits: 0 };
 const PCT_1_OPTS: Intl.NumberFormatOptions = { style: 'percent', maximumFractionDigits: 1 };
+const SEC_1_OPTS: Intl.NumberFormatOptions = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
 const DATE_MED_OPTS: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
 const DT_SHORT_OPTS: Intl.DateTimeFormatOptions = { dateStyle: 'short', timeStyle: 'short' };
 const sourceLabel = (source: string) => sourceLabels[source] ?? source;
@@ -194,6 +197,25 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
   const tokenPartsTotal = tokenParts.reduce((s, p) => s + p.value, 0);
   const full = (v: number) => formatAgentUsageNumber(v, locale);
   const hourAvailable = agentUsageHourAvailable(timeRange, customRange?.start ?? '', new Date());
+  const renderSpeedCell = (metrics: AgentUsageSpeedMetrics) => {
+    const resolved = resolveAgentTps(metrics);
+    if (!resolved) return <td className="speed empty">—</td>;
+    const tokens = full(resolved.outputTokens);
+    const seconds = formatCachedNumber(locale, resolved.durationMs / 1000, SEC_1_OPTS);
+    const title = t(resolved.estimated ? 'usage.agentUsage.speedTitleEstimated' : 'usage.agentUsage.speedTitleExact', { tokens, seconds });
+    return (
+      <td className="speed" data-tps-kind={resolved.estimated ? 'estimated' : 'exact'} title={title}>
+        {resolved.estimated ? <span className="agent-usage-tps-approx">≈ </span> : null}
+        <span className="agent-usage-tps-value">{formatAgentTpsNumber(resolved.tps)}</span>
+        <span className="agent-usage-tps-unit">{t('usage.agentUsage.tpsUnit')}</span>
+      </td>
+    );
+  };
+  const speedHeader = (
+    <th className="speed" title={t('usage.agentUsage.speedHeaderHint')}>
+      <span className="agent-usage-th-hint">{t('usage.agentUsage.column.speed')}</span>
+    </th>
+  );
 
   return (
     <section className="agent-usage-view" aria-label={t('usage.agentUsage.title')} aria-busy={syncing}>
@@ -297,13 +319,17 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
       </section>
 
       <section className="panel surface-card agent-usage-ranking">
-        <SegmentedControl className="usage-analysis-metric agent-usage-ranking-tabs" aria-label={t('usage.agentUsage.rankingLabel')} value={ranking} onChange={(v) => setRanking(v as RankingTab)}
-          items={[{ value: 'models', label: `${t('usage.agentUsage.models')} ${models.length}` }, { value: 'sources', label: `${t('usage.agentUsage.sources')} ${usedSources.length}` }, { value: 'details', label: t('usage.agentUsage.details') }]} />
+        <SegmentedControl className="agent-usage-ranking-tabs" aria-label={t('usage.agentUsage.rankingLabel')} value={ranking} onChange={(v) => setRanking(v as RankingTab)}
+          items={[
+            { value: 'models', label: <RankingTabLabel text={t('usage.agentUsage.tab.models')} count={models.length} /> },
+            { value: 'sources', label: <RankingTabLabel text={t('usage.agentUsage.tab.sources')} count={usedSources.length} /> },
+            { value: 'details', label: <RankingTabLabel text={t('usage.agentUsage.tab.details')} count={detailRows.length} /> },
+          ]} />
         {ranking === 'models' ? (models.length ? (
           <>
             <div className="agent-usage-table-wrap">
               <table className="agent-usage-table" data-table="models">
-                <thead><tr><th>{t('usage.agentUsage.models')}</th><th className="share">{t('usage.agentUsage.column.share')}</th><th>{t('usage.agentUsage.totalTokens')}</th><th>{t('usage.agentUsage.estimatedCost')}</th></tr></thead>
+                <thead><tr><th>{t('usage.agentUsage.models')}</th><th className="share">{t('usage.agentUsage.column.share')}</th><th>{t('usage.agentUsage.totalTokens')}</th>{speedHeader}<th>{t('usage.agentUsage.estimatedCost')}</th></tr></thead>
                 <tbody>
                   {visibleModels.map((m) => {
                     const share = shareOf(m.totalTokens, modelTotal);
@@ -312,6 +338,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
                         <td className="name" title={m.model || t('usage.agentUsage.unknownModel')}>{m.model || t('usage.agentUsage.unknownModel')}</td>
                         <td className="share"><ShareBar share={share} label={percent(share)} /></td>
                         <td title={full(m.totalTokens)}>{formatAgentUsageCompact(m.totalTokens)}</td>
+                        {renderSpeedCell(m)}
                         <td className={m.priced ? undefined : 'unpriced'} title={m.priced ? undefined : t('usage.agentUsage.unpriced')}>{money(m.costUSD)}</td>
                       </tr>
                     );
@@ -325,7 +352,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
         {ranking === 'sources' ? (usedSources.length ? (
           <div className="agent-usage-table-wrap">
             <table className="agent-usage-table" data-table="sources">
-              <thead><tr><th>{t('usage.agentUsage.sources')}</th><th className="share">{t('usage.agentUsage.column.share')}</th><th>{t('usage.agentUsage.totalTokens')}</th><th>{t('usage.agentUsage.column.days')}</th><th>{t('usage.agentUsage.estimatedCost')}</th></tr></thead>
+              <thead><tr><th>{t('usage.agentUsage.sources')}</th><th className="share">{t('usage.agentUsage.column.share')}</th><th>{t('usage.agentUsage.totalTokens')}</th><th>{t('usage.agentUsage.column.days')}</th>{speedHeader}<th>{t('usage.agentUsage.estimatedCost')}</th></tr></thead>
               <tbody>
                 {usedSources.map((s) => {
                   const share = shareOf(s.totals.totalTokens, allSourceTokens);
@@ -342,6 +369,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
                       <td className="share"><ShareBar share={share} label={percent(share)} color={agentSourceColor(s.source, sourceOrder)} /></td>
                       <td title={full(s.totals.totalTokens)}>{formatAgentUsageCompact(s.totals.totalTokens)}</td>
                       <td>{s.totals.days}</td>
+                      {renderSpeedCell(s.totals)}
                       <td>{money(s.totals.costUSD)}</td>
                     </tr>
                   );
@@ -355,7 +383,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
             <table className="agent-usage-table" data-table="details">
               <thead><tr>
                 <th>{t(`usage.agentUsage.bucketColumn.${report.bucket}`)}</th><th>{t('usage.agentUsage.inputTokens')}</th><th>{t('usage.agentUsage.outputTokens')}</th>
-                <th>{t('usage.agentUsage.cacheReadTokens')}</th><th>{t('usage.agentUsage.cacheCreationTokens')}</th><th>{t('usage.agentUsage.totalTokens')}</th><th>{t('usage.agentUsage.estimatedCost')}</th>
+                <th>{t('usage.agentUsage.cacheReadTokens')}</th><th>{t('usage.agentUsage.cacheCreationTokens')}</th><th>{t('usage.agentUsage.totalTokens')}</th>{speedHeader}<th>{t('usage.agentUsage.estimatedCost')}</th>
               </tr></thead>
               <tbody>
                 {detailRows.map((r) => (
@@ -366,6 +394,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
                     <td title={full(r.cacheReadTokens)}>{formatAgentUsageCompact(r.cacheReadTokens)}</td>
                     <td title={full(r.cacheCreationTokens)}>{formatAgentUsageCompact(r.cacheCreationTokens)}</td>
                     <td title={full(r.totalTokens)}><strong>{formatAgentUsageCompact(r.totalTokens)}</strong></td>
+                    {renderSpeedCell(r)}
                     <td>{money(r.costUSD)}</td>
                   </tr>
                 ))}
@@ -375,6 +404,15 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: { refreshKey: nu
         ) : <EmptyState variant="compact">{emptyText}</EmptyState>) : null}
       </section>
     </section>
+  );
+}
+
+function RankingTabLabel({ text, count }: { text: string; count: number }) {
+  return (
+    <span className="agent-usage-tab-label">
+      <span>{text}</span>
+      <span className="agent-usage-tab-count">{count}</span>
+    </span>
   );
 }
 
