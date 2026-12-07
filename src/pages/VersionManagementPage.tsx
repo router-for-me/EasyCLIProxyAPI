@@ -24,6 +24,8 @@ import { onConfigFilesChanged, onCoreInstallProgress } from '../services/events'
 import { getVersion, useRuntimeCapabilities } from '../services/platform';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { createVersionManagementVisitTracker } from '../services/versionManagementVisits';
+import '../styles/versions-page.css';
+import '../styles/responsive-settings.css';
 
 export type { CoreInstallResult, CoreInstallTask, VersionDownloadSource, VersionSourceSettings } from '../services/coreVersions';
 export type MessageType = 'info' | 'success' | 'error';

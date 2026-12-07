@@ -48,17 +48,14 @@ import kimiIcon from '../assets/icons/kimi-light.svg';
 import metaIcon from '../assets/icons/meta.svg';
 import zaiIcon from '../assets/icons/zai.svg';
 import './QuotaPage.css';
+import '../styles/quota-extra.css';
+import '../styles/providers-shared.css';
+import '../styles/responsive-providers.css';
 
 const providerMeta: Record<QuotaDisplayProvider, { label: string; icon: string }> = {
-  plugin: { label: 'Plugin', icon: '' },
-  claude: { label: 'Claude', icon: claudeIcon },
-  codex: { label: 'Codex', icon: codexIcon },
-  kimi: { label: 'Kimi', icon: kimiIcon },
-  xai: { label: 'xAI', icon: grokIcon },
-  devin: { label: 'Devin', icon: devinIcon },
-  copilot: { label: 'GitHub Copilot', icon: copilotIcon },
-  meta: { label: 'Muse', icon: metaIcon },
-  zai: { label: 'z.ai', icon: zaiIcon },
+  plugin: { label: 'Plugin', icon: '' }, claude: { label: 'Claude', icon: claudeIcon }, codex: { label: 'Codex', icon: codexIcon },
+  kimi: { label: 'Kimi', icon: kimiIcon }, xai: { label: 'xAI', icon: grokIcon }, devin: { label: 'Devin', icon: devinIcon },
+  copilot: { label: 'GitHub Copilot', icon: copilotIcon }, meta: { label: 'Muse', icon: metaIcon }, zai: { label: 'z.ai', icon: zaiIcon },
   antigravity: { label: 'Antigravity', icon: antigravityIcon },
 };
 const MONOCHROME_PROVIDERS = new Set<QuotaDisplayProvider>(['xai', 'kimi', 'copilot']);
@@ -69,18 +66,9 @@ const REFRESH_CONCURRENCY = 4;
 const QUOTA_PAGE_SIZE = 20;
 const QUOTA_UI_STORAGE_KEY = 'cpa-gui.quota-ui.v1';
 const quotaColumns: StackedColumns = { stacked: { minWidth: 300, gap: 12 }, compact: { minWidth: 240, gap: 8 } };
+const quotaPillKey = (file: AuthFile, provider: QuotaDisplayProvider | null): string => (provider && provider !== 'plugin' ? provider : providerPillKey(file));
 
-const quotaPillKey = (file: AuthFile, provider: QuotaDisplayProvider | null): string =>
-  provider && provider !== 'plugin' ? provider : providerPillKey(file);
-
-const renderProviderIcon = (
-  provider: QuotaDisplayProvider | null,
-  providerId: string,
-  file: AuthFile,
-  plugins: ReturnType<typeof usePluginList>,
-  baseClass: string,
-  pluginSize: number,
-) => {
+const renderProviderIcon = (provider: QuotaDisplayProvider | null, providerId: string, file: AuthFile, plugins: ReturnType<typeof usePluginList>, baseClass: string, pluginSize: number) => {
   if (provider && provider !== 'plugin') {
     return <img src={providerMeta[provider].icon} alt="" data-monochrome={MONOCHROME_PROVIDERS.has(provider) ? 'true' : undefined} className={provider === 'devin' ? `${baseClass} devin-logo` : baseClass} />;
   }
@@ -149,10 +137,7 @@ export function QuotaPage() {
       observeCredentialSignIn(listed);
       setAllCredentials(listed);
       const listedIndexes = new Set(listed.map((f) => normalizeAuthIndex(f.auth_index ?? f.authIndex)).filter(Boolean));
-      const allFiles = sortAuthFilesByPriority([
-        ...listed,
-        ...zaiFiles.filter((f) => { const idx = normalizeAuthIndex(f.auth_index); return idx && !listedIndexes.has(idx); }),
-      ]);
+      const allFiles = sortAuthFilesByPriority([...listed, ...zaiFiles.filter((f) => { const idx = normalizeAuthIndex(f.auth_index); return idx && !listedIndexes.has(idx); })]);
       const nextFiles = allFiles.filter((f) => !readBoolean(f, 'disabled') && quotaProviderForFile(f));
       setFiles(nextFiles);
       setFilesLoadedAtMs(Date.now());
@@ -227,22 +212,14 @@ export function QuotaPage() {
   }, [files]);
 
   const quotaItems = useMemo(() => files
-    .map((file) => {
-      const provider = quotaProviderForFile(file);
-      return provider ? { provider, file, quota: quotas[quotaKey(file)] ?? idleQuota(), pillKey: quotaPillKey(file, provider) } : null;
-    })
+    .map((file) => { const provider = quotaProviderForFile(file); return provider ? { provider, file, quota: quotas[quotaKey(file)] ?? idleQuota(), pillKey: quotaPillKey(file, provider) } : null; })
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => (PROVIDER_ORDER.get(a.provider) ?? PROVIDER_ORDER.size) - (PROVIDER_ORDER.get(b.provider) ?? PROVIDER_ORDER.size)),
   [files, quotas]);
   const providerPills = useMemo(() => buildProviderPills(files, (f) => quotaPillKey(f, quotaProviderForFile(f))), [files]);
-  const providerPillItems = useMemo(() => providerPills.map((p) => ({
-    key: p.key, label: p.label, count: p.count, icon: providerPillIcon(p.key, p.pluginHint, plugins),
-  })), [providerPills, plugins]);
+  const providerPillItems = useMemo(() => providerPills.map((p) => ({ key: p.key, label: p.label, count: p.count, icon: providerPillIcon(p.key, p.pluginHint, plugins) })), [providerPills, plugins]);
   const activeCategory = category !== 'all' && providerPills.some((p) => p.key === category) ? category : 'all';
-  const filteredRows = useMemo(() => {
-    const visible = activeCategory === 'all' ? quotaItems : quotaItems.filter((item) => item.pillKey === activeCategory);
-    return sortQuotaRows(filterQuotaRows(visible, search), sortMode, nextRecoveryMs);
-  }, [activeCategory, quotaItems, search, sortMode]);
+  const filteredRows = useMemo(() => sortQuotaRows(filterQuotaRows(activeCategory === 'all' ? quotaItems : quotaItems.filter((item) => item.pillKey === activeCategory), search), sortMode, nextRecoveryMs), [activeCategory, quotaItems, search, sortMode]);
   const isQuotaFiltered = activeCategory !== 'all' || Boolean(search.trim());
   const listedItems = useMemo(() => paginate(filteredRows, page, QUOTA_PAGE_SIZE), [filteredRows, page]);
   const pageItems = listedItems.pageItems;
@@ -263,7 +240,6 @@ export function QuotaPage() {
   const detailProviderId = detailFile ? String(detailFile.provider ?? detailFile.type ?? '').toLowerCase() : '';
   const detailQuota = detailKey ? quotas[detailKey] ?? idleQuota() : idleQuota();
   const detailRawName = detailFile ? readString(detailFile, 'name') : '';
-
   const toolbarSummary = [
     t(files.length === 1 ? 'quota.queryableCredentials.one' : 'quota.queryableCredentials.other', { count: files.length }),
     loadedCount > 0 ? t('ui.credQuota.loadedCount', { count: loadedCount }) : '',
@@ -275,31 +251,18 @@ export function QuotaPage() {
       {error ? <MessageNotice message={error} onDismiss={() => setError('')} /> : null}
       <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
       <OAuthPageToolbar icon={<Gauge size={18} />} summary={toolbarSummary}>
-        <Button variant="ghost" size="compact" onClick={() => { window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'auth-files' })); }}>
-          {t('ui.ux.openAuthFilesManage')}
-        </Button>
-        <Button variant="secondary" size="compact" onClick={() => void loadFiles()} disabled={loading || refreshing || querying} icon={loading ? <RefreshCw size={15} className="spin" /> : <ListRestart size={15} />}>
-          {t('quota.readList')}
-        </Button>
-        <Button
-          variant="primary"
-          size="compact"
-          onClick={() => void refreshAll(isQuotaFiltered ? filteredRows.map((item) => item.file) : files)}
-          disabled={refreshing || loading || querying || (isQuotaFiltered ? filteredRows.length === 0 : files.length === 0)}
-          icon={<RefreshCw size={15} className={refreshing ? 'spin' : ''} />}
-        >
+        <Button variant="ghost" size="compact" onClick={() => { window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'auth-files' })); }}>{t('ui.ux.openAuthFilesManage')}</Button>
+        <Button variant="secondary" size="compact" onClick={() => void loadFiles()} disabled={loading || refreshing || querying} icon={loading ? <RefreshCw size={15} className="spin" /> : <ListRestart size={15} />}>{t('quota.readList')}</Button>
+        <Button variant="primary" size="compact" onClick={() => void refreshAll(isQuotaFiltered ? filteredRows.map((item) => item.file) : files)}
+          disabled={refreshing || loading || querying || (isQuotaFiltered ? filteredRows.length === 0 : files.length === 0)} icon={<RefreshCw size={15} className={refreshing ? 'spin' : ''} />}>
           {isQuotaFiltered ? t('ui.ux.refreshFilteredQuota', { count: filteredRows.length }) : t('quota.refreshAll')}
         </Button>
       </OAuthPageToolbar>
       {loading ? (
         <ResourceSkeleton variant="cards" rows={4} label={t('quota.loadingFiles')} />
       ) : quotaItems.length === 0 ? (
-        <EmptyState
-          className="management-empty"
-          icon={<AlertCircle size={24} />}
-          title={t('quota.empty.title')}
-          action={<button type="button" className="primary-button compact-button" onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'oauth' }))}>{t('ui.ux.homeQuickStartOAuth')}</button>}
-        >
+        <EmptyState className="management-empty" icon={<AlertCircle size={24} />} title={t('quota.empty.title')}
+          action={<button type="button" className="primary-button compact-button" onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'oauth' }))}>{t('ui.ux.homeQuickStartOAuth')}</button>}>
           {t('quota.empty.description')}
         </EmptyState>
       ) : (
@@ -317,12 +280,8 @@ export function QuotaPage() {
             </div>
           </div>
           {pageItems.length === 0 ? (
-            <EmptyState
-              className="management-empty"
-              icon={<Search size={24} />}
-              title={t('quota.search.empty')}
-              action={<button type="button" className="secondary-button compact-button" onClick={() => { setSearch(''); setCategory('all'); setPage(1); }}>{t('ui.ux.clearFilters')}</button>}
-            />
+            <EmptyState className="management-empty" icon={<Search size={24} />} title={t('quota.search.empty')}
+              action={<button type="button" className="secondary-button compact-button" onClick={() => { setSearch(''); setCategory('all'); setPage(1); }}>{t('ui.ux.clearFilters')}</button>} />
           ) : (
             <CardLayoutGrid layout={layout} className="real-quota-grid" columns={quotaColumns}
               heights={pageItems.map(({ provider, file, quota }) => settledHeight(quotaKey(file), estimateQuotaCardHeight(quota, provider, glance(file)), quota.status === 'loading'))}>
@@ -331,11 +290,7 @@ export function QuotaPage() {
                 const key = quotaKey(file);
                 const copyUrl = reauth.openFailure?.name === fileName ? reauth.openFailure.url : undefined;
                 return (
-                  <QuotaCard
-                    key={key}
-                    file={file}
-                    quota={quota}
-                    windowUsage={windowsByKey[key]}
+                  <QuotaCard key={key} file={file} quota={quota} windowUsage={windowsByKey[key]}
                     onRefresh={() => void refreshOne(file)}
                     onReset={provider === 'codex' || provider === 'claude' ? () => void resetQuota(file, quota) : undefined}
                     onInspect={() => setDetailKey(key)}
@@ -343,13 +298,10 @@ export function QuotaPage() {
                     onToggleGlance={() => toggleExpanded(key)}
                     onSaveNote={(nextNote) => saveCredentialNote(file, nextNote)}
                     signIn={signInRequiredKeys.has(key) ? {
-                      pending: reauth.pending === fileName,
-                      busy: Boolean(reauth.pending),
+                      pending: reauth.pending === fileName, busy: Boolean(reauth.pending),
                       onSignIn: canReauthenticate(file) ? () => void signInAgain(file) : undefined,
-                      onCancel: reauth.cancel,
-                      ...(copyUrl ? { copyUrl, onCopyLink: () => copySignInLink(copyUrl) } : {}),
-                    } : undefined}
-                  />
+                      onCancel: reauth.cancel, ...(copyUrl ? { copyUrl, onCopyLink: () => copySignInLink(copyUrl) } : {}),
+                    } : undefined} />
                 );
               })}
             </CardLayoutGrid>
@@ -364,57 +316,29 @@ export function QuotaPage() {
         </>
       )}
       {detailKey && detailFile ? (
-        <AuthFileDetailDrawer
-          id={`quota-detail-${encodeURIComponent(detailKey)}`}
-          file={detailFile}
+        <AuthFileDetailDrawer id={`quota-detail-${encodeURIComponent(detailKey)}`} file={detailFile}
           providerLabel={detailProvider && detailProvider !== 'plugin' ? providerMeta[detailProvider].label : detailProviderId || t('quota.pluginCategory')}
           iconNode={renderProviderIcon(detailProvider, detailProviderId, detailFile, plugins, 'provider-logo', 34)}
-          quota={detailQuota}
-          initialTab="quota"
-          initialWindows={windowsByKey[detailKey]}
-          receivedAtMs={filesLoadedAtMs}
-          busy={refreshing}
-          copied={copiedName === detailRawName}
-          needsSignIn={signInRequiredKeys.has(detailKey)}
-          signingIn={reauth.pending === detailRawName}
-          canSignIn={canReauthenticate(detailFile)}
-          resettingCooldown={false}
-          onClose={() => setDetailKey(null)}
-          onRefreshQuota={() => void refreshOne(detailFile)}
+          quota={detailQuota} initialTab="quota" initialWindows={windowsByKey[detailKey]} receivedAtMs={filesLoadedAtMs}
+          busy={refreshing} copied={copiedName === detailRawName} needsSignIn={signInRequiredKeys.has(detailKey)}
+          signingIn={reauth.pending === detailRawName} canSignIn={canReauthenticate(detailFile)} resettingCooldown={false}
+          onClose={() => setDetailKey(null)} onRefreshQuota={() => void refreshOne(detailFile)}
           onResetQuota={detailProvider === 'codex' || detailProvider === 'claude' ? () => void resetQuota(detailFile, detailQuota) : undefined}
-          onSignIn={() => void signInAgain(detailFile)}
-          onCancelSignIn={reauth.cancel}
-          onCopy={() => copyFileName(detailRawName)}
-        />
+          onSignIn={() => void signInAgain(detailFile)} onCancelSignIn={reauth.cancel} onCopy={() => copyFileName(detailRawName)} />
       ) : null}
     </section>
   );
 }
 
-/** `glance` is set only in the Compact layout: true shows the one-line-per-quota summary, false the full card; `onToggleGlance` switches between them. */
-export const QuotaCard = memo(function QuotaCard({
-  file,
-  quota,
-  windowUsage,
-  onRefresh,
-  onReset,
-  onInspect,
-  glance,
-  onToggleGlance,
-  onSaveNote,
-  signIn,
-}: {
-  file: AuthFile;
-  quota: QuotaState;
-  windowUsage?: ReadonlyMap<number, QuotaWindowUsageEntry>;
-  onRefresh: () => void;
-  onReset?: () => void;
-  onInspect?: () => void;
-  glance?: boolean;
-  onToggleGlance?: () => void;
-  onSaveNote?: (note: string) => Promise<void> | void;
+type QuotaCardProps = {
+  file: AuthFile; quota: QuotaState; windowUsage?: ReadonlyMap<number, QuotaWindowUsageEntry>;
+  onRefresh: () => void; onReset?: () => void; onInspect?: () => void;
+  glance?: boolean; onToggleGlance?: () => void; onSaveNote?: (note: string) => Promise<void> | void;
   signIn?: { pending: boolean; busy: boolean; onSignIn?: () => void; onCancel: () => void; copyUrl?: string; onCopyLink?: () => void };
-}) {
+};
+
+/** `glance` is set only in the Compact layout: true shows the one-line-per-quota summary, false the full card; `onToggleGlance` switches between them. */
+export const QuotaCard = memo(function QuotaCard({ file, quota, windowUsage, onRefresh, onReset, onInspect, glance, onToggleGlance, onSaveNote, signIn }: QuotaCardProps) {
   const { locale, t, formatNumber } = useI18n();
   const now = useQuotaClock() + (quota.serverTimeOffsetMs ?? 0);
   const provider = quotaProviderForFile(file);
@@ -455,6 +379,9 @@ export const QuotaCard = memo(function QuotaCard({
     if (minutes >= 60) return t('quota.service.relative.hoursMinutes', { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
     return t('quota.service.relative.minutes', { minutes });
   };
+  const resetNoteEdit = () => { setEditingNote(false); setNoteDraft(rawNote); };
+  const noteActionLabel = t(rawNote ? 'quota.note.edit' : 'quota.note.add');
+  const glanceLabel = t(glance ? 'cardLayout.details.show' : 'cardLayout.details.hide');
   const showResetAction = Boolean(onReset && ((quota.resetCredits ?? 0) > 0 || hasPendingClaudeReset(file)));
 
   return (
@@ -466,34 +393,18 @@ export const QuotaCard = memo(function QuotaCard({
           <div className="quota-identity-text">
             <div className="quota-identity-title-row">
               <strong title={name}>{name}</strong>
-              {onSaveNote && !editingNote ? (
-                <button type="button" className="icon-button quiet tiny-button quota-note-edit" title={t(rawNote ? 'quota.note.edit' : 'quota.note.add')} aria-label={t(rawNote ? 'quota.note.edit' : 'quota.note.add')} onClick={() => { setNoteDraft(rawNote); setEditingNote(true); }}>
-                  <Pencil size={12} aria-hidden="true" />
-                </button>
-              ) : null}
+              {onSaveNote && !editingNote ? <button type="button" className="icon-button quiet tiny-button quota-note-edit" title={noteActionLabel} aria-label={noteActionLabel} onClick={() => { setNoteDraft(rawNote); setEditingNote(true); }}><Pencil size={12} aria-hidden="true" /></button> : null}
             </div>
             {note && !editingNote ? <small className="quota-account-note" title={note}>{note}</small> : null}
           </div>
-          {glance !== undefined ? (
-            <button type="button" className="secondary-button tiny-button quota-glance-toggle" onClick={onToggleGlance} aria-expanded={!glance} aria-label={`${t(glance ? 'cardLayout.details.show' : 'cardLayout.details.hide')}: ${name}`} title={t(glance ? 'cardLayout.details.show' : 'cardLayout.details.hide')}>
-              <ChevronDown size={14} aria-hidden="true" />
-            </button>
-          ) : null}
+          {glance !== undefined ? <button type="button" className="secondary-button tiny-button quota-glance-toggle" onClick={onToggleGlance} aria-expanded={!glance} aria-label={`${glanceLabel}: ${name}`} title={glanceLabel}><ChevronDown size={14} aria-hidden="true" /></button> : null}
         </div>
         {editingNote && onSaveNote ? (
           <div className="quota-note-editor">
-            <input type="text" value={noteDraft} placeholder={t('quota.note.placeholder')} aria-label={t('authFiles.settings.note')} disabled={savingNote}
-              onChange={(e) => setNoteDraft(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') { e.preventDefault(); void commitNote(); }
-                else if (e.key === 'Escape') { e.preventDefault(); setEditingNote(false); setNoteDraft(rawNote); }
-              }} />
-            <button type="button" className="primary-button tiny-button quota-note-commit" disabled={savingNote} aria-label={t('common.save')} title={t('common.save')} onClick={() => void commitNote()}>
-              {savingNote ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}
-            </button>
-            <button type="button" className="secondary-button tiny-button quota-note-cancel" disabled={savingNote} aria-label={t('common.cancel')} title={t('common.cancel')} onClick={() => { setEditingNote(false); setNoteDraft(rawNote); }}>
-              <X size={12} aria-hidden="true" />
-            </button>
+            <input type="text" value={noteDraft} placeholder={t('quota.note.placeholder')} aria-label={t('authFiles.settings.note')} disabled={savingNote} onChange={(e) => setNoteDraft(e.currentTarget.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void commitNote(); } else if (e.key === 'Escape') { e.preventDefault(); resetNoteEdit(); } }} />
+            <button type="button" className="primary-button tiny-button quota-note-commit" disabled={savingNote} aria-label={t('common.save')} title={t('common.save')} onClick={() => void commitNote()}>{savingNote ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}</button>
+            <button type="button" className="secondary-button tiny-button quota-note-cancel" disabled={savingNote} aria-label={t('common.cancel')} title={t('common.cancel')} onClick={resetNoteEdit}><X size={12} aria-hidden="true" /></button>
           </div>
         ) : null}
         <div className="quota-plan">
@@ -520,12 +431,7 @@ export const QuotaCard = memo(function QuotaCard({
       {quota.status === 'success' && (provider === 'codex' || provider === 'claude') && (hasCreditBalance || resetExpiries.length > 0) ? (
         <div className="quota-reset-credit-summary surface-section surface-muted">
           {hasCreditBalance ? <span>{t('quota.creditBalance')} <strong>{quota.creditsUnlimited ? t('quota.creditUnlimited') : quota.creditBalance}</strong></span> : null}
-          {resetExpiries.length > 0 ? (
-            <details className="quota-reset-disclosure">
-              <summary>{t('ui.credQuota.resetExpiriesCount', { count: resetExpiries.length })}</summary>
-              <ResetCreditExpiries quota={quota} />
-            </details>
-          ) : null}
+          {resetExpiries.length > 0 ? <details className="quota-reset-disclosure"><summary>{t('ui.credQuota.resetExpiriesCount', { count: resetExpiries.length })}</summary><ResetCreditExpiries quota={quota} /></details> : null}
         </div>
       ) : null}
       {quota.status === 'success' && (provider === 'codex' || provider === 'claude') ? (
@@ -556,11 +462,8 @@ export const QuotaCard = memo(function QuotaCard({
                     {percent !== null ? <div className="real-quota-track" role="progressbar" aria-label={row.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%`, background: requestRateColor(percent / 100) }} /></div> : null}
                     {usage ? (
                       <div className="quota-page-window-usage">
-                        {usage.actualLabel ? (
-                          <span className="quota-window-chip actual" title={usage.combinedTooltip}>{t('ui.credQuota.usedCompact', { value: usage.actualLabel })}</span>
-                        ) : usage.forecastLabel ? (
-                          <span className="quota-window-chip forecast" title={usage.forecastTooltip}>{t('ui.credQuota.estCompact', { value: usage.forecastLabel })}</span>
-                        ) : null}
+                        {usage.actualLabel ? <span className="quota-window-chip actual" title={usage.combinedTooltip}>{t('ui.credQuota.usedCompact', { value: usage.actualLabel })}</span>
+                          : usage.forecastLabel ? <span className="quota-window-chip forecast" title={usage.forecastTooltip}>{t('ui.credQuota.estCompact', { value: usage.forecastLabel })}</span> : null}
                       </div>
                     ) : null}
                     {!group.label && row.detail ? <small className={isRedundantRatio ? 'is-redundant-ratio' : undefined}>{row.detail}</small> : null}

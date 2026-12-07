@@ -6,6 +6,7 @@ import { EmptyState } from '../components/EmptyState';
 import { MessageNotice } from '../appNotice';
 import { useI18n } from '../i18n';
 import { readJsonStorage, removeStorage, writeJsonStorage } from '../services/storage';
+import './AgentClientList.css';
 
 const VISIBLE_CLIENTS_KEY = 'cpa-gui.agent-visible-clients.v1';
 

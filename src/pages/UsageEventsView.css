@@ -1,3 +1,4 @@
+@layer components {
 .usage-records-page .usage-request-log {
   --usage-log-text: var(--request-log-text); --usage-log-muted: var(--request-log-muted);
   --usage-log-line: var(--request-log-line); --usage-log-input: var(--request-log-input);
@@ -179,4 +180,5 @@
   .usage-request-log .usage-events-footer { grid-template-columns: 1fr; }
   .usage-request-log .usage-pagination-controls { width: 100%; justify-content: space-between; }
   .usage-request-log .usage-pagination-right { margin-left: auto; }
+}
 }

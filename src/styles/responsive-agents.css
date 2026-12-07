@@ -1,3 +1,4 @@
+@layer components {
 .agents-page:not(.agents-page-embedded) { container: agent-workspace / inline-size; }
 .agents-page:not(.agents-page-embedded) .agent-config-panel { padding: 16px; }
 @container agent-workspace (max-width: 760px) {
@@ -77,4 +78,5 @@
 @container agent-backup (max-width: 680px) {
   .agent-backup-columns { grid-template-columns: minmax(0, 1fr); }
   .agent-backup-columns nav { max-height: 160px; }
+}
 }

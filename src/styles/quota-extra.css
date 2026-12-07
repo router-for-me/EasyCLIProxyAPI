@@ -1,0 +1,22 @@
+@layer components {
+
+.real-quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
+.real-quota-card { display: grid; gap: 16px; min-width: 0; }
+.real-quota-card-header { gap: 10px; }
+.real-quota-card-header > div { display: grid; gap: 4px; min-width: 0; }
+.real-quota-card-header .quota-card-actions { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+.real-quota-card-header strong, .real-quota-card-header span { min-width: 0; }
+.quota-row-list { display: grid; gap: 13px; }
+.quota-reset-credit-summary { gap: 6px 14px; padding: 8px 10px; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.quota-reset-credit-summary strong { color: var(--color-text-primary); }
+.real-quota-row > div:first-child {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--color-text-secondary);
+  font-size: var(--font-size-label);
+}
+.real-quota-row > div:first-child strong { color: var(--color-text-primary); }
+.real-quota-row small { min-height: 15px; color: var(--color-text-muted); font-size: var(--font-size-meta); }
+.quota-card-message { display: flex; align-items: center; gap: 8px; min-height: 72px; color: var(--color-text-tertiary); font-size: var(--font-size-body); }
+.quota-card-error { min-height: 72px; }
+@media (max-width: 760px) {
+  .real-quota-grid { grid-template-columns: 1fr; } }
+}

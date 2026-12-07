@@ -28,10 +28,7 @@ import {
 import { calculateTokenComposition, getSpeedMode } from '../services/usageMetrics';
 import { formatDuration, formatUsageNumber } from '../services/usageNumber';
 import { usagePreferences } from '../services/usagePreferences';
-import {
-  buildUsageRangeQuery, loadUsageCustomEnd, loadUsageCustomStart, loadUsageRange,
-  saveUsageCustomEnd, saveUsageCustomStart, saveUsageRange, type UsageRange,
-} from '../services/usageRange';
+import { buildUsageRangeQuery, loadUsageCustomEnd, loadUsageCustomStart, loadUsageRange, saveUsageCustomEnd, saveUsageCustomStart, saveUsageRange, type UsageRange } from '../services/usageRange';
 import {
   buildUsageTrendSeries, clampTrendRatio, formatTrendAxisLabel, formatTrendRangeLabel, isClientPointInsideRect,
   niceCeiling, OTHER_TREND_MODEL_KEY, stackModelTokens, trendAxisTicks, trendPointIndexAtRatio, trendTimeAxisTicks, trendTimePosition,
@@ -40,20 +37,18 @@ import { usageViewScopeKey } from '../services/usageViewScope';
 import { pollWhileActive, windowActivity } from '../services/windowActivity';
 import { UsageAnalysisView, type UsageAnalysis, type UsageCategory } from './UsageAnalysisView';
 import { EventsView, type UsageEventPage } from './UsageEventsView';
+import '../styles/usage-page.css';
+import '../styles/usage-subpages.css';
 
 type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'data-management';
 type SyncPriceDraft = { selected: boolean; price: ModelPrice; prompt: string; completion: string; cacheRead: string; cacheCreation: string };
 type PriceDraft = { model: string; prompt: string; completion: string; cacheRead: string; cacheCreation: string };
 
-const USAGE_TABS = [
-  { value: 'overview', labelKey: 'usage.tab.overview' },
-  { value: 'live-routing', labelKey: 'routing.live' },
-  { value: 'analysis', labelKey: 'usage.tab.analysis' },
-  { value: 'events', labelKey: 'usage.tab.events' },
-  { value: 'pricing', labelKey: 'usage.tab.pricing' },
-  { value: 'data-management', labelKey: 'usage.tab.dataManagement' },
-] as const;
-
+const USAGE_TABS: readonly { value: UsageTab; labelKey: MessageKey }[] = [
+  { value: 'overview', labelKey: 'usage.tab.overview' }, { value: 'live-routing', labelKey: 'routing.live' },
+  { value: 'analysis', labelKey: 'usage.tab.analysis' }, { value: 'events', labelKey: 'usage.tab.events' },
+  { value: 'pricing', labelKey: 'usage.tab.pricing' }, { value: 'data-management', labelKey: 'usage.tab.dataManagement' },
+];
 const TAB_KEY = 'cpa-gui.usage-records-tab.v1';
 const PAGE_SIZE_KEY = 'cpa-gui.usage-events-page-size.v1';
 const EVENT_PAGE_SIZES = [20, 50, 100, 200] as const;
@@ -61,44 +56,42 @@ const VALID_TABS = new Set<string>(['live-routing', 'analysis', 'events', 'prici
 const emptyAnalysis: UsageAnalysis = { models: [], providers: [], sources: [], apiKeys: [] };
 
 const loadPageSize = (): number => {
-  try {
-    const saved = Number(usagePreferences.getItem(PAGE_SIZE_KEY));
-    return EVENT_PAGE_SIZES.includes(saved as (typeof EVENT_PAGE_SIZES)[number]) ? saved : 50;
-  } catch { return 50; }
+  try { const s = Number(usagePreferences.getItem(PAGE_SIZE_KEY)); return EVENT_PAGE_SIZES.includes(s as (typeof EVENT_PAGE_SIZES)[number]) ? s : 50; } catch { return 50; }
 };
 const loadTab = (): UsageTab => {
-  try {
-    const saved = usagePreferences.getItem(TAB_KEY);
-    return saved && VALID_TABS.has(saved) ? saved as UsageTab : 'overview';
-  } catch { return 'overview'; }
+  try { const s = usagePreferences.getItem(TAB_KEY); return s && VALID_TABS.has(s) ? s as UsageTab : 'overview'; } catch { return 'overview'; }
 };
 
 const compactNumber = (v: number) => formatUsageNumber(v, getCurrentLocale());
 const compactDuration = (v: number) => formatDuration(v, getCurrentLocale());
 const INT_OPTS: Intl.NumberFormatOptions = {};
 const FULL_DT_OPTS: Intl.DateTimeFormatOptions = {};
-const USD_OPTS: Record<number, Intl.NumberFormatOptions> = {
-  2: { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-  3: { minimumFractionDigits: 2, maximumFractionDigits: 3 },
-  4: { minimumFractionDigits: 2, maximumFractionDigits: 4 },
-  6: { minimumFractionDigits: 2, maximumFractionDigits: 6 },
-  8: { minimumFractionDigits: 2, maximumFractionDigits: 8 },
-};
+const USD_OPTS: Record<number, Intl.NumberFormatOptions> = Object.fromEntries([2, 3, 4, 6, 8].map((d) => [d, { minimumFractionDigits: 2, maximumFractionDigits: d }]));
 
 const formatStorageBytes = (value: number) => {
   const bytes = Number.isFinite(value) ? Math.max(0, value) : 0;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  return bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 };
-
 const formatUsd = (amount: number) => {
   if (!Number.isFinite(amount) || amount <= 0) return '$0.00';
   const digits = amount >= 100 ? 2 : amount >= 1 ? 3 : amount >= 0.01 ? 4 : amount >= 0.0001 ? 6 : 8;
   return `$${formatCachedNumber(getCurrentLocale(), amount, USD_OPTS[digits])}`;
 };
-
 const filterOptions = (items: UsageCategory[]) => items.filter((item) => item.key && item.label);
+
+function useResizeEffect(ref: React.RefObject<HTMLElement | null>, measure: (el: HTMLElement) => void, dep: boolean | number = true) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let frame = 0;
+    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => measure(el)); };
+    measure(el);
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    ro?.observe(el);
+    window.addEventListener('resize', schedule);
+    return () => { cancelAnimationFrame(frame); ro?.disconnect(); window.removeEventListener('resize', schedule); };
+  }, [dep]);
+}
 
 export function UsageRecordsPage() {
   const { t } = useI18n();
@@ -136,10 +129,7 @@ export function UsageRecordsPage() {
     return {
       timeQuery,
       query: {
-        ...timeQuery,
-        model: model || undefined,
-        upstream: source || undefined,
-        api_key_hash: apiKeyHash || undefined,
+        ...timeQuery, model: model || undefined, upstream: source || undefined, api_key_hash: apiKeyHash || undefined,
         failed: result === 'failed' ? true : result === 'success' ? false : undefined,
         canceled: result === 'canceled' ? true : result === 'failed' ? false : undefined,
       } satisfies UsageQuery,
@@ -160,30 +150,22 @@ export function UsageRecordsPage() {
       const refreshOptions = filtersChanged || !quiet || Date.now() - optionsLoadedAtRef.current >= 30_000;
       const optionsReq = refreshOptions ? getUsageAnalysis({ query: timeQuery }) : Promise.resolve(null);
       const speedMode = getSpeedMode();
-      if (activeTab === 'overview' || activeTab === 'live-routing') {
-        const [nextStatus, nextOptions, nextOverview] = await Promise.all([statusReq, optionsReq, getUsageOverview({ query, speedMode })]);
-        if (requestId !== requestIdRef.current) return;
-        setStatus(nextStatus); if (nextOptions) setOptionsAnalysis(nextOptions); setOverview(nextOverview); setOverviewRange(timeQuery);
-      } else if (activeTab === 'analysis') {
-        const [nextStatus, nextOptions, nextOverview, nextAnalysis] = await Promise.all([
-          statusReq, optionsReq, getUsageOverview({ query, speedMode }),
-          model || source || apiKeyHash || result !== 'all' || !refreshOptions ? getUsageAnalysis({ query }) : optionsReq.then((a) => a ?? emptyAnalysis),
-        ]);
-        if (requestId !== requestIdRef.current) return;
-        setStatus(nextStatus); if (nextOptions) setOptionsAnalysis(nextOptions); setOverview(nextOverview); setOverviewRange(timeQuery); setAnalysis(nextAnalysis);
-      } else if (activeTab === 'events') {
-        const [nextStatus, nextOptions, nextEvents] = await Promise.all([statusReq, optionsReq, getUsageEvents({ query: { ...query, page, page_size: pageSize } })]);
-        if (requestId !== requestIdRef.current) return;
-        setStatus(nextStatus); if (nextOptions) setOptionsAnalysis(nextOptions); setEvents(nextEvents);
-      } else if (activeTab === 'pricing') {
-        const [nextStatus, nextOptions, nextPricing] = await Promise.all([statusReq, optionsReq, getUsagePricing({ query })]);
-        if (requestId !== requestIdRef.current) return;
-        setStatus(nextStatus); if (nextOptions) setOptionsAnalysis(nextOptions); setPricing(nextPricing);
-      } else {
-        const [nextStatus, nextOptions] = await Promise.all([statusReq, optionsReq]);
-        if (requestId !== requestIdRef.current) return;
-        setStatus(nextStatus); if (nextOptions) setOptionsAnalysis(nextOptions);
-      }
+      const needOverview = activeTab === 'overview' || activeTab === 'live-routing' || activeTab === 'analysis';
+      const [nextStatus, nextOptions, nextOverview, nextAnalysis, nextEvents, nextPricing] = await Promise.all([
+        statusReq,
+        optionsReq,
+        needOverview ? getUsageOverview({ query, speedMode }) : Promise.resolve(null),
+        activeTab === 'analysis' ? (model || source || apiKeyHash || result !== 'all' || !refreshOptions ? getUsageAnalysis({ query }) : optionsReq.then((a) => a ?? emptyAnalysis)) : Promise.resolve(null),
+        activeTab === 'events' ? getUsageEvents({ query: { ...query, page, page_size: pageSize } }) : Promise.resolve(null),
+        activeTab === 'pricing' ? getUsagePricing({ query }) : Promise.resolve(null),
+      ]);
+      if (requestId !== requestIdRef.current) return;
+      setStatus(nextStatus);
+      if (nextOptions) setOptionsAnalysis(nextOptions);
+      if (nextOverview) { setOverview(nextOverview); setOverviewRange(timeQuery); }
+      if (nextAnalysis) setAnalysis(nextAnalysis);
+      if (nextEvents) setEvents(nextEvents);
+      if (nextPricing) setPricing(nextPricing);
       if (filtersChanged) loadedFilterScopeKeyRef.current = filterScopeKey;
       if (refreshOptions) optionsLoadedAtRef.current = Date.now();
       setError('');
@@ -224,32 +206,18 @@ export function UsageRecordsPage() {
   const currentQuery = buildQueries().query;
 
   const filterMenus = [
-    {
-      value: range, ariaLabel: t('usage.filter.timeRange'),
-      onChange: (v: string) => { const r = v as UsageRange; setRange(r); saveUsageRange(r); setPage(1); },
-      options: (['4h', '24h', 'today', '7d', '30d', 'all', 'custom'] as const).map((r) => ({ value: r, label: t(`usage.range.${r}`) })),
-    },
+    { value: range, ariaLabel: t('usage.filter.timeRange'), onChange: (v: string) => { const r = v as UsageRange; setRange(r); saveUsageRange(r); setPage(1); }, options: (['4h', '24h', 'today', '7d', '30d', 'all', 'custom'] as const).map((r) => ({ value: r, label: t(`usage.range.${r}`) })) },
     { value: model, ariaLabel: t('usage.filter.model'), onChange: (v: string) => changeFilter(setModel, v), options: [{ value: '', label: t('usage.filter.allModels') }, ...modelOptions.map((i) => ({ value: i.key, label: i.label }))] },
     { value: source, ariaLabel: t('usage.filter.source'), onChange: (v: string) => changeFilter(setSource, v), options: [{ value: '', label: t('usage.filter.allSources') }, ...sourceOptions.map((i) => ({ value: i.key, label: privacy.text(i.label) }))] },
     { value: apiKeyHash, ariaLabel: t('usage.column.key'), onChange: (v: string) => changeFilter(setApiKeyHash, v), options: [{ value: '', label: t('usage.filter.allKeys') }, ...keyOptions.map((i) => ({ value: i.key, label: i.label }))] },
-    {
-      value: result, ariaLabel: t('usage.filter.result'), onChange: (v: string) => changeFilter(setResult, v),
-      options: [
-        { value: 'all', label: t('usage.filter.allResults') },
-        { value: 'success', label: t('usage.result.success') },
-        { value: 'failed', label: t('usage.result.failed') },
-        { value: 'canceled', label: t('usage.result.canceled') },
-      ],
-    },
+    { value: result, ariaLabel: t('usage.filter.result'), onChange: (v: string) => changeFilter(setResult, v), options: [{ value: 'all', label: t('usage.filter.allResults') }, { value: 'success', label: t('usage.result.success') }, { value: 'failed', label: t('usage.result.failed') }, { value: 'canceled', label: t('usage.result.canceled') }] },
   ];
 
   const filterPanel = (
     <section className="panel surface-bare usage-filter-panel">
       <div className="usage-filter-row">
         <div className="usage-filter-group">
-          {filterMenus.map((menu) => (
-            <div className="usage-filter-item" key={menu.ariaLabel}><SelectMenu value={menu.value} ariaLabel={menu.ariaLabel} onChange={menu.onChange} options={menu.options} /></div>
-          ))}
+          {filterMenus.map((menu) => <div className="usage-filter-item" key={menu.ariaLabel}><SelectMenu value={menu.value} ariaLabel={menu.ariaLabel} onChange={menu.onChange} options={menu.options} /></div>)}
         </div>
       </div>
       {range === 'custom' ? (
@@ -265,8 +233,7 @@ export function UsageRecordsPage() {
   return (
     <section className="page management-page usage-records-page" data-active-tab={activeTab}>
       {error ? <MessageNotice message={error} onDismiss={() => setError('')} /> : null}
-      <PageHeader
-        className="usage-topbar" navClassName="usage-page-navigation" actionsClassName="usage-topbar-actions" title={t('usage.title')} hideTitleVisually
+      <PageHeader className="usage-topbar" navClassName="usage-page-navigation" actionsClassName="usage-topbar-actions" title={t('usage.title')} hideTitleVisually
         tabs={<Tabs className="usage-tabs secondary-page-tabs" aria-label={t('usage.pageLabel')} value={activeTab} onChange={setActiveTab}
           items={USAGE_TABS.map(({ value, labelKey }) => ({ value, id: `usage-tab-${value}`, panelId: 'usage-tab-panel', label: <span>{t(labelKey)}</span> }))} />}
         actions={(
@@ -312,15 +279,13 @@ export function UsageRecordsPage() {
 function UsageDataManagementView() {
   const { askConfirmation, confirmationDialog } = useConfirmation();
   const { t, locale } = useI18n();
-  const [running, setRunning] = useState(false);
+  const [busyOp, setBusyOp] = useState<'save' | 'shrink' | 'repair' | null>(null);
   const [result, setResult] = useState<UsageRepairResult | null>(null);
   const [error, setError] = useState('');
   const [storage, setStorage] = useState<UsageStorageSettings | null>(null);
   const [limitDraft, setLimitDraft] = useState('0');
   const [loadingLimit, setLoadingLimit] = useState(true);
-  const [savingLimit, setSavingLimit] = useState(false);
   const [shrinkDraft, setShrinkDraft] = useState('');
-  const [shrinking, setShrinking] = useState(false);
   const [storageNotice, setStorageNotice] = useState('');
   const fmtInt = (n: number) => formatCachedNumber(locale, n, INT_OPTS);
 
@@ -333,16 +298,20 @@ function UsageDataManagementView() {
     return () => { disposed = true; };
   }, []);
 
+  const runOp = async (op: 'save' | 'shrink' | 'repair', task: () => Promise<void>, clearNotice = true) => {
+    setBusyOp(op); setError(''); if (clearNotice) setStorageNotice('');
+    try { await task(); } catch (e) { setError(String(e)); } finally { setBusyOp(null); }
+  };
+
   const saveStorageLimit = async () => {
     const n = limitDraft.trim();
     const maxDatabaseSizeMb = Number(n);
     if (!/^\d+$/.test(n) || !Number.isSafeInteger(maxDatabaseSizeMb)) { setError(t('usage.dataManagement.storageInvalid')); return; }
-    setSavingLimit(true); setError(''); setStorageNotice('');
-    try {
+    await runOp('save', async () => {
       const next = await saveUsageStorageSettings({ maxDatabaseSizeMb });
       setStorage(next); setLimitDraft(String(next.maxDatabaseSizeMb));
       setStorageNotice(t(next.deletedRecords > 0 ? 'usage.dataManagement.storageSavedWithCleanup' : 'usage.dataManagement.storageSaved', { deleted: fmtInt(next.deletedRecords) }));
-    } catch (e) { setError(String(e)); } finally { setSavingLimit(false); }
+    });
   };
 
   const shrinkDatabase = async () => {
@@ -350,24 +319,20 @@ function UsageDataManagementView() {
     const targetDatabaseSizeMb = Number(n);
     if (!/^\d+$/.test(n) || !Number.isSafeInteger(targetDatabaseSizeMb) || targetDatabaseSizeMb <= 0) { setError(t('usage.dataManagement.shrinkInvalid')); return; }
     if (!await askConfirmation({ title: t('usage.dataManagement.shrinkConfirmTitle'), message: t('usage.dataManagement.shrinkConfirm', { size: targetDatabaseSizeMb }) })) return;
-    setShrinking(true); setError(''); setStorageNotice('');
-    try {
+    await runOp('shrink', async () => {
       const next = await shrinkUsageDatabase({ targetDatabaseSizeMb });
       setStorage(next);
       setStorageNotice(t(next.deletedRecords > 0 ? 'usage.dataManagement.shrinkSuccess' : 'usage.dataManagement.shrinkNoCleanup', { deleted: fmtInt(next.deletedRecords), size: formatStorageBytes(next.databaseSizeBytes) }));
-    } catch (e) { setError(String(e)); } finally { setShrinking(false); }
+    });
   };
 
   const repair = async () => {
     if (!await askConfirmation({ title: t('usage.dataManagement.title'), message: t('usage.dataManagement.confirm') })) return;
-    setRunning(true); setError(''); setResult(null);
-    try {
-      setResult(await repairUsageCacheRecords());
-      setStorage(await getUsageStorageSettings());
-    } catch (e) { setError(String(e)); } finally { setRunning(false); }
+    setResult(null);
+    await runOp('repair', async () => { setResult(await repairUsageCacheRecords()); setStorage(await getUsageStorageSettings()); }, false);
   };
 
-  const busyAny = savingLimit || shrinking || running;
+  const busyAny = busyOp !== null;
 
   return (
     <section className="panel surface-card usage-data-management-panel">
@@ -377,33 +342,22 @@ function UsageDataManagementView() {
         <span className="usage-data-management-badge">{t('usage.dataManagement.manualBadge')}</span>
       </div>
 
-      <div className="surface-card usage-data-management-action usage-storage-limit-action">
-        <div>
-          <strong>{t('usage.dataManagement.storageTitle')}</strong>
-          <span>{t('usage.dataManagement.storageDescription')}</span>
-          {storage ? <small>{t('usage.dataManagement.storageCurrent', { size: formatStorageBytes(storage.databaseSizeBytes), records: compactNumber(storage.totalRecords) })}</small> : null}
+      {([
+        { key: 'limit', cls: ' usage-storage-limit-action', title: t('usage.dataManagement.storageTitle'), desc: t('usage.dataManagement.storageDescription'), meta: storage ? t('usage.dataManagement.storageCurrent', { size: formatStorageBytes(storage.databaseSizeBytes), records: compactNumber(storage.totalRecords) }) : '', value: limitDraft, onChange: setLimitDraft, disabled: loadingLimit || busyAny, aria: t('usage.dataManagement.storageInput'), onSubmit: saveStorageLimit, btnLabel: t(busyOp === 'save' ? 'usage.dataManagement.storageSaving' : 'usage.dataManagement.storageSave') },
+        { key: 'shrink', cls: '', title: t('usage.dataManagement.shrinkTitle'), desc: t('usage.dataManagement.shrinkDescription'), meta: '', value: shrinkDraft, onChange: setShrinkDraft, disabled: busyAny, aria: t('usage.dataManagement.shrinkInput'), placeholder: t('usage.dataManagement.shrinkPlaceholder'), onSubmit: shrinkDatabase, btnLabel: t(busyOp === 'shrink' ? 'usage.dataManagement.shrinking' : 'usage.dataManagement.shrinkRun') },
+      ]).map((card) => (
+        <div key={card.key} className={`surface-card usage-data-management-action${card.cls}`}>
+          <div><strong>{card.title}</strong><span>{card.desc}</span>{card.meta ? <small>{card.meta}</small> : null}</div>
+          <div className="usage-storage-limit-editor">
+            <label>
+              <input type="text" inputMode="numeric" pattern="[0-9]*" value={card.value} disabled={card.disabled} placeholder={card.placeholder} aria-label={card.aria}
+                onChange={(e) => card.onChange(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !card.disabled) void card.onSubmit(); }} />
+              <span>{t('usage.dataManagement.storageUnit')}</span>
+            </label>
+            <button type="button" className="primary-button" onClick={() => void card.onSubmit()} disabled={card.disabled}>{card.btnLabel}</button>
+          </div>
         </div>
-        <div className="usage-storage-limit-editor">
-          <label>
-            <input type="text" inputMode="numeric" pattern="[0-9]*" value={limitDraft} disabled={loadingLimit || busyAny} onChange={(e) => setLimitDraft(e.currentTarget.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !loadingLimit && !busyAny) void saveStorageLimit(); }} aria-label={t('usage.dataManagement.storageInput')} />
-            <span>{t('usage.dataManagement.storageUnit')}</span>
-          </label>
-          <button type="button" className="primary-button" onClick={() => void saveStorageLimit()} disabled={loadingLimit || busyAny}>{savingLimit ? t('usage.dataManagement.storageSaving') : t('usage.dataManagement.storageSave')}</button>
-        </div>
-      </div>
-
-      <div className="surface-card usage-data-management-action">
-        <div><strong>{t('usage.dataManagement.shrinkTitle')}</strong><span>{t('usage.dataManagement.shrinkDescription')}</span></div>
-        <div className="usage-storage-limit-editor">
-          <label>
-            <input type="text" inputMode="numeric" pattern="[0-9]*" value={shrinkDraft} disabled={busyAny} onChange={(e) => setShrinkDraft(e.currentTarget.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !busyAny) void shrinkDatabase(); }} placeholder={t('usage.dataManagement.shrinkPlaceholder')} aria-label={t('usage.dataManagement.shrinkInput')} />
-            <span>{t('usage.dataManagement.storageUnit')}</span>
-          </label>
-          <button type="button" className="primary-button" onClick={() => void shrinkDatabase()} disabled={busyAny}>{shrinking ? t('usage.dataManagement.shrinking') : t('usage.dataManagement.shrinkRun')}</button>
-        </div>
-      </div>
+      ))}
 
       {storageNotice ? <MessageNotice tone="success" message={storageNotice} onDismiss={() => setStorageNotice('')} /> : null}
 
@@ -417,7 +371,7 @@ function UsageDataManagementView() {
 
       <div className="surface-card usage-data-management-action">
         <div><strong>{t('usage.dataManagement.actionTitle')}</strong><span>{t('usage.dataManagement.actionDescription')}</span></div>
-        <button type="button" className="primary-button" onClick={() => void repair()} disabled={busyAny}>{running ? t('usage.dataManagement.running') : t('usage.dataManagement.run')}</button>
+        <button type="button" className="primary-button" onClick={() => void repair()} disabled={busyAny}>{busyOp === 'repair' ? t('usage.dataManagement.running') : t('usage.dataManagement.run')}</button>
       </div>
 
       {error ? <MessageNotice message={error} onDismiss={() => setError('')} /> : null}
@@ -481,23 +435,12 @@ function OverviewView({ overview, range }: { overview: UsageOverview; range?: Pi
 function UsageOverviewPanels({ children }: { children: ReactNode }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    let frame = 0;
-    const measure = () => {
-      const { width, height } = container.getBoundingClientRect();
-      if (width <= 0 || height <= 0) return;
-      const next = Math.min(1, width / 900, height / 420);
-      setScale((cur) => (Math.abs(cur - next) < 0.001 ? cur : next));
-    };
-    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
-    measure();
-    const ro = new ResizeObserver(schedule);
-    ro.observe(container);
-    window.addEventListener('resize', schedule);
-    return () => { cancelAnimationFrame(frame); ro.disconnect(); window.removeEventListener('resize', schedule); };
-  }, []);
+  useResizeEffect(containerRef, (el) => {
+    const { width, height } = el.getBoundingClientRect();
+    if (width <= 0 || height <= 0) return;
+    const next = Math.min(1, width / 900, height / 420);
+    setScale((cur) => (Math.abs(cur - next) < 0.001 ? cur : next));
+  });
   return <div className="usage-overview-panels" ref={containerRef} style={{ '--usage-overview-scale': scale } as CSSProperties}><div className="usage-overview-canvas">{children}</div></div>;
 }
 
@@ -511,31 +454,11 @@ function UsageTrend({ points, range }: { points: TimelinePoint[]; range?: Pick<U
   const hiddenKeys = useMemo(() => new Set(hiddenModels), [hiddenModels]);
   useEffect(() => {
     const available = new Set(series.models.map((m) => m.key));
-    setHiddenModels((cur) => {
-      const next = cur.filter((k) => available.has(k));
-      return next.length === cur.length && next.every((k, i) => k === cur[i]) ? cur : next;
-    });
+    setHiddenModels((cur) => { const next = cur.filter((k) => available.has(k)); return next.length === cur.length && next.every((k, i) => k === cur[i]) ? cur : next; });
   }, [series.models]);
 
   const count = series.points.length;
-  useLayoutEffect(() => {
-    const plot = plotRef.current;
-    if (!plot) return;
-    let frame = 0;
-    const measure = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const next = Math.max(0, Math.round(plot.getBoundingClientRect().width));
-        setPlotWidth((cur) => (cur === next ? cur : next));
-      });
-    };
-    measure();
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    ro?.observe(plot);
-    window.addEventListener('resize', measure);
-    return () => { cancelAnimationFrame(frame); ro?.disconnect(); window.removeEventListener('resize', measure); };
-  }, [count > 0]);
-
+  useResizeEffect(plotRef, (plot) => { const next = Math.max(0, Math.round(plot.getBoundingClientRect().width)); setPlotWidth((cur) => (cur === next ? cur : next)); }, count > 0);
   useEffect(() => { if (count === 0) setHoveredRatio(null); }, [count === 0]);
 
   useEffect(() => {
@@ -564,17 +487,12 @@ function UsageTrend({ points, range }: { points: TimelinePoint[]; range?: Pick<U
       const width = Math.max(1, right - left - gap);
       return {
         x: Math.max(0, Math.min(VIEWBOX_W - width, left + gap / 2)), width, center: (left + right) / 2,
-        layers: stacked[i].filter((l) => l.tokens > 0).map((l) => ({
-          ...l, y: maxTokens > 0 ? baseY - (l.y1 / maxTokens) * UH : baseY, height: (l.tokens / maxTokens) * UH, color: colorByKey.get(l.key),
-        })),
+        layers: stacked[i].filter((l) => l.tokens > 0).map((l) => ({ ...l, y: maxTokens > 0 ? baseY - (l.y1 / maxTokens) * UH : baseY, height: (l.tokens / maxTokens) * UH, color: colorByKey.get(l.key) })),
       };
     });
     const compactSameDay = start.toDateString() === end.toDateString();
     const timeTicks = trendTimeAxisTicks(start, end, plotWidth, (compactSameDay ? 68 : 112) * 1.5);
-    return {
-      maxTokens, stacked, bars, start, end, yTicks: trendAxisTicks(maxTokens), timeTicks, compactSameDay,
-      showAxisTime: timeTicks.length > 1 && timeTicks[1].getTime() - timeTicks[0].getTime() < 86_400_000, baseY, PT, UH,
-    };
+    return { maxTokens, stacked, bars, start, end, yTicks: trendAxisTicks(maxTokens), timeTicks, compactSameDay, showAxisTime: timeTicks.length > 1 && timeTicks[1].getTime() - timeTicks[0].getTime() < 86_400_000, baseY, PT, UH };
   }, [count, hiddenKeys, series, plotWidth]);
 
   if (count === 0) return <UsageEmpty />;
@@ -616,8 +534,7 @@ function UsageTrend({ points, range }: { points: TimelinePoint[]; range?: Pick<U
             return (
               <button type="button" key={m.key} className={`usage-trend-legend-item${isHidden ? ' is-hidden' : ''}`} aria-pressed={!isHidden}
                 onClick={() => setHiddenModels((cur) => (cur.includes(m.key) ? cur.filter((k) => k !== m.key) : [...cur, m.key]))}>
-                <span className="usage-trend-swatch" style={{ background: m.color }} />
-                <span>{modelLabel(m.key, m.label)}</span>
+                <span className="usage-trend-swatch" style={{ background: m.color }} /><span>{modelLabel(m.key, m.label)}</span>
               </button>
             );
           })}
@@ -668,8 +585,7 @@ function UsageTrend({ points, range }: { points: TimelinePoint[]; range?: Pick<U
           {chart.timeTicks.map((date, i) => {
             const posClass = i === 0 ? 'is-start' : i === chart.timeTicks.length - 1 ? 'is-end' : 'is-mid';
             return (
-              <span key={date.getTime()} className={posClass} style={posClass === 'is-mid' ? { left: `${trendTimePosition(date, chart.start, chart.end) * 100}%` } : undefined}
-                title={formatCachedDate(locale, date, FULL_DT_OPTS)}>
+              <span key={date.getTime()} className={posClass} style={posClass === 'is-mid' ? { left: `${trendTimePosition(date, chart.start, chart.end) * 100}%` } : undefined} title={formatCachedDate(locale, date, FULL_DT_OPTS)}>
                 {formatTrendAxisLabel({ start: date }, series.bucket, locale, { compactSameDay: chart.compactSameDay, showTime: chart.showAxisTime })}
               </span>
             );
@@ -685,10 +601,12 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
   const { t, locale } = useI18n();
   const composition = calculateTokenComposition(overview);
   const unpricedRequests = Math.max(overview.totalRequests - overview.pricedRequests, 0);
-  const labels = {
-    input: t('usage.token.uncachedInput'), 'cache-read': t('usage.token.cacheRead'),
-    'cache-creation': t('usage.token.cacheWrite'), output: t('usage.token.output'),
-  };
+  const labels = { input: t('usage.token.uncachedInput'), 'cache-read': t('usage.token.cacheRead'), 'cache-creation': t('usage.token.cacheWrite'), output: t('usage.token.output') };
+  const contextGroups: Array<{ id: string; cls: string; icon: ReactNode; title: string; tip?: string; rows: Array<{ cls?: string; l: string; v: string }> }> = [
+    { id: 'usage-token-results-title', cls: ' usage-token-results', icon: <Activity size={14} aria-hidden="true" />, title: t('usage.token.requestStatus'), rows: [{ cls: 'tone-success', l: t('usage.result.success'), v: compactNumber(overview.successCount) }, { cls: 'tone-failed', l: t('usage.result.failed'), v: compactNumber(overview.failureCount) }, { l: t('usage.result.canceled'), v: compactNumber(overview.canceledCount) }] },
+    { id: 'usage-token-performance-title', cls: '', icon: <Gauge size={14} aria-hidden="true" />, title: t('usage.token.performance'), rows: [{ l: t('usage.stat.rpm'), v: overview.rpm.toFixed(2) }, { l: t('usage.stat.averageLatency'), v: compactDuration(overview.averageLatencyMs) }] },
+    { id: 'usage-token-pricing-title', cls: '', icon: <Wallet size={14} aria-hidden="true" />, title: t('usage.token.pricing'), tip: t(unpricedRequests > 0 ? 'usage.token.pricingNeedsUpdate' : 'usage.stat.costNote'), rows: [{ l: t('usage.token.priced'), v: compactNumber(overview.pricedRequests) }, { l: t('usage.token.unpriced'), v: compactNumber(unpricedRequests) }] },
+  ];
   return (
     <section className="panel surface-card usage-health-panel" aria-labelledby="usage-token-title">
       <div className="usage-section-heading"><strong id="usage-token-title">{t('usage.token.title')}</strong></div>
@@ -727,28 +645,12 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
           <span>{t('usage.stat.cacheHitRate')} <b>{(overview.cacheHitRate * 100).toFixed(1)}%</b></span>
         </div>
         <div className="usage-token-context">
-          <section className="usage-token-context-group usage-token-results surface-sunken" aria-labelledby="usage-token-results-title">
-            <h3 id="usage-token-results-title"><Activity size={14} aria-hidden="true" />{t('usage.token.requestStatus')}</h3>
-            <dl className="usage-token-context-metrics">
-              <div className="tone-success"><dt>{t('usage.result.success')}</dt><dd>{compactNumber(overview.successCount)}</dd></div>
-              <div className="tone-failed"><dt>{t('usage.result.failed')}</dt><dd>{compactNumber(overview.failureCount)}</dd></div>
-              <div><dt>{t('usage.result.canceled')}</dt><dd>{compactNumber(overview.canceledCount)}</dd></div>
-            </dl>
-          </section>
-          <section className="usage-token-context-group surface-sunken" aria-labelledby="usage-token-performance-title">
-            <h3 id="usage-token-performance-title"><Gauge size={14} aria-hidden="true" />{t('usage.token.performance')}</h3>
-            <dl className="usage-token-context-metrics">
-              <div><dt>{t('usage.stat.rpm')}</dt><dd>{overview.rpm.toFixed(2)}</dd></div>
-              <div><dt>{t('usage.stat.averageLatency')}</dt><dd>{compactDuration(overview.averageLatencyMs)}</dd></div>
-            </dl>
-          </section>
-          <section className="usage-token-context-group surface-sunken" aria-labelledby="usage-token-pricing-title" title={t(unpricedRequests > 0 ? 'usage.token.pricingNeedsUpdate' : 'usage.stat.costNote')}>
-            <h3 id="usage-token-pricing-title"><Wallet size={14} aria-hidden="true" />{t('usage.token.pricing')}</h3>
-            <dl className="usage-token-context-metrics">
-              <div><dt>{t('usage.token.priced')}</dt><dd>{compactNumber(overview.pricedRequests)}</dd></div>
-              <div><dt>{t('usage.token.unpriced')}</dt><dd>{compactNumber(unpricedRequests)}</dd></div>
-            </dl>
-          </section>
+          {contextGroups.map((g) => (
+            <section key={g.id} className={`usage-token-context-group${g.cls} surface-sunken`} aria-labelledby={g.id} title={g.tip}>
+              <h3 id={g.id}>{g.icon}{g.title}</h3>
+              <dl className="usage-token-context-metrics">{g.rows.map((r) => <div key={r.l} className={r.cls}><dt>{r.l}</dt><dd>{r.v}</dd></div>)}</dl>
+            </section>
+          ))}
         </div>
       </div>
     </section>
@@ -878,9 +780,7 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
               <span className="usage-pricing-coverage-fill" style={{ width: `${coverageRatio * 100}%` }} />
             </div>
             <span className="usage-pricing-coverage-text">
-              {t('usage.pricing.coverageValue', { priced: compactNumber(pricing.pricedRequests), total: compactNumber(pricing.totalRequests) })}
-              {' · '}
-              {t('usage.pricing.savedPrices', { count: compactNumber(pricing.savedPrices) })}
+              {t('usage.pricing.coverageValue', { priced: compactNumber(pricing.pricedRequests), total: compactNumber(pricing.totalRequests) })}{' · '}{t('usage.pricing.savedPrices', { count: compactNumber(pricing.savedPrices) })}
             </span>
           </div>
         </div>
@@ -937,9 +837,7 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
                       </div>
                     ))}
                   </dl>
-                ) : (
-                  <button type="button" className="secondary-button compact-button usage-pricing-set-price" onClick={(e) => { e.stopPropagation(); openEditor(row.model, null); }}>{t('usage.pricing.setPrice')}</button>
-                )}
+                ) : <button type="button" className="secondary-button compact-button usage-pricing-set-price" onClick={(e) => { e.stopPropagation(); openEditor(row.model, null); }}>{t('usage.pricing.setPrice')}</button>}
                 <div className="usage-pricing-card-side">
                   <div className="usage-pricing-cost" data-empty={!row.price}>
                     <span>{t('usage.pricing.estimated')}</span>
@@ -947,9 +845,7 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
                   </div>
                   <div className="usage-price-row-actions">
                     <button type="button" className="icon-button quiet" title={t('common.edit')} aria-label={`${t('common.edit')}: ${row.model}`} onClick={(e) => { e.stopPropagation(); openEditor(row.model, row.price); }}><Pencil size={14} aria-hidden="true" /></button>
-                    {row.price?.source === 'manual' ? (
-                      <button type="button" className="icon-button danger" title={t('common.delete')} aria-label={`${t('common.delete')}: ${row.model}`} onClick={(e) => { e.stopPropagation(); void deletePrice(row.model); }}><Trash2 size={14} aria-hidden="true" /></button>
-                    ) : null}
+                    {row.price?.source === 'manual' ? <button type="button" className="icon-button danger" title={t('common.delete')} aria-label={`${t('common.delete')}: ${row.model}`} onClick={(e) => { e.stopPropagation(); void deletePrice(row.model); }}><Trash2 size={14} aria-hidden="true" /></button> : null}
                   </div>
                 </div>
               </li>
@@ -962,10 +858,7 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
         <Dialog className="usage-price-drawer-dialog" backdropClassName="usage-price-drawer-backdrop" labelledBy="usage-price-drawer-title" dismissOnBackdrop initialFocusRef={modelInputRef} onClose={() => { if (!saving) setDraft(null); }} closeDisabled={saving}>
           <header className="usage-price-drawer-header"><div><h2 id="usage-price-drawer-title">{t(creatingPrice ? 'usage.pricing.editorCreate' : 'usage.pricing.editorTitle')}</h2><p>{t('usage.pricing.editorSubtitle')}</p></div></header>
           <div className="usage-price-drawer-body">
-            <label className="usage-price-field">
-              <span>{t('usage.pricing.editorModel')}</span>
-              <input ref={modelInputRef} value={draft.model} readOnly={!creatingPrice} onChange={(e) => setDraft({ ...draft, model: e.currentTarget.value })} placeholder={t('usage.pricing.editorModelPlaceholder')} />
-            </label>
+            <label className="usage-price-field"><span>{t('usage.pricing.editorModel')}</span><input ref={modelInputRef} value={draft.model} readOnly={!creatingPrice} onChange={(e) => setDraft({ ...draft, model: e.currentTarget.value })} placeholder={t('usage.pricing.editorModelPlaceholder')} /></label>
             <div className="usage-price-drawer-grid">
               {RATE_FIELDS.map((field) => (
                 <label key={field.key} className="usage-price-field">
@@ -975,10 +868,7 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
                 </label>
               ))}
             </div>
-            <div className="usage-price-notes">
-              <p className="usage-price-cost-preview">{t('usage.pricing.rateNote')}</p>
-              <p className="usage-price-tier-note">{t('usage.pricing.tierNote')}</p>
-            </div>
+            <div className="usage-price-notes"><p className="usage-price-cost-preview">{t('usage.pricing.rateNote')}</p><p className="usage-price-tier-note">{t('usage.pricing.tierNote')}</p></div>
           </div>
           <footer className="usage-price-drawer-footer">
             {previousPrice ? <button type="button" className="secondary-button compact-button usage-price-drawer-delete" disabled={saving} onClick={() => void deletePrice(draft.model)}><Trash2 size={14} aria-hidden="true" />{t('usage.pricing.deleteAction')}</button> : <span />}
@@ -1002,36 +892,22 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
           </header>
           <p className="usage-price-sync-note">{t('usage.pricing.syncNote')}</p>
           <div className="usage-price-sync-controls">
-            <label className="usage-price-sync-selectall">
-              <Checkbox checked={allSyncSelected} disabled={applyingSync || !syncDrafts.length} onChange={(e) => setAllSyncSelected(e.currentTarget.checked)} />
-              <span>{t('usage.pricing.selectAll')}</span>
-            </label>
+            <label className="usage-price-sync-selectall"><Checkbox checked={allSyncSelected} disabled={applyingSync || !syncDrafts.length} onChange={(e) => setAllSyncSelected(e.currentTarget.checked)} /><span>{t('usage.pricing.selectAll')}</span></label>
             <button type="button" className="secondary-button compact-button" disabled={applyingSync || !syncDrafts.length} onClick={() => setAllSyncSelected(false)}>{t('usage.pricing.selectNone')}</button>
             <span className="usage-price-sync-selected">{t('usage.pricing.bulkSelected', { selected: selectedSyncCount, matched: syncDrafts.length })}</span>
           </div>
           <div className="usage-price-sync-list">
             {syncDrafts.map((item, i) => (
               <div className="usage-price-sync-row" key={item.price.model} data-selected={item.selected}>
-                <label className="usage-price-sync-identity">
-                  <Checkbox checked={item.selected} disabled={applyingSync} onChange={(e) => updateSyncDraft(i, { selected: e.currentTarget.checked })} />
-                  <span><strong title={item.price.model}>{item.price.model}</strong><small>{item.price.sourceModelId}</small></span>
-                </label>
+                <label className="usage-price-sync-identity"><Checkbox checked={item.selected} disabled={applyingSync} onChange={(e) => updateSyncDraft(i, { selected: e.currentTarget.checked })} /><span><strong title={item.price.model}>{item.price.model}</strong><small>{item.price.sourceModelId}</small></span></label>
                 {(['prompt', 'completion', 'cacheRead', 'cacheCreation'] as const).map((field) => (
-                  <label key={field} className="usage-price-sync-field">
-                    <span>{t(`usage.pricing.${field}`)}</span>
-                    <input type="number" min="0" step="any" value={item[field]} disabled={applyingSync} onChange={(e) => updateSyncDraft(i, { [field]: e.currentTarget.value })} />
-                  </label>
+                  <label key={field} className="usage-price-sync-field"><span>{t(`usage.pricing.${field}`)}</span><input type="number" min="0" step="any" value={item[field]} disabled={applyingSync} onChange={(e) => updateSyncDraft(i, { [field]: e.currentTarget.value })} /></label>
                 ))}
               </div>
             ))}
             {!syncDrafts.length ? <p>{t('usage.pricing.syncNoMatches')}</p> : null}
           </div>
-          {syncPreview.unmatched.length > 0 ? (
-            <details className="usage-price-sync-unmatched">
-              <summary>{t('usage.pricing.syncUnmatched', { count: syncPreview.unmatched.length })}</summary>
-              <p>{syncPreview.unmatched.join(', ')}</p>
-            </details>
-          ) : null}
+          {syncPreview.unmatched.length > 0 ? <details className="usage-price-sync-unmatched"><summary>{t('usage.pricing.syncUnmatched', { count: syncPreview.unmatched.length })}</summary><p>{syncPreview.unmatched.join(', ')}</p></details> : null}
           {syncError ? <Notice tone="error" variant="text">{syncError}</Notice> : null}
           <footer className="usage-price-sync-footer">
             <button type="button" className="secondary-button" disabled={applyingSync} onClick={() => setSyncPreview(null)}>{t('common.cancel')}</button>

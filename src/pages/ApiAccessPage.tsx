@@ -1,11 +1,5 @@
-import {
-  type CSSProperties, FormEvent, memo, type ReactNode,
-  useCallback, useEffect, useMemo, useRef, useState,
-} from 'react';
-import {
-  closestCenter, DndContext, KeyboardSensor, PointerSensor,
-  useSensor, useSensors, type DragEndEvent,
-} from '@dnd-kit/core';
+import { type CSSProperties, FormEvent, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { sortableKeyboardCoordinates, SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS as DndCss } from '@dnd-kit/utilities';
 import { Edit3, Filter, GripVertical, LoaderCircle, Plus, RefreshCw, Trash2, X } from 'lucide-react';
@@ -36,124 +30,63 @@ import { providerText } from '../i18n/providerTemplate';
 import type { MessageKey } from '../i18n/resources';
 import { resolveApiAccessRemarks, saveApiAccessRemark, type ApiAccessRemarkLocator, type ProviderSection } from '../services/apiAccessRemarks';
 import { isRecord, maskSecret, providerGroupsApi, readBoolean, readNumber, readString } from '../services/managementApi';
-import {
-  DEEPSEEK_BASE_URL, fetchModels, mergeModelOptions, modelSearchText, modelsFromRecord,
-  normalizeBaseUrl, reconcileModelSelection, usableModelAlias, type ModelOption, type ModelProvider,
-} from '../services/modelService';
+import { DEEPSEEK_BASE_URL, fetchModels, mergeModelOptions, modelSearchText, modelsFromRecord, normalizeBaseUrl, reconcileModelSelection, usableModelAlias, type ModelOption, type ModelProvider } from '../services/modelService';
 import { modelMatchesRule } from '../services/oauthModels';
-import {
-  appendProviderEntry, locateProviderEntry, providerEntries, removeProviderEntry,
-  reorderProviderEntries, updateProviderEntry, type ProviderEntrySource,
-} from '../services/providerEntries';
-import {
-  cleanProviderGroup, deepEqual, effectiveProviderKey, providerGroupIdentity, providerGroupKeys,
-  providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey,
-  validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft,
-} from '../services/providerGroups';
-import {
-  checkProviderModelHealth, checkProviderModelsHealth, mergeProviderHealthModels,
-  PROVIDER_HEALTH_TIMEOUT_MS, type ProviderHealthCheckOptions, type ProviderModelHealthResult,
-} from '../services/providerHealthCheck';
+import { appendProviderEntry, locateProviderEntry, providerEntries, removeProviderEntry, reorderProviderEntries, updateProviderEntry, type ProviderEntrySource } from '../services/providerEntries';
+import { cleanProviderGroup, deepEqual, effectiveProviderKey, providerGroupIdentity, providerGroupKeys, providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey, validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft } from '../services/providerGroups';
+import { checkProviderModelHealth, checkProviderModelsHealth, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
 import { normalizeProviderModels } from '../services/providerModels';
 import { normalizeProviderProxyUrl } from '../services/providerProxy';
 import { isZaiCodingPlanRecord, ZAI_CODING_PLAN_BASE_URL } from '../services/zaiQuota';
+import '../styles/api-access-page.css';
+import '../styles/providers-shared.css';
+import '../styles/responsive-providers.css';
 
 export type { ApiAccessRemarkLocator, ProviderSection } from '../services/apiAccessRemarks';
 export type ProviderCategory = ProviderSection | 'deepseek' | 'zai';
 export const OPENAI_THINKING_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const;
 export { DEEPSEEK_BASE_URL };
 
-type ProviderDefinition = {
-  id: ProviderCategory;
-  section: ProviderSection;
-  responseKey: string;
-  labelKey: MessageKey;
-  label?: string;
-  icon: string;
-  openAi: boolean;
-};
-
-type ProviderRow = {
-  source?: ProviderEntrySource;
-  category?: ProviderCategory;
-  section: ProviderSection;
-  index: number;
-  record: Record<string, unknown>;
-  name: string;
-  apiKey: string;
-  apiKeys: string[];
-  baseUrl: string;
-  models: ModelOption[];
-  disabled: boolean;
-  priority: number | null;
-  authIndex: string;
-  remark: string;
-};
-
+type ProviderDefinition = { id: ProviderCategory; section: ProviderSection; labelKey: MessageKey; label?: string; icon: string; openAi: boolean };
+type ProviderRow = { source?: ProviderEntrySource; category?: ProviderCategory; section: ProviderSection; index: number; record: Record<string, unknown>; name: string; apiKey: string; apiKeys: string[]; baseUrl: string; models: ModelOption[]; disabled: boolean; priority: number | null; authIndex: string; remark: string };
 type DecoratedProviderRow = ProviderRow & { remarkIdentity: string; searchBase: string };
 type ProviderSaveResult = { saved: true } | { saved: false; error: string; target: 'form' | 'models' };
 
 export type ProviderDraft = {
-  weight?: string;
-  templateFields?: Record<string, unknown>;
-  groupKeys?: ProviderKeyDraft[];
-  name: string;
-  apiKey: string;
-  remark: string;
-  baseUrl: string;
-  proxyUrl?: string;
-  proxyUrlEdited?: boolean;
-  proxyUrlMixed?: boolean;
-  priority: string;
-  models: ModelOption[];
-  modelSelectionCatalog?: ModelOption[];
-  prefix?: string;
-  headersText?: string;
-  excludedModelsText?: string;
-  disableCooling?: boolean | null;
-  websockets?: boolean;
-  thinkingLevels?: string[];
-  thinkingLevelsEdited?: boolean;
-  disabled?: boolean;
-  cloakMode?: string;
-  cloakStrictMode?: boolean;
-  cloakSensitiveWordsText?: string;
-  cloakCacheUserId?: boolean | null;
+  weight?: string; templateFields?: Record<string, unknown>; groupKeys?: ProviderKeyDraft[];
+  name: string; apiKey: string; remark: string; baseUrl: string;
+  proxyUrl?: string; proxyUrlEdited?: boolean; proxyUrlMixed?: boolean;
+  priority: string; models: ModelOption[]; modelSelectionCatalog?: ModelOption[];
+  prefix?: string; headersText?: string; excludedModelsText?: string; disableCooling?: boolean | null;
+  websockets?: boolean; thinkingLevels?: string[]; thinkingLevelsEdited?: boolean; disabled?: boolean;
+  cloakMode?: string; cloakStrictMode?: boolean; cloakSensitiveWordsText?: string; cloakCacheUserId?: boolean | null;
 };
-
 export type ProviderRecordIdentity = Pick<ProviderRow, 'section' | 'index' | 'name' | 'apiKey' | 'baseUrl'> & Partial<Pick<ProviderRow, 'record'>>;
 
 const hasOwn = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
 const requestErrorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const dedupeCaseInsensitive = (items: string[]): string[] => {
   const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of items) {
-    const k = item.toLowerCase();
-    if (!item || seen.has(k)) continue;
-    seen.add(k);
-    out.push(item);
-  }
-  return out;
+  return items.filter((item) => { const k = item.toLowerCase(); if (!item || seen.has(k)) return false; seen.add(k); return true; });
 };
 
-const providerDefinitions: ProviderDefinition[] = [
-  { id: 'codex-api-key', section: 'codex-api-key', responseKey: 'codex-api-key', labelKey: 'apiAccess.provider.codex', icon: codexIcon, openAi: false },
-  { id: 'openai-compatibility', section: 'openai-compatibility', responseKey: 'openai-compatibility', labelKey: 'aliases.source.openAiCompatible', icon: openaiIcon, openAi: true },
-  { id: 'zai', section: 'openai-compatibility', responseKey: 'openai-compatibility', labelKey: 'apiAccess.provider.zai', icon: zaiIcon, openAi: true },
-  { id: 'deepseek', section: 'codex-api-key', responseKey: 'codex-api-key', labelKey: 'apiAccess.provider.deepseek', icon: deepseekIcon, openAi: false },
-  { id: 'claude-api-key', section: 'claude-api-key', responseKey: 'claude-api-key', labelKey: 'apiAccess.provider.claude', icon: claudeIcon, openAi: false },
-  { id: 'gemini-api-key', section: 'gemini-api-key', responseKey: 'gemini-api-key', labelKey: 'apiAccess.provider.gemini', icon: geminiIcon, openAi: false },
-  { id: 'interactions-api-key', section: 'interactions-api-key', responseKey: 'interactions-api-key', labelKey: 'apiAccess.provider.gemini', label: 'Gemini Interactions', icon: geminiIcon, openAi: false },
-  { id: 'vertex-api-key', section: 'vertex-api-key', responseKey: 'vertex-api-key', labelKey: 'apiAccess.provider.gemini', label: 'Vertex AI', icon: vertexIcon, openAi: false },
-  { id: 'xai-api-key', section: 'xai-api-key', responseKey: 'xai-api-key', labelKey: 'apiAccess.provider.codex', label: 'xAI', icon: grokIcon, openAi: false },
-  { id: 'meta-api-key', section: 'meta-api-key', responseKey: 'meta-api-key', labelKey: 'apiAccess.provider.codex', label: 'Meta', icon: metaIcon, openAi: false },
-];
+const setOrDel = (obj: Record<string, unknown>, key: string, value: unknown, keep: unknown = value) => { if (keep) obj[key] = value; else delete obj[key]; };
+const providerDefinitions: ProviderDefinition[] = ([
+  ['codex-api-key', 'codex-api-key', 'apiAccess.provider.codex', codexIcon],
+  ['openai-compatibility', 'openai-compatibility', 'aliases.source.openAiCompatible', openaiIcon, true],
+  ['zai', 'openai-compatibility', 'apiAccess.provider.zai', zaiIcon, true],
+  ['deepseek', 'codex-api-key', 'apiAccess.provider.deepseek', deepseekIcon],
+  ['claude-api-key', 'claude-api-key', 'apiAccess.provider.claude', claudeIcon],
+  ['gemini-api-key', 'gemini-api-key', 'apiAccess.provider.gemini', geminiIcon],
+  ['interactions-api-key', 'interactions-api-key', 'apiAccess.provider.gemini', geminiIcon, false, 'Gemini Interactions'],
+  ['vertex-api-key', 'vertex-api-key', 'apiAccess.provider.gemini', vertexIcon, false, 'Vertex AI'],
+  ['xai-api-key', 'xai-api-key', 'apiAccess.provider.codex', grokIcon, false, 'xAI'],
+  ['meta-api-key', 'meta-api-key', 'apiAccess.provider.codex', metaIcon, false, 'Meta'],
+] as ReadonlyArray<[ProviderCategory, ProviderSection, MessageKey, string, boolean?, string?]>).map(([id, section, labelKey, icon, openAi = false, label]) => ({ id, section, labelKey, icon, openAi, label }));
 
 const DEF_BY_ID = new Map(providerDefinitions.map((d) => [d.id, d]));
 const definitionFor = (category: ProviderCategory) => DEF_BY_ID.get(category) ?? providerDefinitions[0];
 const providerLabel = (def: ProviderDefinition) => def.label ?? translate(getCurrentLocale(), def.labelKey);
-
 export const providerSectionOrder = providerDefinitions.map((d) => d.id);
 const providerLoadDefinitions = providerDefinitions.filter((d, i, arr) => arr.findIndex((x) => x.section === d.section) === i);
 const SELECTED_CATEGORY_KEY = 'cpa-gui.api-access-selected-category.v1';
@@ -161,36 +94,24 @@ const SELECTED_CATEGORY_KEY = 'cpa-gui.api-access-selected-category.v1';
 const readSelectedCategory = (): ProviderCategory => {
   const fallback = providerDefinitions[0].id;
   if (typeof window === 'undefined') return fallback;
-  try {
-    const saved = window.localStorage.getItem(SELECTED_CATEGORY_KEY) as ProviderCategory | null;
-    return (saved && DEF_BY_ID.has(saved)) ? saved : fallback;
-  } catch { return fallback; }
+  try { const saved = window.localStorage.getItem(SELECTED_CATEGORY_KEY) as ProviderCategory | null; return saved && DEF_BY_ID.has(saved) ? saved : fallback; } catch { return fallback; }
 };
-const writeSelectedCategory = (category: ProviderCategory) => {
-  if (typeof window === 'undefined') return;
-  try { window.localStorage.setItem(SELECTED_CATEGORY_KEY, category); } catch { /* ignore */ }
-};
+const writeSelectedCategory = (category: ProviderCategory) => { try { window.localStorage.setItem(SELECTED_CATEGORY_KEY, category); } catch {} };
 
 const emptyRecords = (): Record<ProviderSection, Record<string, unknown>[]> => ({
   'gemini-api-key': [], 'interactions-api-key': [], 'vertex-api-key': [], 'xai-api-key': [],
   'meta-api-key': [], 'codex-api-key': [], 'claude-api-key': [], 'openai-compatibility': [],
 });
 
-const isDeepSeekRecord = (record: Record<string, unknown>) => {
-  const name = readString(record, 'name').trim().toLowerCase();
-  const baseUrl = readString(record, 'base-url', 'baseUrl').trim().toLowerCase();
-  return name.includes('deepseek') || /^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(baseUrl);
-};
+const isDeepSeekRecord = (record: Record<string, unknown>) =>
+  readString(record, 'name').trim().toLowerCase().includes('deepseek') || /^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(readString(record, 'base-url', 'baseUrl').trim());
 
-export const providerCategoryMatchesRecord = (
-  category: ProviderCategory, record: Record<string, unknown>, section: ProviderSection = definitionFor(category).section,
-) => {
-  if (category === 'deepseek') return section === 'codex-api-key' && isDeepSeekRecord(record);
-  if (category === 'codex-api-key') return section === 'codex-api-key' && !isDeepSeekRecord(record);
-  if (category === 'zai') return section === 'openai-compatibility' && isZaiCodingPlanRecord(record);
-  if (category === 'openai-compatibility') return section === 'openai-compatibility' && !isZaiCodingPlanRecord(record);
-  return true;
-};
+export const providerCategoryMatchesRecord = (category: ProviderCategory, record: Record<string, unknown>, section: ProviderSection = definitionFor(category).section) =>
+  category === 'deepseek' ? section === 'codex-api-key' && isDeepSeekRecord(record)
+    : category === 'codex-api-key' ? section === 'codex-api-key' && !isDeepSeekRecord(record)
+    : category === 'zai' ? section === 'openai-compatibility' && isZaiCodingPlanRecord(record)
+    : category === 'openai-compatibility' ? section === 'openai-compatibility' && !isZaiCodingPlanRecord(record)
+    : true;
 
 export const sectionRecordsFromConfig = (payload: unknown, section: ProviderSection) =>
   isRecord(payload) && Array.isArray(payload[section]) ? payload[section].filter(isRecord) : [];
@@ -198,10 +119,7 @@ export const sectionRecordsFromConfig = (payload: unknown, section: ProviderSect
 export const providerDragId = (row: Pick<ProviderRow, 'section' | 'index' | 'name' | 'apiKey' | 'baseUrl'>) => {
   const identity = `${row.section}\u0000${row.name}\u0000${row.apiKey}\u0000${row.baseUrl}`;
   let hash = 2166136261;
-  for (let i = 0; i < identity.length; i += 1) {
-    hash ^= identity.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
+  for (let i = 0; i < identity.length; i += 1) hash = Math.imul(hash ^ identity.charCodeAt(i), 16777619);
   return `${row.section}:${(hash >>> 0).toString(36)}:${row.index}`;
 };
 
@@ -232,12 +150,7 @@ export const providerRowsFromGroups = (section: ProviderSection, groups: Record<
     const zai = section === 'openai-compatibility' && (isZaiCodingPlanRecord(record) || isZaiCodingPlanRecord(source.group));
     const row = rowFromRecord(section, record, index);
     const key = source.keyIndex !== undefined && Array.isArray(source.group.keys) ? source.group.keys[source.keyIndex] : undefined;
-    return {
-      ...row, source,
-      category: deepSeek ? 'deepseek' : zai ? 'zai' : section,
-      name: deepSeek ? 'DeepSeek' : row.name,
-      disabled: isRecord(key) ? providerKeyIsDisabled(source.group, key) : row.disabled,
-    };
+    return { ...row, source, category: deepSeek ? 'deepseek' : zai ? 'zai' : section, name: deepSeek ? 'DeepSeek' : row.name, disabled: isRecord(key) ? providerKeyIsDisabled(source.group, key) : row.disabled };
   });
 
 export const providerRemarkIdentity = (section: ProviderSection, locator: ApiAccessRemarkLocator) =>
@@ -247,10 +160,7 @@ const normalizeProviderIdentity = (value: unknown): unknown => {
   if (value == null || value === '') return undefined;
   if (Array.isArray(value)) return value.length ? value.map(normalizeProviderIdentity) : undefined;
   if (isRecord(value)) {
-    const entries = Object.keys(value).sort().flatMap((k) => {
-      const n = normalizeProviderIdentity(value[k]);
-      return n === undefined ? [] : [[k, n]];
-    });
+    const entries = Object.keys(value).sort().flatMap((k) => { const n = normalizeProviderIdentity(value[k]); return n === undefined ? [] : [[k, n]]; });
     return entries.length ? Object.fromEntries(entries) : undefined;
   }
   return value;
@@ -262,9 +172,7 @@ export const stripResponseFields = (record: Record<string, unknown>) => {
   for (const k of ['test-model', 'testModel', 'auth-index', 'authIndex', 'auth_index']) delete next[k];
   if (Array.isArray(next['api-key-entries'])) {
     next['api-key-entries'] = next['api-key-entries'].filter(isRecord).map((entry) => {
-      const clean = { ...entry };
-      delete clean['auth-index']; delete clean.authIndex; delete clean.auth_index;
-      return clean;
+      const clean = { ...entry }; delete clean['auth-index']; delete clean.authIndex; delete clean.auth_index; return clean;
     });
   }
   return next;
@@ -282,9 +190,7 @@ const providerConfigIdentity = (record: Record<string, unknown>) => {
 const providerRemarkConfigIdentity = (record: Record<string, unknown>) => {
   const config = stripResponseFields(record);
   for (const k of ['name', 'api-key', 'apiKey', 'api-key-entries', 'keys', 'base-url', 'baseUrl', 'disabled']) delete config[k];
-  if (Array.isArray(config['excluded-models'])) {
-    config['excluded-models'] = config['excluded-models'].filter((m) => String(m).trim() !== '*');
-  }
+  if (Array.isArray(config['excluded-models'])) config['excluded-models'] = config['excluded-models'].filter((m) => String(m).trim() !== '*');
   return providerConfigIdentity(config);
 };
 
@@ -293,35 +199,24 @@ export const apiAccessRemarkLocatorFromRecord = (section: ProviderSection, recor
   return { providerName: readString(record, 'name'), baseUrl: row.baseUrl, apiKeys: row.apiKeys, configIdentity: providerRemarkConfigIdentity(record) };
 };
 const apiAccessRemarkLocatorFromRow = (row: ProviderRow): ApiAccessRemarkLocator => ({
-  providerName: readString(row.record, 'name'),
-  baseUrl: row.baseUrl,
-  apiKeys: row.apiKeys,
-  configIdentity: providerRemarkConfigIdentity(row.record),
+  providerName: readString(row.record, 'name'), baseUrl: row.baseUrl, apiKeys: row.apiKeys, configIdentity: providerRemarkConfigIdentity(row.record),
 });
-
 const providerHealthIdentity = (row: ProviderRow) =>
   [row.section, row.index, row.name, row.baseUrl, row.authIndex, row.apiKeys.join('\u0000'), row.models.map((m) => m.name).join('\u0000')].join('\u0001');
 
 const MODEL_PROVIDER_BY_SECTION: Record<ProviderSection, ModelProvider> = {
-  'gemini-api-key': 'gemini', 'interactions-api-key': 'interactions', 'vertex-api-key': 'vertex',
-  'xai-api-key': 'xai', 'meta-api-key': 'meta', 'claude-api-key': 'claude',
-  'codex-api-key': 'codex', 'openai-compatibility': 'openai',
+  'gemini-api-key': 'gemini', 'interactions-api-key': 'interactions', 'vertex-api-key': 'vertex', 'xai-api-key': 'xai',
+  'meta-api-key': 'meta', 'claude-api-key': 'claude', 'codex-api-key': 'codex', 'openai-compatibility': 'openai',
 };
 const providerModelType = (section: ProviderSection, record?: Record<string, unknown>): ModelProvider =>
   section === 'codex-api-key' && record && isDeepSeekRecord(record) ? 'deepseek' : MODEL_PROVIDER_BY_SECTION[section];
-
 const providerHeadersFromRecord = (record: Record<string, unknown>) =>
   isRecord(record.headers) ? Object.fromEntries(Object.entries(record.headers).map(([k, v]) => [k, String(v)])) : {};
 
-export const hasDuplicateProviderRecord = (
-  section: ProviderSection, records: Record<string, unknown>[], candidates: Record<string, unknown>[], targetIndex = -1,
-) => {
+export const hasDuplicateProviderRecord = (section: ProviderSection, records: Record<string, unknown>[], candidates: Record<string, unknown>[], targetIndex = -1) => {
   const openAi = definitionFor(section).openAi;
   const candidateMeta = candidates.map((c) => ({
-    grouped: Array.isArray(c.keys),
-    name: readString(c, 'name'),
-    key: readString(c, 'api-key', 'apiKey'),
-    base: readString(c, 'base-url', 'baseUrl'),
+    grouped: Array.isArray(c.keys), name: readString(c, 'name'), key: readString(c, 'api-key', 'apiKey'), base: readString(c, 'base-url', 'baseUrl'),
     identity: !Array.isArray(c.keys) && !openAi && section !== 'gemini-api-key' ? (() => { const { name: _n, ...rest } = c; return providerConfigIdentity(rest); })() : '',
   }));
   return records.some((record, index) => {
@@ -341,27 +236,20 @@ const mergeModelRecords = (current: unknown, selected: ModelOption[]) => {
   const existing = Array.isArray(current) ? current : [];
   const byNameAlias = new Map<string, number[]>();
   const byName = new Map<string, number[]>();
+  const pushMap = (map: Map<string, number[]>, k: string, i: number) => { const q = map.get(k); if (q) q.push(i); else map.set(k, [i]); };
   existing.forEach((item, idx) => {
     if (!isRecord(item)) return;
     const n = readString(item, 'name').toLowerCase();
-    const na = `${n}\0${readString(item, 'alias').toLowerCase()}`;
-    const q1 = byNameAlias.get(na); if (q1) q1.push(idx); else byNameAlias.set(na, [idx]);
-    const q2 = byName.get(n); if (q2) q2.push(idx); else byName.set(n, [idx]);
+    pushMap(byNameAlias, `${n}\0${readString(item, 'alias').toLowerCase()}`, idx);
+    pushMap(byName, n, idx);
   });
-  const takeFrom = (q: number[] | undefined, consumed: Set<number>): number => {
-    while (q && q.length) { const i = q.shift()!; if (!consumed.has(i)) return i; }
-    return -1;
-  };
-  const consumed = new Set<number>();
-  const selectedNames = new Set<string>();
-  const seen = new Set<string>();
+  const takeFrom = (q: number[] | undefined, consumed: Set<number>): number => { while (q?.length) { const i = q.shift()!; if (!consumed.has(i)) return i; } return -1; };
+  const consumed = new Set<number>(), selectedNames = new Set<string>(), seen = new Set<string>();
   const models: Record<string, unknown>[] = [];
   for (const model of selected) {
-    const name = model.name.trim();
-    const key = name.toLowerCase();
+    const name = model.name.trim(), key = name.toLowerCase();
     if (!name || seen.has(key)) continue;
-    seen.add(key);
-    selectedNames.add(key);
+    seen.add(key); selectedNames.add(key);
     const requested = (model.alias ?? '').trim();
     let matchedIndex = takeFrom(byNameAlias.get(`${key}\0${requested.toLowerCase()}`), consumed);
     if (matchedIndex < 0) matchedIndex = takeFrom(byName.get(key), consumed);
@@ -369,8 +257,7 @@ const mergeModelRecords = (current: unknown, selected: ModelOption[]) => {
     const matched = matchedIndex >= 0 ? existing[matchedIndex] : undefined;
     const next: Record<string, unknown> = model.config ? { ...model.config } : isRecord(matched) ? { ...matched } : {};
     next.name = name;
-    const storedAlias = readString(next, 'alias');
-    const alias = usableModelAlias(requested);
+    const storedAlias = readString(next, 'alias'), alias = usableModelAlias(requested);
     if (alias && alias !== name) next.alias = alias;
     else if (requested && storedAlias && requested.toLowerCase() === storedAlias.toLowerCase() && requested.toLowerCase() !== key) next.alias = storedAlias;
     else if (requested && requested !== name) throw new Error(translate(getCurrentLocale(), 'aliases.error.invalidAlias'));
@@ -378,18 +265,13 @@ const mergeModelRecords = (current: unknown, selected: ModelOption[]) => {
     if (model.thinking) next.thinking = { ...model.thinking };
     models.push(next);
   }
-  existing.forEach((item, idx) => {
-    if (!consumed.has(idx) && isRecord(item) && selectedNames.has(readString(item, 'name').toLowerCase())) models.push({ ...item });
-  });
+  existing.forEach((item, idx) => { if (!consumed.has(idx) && isRecord(item) && selectedNames.has(readString(item, 'name').toLowerCase())) models.push({ ...item }); });
   return models;
 };
 
 export const exclusionsForModelSelection = (currentText: string, discoveredModels: ModelOption[], selectedModels: ModelOption[]) => {
   const discovered = new Map<string, string>();
-  for (const m of discoveredModels) {
-    const n = m.name.trim();
-    if (n && !discovered.has(n.toLowerCase())) discovered.set(n.toLowerCase(), n);
-  }
+  for (const m of discoveredModels) { const n = m.name.trim(); if (n && !discovered.has(n.toLowerCase())) discovered.set(n.toLowerCase(), n); }
   const selected = new Set(selectedModels.map((m) => m.name.trim().toLowerCase()).filter(Boolean));
   const selectedClient = new Set(selectedModels.filter((m) => m.name.trim()).map((m) => (m.alias?.trim() || m.name.trim()).toLowerCase()));
   const next = currentText.split(/[,\n]/).map((v) => v.trim()).filter((r) => r && !discovered.has(r.toLowerCase()));
@@ -411,17 +293,13 @@ export const parseProviderApiKeys = (value: string) => {
 
 const mergeOpenAiApiKeyEntries = (current: unknown, apiKey: string) => {
   const entries = Array.isArray(current) ? current.filter(isRecord) : [];
-  const keys = parseProviderApiKeys(apiKey);
   const byKey = new Map<string, number[]>();
-  entries.forEach((e, i) => {
-    const k = readString(e, 'api-key', 'apiKey');
-    const q = byKey.get(k); if (q) q.push(i); else byKey.set(k, [i]);
-  });
+  entries.forEach((e, i) => { const k = readString(e, 'api-key', 'apiKey'); const q = byKey.get(k); if (q) q.push(i); else byKey.set(k, [i]); });
   const used = new Set<number>();
-  return keys.map((key, idx) => {
+  return parseProviderApiKeys(apiKey).map((key, idx) => {
     let matched = -1;
     const q = byKey.get(key);
-    while (q && q.length) { const i = q.shift()!; if (!used.has(i)) { matched = i; break; } }
+    while (q?.length) { const i = q.shift()!; if (!used.has(i)) { matched = i; break; } }
     if (matched < 0 && entries[idx] && !used.has(idx)) matched = idx;
     if (matched >= 0) used.add(matched);
     const next = matched >= 0 ? stripResponseFields(entries[matched]) : {};
@@ -433,6 +311,14 @@ const mergeOpenAiApiKeyEntries = (current: unknown, apiKey: string) => {
 const thinkingLevelsFromModels = (models: ModelOption[]): string[] =>
   dedupeCaseInsensitive(models.flatMap((m) => (Array.isArray(m.thinking?.levels) ? m.thinking.levels.map((l) => String(l).trim().toLowerCase()).filter(Boolean) : [])));
 
+const applyThinkingLevelsToModels = (models: Record<string, unknown>[], levels: string[] | undefined) => {
+  for (const model of models) {
+    const thinking = isRecord(model.thinking) ? { ...model.thinking } : {};
+    if (levels?.length) thinking.levels = [...levels]; else delete thinking.levels;
+    if (Object.keys(thinking).length) model.thinking = thinking; else delete model.thinking;
+  }
+};
+
 export const providerProxyDraftFromRecord = (section: ProviderSection, record: Record<string, unknown>): Pick<ProviderDraft, 'proxyUrl' | 'proxyUrlEdited' | 'proxyUrlMixed'> => {
   if (Array.isArray(record.keys)) return { proxyUrl: readString(record, 'proxy-url'), proxyUrlEdited: false, proxyUrlMixed: false };
   const openAi = definitionFor(section).openAi;
@@ -442,10 +328,7 @@ export const providerProxyDraftFromRecord = (section: ProviderSection, record: R
   return { proxyUrl: openAi ? (proxyUrlMixed ? '' : firstProxy) : readString(record, 'proxy-url', 'proxyUrl'), proxyUrlEdited: false, proxyUrlMixed };
 };
 
-const TEMPLATE_KEYS = [
-  'request-retry', 'request-scoped-errors', 'support-prompt-cache-key', 'disable-codex-cloaking',
-  'alpha-search', 'rebuild-mid-system-message', 'fingerprint-profile', 'experimental-cch-signing',
-] as const;
+const TEMPLATE_KEYS = ['request-retry', 'request-scoped-errors', 'support-prompt-cache-key', 'disable-codex-cloaking', 'alpha-search', 'rebuild-mid-system-message', 'fingerprint-profile', 'experimental-cch-signing'] as const;
 
 const draftFromRow = (row: ProviderRow): ProviderDraft => {
   const def = definitionFor(row.section);
@@ -487,9 +370,7 @@ const emptyProviderDraft = (): ProviderDraft => ({
 
 export const createProviderDraft = (category: ProviderCategory): ProviderDraft => {
   const draft = emptyProviderDraft();
-  if (category === 'openai-compatibility' || category === 'zai') {
-    return { ...draft, ...(category === 'zai' ? { name: 'z.ai', baseUrl: ZAI_CODING_PLAN_BASE_URL } : {}), thinkingLevels: [], thinkingLevelsEdited: false };
-  }
+  if (category === 'openai-compatibility' || category === 'zai') return { ...draft, ...(category === 'zai' ? { name: 'z.ai', baseUrl: ZAI_CODING_PLAN_BASE_URL } : {}), thinkingLevels: [], thinkingLevelsEdited: false };
   return category === 'deepseek' ? { ...draft, name: 'DeepSeek', remark: '', baseUrl: DEEPSEEK_BASE_URL } : draft;
 };
 
@@ -521,8 +402,7 @@ export const parseProviderHeaders = (value: string): Record<string, string> => {
     if (!trimmed) return;
     const sep = trimmed.indexOf(':');
     if (sep <= 0) throw new Error(translate(getCurrentLocale(), 'apiAccess.error.headerMissingColon', { number: index + 1 }));
-    const key = trimmed.slice(0, sep).trim();
-    const val = trimmed.slice(sep + 1).trim();
+    const [key, val] = [trimmed.slice(0, sep).trim(), trimmed.slice(sep + 1).trim()];
     if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key) || !val) throw new Error(translate(getCurrentLocale(), 'apiAccess.error.headerInvalid', { number: index + 1 }));
     const dup = lowerToKey.get(key.toLowerCase());
     if (dup) delete headers[dup];
@@ -533,90 +413,56 @@ export const parseProviderHeaders = (value: string): Record<string, string> => {
 };
 
 const applyAdvancedFields = (next: Record<string, unknown>, section: ProviderSection, draft: ProviderDraft) => {
-  if (draft.prefix !== undefined) {
-    const p = draft.prefix.trim();
-    if (p) next.prefix = p; else delete next.prefix;
-  }
-  if (draft.headersText !== undefined) {
-    const h = parseProviderHeaders(draft.headersText);
-    if (Object.keys(h).length) next.headers = h; else delete next.headers;
-  }
+  if (draft.prefix !== undefined) setOrDel(next, 'prefix', draft.prefix.trim());
+  if (draft.headersText !== undefined) { const h = parseProviderHeaders(draft.headersText); setOrDel(next, 'headers', h, Object.keys(h).length); }
   if (draft.excludedModelsText !== undefined && section !== 'openai-compatibility') {
     const excludedText = draft.modelSelectionCatalog && draft.models.some((m) => m.name.trim())
       ? exclusionsForModelSelection(draft.excludedModelsText, draft.modelSelectionCatalog, (Array.isArray(next.models) ? next.models : []).filter(isRecord).map((m) => ({ name: readString(m, 'name'), alias: readString(m, 'alias') })))
       : draft.excludedModelsText;
     const excluded = dedupeCaseInsensitive(excludedText.split(/[,\n]/).map((v) => v.trim()).filter(Boolean));
     if (draft.disabled && !excluded.includes('*')) excluded.push('*');
-    if (excluded.length) next['excluded-models'] = excluded; else delete next['excluded-models'];
+    setOrDel(next, 'excluded-models', excluded, excluded.length);
   }
-  if (draft.disableCooling !== undefined) {
-    if (draft.disableCooling === null) delete next['disable-cooling']; else next['disable-cooling'] = draft.disableCooling;
-  }
+  if (draft.disableCooling !== undefined) setOrDel(next, 'disable-cooling', draft.disableCooling, draft.disableCooling !== null);
   if (draft.websockets !== undefined && (section === 'codex-api-key' || section === 'xai-api-key')) next.websockets = draft.websockets;
   if (section === 'claude-api-key' && (draft.cloakMode !== undefined || draft.cloakStrictMode !== undefined || draft.cloakSensitiveWordsText !== undefined || draft.cloakCacheUserId !== undefined)) {
     const cloak: Record<string, unknown> = isRecord(next.cloak) ? { ...next.cloak } : {};
-    if (draft.cloakMode !== undefined) { const m = draft.cloakMode.trim(); if (m) cloak.mode = m; else delete cloak.mode; }
-    if (draft.cloakStrictMode !== undefined) { delete cloak.strictMode; if (draft.cloakStrictMode) cloak['strict-mode'] = true; else delete cloak['strict-mode']; }
-    if (draft.cloakSensitiveWordsText !== undefined) {
-      delete cloak.sensitiveWords;
-      const words = [...new Set(draft.cloakSensitiveWordsText.split(/[,\n]/).map((v) => v.trim()).filter(Boolean))];
-      if (words.length) cloak['sensitive-words'] = words; else delete cloak['sensitive-words'];
-    }
-    if (draft.cloakCacheUserId !== undefined) {
-      delete cloak.cacheUserId;
-      if (draft.cloakCacheUserId === null) delete cloak['cache-user-id']; else cloak['cache-user-id'] = draft.cloakCacheUserId;
-    }
-    if (Object.keys(cloak).length) next.cloak = cloak; else delete next.cloak;
+    if (draft.cloakMode !== undefined) setOrDel(cloak, 'mode', draft.cloakMode.trim());
+    if (draft.cloakStrictMode !== undefined) { delete cloak.strictMode; setOrDel(cloak, 'strict-mode', true, draft.cloakStrictMode); }
+    if (draft.cloakSensitiveWordsText !== undefined) { delete cloak.sensitiveWords; const w = [...new Set(draft.cloakSensitiveWordsText.split(/[,\n]/).map((v) => v.trim()).filter(Boolean))]; setOrDel(cloak, 'sensitive-words', w, w.length); }
+    if (draft.cloakCacheUserId !== undefined) { delete cloak.cacheUserId; setOrDel(cloak, 'cache-user-id', draft.cloakCacheUserId, draft.cloakCacheUserId !== null); }
+    setOrDel(next, 'cloak', cloak, Object.keys(cloak).length);
   }
   return next;
 };
 
 export const buildProviderRecord = (section: ProviderSection, draft: ProviderDraft, current?: Record<string, unknown>) => {
   const record = current ? stripResponseFields(current) : {};
-  const priorityText = draft.priority.trim();
-  const priority = priorityText ? Number(priorityText) : null;
+  const priority = draft.priority.trim() ? Number(draft.priority.trim()) : null;
   if (priority !== null && !Number.isSafeInteger(priority)) throw new Error(translate(getCurrentLocale(), 'apiAccess.error.priorityInteger'));
   const models = mergeModelRecords(record.models, draft.models);
-  if (definitionFor(section).openAi) {
-    if (draft.thinkingLevels !== undefined && draft.thinkingLevelsEdited !== false) {
-      for (const model of models) {
-        const thinking = isRecord(model.thinking) ? { ...model.thinking } : {};
-        if (draft.thinkingLevels.length) thinking.levels = [...draft.thinkingLevels]; else delete thinking.levels;
-        if (Object.keys(thinking).length) model.thinking = thinking; else delete model.thinking;
-      }
-    }
-    const entries = mergeOpenAiApiKeyEntries(record['api-key-entries'], draft.apiKey.trim());
-    if (draft.proxyUrlEdited !== false && draft.proxyUrl !== undefined) {
-      const p = draft.proxyUrl.trim();
-      entries.forEach((e) => { if (p) e['proxy-url'] = p; else delete e['proxy-url']; });
-    }
-    const next: Record<string, unknown> = { ...record, name: draft.name.trim(), 'base-url': draft.baseUrl.trim(), 'api-key-entries': entries, models };
-    if (priority !== null && Number.isFinite(priority)) next.priority = priority; else delete next.priority;
-    return applyAdvancedFields(next, section, draft);
-  }
-  const next: Record<string, unknown> = { ...record, 'api-key': draft.apiKey.trim(), models };
-  if (section === 'codex-api-key' && draft.name.trim().toLowerCase() === 'deepseek') next.name = 'DeepSeek';
-  if (draft.baseUrl.trim()) next['base-url'] = draft.baseUrl.trim(); else delete next['base-url'];
-  if (draft.proxyUrl !== undefined && draft.proxyUrlEdited !== false) {
-    const p = draft.proxyUrl.trim();
-    if (p) next['proxy-url'] = p; else delete next['proxy-url'];
-  }
-  if (priority !== null && Number.isFinite(priority)) next.priority = priority; else delete next.priority;
+  const next: Record<string, unknown> = definitionFor(section).openAi
+    ? (() => {
+      if (draft.thinkingLevels !== undefined && draft.thinkingLevelsEdited !== false) applyThinkingLevelsToModels(models, draft.thinkingLevels);
+      const entries = mergeOpenAiApiKeyEntries(record['api-key-entries'], draft.apiKey.trim());
+      if (draft.proxyUrlEdited !== false && draft.proxyUrl !== undefined) { const p = draft.proxyUrl.trim(); entries.forEach((e) => setOrDel(e, 'proxy-url', p)); }
+      return { ...record, name: draft.name.trim(), 'base-url': draft.baseUrl.trim(), 'api-key-entries': entries, models };
+    })()
+    : (() => {
+      const out: Record<string, unknown> = { ...record, 'api-key': draft.apiKey.trim(), models };
+      if (section === 'codex-api-key' && draft.name.trim().toLowerCase() === 'deepseek') out.name = 'DeepSeek';
+      setOrDel(out, 'base-url', draft.baseUrl.trim());
+      if (draft.proxyUrl !== undefined && draft.proxyUrlEdited !== false) setOrDel(out, 'proxy-url', draft.proxyUrl.trim());
+      return out;
+    })();
+  setOrDel(next, 'priority', priority, priority !== null && Number.isFinite(priority));
   return applyAdvancedFields(next, section, draft);
 };
 
-function preserveUnchangedFields(
-  next: Record<string, unknown>,
-  current: Record<string, unknown> | undefined,
-  draft: ProviderDraft,
-  baseline: ProviderDraft,
-  fields: readonly [keyof ProviderDraft, string][],
-  skipField?: (field: keyof ProviderDraft) => boolean,
-) {
+function preserveUnchangedFields(next: Record<string, unknown>, current: Record<string, unknown> | undefined, draft: ProviderDraft, baseline: ProviderDraft, fields: readonly [keyof ProviderDraft, string][], skipField?: (field: keyof ProviderDraft) => boolean) {
   for (const [field, configField] of fields) {
     if (skipField?.(field) || !deepEqual(draft[field], baseline[field])) continue;
-    if (current && hasOwn(current, configField)) next[configField] = structuredClone(current[configField]);
-    else delete next[configField];
+    if (current && hasOwn(current, configField)) next[configField] = structuredClone(current[configField]); else delete next[configField];
   }
 }
 
@@ -624,17 +470,9 @@ export const buildProviderKeyRecord = (section: ProviderSection, draft: Provider
   const next = buildProviderRecord(section, draft, current);
   if (current && hasOwn(current, 'name')) next.name = current.name; else delete next.name;
   const baseline = current ? providerDraftFromRecord(section, current) : emptyProviderDraft();
-  if (!deepEqual(draft.models, baseline.models)) {
-    next.models = draft.models.filter((m) => m.name.trim()).flatMap((m) => mergeModelRecords([], [m]));
-  }
-  preserveUnchangedFields(
-    next, current, draft, baseline,
-    [['apiKey', 'api-key'], ['baseUrl', 'base-url'], ['proxyUrl', 'proxy-url'], ['priority', 'priority'], ['prefix', 'prefix'], ['headersText', 'headers'], ['excludedModelsText', 'excluded-models'], ['disableCooling', 'disable-cooling'], ['websockets', 'websockets'], ['models', 'models']],
-    (f) => f === 'excludedModelsText' && Boolean(draft.modelSelectionCatalog),
-  );
-  const cloakPairs: readonly [keyof ProviderDraft, string][] = [
-    ['cloakMode', 'mode'], ['cloakStrictMode', 'strict-mode'], ['cloakSensitiveWordsText', 'sensitive-words'], ['cloakCacheUserId', 'cache-user-id'],
-  ];
+  if (!deepEqual(draft.models, baseline.models)) next.models = draft.models.filter((m) => m.name.trim()).flatMap((m) => mergeModelRecords([], [m]));
+  preserveUnchangedFields(next, current, draft, baseline, [['apiKey', 'api-key'], ['baseUrl', 'base-url'], ['proxyUrl', 'proxy-url'], ['priority', 'priority'], ['prefix', 'prefix'], ['headersText', 'headers'], ['excludedModelsText', 'excluded-models'], ['disableCooling', 'disable-cooling'], ['websockets', 'websockets'], ['models', 'models']], (f) => f === 'excludedModelsText' && Boolean(draft.modelSelectionCatalog));
+  const cloakPairs: readonly [keyof ProviderDraft, string][] = [['cloakMode', 'mode'], ['cloakStrictMode', 'strict-mode'], ['cloakSensitiveWordsText', 'sensitive-words'], ['cloakCacheUserId', 'cache-user-id']];
   if (cloakPairs.every(([f]) => deepEqual(draft[f], baseline[f]))) {
     if (current && hasOwn(current, 'cloak')) next.cloak = structuredClone(current.cloak); else delete next.cloak;
   } else if (isRecord(current?.cloak)) {
@@ -643,14 +481,11 @@ export const buildProviderKeyRecord = (section: ProviderSection, draft: Provider
     if (Object.keys(cloak).length) next.cloak = cloak; else delete next.cloak;
   }
   const weight = draft.weight?.trim() ?? '';
-  if (weight && (!Number.isSafeInteger(Number(weight)) || Number(weight) > 1_000_000)) {
-    throw new Error(translate(getCurrentLocale(), 'apiAccess.groups.invalidKey', { field: 'weight' }));
-  }
+  if (weight && (!Number.isSafeInteger(Number(weight)) || Number(weight) > 1_000_000)) throw new Error(translate(getCurrentLocale(), 'apiAccess.groups.invalidKey', { field: 'weight' }));
   if (weight !== (baseline.weight?.trim() ?? '')) { if (weight) next.weight = Number(weight); else delete next.weight; }
   for (const field of new Set([...Object.keys(baseline.templateFields ?? {}), ...Object.keys(draft.templateFields ?? {})])) {
     if (deepEqual(baseline.templateFields?.[field], draft.templateFields?.[field])) continue;
-    if (hasOwn(draft.templateFields ?? {}, field)) next[field] = structuredClone(draft.templateFields![field]);
-    else delete next[field];
+    if (hasOwn(draft.templateFields ?? {}, field)) next[field] = structuredClone(draft.templateFields![field]); else delete next[field];
   }
   const invalid = validateProviderTemplateRecord(next);
   if (invalid) throw new Error(translate(getCurrentLocale(), 'apiAccess.groups.invalidKey', { field: invalid }));
@@ -661,11 +496,7 @@ export const providerDraftConnection = (draft: Pick<ProviderDraft, 'headersText'
   effectiveProviderKey({ headers: parseProviderHeaders(draft.headersText ?? ''), 'proxy-url': draft.proxyUrl }, key ? serializeProviderKey(key) : {});
 
 export const buildProviderGroupRecord = (section: ProviderSection, draft: ProviderDraft, current?: Record<string, unknown>): Record<string, unknown> => {
-  const sharedDraft: ProviderDraft = {
-    ...draft, apiKey: '', proxyUrlEdited: true,
-    websockets: undefined, cloakMode: undefined, cloakStrictMode: undefined, cloakSensitiveWordsText: undefined, cloakCacheUserId: undefined,
-    disabled: Array.isArray(current?.['excluded-models']) && current['excluded-models'].includes('*'),
-  };
+  const sharedDraft: ProviderDraft = { ...draft, apiKey: '', proxyUrlEdited: true, websockets: undefined, cloakMode: undefined, cloakStrictMode: undefined, cloakSensitiveWordsText: undefined, cloakCacheUserId: undefined, disabled: Array.isArray(current?.['excluded-models']) && current['excluded-models'].includes('*') };
   const next = buildProviderRecord(section, sharedDraft, current);
   const existing = Array.isArray(current?.models) ? current.models : [];
   const used = new Set<number>();
@@ -675,13 +506,7 @@ export const buildProviderGroupRecord = (section: ProviderSection, draft: Provid
     if (idx >= 0) used.add(idx);
     return mergeModelRecords(idx >= 0 ? [existing[idx]] : [], [model]);
   });
-  if (section === 'openai-compatibility' && draft.thinkingLevelsEdited) {
-    for (const model of next.models as Record<string, unknown>[]) {
-      const thinking = isRecord(model.thinking) ? { ...model.thinking } : {};
-      if (draft.thinkingLevels?.length) thinking.levels = draft.thinkingLevels; else delete thinking.levels;
-      if (Object.keys(thinking).length) model.thinking = thinking; else delete model.thinking;
-    }
-  }
+  if (section === 'openai-compatibility' && draft.thinkingLevelsEdited) applyThinkingLevelsToModels(next.models as Record<string, unknown>[], draft.thinkingLevels);
   applyAdvancedFields(next, section, sharedDraft);
   delete next['api-key']; delete next['api-key-entries'];
   next.name = draft.name.trim();
@@ -693,11 +518,7 @@ export const buildProviderGroupRecord = (section: ProviderSection, draft: Provid
     }
   }
   if (current) {
-    preserveUnchangedFields(
-      next, current, draft, draftFromRow(rowFromRecord(section, current, 0)),
-      [['baseUrl', 'base-url'], ['proxyUrl', 'proxy-url'], ['priority', 'priority'], ['prefix', 'prefix'], ['headersText', 'headers'], ['excludedModelsText', 'excluded-models'], ['disableCooling', 'disable-cooling'], ['models', 'models']],
-      (f) => (f === 'models' && Boolean(draft.thinkingLevelsEdited)) || (f === 'excludedModelsText' && Boolean(draft.modelSelectionCatalog)),
-    );
+    preserveUnchangedFields(next, current, draft, draftFromRow(rowFromRecord(section, current, 0)), [['baseUrl', 'base-url'], ['proxyUrl', 'proxy-url'], ['priority', 'priority'], ['prefix', 'prefix'], ['headersText', 'headers'], ['excludedModelsText', 'excluded-models'], ['disableCooling', 'disable-cooling'], ['models', 'models']], (f) => (f === 'models' && Boolean(draft.thinkingLevelsEdited)) || (f === 'excludedModelsText' && Boolean(draft.modelSelectionCatalog)));
   }
   const invalid = validateProviderTemplateRecord(next);
   if (invalid) throw new Error(`${providerText('invalid')}${invalid}`);
@@ -715,14 +536,10 @@ export const resolveProviderRecordIndex = (records: Record<string, unknown>[], r
     if (matches.length > 1) return matches.includes(row.index) ? row.index : -1;
     const withoutBaseUrl = (r: Record<string, unknown>) => { const { 'base-url': _a, baseUrl: _b, ...rest } = r; return providerConfigIdentity(rest); };
     const rowNoBase = withoutBaseUrl(row.record);
-    const defaultUrlMatches = records.flatMap((r, i) =>
-      providerPrimaryIdentityMatches(row, r) && (!readString(r, 'base-url', 'baseUrl') || !row.baseUrl) && withoutBaseUrl(r) === rowNoBase ? [i] : [],
-    );
+    const defaultUrlMatches = records.flatMap((r, i) => (providerPrimaryIdentityMatches(row, r) && (!readString(r, 'base-url', 'baseUrl') || !row.baseUrl) && withoutBaseUrl(r) === rowNoBase ? [i] : []));
     return defaultUrlMatches.length === 1 ? defaultUrlMatches[0] : -1;
   }
-  const exactMatches = records.flatMap((r, i) =>
-    (Array.isArray(r.keys) || definitionFor(row.section).openAi ? readString(r, 'name') === row.name : readString(r, 'api-key', 'apiKey') === row.apiKey && readString(r, 'base-url', 'baseUrl') === row.baseUrl) ? [i] : [],
-  );
+  const exactMatches = records.flatMap((r, i) => ((Array.isArray(r.keys) || definitionFor(row.section).openAi ? readString(r, 'name') === row.name : readString(r, 'api-key', 'apiKey') === row.apiKey && readString(r, 'base-url', 'baseUrl') === row.baseUrl) ? [i] : []));
   if (exactMatches.length === 1) return exactMatches[0];
   if (exactMatches.length > 1) return -1;
   if (records[row.index] && providerPrimaryIdentityMatches(row, records[row.index])) return row.index;
@@ -731,16 +548,13 @@ export const resolveProviderRecordIndex = (records: Record<string, unknown>[], r
 };
 
 export const reorderProviderRecords = (records: Record<string, unknown>[], scopeRows: ProviderRecordIdentity[], source: ProviderRecordIdentity, target: ProviderRecordIdentity) => {
-  const sourceIndex = resolveProviderRecordIndex(records, source);
-  const targetIndex = resolveProviderRecordIndex(records, target);
+  const [sourceIndex, targetIndex] = [resolveProviderRecordIndex(records, source), resolveProviderRecordIndex(records, target)];
   if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return null;
   const scopedIndexes = [...new Set(scopeRows.map((r) => resolveProviderRecordIndex(records, r)).filter((i) => i >= 0))].sort((a, b) => a - b);
-  const srcPos = scopedIndexes.indexOf(sourceIndex);
-  const dstPos = scopedIndexes.indexOf(targetIndex);
+  const [srcPos, dstPos] = [scopedIndexes.indexOf(sourceIndex), scopedIndexes.indexOf(targetIndex)];
   if (srcPos < 0 || dstPos < 0) return null;
   const reordered = scopedIndexes.map((i) => stripResponseFields(records[i]));
-  const [moved] = reordered.splice(srcPos, 1);
-  reordered.splice(dstPos, 0, moved);
+  reordered.splice(dstPos, 0, ...reordered.splice(srcPos, 1));
   const next = records.map(stripResponseFields);
   scopedIndexes.forEach((recordIndex, pos) => { next[recordIndex] = reordered[pos]; });
   return next;
@@ -761,8 +575,7 @@ export const providerRecordWithModelEnabledState = (section: ProviderSection, re
   const normalized = modelName.trim().toLowerCase();
   const next = stripResponseFields(record);
   if (!normalized) return next;
-  const excluded = (Array.isArray(next['excluded-models']) ? next['excluded-models'].map(String).filter((m) => m.trim()) : [])
-    .filter((m) => m.trim().toLowerCase() !== normalized);
+  const excluded = (Array.isArray(next['excluded-models']) ? next['excluded-models'].map(String).filter((m) => m.trim()) : []).filter((m) => m.trim().toLowerCase() !== normalized);
   if (!enabled) excluded.push(modelName.trim());
   if (excluded.length) next['excluded-models'] = excluded; else delete next['excluded-models'];
   return next;
@@ -780,30 +593,21 @@ export const providerRecordWithDisabledState = (section: ProviderSection, record
 
 // ---------- UI Components ----------
 
-function SortableProviderRow({ row, disabled, dragLabel, isDragOver, children }: {
-  row: ProviderRow; disabled: boolean; dragLabel: string; isDragOver: boolean; children: ReactNode;
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: providerDragId(row), disabled, transition: { duration: 220, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
-  });
+function SortableProviderRow({ row, disabled, dragLabel, isDragOver, children }: { row: ProviderRow; disabled: boolean; dragLabel: string; isDragOver: boolean; children: ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: providerDragId(row), disabled, transition: { duration: 220, easing: 'cubic-bezier(0.2, 0, 0, 1)' } });
   const style: CSSProperties = {
-    position: 'relative', zIndex: isDragging ? 2 : undefined,
+    position: 'relative', zIndex: isDragging ? 2 : undefined, transition: isDragging ? undefined : transition,
     transform: DndCss.Transform.toString(transform ? { ...transform, scaleX: isDragging ? 1.012 : transform.scaleX, scaleY: isDragging ? 1.012 : transform.scaleY } : transform),
-    transition: isDragging ? undefined : transition,
   };
   return (
     <article ref={setNodeRef} style={style} className={`real-provider-row${isDragging ? ' dragging' : ''}${isDragOver && !isDragging ? ' drag-over' : ''}${row.disabled ? ' disabled' : ''}`}>
-      <button type="button" className="icon-button quiet ghost small-button provider-drag-handle" disabled={disabled} aria-label={dragLabel} title={dragLabel} {...attributes} {...listeners}>
-        <GripVertical size={17} aria-hidden="true" />
-      </button>
+      <button type="button" className="icon-button quiet ghost small-button provider-drag-handle" disabled={disabled} aria-label={dragLabel} title={dragLabel} {...attributes} {...listeners}><GripVertical size={17} aria-hidden="true" /></button>
       {children}
     </article>
   );
 }
 
-const ProviderRowBody = memo(function ProviderRowBody({
-  row, busy, badge, onHealth, onToggle, onEdit, onDelete,
-}: {
+const ProviderRowBody = memo(function ProviderRowBody({ row, busy, badge, onHealth, onToggle, onEdit, onDelete }: {
   row: ProviderRow; busy: boolean; badge?: ReactNode;
   onHealth: (r: ProviderRow) => void; onToggle: (r: ProviderRow) => void; onEdit: (r: ProviderRow) => void; onDelete: (r: ProviderRow) => void;
 }) {
@@ -812,15 +616,10 @@ const ProviderRowBody = memo(function ProviderRowBody({
   return (
     <>
       <div className="provider-row-main">
-        <div className="provider-row-title">
-          <strong title={displayName}>{displayName}</strong>
-          {badge}
-        </div>
+        <div className="provider-row-title"><strong title={displayName}>{displayName}</strong>{badge}</div>
         <span className="provider-row-url" title={row.baseUrl || undefined}>{row.baseUrl || t('apiAccess.defaultUrl')}</span>
         <div className="provider-row-meta">
-          <code title={t('apiAccess.keys.count', { count: row.apiKeys.length })}>
-            {row.apiKeys.length > 1 ? t('apiAccess.keys.summary', { key: maskSecret(row.apiKey), count: row.apiKeys.length }) : maskSecret(row.apiKey)}
-          </code>
+          <code title={t('apiAccess.keys.count', { count: row.apiKeys.length })}>{row.apiKeys.length > 1 ? t('apiAccess.keys.summary', { key: maskSecret(row.apiKey), count: row.apiKeys.length }) : maskSecret(row.apiKey)}</code>
           {row.models.length > 0 ? <span className="provider-row-models">{t('apiAccess.models.summary', { count: row.models.length })}</span> : null}
           {row.priority === null ? null : <span>{t('apiAccess.priorityValue', { priority: row.priority })}</span>}
         </div>
@@ -857,18 +656,13 @@ export function ApiAccessPage() {
   const [healthDialogRow, setHealthDialogRow] = useState<ProviderRow | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const activeDefinition = definitionFor(activeCategory);
-  const dragSensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
+  const dragSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
 
   const loadProviders = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
     setError('');
     try {
-      const responses = await Promise.allSettled(
-        providerLoadDefinitions.map(async (def) => ({ section: def.section, records: await providerGroupsApi.get(def.section) })),
-      );
+      const responses = await Promise.allSettled(providerLoadDefinitions.map(async (def) => ({ section: def.section, records: await providerGroupsApi.get(def.section) })));
       const failures: string[] = [];
       setRecords((current) => {
         const next = { ...current };
@@ -879,27 +673,20 @@ export function ApiAccessPage() {
         return next;
       });
       if (failures.length) setError(t('apiAccess.error.partialLoad', { errors: failures.join('; ') }));
-    } catch (err) { setError(String(err)); }
-    finally { if (showLoading) setLoading(false); }
+    } catch (err) { setError(String(err)); } finally { if (showLoading) setLoading(false); }
   }, []);
 
   useEffect(() => { void loadProviders(); }, [loadProviders]);
 
-  // Precompute parsed rows, remark identities, and lowercase search text once per records change.
-  const baseRows = useMemo<DecoratedProviderRow[]>(() => {
-    const out: DecoratedProviderRow[] = [];
-    for (const def of providerLoadDefinitions) {
-      for (const row of providerRowsFromGroups(def.section, records[def.section])) {
-        const excludedText = Array.isArray(row.record['excluded-models']) ? row.record['excluded-models'].map(String).join(' ') : '';
-        out.push({
-          ...row,
-          remarkIdentity: providerRemarkIdentity(row.section, apiAccessRemarkLocatorFromRow(row)),
-          searchBase: [row.name, ...row.apiKeys, row.baseUrl, row.models.map(modelSearchText).join(' '), excludedText, providerLabel(definitionFor(row.category ?? row.section))].join(' ').toLowerCase(),
-        });
-      }
-    }
-    return out;
-  }, [records]);
+  const baseRows = useMemo<DecoratedProviderRow[]>(() => providerLoadDefinitions.flatMap((def) =>
+    providerRowsFromGroups(def.section, records[def.section]).map((row) => {
+      const excludedText = Array.isArray(row.record['excluded-models']) ? row.record['excluded-models'].map(String).join(' ') : '';
+      return {
+        ...row, remarkIdentity: providerRemarkIdentity(row.section, apiAccessRemarkLocatorFromRow(row)),
+        searchBase: [row.name, ...row.apiKeys, row.baseUrl, row.models.map(modelSearchText).join(' '), excludedText, providerLabel(definitionFor(row.category ?? row.section))].join(' ').toLowerCase(),
+      };
+    }),
+  ), [records]);
 
   useEffect(() => {
     if (baseRows.length === 0) { setApiAccessRemarks({}); return; }
@@ -909,18 +696,15 @@ export function ApiAccessPage() {
         { providerSection: row.section, ...apiAccessRemarkLocatorFromRow(row) },
         { providerSection: row.section, ...apiAccessRemarkLocatorFromRecord(row.section, row.source?.group ?? row.record) },
       ]),
-    }).then((remarks) => {
-      if (!disposed) setApiAccessRemarks(Object.fromEntries(baseRows.map((row, i) => [row.remarkIdentity, remarks[i * 2] || remarks[i * 2 + 1] || ''])));
-    }).catch(() => { if (!disposed) setApiAccessRemarks({}); });
+    }).then((remarks) => { if (!disposed) setApiAccessRemarks(Object.fromEntries(baseRows.map((row, i) => [row.remarkIdentity, remarks[i * 2] || remarks[i * 2 + 1] || '']))); })
+      .catch(() => { if (!disposed) setApiAccessRemarks({}); });
     return () => { disposed = true; };
   }, [baseRows]);
 
-  // Single O(N) pass for category counts, active rows, and cross-category search matches.
   const { rows, crossCategoryRows, categoryCounts } = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const counts = new Map<ProviderCategory, number>();
-    const active: DecoratedProviderRow[] = [];
-    const cross: DecoratedProviderRow[] = [];
+    const active: DecoratedProviderRow[] = [], cross: DecoratedProviderRow[] = [];
     for (const row of baseRows) {
       const remark = apiAccessRemarks[row.remarkIdentity] ?? '';
       const decorated = remark ? { ...row, remark } : row;
@@ -934,21 +718,12 @@ export function ApiAccessPage() {
   }, [baseRows, apiAccessRemarks, filter, activeCategory]);
 
   const openCreate = () => {
-    feedback.clearNotice();
-    setError('');
-    setEditingRow(null);
-    setDialogCategory(activeCategory);
+    feedback.clearNotice(); setError(''); setEditingRow(null); setDialogCategory(activeCategory);
     setDialogDraft({ ...createProviderDraft(activeCategory), ...(activeDefinition.openAi ? { groupKeys: [providerKeyDraft({ 'api-key': '' })] } : {}) });
     setDialogOpen(true);
   };
-
   const openEdit = useCallback((row: ProviderRow) => {
-    feedback.clearNotice();
-    setError('');
-    setEditingRow(row);
-    setDialogCategory(row.category ?? row.section);
-    setDialogDraft(draftFromRow(row));
-    setDialogOpen(true);
+    feedback.clearNotice(); setError(''); setEditingRow(row); setDialogCategory(row.category ?? row.section); setDialogDraft(draftFromRow(row)); setDialogOpen(true);
   }, [feedback]);
 
   const persistEntryRemarks = async (section: ProviderSection, previous: Record<string, unknown>[], next: Record<string, unknown>[], edited?: { row: ProviderRow; remark: string }) => {
@@ -981,40 +756,29 @@ export function ApiAccessPage() {
     const preparedForSave = { ...prepared, models: prepared.models.filter((m) => m.name.trim()) };
     const baseUrlRequired = def.openAi || def.section === 'codex-api-key';
     const parsedApiKeys = def.openAi ? (prepared.groupKeys ?? []).map(({ value }) => readString(value, 'api-key').trim()) : parseProviderApiKeys(prepared.apiKey);
-    if (def.openAi && (!prepared.name.trim() || prepared.name.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(prepared.name))) {
-      return { saved: false, target: 'form', error: t('apiAccess.entries.nameRequired') };
-    }
+    if (def.openAi && (!prepared.name.trim() || prepared.name.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(prepared.name))) return { saved: false, target: 'form', error: t('apiAccess.entries.nameRequired') };
     const invalidKey = validateProviderGroupKeys(prepared.groupKeys ?? []);
     if (invalidKey) return { saved: false, target: 'form', error: t('apiAccess.groups.invalidKey', { field: invalidKey }) };
-    if ((!def.openAi && parsedApiKeys.length !== 1) || (baseUrlRequired && !prepared.baseUrl.trim())) {
-      return { saved: false, target: 'form', error: t(def.openAi ? 'apiAccess.error.requiredAll' : baseUrlRequired ? 'apiAccess.error.requiredBaseKey' : 'apiAccess.error.requiredKey') };
-    }
+    if ((!def.openAi && parsedApiKeys.length !== 1) || (baseUrlRequired && !prepared.baseUrl.trim())) return { saved: false, target: 'form', error: t(def.openAi ? 'apiAccess.error.requiredAll' : baseUrlRequired ? 'apiAccess.error.requiredBaseKey' : 'apiAccess.error.requiredKey') };
     if (targetCategory === 'deepseek' && preparedForSave.models.length === 0) return { saved: false, target: 'models', error: t('apiAccess.error.modelsRequired') };
     if (Array.from(prepared.remark.trim()).length > 80 || /[\u0000-\u001f\u007f]/.test(prepared.remark)) return { saved: false, target: 'form', error: t('apiAccess.error.remarkInvalid') };
 
-    let baseUrl = prepared.baseUrl.trim();
-    let proxyUrl = prepared.proxyUrl ?? '';
-    let providerHeaders: Record<string, string> = {};
+    let baseUrl = prepared.baseUrl.trim(), proxyUrl = prepared.proxyUrl ?? '', providerHeaders: Record<string, string> = {};
     try {
       if (baseUrl) baseUrl = normalizeBaseUrl(baseUrl);
-      if (prepared.proxyUrlEdited !== false) {
-        try { proxyUrl = normalizeProviderProxyUrl(proxyUrl); } catch { throw new Error(t('apiAccess.error.proxyUrlInvalid')); }
-      }
+      if (prepared.proxyUrlEdited !== false) { try { proxyUrl = normalizeProviderProxyUrl(proxyUrl); } catch { throw new Error(t('apiAccess.error.proxyUrlInvalid')); } }
       if (baseUrlRequired && !baseUrl) throw new Error(t('apiAccess.error.baseRequired', { provider: providerLabel(def) }));
       providerHeaders = parseProviderHeaders(prepared.headersText ?? '');
     } catch (err) { return { saved: false, target: 'form', error: requestErrorMessage(err) }; }
 
-    setBusy(true);
-    setError('');
+    setBusy(true); setError('');
     try {
       let draftToSave: ProviderDraft = { ...preparedForSave, baseUrl, proxyUrl };
       if (def.openAi && targetCategory !== 'deepseek' && !editingRow && draftToSave.models.length === 0) {
         try {
-          const fetched = await fetchModels(
-            'openai', baseUrl, parsedApiKeys[0], undefined,
+          const fetched = await fetchModels('openai', baseUrl, parsedApiKeys[0], undefined,
             prepared.groupKeys?.[0] ? providerHeadersFromRecord(effectiveProviderKey({ headers: providerHeaders }, serializeProviderKey(prepared.groupKeys[0]))) : providerHeaders,
-            undefined, readString(providerDraftConnection(draftToSave, prepared.groupKeys?.[0]), 'proxy-url'),
-          );
+            undefined, readString(providerDraftConnection(draftToSave, prepared.groupKeys?.[0]), 'proxy-url'));
           if (!fetched.length) throw new Error(t('apiAccess.error.noModels'));
           draftToSave = applyProviderPreset(targetCategory, { ...draftToSave, models: fetched });
         } catch (err) { return { saved: false, target: 'models', error: requestErrorMessage(err) }; }
@@ -1025,9 +789,7 @@ export function ApiAccessPage() {
       const currentEntries = providerRowsFromGroups(targetSection, current);
       const targetIdx = location ? currentEntries.findIndex((r) => r.source?.groupIndex === location.groupIndex && r.source?.keyIndex === location.keyIndex) : -1;
       if (hasDuplicateProviderRecord(targetSection, currentEntries.map((r) => r.record), [savedRecord], targetIdx)) throw new Error(t('apiAccess.error.duplicate'));
-      const nextList = editingRow?.source
-        ? updateProviderEntry(current, editingRow.source, editingRow.record, savedRecord)
-        : appendProviderEntry(current, targetCategory === 'deepseek' ? 'deepseek' : targetSection, savedRecord);
+      const nextList = editingRow?.source ? updateProviderEntry(current, editingRow.source, editingRow.record, savedRecord) : appendProviderEntry(current, targetCategory === 'deepseek' ? 'deepseek' : targetSection, savedRecord);
       await providerGroupsApi.put(targetSection, nextList.map(stripResponseFields));
       const detached = location && nextList.length > current.length;
       const savedGroupIdx = location ? location.groupIndex + (detached ? 1 : 0) : nextList.length - 1;
@@ -1037,41 +799,38 @@ export function ApiAccessPage() {
       setNotice(editingRow ? t('apiAccess.notice.updated') : t('apiAccess.notice.added'));
       await loadProviders();
       return { saved: true };
-    } catch (err) { return { saved: false, target: 'form', error: requestErrorMessage(err) }; }
-    finally { setBusy(false); }
+    } catch (err) { return { saved: false, target: 'form', error: requestErrorMessage(err) }; } finally { setBusy(false); }
+  };
+
+  const mutateSection = async (section: ProviderSection, compute: (latest: Record<string, unknown>[]) => Record<string, unknown>[] | null, opts?: { fullReload?: boolean; noticeKey?: MessageKey; reloadOnError?: boolean; rethrow?: boolean }) => {
+    setBusy(true); setError('');
+    if (opts?.noticeKey) feedback.clearNotice(); else setNotice('');
+    try {
+      const latest = await providerGroupsApi.get(section);
+      const next = compute(latest);
+      if (!next) return;
+      await providerGroupsApi.put(section, next);
+      await persistEntryRemarks(section, latest, next);
+      if (opts?.noticeKey) setNotice({ key: opts.noticeKey });
+      await loadProviders(Boolean(opts?.fullReload));
+    } catch (err) {
+      if (opts?.reloadOnError) await loadProviders(false);
+      setNotice(requestErrorMessage(err), 'error');
+      if (opts?.rethrow) throw err;
+    } finally { setDragOverId(null); setBusy(false); }
   };
 
   const deleteRow = async (row: ProviderRow) => {
     if (!(await askConfirmation({ title: t('common.delete'), message: t('apiAccess.deleteConfirm', { remark: row.remark || row.name }), confirmText: t('common.delete'), variant: 'danger' }))) return;
-    feedback.clearNotice();
-    setBusy(true);
-    setError('');
-    try {
-      const current = await providerGroupsApi.get(row.section);
-      if (!row.source) throw new Error(t('apiAccess.error.stale'));
-      const remaining = removeProviderEntry(current, row.source);
-      await providerGroupsApi.put(row.section, remaining);
-      await persistEntryRemarks(row.section, current, remaining);
-      setNotice({ key: 'apiAccess.notice.deleted' });
-      await loadProviders();
-    } catch (err) { setNotice(requestErrorMessage(err), 'error'); }
-    finally { setBusy(false); }
+    await mutateSection(row.section, (cur) => { if (!row.source) throw new Error(t('apiAccess.error.stale')); return removeProviderEntry(cur, row.source); }, { fullReload: true, noticeKey: 'apiAccess.notice.deleted' });
   };
 
-  const toggleProviderModel = async (row: ProviderRow, modelName: string, enabled: boolean) => {
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const latest = await providerGroupsApi.get(row.section);
+  const toggleProviderModel = (row: ProviderRow, modelName: string, enabled: boolean) =>
+    mutateSection(row.section, (latest) => {
       if (!row.source) throw new Error(t('apiAccess.error.stale'));
       const nextRec = providerRecordWithModelEnabledState(row.section, row.record, modelName, enabled);
-      if (!nextRec) return;
-      const next = updateProviderEntry(latest, row.source, row.record, nextRec);
-      await providerGroupsApi.put(row.section, next);
-      await persistEntryRemarks(row.section, latest, next);
-      await loadProviders(false);
-    } catch (err) { setNotice(requestErrorMessage(err), 'error'); throw err; }
-    finally { setBusy(false); }
-  };
+      return nextRec ? updateProviderEntry(latest, row.source, row.record, nextRec) : null;
+    }, { rethrow: true });
 
   const toggleProvider = async (row: ProviderRow) => {
     setBusy(true); setError(''); setNotice('');
@@ -1082,27 +841,15 @@ export function ApiAccessPage() {
       await providerGroupsApi.put(row.section, next);
       await persistEntryRemarks(row.section, latest, next);
       await loadProviders(false);
-    } catch (err) {
-      setNotice(requestErrorMessage(err), 'error');
-    } finally {
-      setBusy(false);
-    }
+    } catch (err) { setNotice(requestErrorMessage(err), 'error'); } finally { setBusy(false); }
   };
 
   const reorderProviders = async (source: ProviderRow, target: ProviderRow) => {
     if (source.section !== target.section || source.index === target.index) return;
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const latest = await providerGroupsApi.get(source.section);
+    await mutateSection(source.section, (latest) => {
       if (!source.source || !target.source) throw new Error(t('apiAccess.error.stale'));
-      const next = reorderProviderEntries(latest, source.section, source.source, target.source, rows.map((r) => r.source!));
-      await providerGroupsApi.put(source.section, next);
-      await persistEntryRemarks(source.section, latest, next);
-      await loadProviders(false);
-    } catch (err) {
-      await loadProviders(false);
-      setNotice(requestErrorMessage(err), 'error');
-    } finally { setDragOverId(null); setBusy(false); }
+      return reorderProviderEntries(latest, source.section, source.source, target.source, rows.map((r) => r.source!));
+    }, { reloadOnError: true });
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -1113,6 +860,7 @@ export function ApiAccessPage() {
   };
 
   const addActionLabel = t(activeDefinition.openAi ? 'apiAccess.entries.addProvider' : 'apiAccess.entries.addKey');
+  const rowHandlers = { busy, onHealth: setHealthDialogRow, onToggle: (r: ProviderRow) => void toggleProvider(r), onEdit: openEdit, onDelete: (r: ProviderRow) => void deleteRow(r) };
 
   return (
     <section className="page management-page api-access-page">
@@ -1123,15 +871,8 @@ export function ApiAccessPage() {
           {providerDefinitions.map((def) => {
             const count = categoryCounts.get(def.id) ?? 0;
             return (
-              <button
-                type="button"
-                key={def.id}
-                className={def.id === activeCategory ? 'active' : ''}
-                data-empty={count === 0 ? 'true' : undefined}
-                aria-pressed={def.id === activeCategory}
-                onClick={() => { setActiveCategory(def.id); writeSelectedCategory(def.id); feedback.clearNotice(); }}
-                disabled={busy}
-              >
+              <button type="button" key={def.id} className={def.id === activeCategory ? 'active' : ''} data-empty={count === 0 ? 'true' : undefined} aria-pressed={def.id === activeCategory}
+                onClick={() => { setActiveCategory(def.id); writeSelectedCategory(def.id); feedback.clearNotice(); }} disabled={busy}>
                 <img src={def.icon} alt="" className="provider-logo" data-monochrome={def.id === 'openai-compatibility' || def.id === 'xai-api-key' ? 'true' : undefined} />
                 <span title={providerLabel(def)}>{providerLabel(def)}</span>
                 <strong>{count}</strong>
@@ -1156,16 +897,9 @@ export function ApiAccessPage() {
           {loading ? (
             <ResourceSkeleton variant="rows" rows={4} label={t('apiAccess.loading')} />
           ) : rows.length === 0 && crossCategoryRows.length === 0 ? (
-            <EmptyState
-              className="management-empty"
-              icon={<Filter size={24} />}
-              title={filter ? t('apiAccess.empty.filtered') : t('apiAccess.empty.none')}
-              action={filter ? (
-                <button type="button" className="secondary-button compact-button" onClick={() => setFilter('')}>{t('ui.ux.clearFilters')}</button>
-              ) : (
-                <button type="button" className="primary-button compact-button" disabled={busy} onClick={openCreate}><Plus size={15} aria-hidden="true" /><span>{addActionLabel}</span></button>
-              )}
-            >
+            <EmptyState className="management-empty" icon={<Filter size={24} />} title={filter ? t('apiAccess.empty.filtered') : t('apiAccess.empty.none')}
+              action={filter ? <button type="button" className="secondary-button compact-button" onClick={() => setFilter('')}>{t('ui.ux.clearFilters')}</button>
+                : <button type="button" className="primary-button compact-button" disabled={busy} onClick={openCreate}><Plus size={15} aria-hidden="true" /><span>{addActionLabel}</span></button>}>
               {filter ? t('apiAccess.empty.tryKeyword') : t('apiAccess.empty.addFirst', { action: addActionLabel })}
             </EmptyState>
           ) : (
@@ -1178,15 +912,7 @@ export function ApiAccessPage() {
                         const dragId = providerDragId(row);
                         return (
                           <SortableProviderRow key={dragId} row={row} disabled={busy || rows.length < 2} dragLabel={t('apiAccess.dragHandle', { remark: row.remark || row.name })} isDragOver={dragOverId === dragId}>
-                            <ProviderRowBody
-                              row={row}
-                              busy={busy}
-                              badge={Array.isArray(row.record.keys) && providerGroupStatus(row.record) === 'partial' ? <span className="state-pill">{t('apiAccess.groups.partial')}</span> : null}
-                              onHealth={setHealthDialogRow}
-                              onToggle={(r) => void toggleProvider(r)}
-                              onEdit={openEdit}
-                              onDelete={(r) => void deleteRow(r)}
-                            />
+                            <ProviderRowBody row={row} {...rowHandlers} badge={Array.isArray(row.record.keys) && providerGroupStatus(row.record) === 'partial' ? <span className="state-pill">{t('apiAccess.groups.partial')}</span> : null} />
                           </SortableProviderRow>
                         );
                       })}
@@ -1206,19 +932,8 @@ export function ApiAccessPage() {
                       return (
                         <div className="real-provider-row api-cross-category-row" key={`cross-${rowCategory}-${providerDragId(row)}`}>
                           <img src={rowDef.icon} alt="" className="provider-logo api-cross-category-logo" data-monochrome={rowDef.id === 'openai-compatibility' || rowDef.id === 'xai-api-key' ? 'true' : undefined} />
-                          <ProviderRowBody
-                            row={row}
-                            busy={busy}
-                            badge={
-                              <button type="button" className="filter-chip api-cross-category-chip" title={t('ui.phase3.switchCategory', { category: catTitle })} onClick={() => { setActiveCategory(rowCategory); writeSelectedCategory(rowCategory); }}>
-                                {catTitle}
-                              </button>
-                            }
-                            onHealth={setHealthDialogRow}
-                            onToggle={(r) => void toggleProvider(r)}
-                            onEdit={openEdit}
-                            onDelete={(r) => void deleteRow(r)}
-                          />
+                          <ProviderRowBody row={row} {...rowHandlers}
+                            badge={<button type="button" className="filter-chip api-cross-category-chip" title={t('ui.phase3.switchCategory', { category: catTitle })} onClick={() => { setActiveCategory(rowCategory); writeSelectedCategory(rowCategory); }}>{catTitle}</button>} />
                         </div>
                       );
                     })}
@@ -1230,16 +945,10 @@ export function ApiAccessPage() {
         </section>
       </div>
 
-      {dialogOpen ? (
-        <ApiProviderDialog activeCategory={editingRow?.category ?? dialogCategory} editingRow={editingRow} initialDraft={dialogDraft} busy={busy} onClose={() => setDialogOpen(false)} onSave={saveProvider} />
-      ) : null}
+      {dialogOpen ? <ApiProviderDialog activeCategory={editingRow?.category ?? dialogCategory} editingRow={editingRow} initialDraft={dialogDraft} busy={busy} onClose={() => setDialogOpen(false)} onSave={saveProvider} /> : null}
       {healthDialogRow ? (
-        <ProviderHealthDialog
-          key={providerHealthIdentity(healthDialogRow)}
-          row={healthDialogRow}
-          onClose={() => setHealthDialogRow(null)}
-          onModelToggle={providerSupportsModelExclusions(healthDialogRow.section) ? (m, en) => toggleProviderModel(healthDialogRow, m, en) : undefined}
-        />
+        <ProviderHealthDialog key={providerHealthIdentity(healthDialogRow)} row={healthDialogRow} onClose={() => setHealthDialogRow(null)}
+          onModelToggle={providerSupportsModelExclusions(healthDialogRow.section) ? (m, en) => toggleProviderModel(healthDialogRow, m, en) : undefined} />
       ) : null}
       <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
     </section>
@@ -1248,9 +957,7 @@ export function ApiAccessPage() {
 
 type ProviderModelHealthState = { status: 'checking' } | ProviderModelHealthResult;
 
-function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
-  row: ProviderRow; onClose: () => void; onModelToggle?: (modelName: string, enabled: boolean) => Promise<void>;
-}) {
+function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: ProviderRow; onClose: () => void; onModelToggle?: (modelName: string, enabled: boolean) => Promise<void> }) {
   const { t } = useI18n();
   const groupKeys = useMemo(() => providerGroupKeys(baseRow.record), [baseRow.record]);
   const [selectedKeyIdx, setSelectedKeyIdx] = useState(0);
@@ -1272,9 +979,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
   const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setModels(configuredModels);
-    setResults({});
-    setCheckingAll(false);
+    setModels(configuredModels); setResults({}); setCheckingAll(false);
     setModelEnabled(Object.fromEntries(configuredModels.map((m) => [m.name.toLowerCase(), !isModelExcluded(row.record, m.name)])));
   }, [configuredModels, row.record]);
 
@@ -1288,8 +993,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
     const controller = new AbortController();
     controllerRef.current = controller;
     let disposed = false;
-    setModelLoading(true);
-    setModelError('');
+    setModelLoading(true); setModelError('');
     void fetchModels(healthOptions.provider, healthOptions.baseUrl, row.apiKeys.find((k) => k.trim()) ?? '', healthOptions.authIndex, healthOptions.customHeaders, healthOptions.timeoutMs, healthOptions.proxyUrl)
       .then((discovered) => { if (!disposed) setModels(mergeProviderHealthModels(discovered, row.models)); })
       .catch((err) => { if (!disposed) setModelError(String(err).replace(/^Error:\s*/i, '')); })
@@ -1297,11 +1001,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
     return () => { disposed = true; controller.abort(); };
   }, [healthOptions, row.apiKeys, row.models]);
 
-  const visibleModels = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return q ? models.filter((m) => modelSearchText(m).includes(q)) : models;
-  }, [models, search]);
-
+  const visibleModels = useMemo(() => { const q = search.trim().toLowerCase(); return q ? models.filter((m) => modelSearchText(m).includes(q)) : models; }, [models, search]);
   const summary = useMemo(() => {
     let checked = 0, healthy = 0, failed = 0, exhausted = 0, checking = false;
     for (const r of Object.values(results)) {
@@ -1315,7 +1015,6 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
   }, [results]);
 
   const saveResult = (res: ProviderModelHealthResult) => setResults((cur) => ({ ...cur, [res.model.toLowerCase()]: res }));
-
   const checkOneModel = async (model: ModelOption) => {
     const signal = controllerRef.current?.signal;
     if (!signal || signal.aborted) return;
@@ -1323,16 +1022,13 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
     const res = await checkProviderModelHealth(healthOptions, model.name);
     if (!signal.aborted) saveResult(res);
   };
-
   const checkAllModels = async () => {
     const signal = controllerRef.current?.signal;
     if (!models.length || checkingAll || !signal || signal.aborted) return;
     setCheckingAll(true);
     setResults(Object.fromEntries(models.map((m) => [m.name.toLowerCase(), { status: 'checking' } satisfies ProviderModelHealthState])));
-    try { await checkProviderModelsHealth(healthOptions, models, saveResult, undefined, signal); }
-    finally { if (!signal.aborted) setCheckingAll(false); }
+    try { await checkProviderModelsHealth(healthOptions, models, saveResult, undefined, signal); } finally { if (!signal.aborted) setCheckingAll(false); }
   };
-
   const statusLabel = (state: ProviderModelHealthState | undefined) =>
     !state ? t('apiAccess.health.notChecked') : state.status === 'checking' ? t('apiAccess.health.checking') : state.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhausted') : t(state.status === 'healthy' ? 'apiAccess.health.healthy' : 'apiAccess.health.failed');
 
@@ -1365,9 +1061,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
           const key = model.name.toLowerCase();
           const state = results[key];
           const checked = state && state.status !== 'checking' ? state : null;
-          const errMsg = checked?.status === 'failed'
-            ? checked.errorCode === 'missing-direct-key' ? t('apiAccess.health.missingDirectKey') : checked.timedOut ? t('apiAccess.health.timeout') : checked.error || t('apiAccess.health.failed')
-            : '';
+          const errMsg = checked?.status === 'failed' ? checked.errorCode === 'missing-direct-key' ? t('apiAccess.health.missingDirectKey') : checked.timedOut ? t('apiAccess.health.timeout') : checked.error || t('apiAccess.health.failed') : '';
           const latencyTitle = checked?.firstTokenLatencyMs !== undefined ? t('apiAccess.health.firstTokenLatencyResult', { latency: checked.firstTokenLatencyMs }) : checked?.responseLatencyMs !== undefined ? t('apiAccess.health.responseLatencyResult', { latency: checked.responseLatencyMs }) : errMsg || undefined;
           const latencyInline = checked?.firstTokenLatencyMs !== undefined ? t('apiAccess.health.firstTokenInline', { latency: checked.firstTokenLatencyMs }) : checked?.responseLatencyMs !== undefined ? t('apiAccess.health.responseInline', { latency: checked.responseLatencyMs }) : '';
           const enabled = modelEnabled[key] ?? true;
@@ -1380,16 +1074,8 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
               {onModelToggle ? (
                 <label className="provider-health-toggle">
                   <span>{t(enabled ? 'apiAccess.status.enabled' : 'apiAccess.status.disabled')}</span>
-                  <Switch
-                    checked={enabled}
-                    disabled={checkingAll || modelLoading}
-                    onChange={() => {
-                      const nextEn = !enabled;
-                      setModelEnabled((cur) => ({ ...cur, [key]: nextEn }));
-                      void onModelToggle(model.name, nextEn).catch(() => setModelEnabled((cur) => ({ ...cur, [key]: !nextEn })));
-                    }}
-                    aria-label={t('apiAccess.health.toggleAria', { model: model.name, action: t(enabled ? 'common.disable' : 'common.enable') })}
-                  />
+                  <Switch checked={enabled} disabled={checkingAll || modelLoading} aria-label={t('apiAccess.health.toggleAria', { model: model.name, action: t(enabled ? 'common.disable' : 'common.enable') })}
+                    onChange={() => { const nextEn = !enabled; setModelEnabled((cur) => ({ ...cur, [key]: nextEn })); void onModelToggle(model.name, nextEn).catch(() => setModelEnabled((cur) => ({ ...cur, [key]: !nextEn }))); }} />
                 </label>
               ) : null}
               <span className={`state-pill provider-health-pill provider-health-model-pill ${state?.status === 'checking' ? 'checking' : checked?.status === 'healthy' ? 'success' : checked?.status === 'failed' ? 'error' : checked?.status === 'budget-exhausted' ? 'warning' : ''}`} title={checked?.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhaustedDetail') : latencyTitle}>
@@ -1413,41 +1099,21 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: {
 }
 
 /** Shared tag/rule chip input used for both quick model exclusions and thinking levels. */
-function TagListInput({
-  className, title, description, placeholder, inputAriaLabel, addLabel, emptyLabel,
-  items, value, disabled, onChange, onAdd, onRemove, removeTitle, removeAria,
-}: {
+function TagListInput({ className, title, description, placeholder, inputAriaLabel, addLabel, emptyLabel, items, value, disabled, onChange, onAdd, onRemove, removeTitle, removeAria }: {
   className: string; title: string; description: string; placeholder: string; inputAriaLabel?: string;
   addLabel: string; emptyLabel: string; items: string[]; value: string; disabled?: boolean;
-  onChange: (v: string) => void; onAdd: () => void; onRemove: (item: string) => void;
-  removeTitle: (item: string) => string; removeAria: (item: string) => string;
+  onChange: (v: string) => void; onAdd: () => void; onRemove: (item: string) => void; removeTitle: (item: string) => string; removeAria: (item: string) => string;
 }) {
   return (
     <div className={className}>
       <div className="thinking-level-heading"><strong>{title}</strong><span>{description}</span></div>
       <div className="thinking-level-entry">
-        <input
-          value={value}
-          onChange={(e) => onChange(e.currentTarget.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onAdd(); } }}
-          placeholder={placeholder}
-          aria-label={inputAriaLabel}
-          disabled={disabled}
-        />
-        <button type="button" className="secondary-button compact-button" onClick={onAdd} disabled={disabled || !value.trim()}>
-          <Plus size={14} aria-hidden="true" />{addLabel}
-        </button>
+        <input value={value} onChange={(e) => onChange(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onAdd(); } }} placeholder={placeholder} aria-label={inputAriaLabel} disabled={disabled} />
+        <button type="button" className="secondary-button compact-button" onClick={onAdd} disabled={disabled || !value.trim()}><Plus size={14} aria-hidden="true" />{addLabel}</button>
       </div>
       {items.length > 0 ? (
         <div className="thinking-level-tags">
-          {items.map((item) => (
-            <span key={item}>
-              {item}
-              <button type="button" onClick={() => onRemove(item)} title={removeTitle(item)} aria-label={removeAria(item)} disabled={disabled}>
-                <X size={12} aria-hidden="true" />
-              </button>
-            </span>
-          ))}
+          {items.map((item) => <span key={item}>{item}<button type="button" onClick={() => onRemove(item)} title={removeTitle(item)} aria-label={removeAria(item)} disabled={disabled}><X size={12} aria-hidden="true" /></button></span>)}
         </div>
       ) : <small className="thinking-level-empty">{emptyLabel}</small>}
     </div>
@@ -1491,24 +1157,15 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
   const updateText = (field: 'name' | 'apiKey' | 'remark' | 'baseUrl' | 'proxyUrl' | 'priority' | 'prefix' | 'headersText' | 'excludedModelsText' | 'cloakMode' | 'cloakSensitiveWordsText', value: string) => {
     setFormError('');
     if (field === 'apiKey' || field === 'baseUrl' || field === 'headersText' || field === 'proxyUrl') invalidateDiscovery();
-    setDraft((cur) => ({
-      ...cur, [field]: value,
-      ...(field === 'proxyUrl' ? { proxyUrlEdited: true, proxyUrlMixed: false } : {}),
-      ...(field === 'excludedModelsText' ? { modelSelectionCatalog: undefined } : {}),
-    }));
+    setDraft((cur) => ({ ...cur, [field]: value, ...(field === 'proxyUrl' ? { proxyUrlEdited: true, proxyUrlMixed: false } : {}), ...(field === 'excludedModelsText' ? { modelSelectionCatalog: undefined } : {}) }));
   };
   const updateBool = (field: 'websockets' | 'cloakStrictMode', value: boolean) => { setFormError(''); setDraft((cur) => ({ ...cur, [field]: value })); };
   const updateOptBool = (field: 'disableCooling' | 'cloakCacheUserId', value: string) => { setFormError(''); setDraft((cur) => ({ ...cur, [field]: value === '' ? null : value === 'true' })); };
 
-  const updateModels = (fn: (models: ModelOption[]) => ModelOption[]) => {
-    setDraft((cur) => {
-      const models = fn(cur.models);
-      return {
-        ...cur, models,
-        excludedModelsText: cur.modelSelectionCatalog && models.some((m) => m.name.trim()) ? exclusionsForModelSelection(cur.excludedModelsText ?? '', cur.modelSelectionCatalog, models) : cur.excludedModelsText,
-      };
-    });
-  };
+  const updateModels = (fn: (models: ModelOption[]) => ModelOption[]) => setDraft((cur) => {
+    const models = fn(cur.models);
+    return { ...cur, models, excludedModelsText: cur.modelSelectionCatalog && models.some((m) => m.name.trim()) ? exclusionsForModelSelection(cur.excludedModelsText ?? '', cur.modelSelectionCatalog, models) : cur.excludedModelsText };
+  });
 
   const discoverModels = async () => {
     if ((activeSection === 'codex-api-key' || activeSection === 'openai-compatibility') && !draft.baseUrl.trim()) { setModelError(t('apiAccess.error.enterBaseUrl')); return; }
@@ -1519,12 +1176,7 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
       const selectedKey = draft.groupKeys?.find((k) => k.id === discoveryKeyId) ?? draft.groupKeys?.[0];
       const conn = selectedKey ? providerDraftConnection(draft, selectedKey) : null;
       const apiKey = conn ? readString(conn, 'api-key') : draft.apiKey.split(/\r?\n/).map((v) => v.trim()).find(Boolean) ?? '';
-      const fetched = await fetchModels(
-        provider, draft.baseUrl, apiKey,
-        conn ? readString(selectedKey!.value, 'auth-index', 'authIndex') || undefined : editingRow?.authIndex,
-        conn ? providerHeadersFromRecord(conn) : parseProviderHeaders(draft.headersText ?? ''),
-        undefined, conn ? readString(conn, 'proxy-url') : draft.proxyUrl,
-      );
+      const fetched = await fetchModels(provider, draft.baseUrl, apiKey, conn ? readString(selectedKey!.value, 'auth-index', 'authIndex') || undefined : editingRow?.authIndex, conn ? providerHeadersFromRecord(conn) : parseProviderHeaders(draft.headersText ?? ''), undefined, conn ? readString(conn, 'proxy-url') : draft.proxyUrl);
       if (reqId !== discoveryReqRef.current) return;
       const models = mergeModelOptions(applyProviderPreset(activeCategory, { ...draft, models: fetched }).models);
       const init = discoveryInitRef.current;
@@ -1547,10 +1199,7 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
     if (modelLoading || !selectedModels.length) return;
     setDraft((cur) => {
       const byName = new Map<string, ModelOption[]>();
-      for (const m of cur.models) {
-        const k = m.name.trim().toLowerCase();
-        const list = byName.get(k); if (list) list.push(m); else byName.set(k, [m]);
-      }
+      for (const m of cur.models) { const k = m.name.trim().toLowerCase(); const list = byName.get(k); if (list) list.push(m); else byName.set(k, [m]); }
       return {
         ...cur,
         models: selectedModels.flatMap((sel) => byName.get(sel.name.toLowerCase()) ?? [sel]),
@@ -1561,9 +1210,13 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
     closeModelDiscovery();
   };
 
+  const moveDiscoveryModels = (ms: ModelOption[], sel: boolean) => {
+    discoveryInitRef.current = true;
+    setSelectedModelNames((cur) => { const next = new Set(cur); ms.forEach((m) => (sel ? next.add(m.name.toLowerCase()) : next.delete(m.name.toLowerCase()))); return next; });
+  };
+
   const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setFormError('');
+    e.preventDefault(); setFormError('');
     const res = await onSave(draft);
     if (res.saved) { onClose(); return; }
     if (res.target === 'models') { setModelError(res.error); window.requestAnimationFrame(() => modelCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })); return; }
@@ -1578,10 +1231,7 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
     <>
       <Dialog as="form" className="config-dialog management-dialog api-provider-dialog" labelledBy="api-provider-dialog-title" onSubmit={(e) => void submit(e)} onClose={onClose} closeDisabled={busy} dismissOnBackdrop>
         <div className="config-dialog-heading">
-          <div>
-            <Plus size={19} aria-hidden="true" />
-            <h2 id="api-provider-dialog-title">{t(def.openAi ? (editingRow ? 'apiAccess.entries.editProvider' : 'apiAccess.entries.addProvider') : (editingRow ? 'apiAccess.entries.editKey' : 'apiAccess.entries.addKey'))}</h2>
-          </div>
+          <div><Plus size={19} aria-hidden="true" /><h2 id="api-provider-dialog-title">{t(def.openAi ? (editingRow ? 'apiAccess.entries.editProvider' : 'apiAccess.entries.addProvider') : (editingRow ? 'apiAccess.entries.editKey' : 'apiAccess.entries.addKey'))}</h2></div>
           <button type="button" className="icon-button quiet" onClick={onClose} disabled={busy} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
         </div>
 
@@ -1614,9 +1264,7 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
               </Select>
             </label>
           ) : null}
-          <div className={`model-config-summary surface-dashed ${configuredModels.length || hasExclusions ? 'has-models' : ''}`}>
-            <strong>{modelSummaryTitle}</strong><span>{modelSummaryDetail}</span>
-          </div>
+          <div className={`model-config-summary surface-dashed ${configuredModels.length || hasExclusions ? 'has-models' : ''}`}><strong>{modelSummaryTitle}</strong><span>{modelSummaryDetail}</span></div>
           <div className="model-config-entries">
             {draft.models.map((model, idx) => (
               <div className="provider-model-config" key={idx}>
@@ -1631,28 +1279,12 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
             <button type="button" className="secondary-button compact-button model-config-add" onClick={() => updateModels((ms) => [...ms, { name: '', alias: '' }])} disabled={busy}><Plus size={14} />{t('apiAccess.models.add')}</button>
           </div>
           {!def.openAi ? (
-            <TagListInput
-              className="thinking-level-config provider-excluded-quick surface-sunken"
-              title={t('ui.phase3.excludedModelsQuickTitle')}
-              description={t('ui.phase3.excludedModelsQuickDesc')}
-              placeholder={t('ui.phase3.excludedModelsPlaceholder')}
-              inputAriaLabel={t('ui.phase3.excludedModelsQuickTitle')}
-              addLabel={t('ui.phase3.excludedModelsAdd')}
-              emptyLabel={t('ui.phase3.excludedModelsEmpty')}
-              items={excludedModelRules}
-              value={excludedRuleInput}
-              disabled={busy}
-              onChange={setExcludedRuleInput}
-              onAdd={() => {
-                const rule = excludedRuleInput.trim();
-                if (!rule || rule === '*') return;
-                if (!excludedModelRules.some((r) => r.toLowerCase() === rule.toLowerCase())) updateText('excludedModelsText', [...excludedModelRules, rule].join('\n'));
-                setExcludedRuleInput('');
-              }}
+            <TagListInput className="thinking-level-config provider-excluded-quick surface-sunken" title={t('ui.phase3.excludedModelsQuickTitle')} description={t('ui.phase3.excludedModelsQuickDesc')}
+              placeholder={t('ui.phase3.excludedModelsPlaceholder')} inputAriaLabel={t('ui.phase3.excludedModelsQuickTitle')} addLabel={t('ui.phase3.excludedModelsAdd')} emptyLabel={t('ui.phase3.excludedModelsEmpty')}
+              items={excludedModelRules} value={excludedRuleInput} disabled={busy} onChange={setExcludedRuleInput}
+              onAdd={() => { const rule = excludedRuleInput.trim(); if (!rule || rule === '*') return; if (!excludedModelRules.some((r) => r.toLowerCase() === rule.toLowerCase())) updateText('excludedModelsText', [...excludedModelRules, rule].join('\n')); setExcludedRuleInput(''); }}
               onRemove={(rule) => updateText('excludedModelsText', excludedModelRules.filter((r) => r.toLowerCase() !== rule.toLowerCase()).join('\n'))}
-              removeTitle={(rule) => t('ui.phase3.excludedModelsRemove', { rule })}
-              removeAria={(rule) => t('ui.phase3.excludedModelsRemove', { rule })}
-            />
+              removeTitle={(rule) => t('ui.phase3.excludedModelsRemove', { rule })} removeAria={(rule) => t('ui.phase3.excludedModelsRemove', { rule })} />
           ) : null}
           {modelError && !modelDiscoveryOpen ? <MessageNotice message={modelError} onDismiss={() => setModelError('')} /> : null}
         </div>
@@ -1662,33 +1294,14 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
           <div className="provider-advanced-fields">
             <AdvancedSettingsGroup title={providerText('modelRules')}>
               <label><span>{t('apiAccess.field.prefix')}</span><input value={draft.prefix ?? ''} onChange={(e) => updateText('prefix', e.currentTarget.value)} placeholder={t('apiAccess.prefixPlaceholder')} /></label>
-              {activeSection !== 'openai-compatibility' ? (
-                <label className="multiline-field"><span>{t('apiAccess.field.excludedModels')}</span><textarea value={draft.excludedModelsText ?? ''} onChange={(e) => updateText('excludedModelsText', e.currentTarget.value)} rows={3} placeholder={'model-old-*\nmodel-preview'} /></label>
-              ) : null}
+              {activeSection !== 'openai-compatibility' ? <label className="multiline-field"><span>{t('apiAccess.field.excludedModels')}</span><textarea value={draft.excludedModelsText ?? ''} onChange={(e) => updateText('excludedModelsText', e.currentTarget.value)} rows={3} placeholder={'model-old-*\nmodel-preview'} /></label> : null}
               {activeCategory === 'openai-compatibility' ? (
-                <TagListInput
-                  className="thinking-level-config surface-sunken"
-                  title={t('apiAccess.thinking.title')}
-                  description={t('apiAccess.thinking.description')}
-                  placeholder={t('apiAccess.thinking.placeholder')}
-                  addLabel={t('apiAccess.thinking.add')}
-                  emptyLabel={t('apiAccess.thinking.empty')}
-                  items={draft.thinkingLevels ?? []}
-                  value={thinkingLevelInput}
-                  onChange={setThinkingLevelInput}
-                  onAdd={() => {
-                    const level = thinkingLevelInput.trim().toLowerCase();
-                    if (!level) return;
-                    setDraft((cur) => {
-                      const levels = cur.thinkingLevels ?? [];
-                      return levels.some((l) => l.toLowerCase() === level) ? cur : { ...cur, thinkingLevels: [...levels, level], thinkingLevelsEdited: true };
-                    });
-                    setThinkingLevelInput('');
-                  }}
+                <TagListInput className="thinking-level-config surface-sunken" title={t('apiAccess.thinking.title')} description={t('apiAccess.thinking.description')}
+                  placeholder={t('apiAccess.thinking.placeholder')} addLabel={t('apiAccess.thinking.add')} emptyLabel={t('apiAccess.thinking.empty')}
+                  items={draft.thinkingLevels ?? []} value={thinkingLevelInput} onChange={setThinkingLevelInput}
+                  onAdd={() => { const level = thinkingLevelInput.trim().toLowerCase(); if (!level) return; setDraft((cur) => { const levels = cur.thinkingLevels ?? []; return levels.some((l) => l.toLowerCase() === level) ? cur : { ...cur, thinkingLevels: [...levels, level], thinkingLevelsEdited: true }; }); setThinkingLevelInput(''); }}
                   onRemove={(level) => setDraft((cur) => ({ ...cur, thinkingLevels: (cur.thinkingLevels ?? []).filter((l) => l !== level), thinkingLevelsEdited: true }))}
-                  removeTitle={(level) => t('apiAccess.thinking.delete', { level })}
-                  removeAria={(level) => t('apiAccess.thinking.deleteAria', { level })}
-                />
+                  removeTitle={(level) => t('apiAccess.thinking.delete', { level })} removeAria={(level) => t('apiAccess.thinking.deleteAria', { level })} />
               ) : null}
             </AdvancedSettingsGroup>
             <AdvancedSettingsGroup title={providerText('connectionRouting')}>
@@ -1713,39 +1326,24 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
                   <label>
                     <span>{t('apiAccess.cloak.mode')}</span>
                     <Select value={draft.cloakMode ?? ''} onChange={(e) => updateText('cloakMode', e.currentTarget.value)}>
-                      <option value="">{t('apiAccess.cloak.default')}</option>
-                      <option value="auto">{t('apiAccess.cloak.auto')}</option>
-                      <option value="always">{t('apiAccess.cloak.always')}</option>
-                      <option value="never">{t('apiAccess.cloak.never')}</option>
+                      {([['', 'apiAccess.cloak.default'], ['auto', 'apiAccess.cloak.auto'], ['always', 'apiAccess.cloak.always'], ['never', 'apiAccess.cloak.never']] as const).map(([v, k]) => <option key={v} value={v}>{t(k)}</option>)}
                     </Select>
                   </label>
                   <label className="multiline-field"><span>{t('apiAccess.cloak.words')}</span><textarea value={draft.cloakSensitiveWordsText ?? ''} onChange={(e) => updateText('cloakSensitiveWordsText', e.currentTarget.value)} rows={3} placeholder={'internal-name\nworkspace-id'} /></label>
-                  <div className="provider-advanced-toggle">
-                    <div><strong>{t('apiAccess.cloak.strict')}</strong><span>{t('apiAccess.cloak.strictDescription')}</span></div>
-                    <Switch title={t('apiAccess.cloak.enableStrict')} checked={Boolean(draft.cloakStrictMode)} onChange={(e) => updateBool('cloakStrictMode', e.currentTarget.checked)} />
-                  </div>
+                  <div className="provider-advanced-toggle"><div><strong>{t('apiAccess.cloak.strict')}</strong><span>{t('apiAccess.cloak.strictDescription')}</span></div><Switch title={t('apiAccess.cloak.enableStrict')} checked={Boolean(draft.cloakStrictMode)} onChange={(e) => updateBool('cloakStrictMode', e.currentTarget.checked)} /></div>
                   <div className="provider-advanced-toggle">
                     <div><strong>{t('apiAccess.cloak.cacheUser')}</strong><span>{t('apiAccess.cloak.cacheUserDescription')}</span></div>
                     <Select aria-label={t('apiAccess.cloak.cacheUser')} value={draft.cloakCacheUserId == null ? '' : String(draft.cloakCacheUserId)} onChange={(e) => updateOptBool('cloakCacheUserId', e.currentTarget.value)}>
-                      <option value="">{t('apiAccess.option.inherit')}</option>
-                      <option value="true">{t('common.enabled')}</option>
-                      <option value="false">{t('common.disabled')}</option>
+                      <option value="">{t('apiAccess.option.inherit')}</option><option value="true">{t('common.enabled')}</option><option value="false">{t('common.disabled')}</option>
                     </Select>
                   </div>
                 </div>
               ) : null}
-              {!grouped && (activeSection === 'codex-api-key' || activeSection === 'xai-api-key') ? (
-                <div className="provider-advanced-toggle">
-                  <div><strong>WebSocket</strong><span>{t('apiAccess.websocket.description')}</span></div>
-                  <Switch title={t('apiAccess.websocket.enable')} checked={Boolean(draft.websockets)} onChange={(e) => updateBool('websockets', e.currentTarget.checked)} />
-                </div>
-              ) : null}
+              {!grouped && (activeSection === 'codex-api-key' || activeSection === 'xai-api-key') ? <div className="provider-advanced-toggle"><div><strong>WebSocket</strong><span>{t('apiAccess.websocket.description')}</span></div><Switch title={t('apiAccess.websocket.enable')} checked={Boolean(draft.websockets)} onChange={(e) => updateBool('websockets', e.currentTarget.checked)} /></div> : null}
               <div className="provider-advanced-toggle">
                 <div><strong>{t('apiAccess.cooling.title')}</strong><span>{t('apiAccess.cooling.description')}</span></div>
                 <Select aria-label={t('apiAccess.cooling.title')} value={draft.disableCooling == null ? '' : String(draft.disableCooling)} onChange={(e) => updateOptBool('disableCooling', e.currentTarget.value)}>
-                  <option value="">{t('apiAccess.option.inherit')}</option>
-                  <option value="true">{t('apiAccess.cooling.disable')}</option>
-                  <option value="false">{t('apiAccess.cooling.enable')}</option>
+                  <option value="">{t('apiAccess.option.inherit')}</option><option value="true">{t('apiAccess.cooling.disable')}</option><option value="false">{t('apiAccess.cooling.enable')}</option>
                 </Select>
               </div>
             </AdvancedSettingsGroup>
@@ -1770,8 +1368,8 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
           </div>
           {modelError ? <MessageNotice source="apiAccess.modelDialog.fetchFailed" message={modelError} onDismiss={() => setModelError('')} /> : !modelLoading && discoveredModels?.length === 0 ? <MessageNotice tone="info" message={{ key: 'apiAccess.error.noAvailableModels' }} /> : null}
           <div className="model-transfer-panels">
-            <ModelSelectionPanel models={unselectedModels} selected={false} loading={modelLoading} upstreamModelNames={upstreamModelNames} onMove={(ms, sel) => { discoveryInitRef.current = true; setSelectedModelNames((cur) => { const next = new Set(cur); ms.forEach((m) => (sel ? next.add(m.name.toLowerCase()) : next.delete(m.name.toLowerCase()))); return next; }); }} />
-            <ModelSelectionPanel models={selectedModels} selected loading={modelLoading} upstreamModelNames={upstreamModelNames} onMove={(ms, sel) => { discoveryInitRef.current = true; setSelectedModelNames((cur) => { const next = new Set(cur); ms.forEach((m) => (sel ? next.add(m.name.toLowerCase()) : next.delete(m.name.toLowerCase()))); return next; }); }} />
+            <ModelSelectionPanel models={unselectedModels} selected={false} loading={modelLoading} upstreamModelNames={upstreamModelNames} onMove={moveDiscoveryModels} />
+            <ModelSelectionPanel models={selectedModels} selected loading={modelLoading} upstreamModelNames={upstreamModelNames} onMove={moveDiscoveryModels} />
           </div>
           <div className="model-discovery-actions model-transfer-actions">
             {!selectedModels.length ? <span>{t('apiAccess.modelDialog.chooseOne')}</span> : null}

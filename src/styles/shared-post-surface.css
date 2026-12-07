@@ -1,0 +1,37 @@
+
+.oauth-card .oauth-auth-url-actions, .oauth-card .management-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.oauth-card .management-card-actions > button { flex: 0 0 auto; min-width: 0; }
+.config-field-label { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.5; }
+.config-field-label > label { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.settings-help { display: inline-flex; flex: none; vertical-align: middle; }
+.settings-help-trigger { flex: none; }
+.settings-help-popover {
+  position: fixed; z-index: var(--z-drawer, 1000); display: block; width: min(320px, calc(100vw - 24px));
+  max-height: min(360px, calc(100vh - 24px)); overflow-y: auto; box-sizing: border-box; padding: 12px 14px;
+  border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card);
+  box-shadow: var(--settings-help-shadow); color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+input::-ms-reveal, input::-ms-clear { display: none; }.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']):not([aria-labelledby='usage-tab-live-routing']),
+.usage-price-sync-dialog, .usage-column-dialog {
+  --usage-page-text: var(--usage-subpage-text); --usage-page-muted: var(--usage-subpage-muted);
+  --usage-page-border: var(--usage-subpage-border); --text-primary: var(--usage-page-text);
+  --text-secondary: var(--usage-page-text); --text-tertiary: var(--usage-page-muted); --text-quaternary: var(--usage-page-muted);
+  --border-secondary: var(--usage-page-border); --border-color: var(--usage-page-border);
+  --workspace-button-secondary-text: var(--usage-page-text); --workspace-button-secondary-border: var(--usage-error-copy-border);
+  --workspace-icon-button-quiet-color: var(--usage-page-text); --icon-button-quiet-border: var(--usage-error-copy-border);
+  color: var(--usage-page-text);
+}
+.usage-records-page .usage-tab-panel .usage-data-management-heading h2,
+.usage-records-page .usage-tab-panel .usage-data-management-action strong {
+  color: var(--usage-page-text);
+}
+.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']) :is( input:not([type='checkbox']):not([type='radio']), select, .usage-price-row-actions button, .secondary-button ),
+:root .app-dialog.usage-price-sync-dialog :is(input:not([type='checkbox']):not([type='radio']), .secondary-button),
+:root .app-dialog.usage-column-dialog :is(input:not([type='checkbox']):not([type='radio']), select, .secondary-button) {
+  background-color: var(--bg-card); color: var(--usage-page-text); border-color: var(--usage-page-border);
+}
+.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']) input::placeholder,
+.usage-price-sync-dialog input::placeholder, .usage-column-dialog input::placeholder {
+  color: var(--usage-page-muted); opacity: 1;
+}

@@ -1,3 +1,4 @@
+@layer components {
 .agent-client-list { contain: size; }
 .agent-client-quick-search { flex: none; margin-bottom: 6px; }
 .agents-page .agent-client-list .agent-list-items {
@@ -89,4 +90,5 @@
 @container agent-panel (min-width: 620px) and (max-width: 760px) {
   .agent-claude-code-runtime-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr); }
   .agent-claude-code-disable-compact { grid-column: auto; }
+}
 }
