@@ -1,16 +1,16 @@
 use super::*;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::HashMap;
+use std::io::{BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, SyncSender};
+use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
-pub(super) const UNSUPPORTED: &str =
-    "The installed Antigravity CLI does not offer supported terminal sign-in";
+pub(super) const UNSUPPORTED: &str = "The installed Antigravity CLI does not offer supported terminal sign-in";
 pub(super) const FAILED: &str = "Antigravity terminal sign-in did not complete";
 const INVALID: &str = "Enter the authorization code or the official Antigravity callback URL";
 const INACTIVE: &str = "This Antigravity authorization request is no longer waiting for a code";
 const CANCELLED: &str = "ACP request cancelled";
-
 const WAIT_EXPIRED: &str = "Antigravity authorization expired while waiting for a response";
 const WRITE_FAILED: &str = "Could not deliver the authorization response to Antigravity CLI";
 const NO_LINK_TIMEOUT: &str = "Antigravity CLI did not provide an authorization link in time";
@@ -19,42 +19,50 @@ const EARLY_EXIT: &str = "Antigravity CLI exited before receiving the authorizat
 const EXCHANGE_TIMEOUT: &str = "Antigravity CLI timed out completing authorization";
 const REJECTED: &str = "Google rejected the authorization response";
 const NETWORK: &str = "Antigravity CLI could not reach Google during authorization";
+const DEFAULT_RESPONSE_WAIT: Duration = Duration::from_secs(300);
+const EXTENDED_RESPONSE_WAIT: Duration = Duration::from_secs(900);
+
+#[derive(Hash, PartialEq, Eq)]
+struct HelpProbeKey {
+    path: PathBuf,
+    stamp: FileStamp,
+    small_hash: Option<[u8; 32]>,
+}
+
+impl HelpProbeKey {
+    fn for_executable(executable: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(executable).ok().filter(std::fs::Metadata::is_file)?;
+        // Hash tiny scripts (e.g. test shims) so rapid same-tick overwrites never collide.
+        let small_hash = (meta.len() <= 4096)
+            .then(|| {
+                use sha2::{Digest, Sha256};
+                std::fs::read(executable).ok().map(|b| Sha256::digest(&b).into())
+            })
+            .flatten();
+        Some(Self { path: executable.to_path_buf(), stamp: FileStamp::from_metadata(&meta), small_hash })
+    }
+}
+
+static HELP_PROBE_CACHE: LazyLock<RwLock<HashMap<HelpProbeKey, bool>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
 fn exchange_diagnostic(line: &str) -> Option<(&'static str, u8)> {
     let text = line.to_ascii_lowercase();
     if text.contains("invalid_grant") {
         return Some((REJECTED, 2));
     }
-    if [
-        "proxyconnect tcp",
-        "connection refused",
-        "no such host",
-        "tls handshake timeout",
-        "network is unreachable",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
-    {
-        return Some((NETWORK, 1));
-    }
-    None
+    ["proxyconnect tcp", "connection refused", "no such host", "tls handshake timeout", "network is unreachable"]
+        .iter()
+        .any(|m| text.contains(m))
+        .then_some((NETWORK, 1))
 }
 
-const DEFAULT_RESPONSE_WAIT: Duration = Duration::from_secs(300);
-const EXTENDED_RESPONSE_WAIT: Duration = Duration::from_secs(900);
-
 fn response_wait_with_opt_in(enabled: bool) -> Duration {
-    if cfg!(all(target_os = "linux", debug_assertions)) && enabled {
-        EXTENDED_RESPONSE_WAIT
-    } else {
-        DEFAULT_RESPONSE_WAIT
-    }
+    if cfg!(all(target_os = "linux", debug_assertions)) && enabled { EXTENDED_RESPONSE_WAIT } else { DEFAULT_RESPONSE_WAIT }
 }
 
 fn response_wait() -> Duration {
-    response_wait_with_opt_in(
-        std::env::var_os("ECPA_ACP_DEBUG_EXTENDED_WAIT").is_some_and(|value| value == "1"),
-    )
+    response_wait_with_opt_in(std::env::var_os("ECPA_ACP_DEBUG_EXTENDED_WAIT").is_some_and(|v| v == "1"))
 }
 
 pub(super) struct TerminalLogin;
@@ -67,23 +75,12 @@ pub(super) enum LoginAdvertisement {
 
 impl TerminalLogin {
     pub(super) fn advertised(initialize: &Value) -> LoginAdvertisement {
-        let Some(methods) = initialize["authMethods"].as_array() else {
-            return LoginAdvertisement::Absent;
-        };
+        let Some(methods) = initialize["authMethods"].as_array() else { return LoginAdvertisement::Absent };
         let mut result = LoginAdvertisement::Absent;
-        for method in methods
-            .iter()
-            .filter(|method| method["id"] == "terminal-login")
-        {
-            // Only accept the documented login-only command. Never forward
-            // arbitrary arguments or environment entries from the agent.
-            if method["type"] == "terminal"
-                && method.get("env").is_none_or(|env| {
-                    env.is_null() || env.as_object().is_some_and(|env| env.is_empty())
-                })
-                && method["args"]
-                    .as_array()
-                    .is_some_and(|args| args.len() == 1 && args[0] == "--login")
+        for m in methods.iter().filter(|m| m["id"] == "terminal-login") {
+            if m["type"] == "terminal"
+                && m.get("env").is_none_or(|e| e.is_null() || e.as_object().is_some_and(|o| o.is_empty()))
+                && m["args"].as_array().is_some_and(|a| a.len() == 1 && a[0] == "--login")
             {
                 return LoginAdvertisement::Supported(Self);
             }
@@ -94,213 +91,121 @@ impl TerminalLogin {
 
     fn login_description(line: &str) -> Option<&str> {
         let rest = line.trim_start().strip_prefix("--login")?;
-        (rest.is_empty() || rest.starts_with('=') || rest.starts_with(char::is_whitespace))
-            .then_some(rest.trim())
+        (rest.is_empty() || rest.starts_with('=') || rest.starts_with(char::is_whitespace)).then_some(rest.trim())
     }
 
-    fn incompatible_description(description: &str) -> bool {
-        description.starts_with(['<', '[', '=', '{'])
-            || description
-                .split_whitespace()
-                .next()
-                .is_some_and(|word| matches!(word, "string" | "token" | "value" | "required"))
-            || [
-                "not support",
-                "unsupported",
-                "disabled",
-                "unavailable",
-                "bearer",
-                "access token",
-            ]
-            .iter()
-            .any(|marker| description.contains(marker))
+    fn incompatible_description(desc: &str) -> bool {
+        desc.starts_with(['<', '[', '=', '{'])
+            || desc.split_whitespace().next().is_some_and(|w| matches!(w, "string" | "token" | "value" | "required"))
+            || ["not support", "unsupported", "disabled", "unavailable", "bearer", "access token"].iter().any(|m| desc.contains(m))
     }
 
     fn documented(help: &str) -> bool {
-        help.lines()
-            .filter_map(Self::login_description)
-            .any(|description| {
-                let description = description.to_ascii_lowercase();
-                if Self::incompatible_description(&description) {
-                    return false;
-                }
-                let words: Vec<_> = description
-                    .split(|ch: char| !ch.is_ascii_alphanumeric())
-                    .collect();
-                let google = words.contains(&"google") || description.contains("google");
-                let interactive = words
-                    .iter()
-                    .any(|word| matches!(*word, "interactive" | "interactively"))
-                    || (words.contains(&"terminal")
-                        && (words.contains(&"paste") || words.contains(&"code")))
-                    || description.contains("交互")
-                    || (description.contains("终端") && description.contains("授权码"));
-                let login = [
-                    "log in",
-                    "sign in",
-                    "login",
-                    "sign-in",
-                    "authenticat",
-                    "登录",
-                ]
-                .iter()
-                .any(|marker| description.contains(marker));
-                google && interactive && login
-            })
+        help.lines().filter_map(Self::login_description).any(|desc| {
+            let desc = desc.to_ascii_lowercase();
+            if Self::incompatible_description(&desc) { return false; }
+            let words: Vec<_> = desc.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+            let google = words.contains(&"google") || desc.contains("google");
+            let interactive = words.iter().any(|w| matches!(*w, "interactive" | "interactively"))
+                || (words.contains(&"terminal") && (words.contains(&"paste") || words.contains(&"code")))
+                || desc.contains("交互")
+                || (desc.contains("终端") && desc.contains("授权码"));
+            let login = ["log in", "sign in", "login", "sign-in", "authenticat", "登录"].iter().any(|m| desc.contains(m));
+            google && interactive && login
+        })
     }
 
-    pub(super) fn resolve(
-        executable: &Path,
-        profile: &Path,
-        proxy: &str,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Self, String> {
+    pub(super) fn resolve(executable: &Path, profile: &Path, proxy: &str, cancel: &Arc<AtomicBool>) -> Result<Self, String> {
         Self::resolve_for_platform(executable, profile, proxy, cancel, cfg!(windows))
     }
 
     fn resolve_for_platform(
-        executable: &Path,
-        profile: &Path,
-        proxy: &str,
-        cancel: &Arc<AtomicBool>,
-        windows: bool,
+        executable: &Path, profile: &Path, proxy: &str, cancel: &Arc<AtomicBool>, windows: bool,
     ) -> Result<Self, String> {
-        if cancel.load(Ordering::Acquire) {
-            return Err(CANCELLED.into());
-        }
-        // The documented standalone command need not have a working ACP
-        // initialize handshake. Verify its actual flag before probing RPC.
+        if cancel.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
         let help_status = Self::probe_help(executable, profile, proxy, cancel)?;
-        if help_status == Some(true) {
-            return Ok(Self);
-        }
+        if help_status == Some(true) { return Ok(Self); }
         let mut probe = rpc::Client::spawn(executable, profile, proxy)?;
         let advertised = probe.initialize_manual(cancel);
-        if cancel.load(Ordering::Acquire) {
-            return Err(CANCELLED.into());
-        }
+        if cancel.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
         match advertised {
             Ok(LoginAdvertisement::Supported(login)) => Ok(login),
             Ok(LoginAdvertisement::Incompatible) => Err(UNSUPPORTED.into()),
             Ok(LoginAdvertisement::Absent) if help_status == Some(false) => Err(UNSUPPORTED.into()),
-            // An unrecognized help response and an ACP auth list without a
-            // terminal descriptor prove neither support nor its absence. On
-            // Windows, try only the fixed official login command in the pending
-            // isolated profile. The runner must still see an approved OAuth URL.
-            Ok(LoginAdvertisement::Absent) if windows && accounts::is_isolated_home(profile) => {
-                Ok(Self)
-            }
-            Ok(LoginAdvertisement::Absent) => Err(
-                "Could not verify Antigravity CLI terminal sign-in: command help unavailable"
-                    .into(),
-            ),
-            Err(_) => Err(
-                "Could not verify Antigravity CLI terminal sign-in: ACP initialization failed"
-                    .into(),
-            ),
+            Ok(LoginAdvertisement::Absent) if windows && accounts::is_isolated_home(profile) => Ok(Self),
+            Ok(LoginAdvertisement::Absent) => Err("Could not verify Antigravity CLI terminal sign-in: command help unavailable".into()),
+            Err(_) => Err("Could not verify Antigravity CLI terminal sign-in: ACP initialization failed".into()),
         }
     }
 
-    fn probe_help(
-        executable: &Path,
-        profile: &Path,
-        proxy: &str,
-        cancel: &AtomicBool,
-    ) -> Result<Option<bool>, String> {
+    fn probe_help(executable: &Path, profile: &Path, proxy: &str, cancel: &AtomicBool) -> Result<Option<bool>, String> {
+        let cache_key = HelpProbeKey::for_executable(executable);
+        if let Some(key) = &cache_key {
+            if let Ok(cache) = HELP_PROBE_CACHE.read() {
+                if let Some(&supported) = cache.get(key) {
+                    return Ok(Some(supported));
+                }
+            }
+        }
         let mut command = rpc::command_with_args(executable, profile, proxy, &["--help"])?;
         command.stdin(Stdio::null()).stderr(Stdio::piped());
         let mut child = ecpa_core::spawn_core_child(command)
             .map_err(|_| "Could not start Antigravity CLI to check terminal sign-in")?;
-        fn read_pipe(reader: impl Read + Send + 'static) -> mpsc::Receiver<(String, bool)> {
-            let (send, receive) = mpsc::sync_channel(1);
+        fn read_pipe(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<(String, bool)> {
+            let (send, recv) = mpsc::sync_channel(1);
             std::thread::spawn(move || {
-                let mut reader = reader;
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 4096];
-                let limit = 64 * 1024;
-                // Drain both pipes through exit, but only retain bounded help.
-                let mut truncated = false;
+                let (mut bytes, mut chunk, mut truncated) = (Vec::new(), [0; 4096], false);
                 let complete = loop {
                     match reader.read(&mut chunk) {
                         Ok(0) => break !truncated,
-                        Ok(count) => {
-                            let retained = count.min(limit - bytes.len());
-                            bytes.extend_from_slice(&chunk[..retained]);
-                            truncated |= retained != count;
+                        Ok(n) => {
+                            let keep = n.min((64 * 1024) - bytes.len());
+                            bytes.extend_from_slice(&chunk[..keep]);
+                            truncated |= keep != n;
                         }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => break false,
                     }
                 };
                 let _ = send.send((String::from_utf8_lossy(&bytes).into_owned(), complete));
             });
-            receive
+            recv
         }
-        let stdout = read_pipe(
-            child
-                .stdout
-                .take()
-                .ok_or("Antigravity CLI help output is unavailable")?,
-        );
-        let stderr = read_pipe(
-            child
-                .stderr
-                .take()
-                .ok_or("Antigravity CLI help output is unavailable")?,
-        );
+        let stdout = read_pipe(child.stdout.take().ok_or("Antigravity CLI help output is unavailable")?);
+        let stderr = read_pipe(child.stderr.take().ok_or("Antigravity CLI help output is unavailable")?);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err(CANCELLED.into());
-            }
-            if let Some(exit) = child
-                .try_wait()
-                .map_err(|_| "Could not read Antigravity CLI exit status")?
-            {
-                if !exit.success() {
-                    return Ok(None);
+            if cancel.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
+            if let Some(exit) = child.try_wait().map_err(|_| "Could not read Antigravity CLI exit status")? {
+                if !exit.success() { return Ok(None); }
+                let (out, out_ok) = stdout.recv_timeout(Duration::from_millis(150)).unwrap_or_default();
+                let (err, err_ok) = stderr.recv_timeout(Duration::from_millis(150)).unwrap_or_default();
+                let status = if Self::documented(&out) || Self::documented(&err) {
+                    Some(true)
+                } else {
+                    let text = format!("{out}\n{err}");
+                    let mut descs = text.lines().filter_map(Self::login_description).peekable();
+                    let is_acp_help = text.lines().any(|l| l.trim_start_matches('\u{feff}').trim_start().starts_with("Usage: agy acp"));
+                    (out_ok && err_ok && ((is_acp_help && descs.peek().is_none()) || descs.any(|d| Self::incompatible_description(&d.to_ascii_lowercase()))))
+                        .then_some(false)
+                };
+                if let (Some(key), Some(supported)) = (cache_key, status) {
+                    if let Ok(mut cache) = HELP_PROBE_CACHE.write() {
+                        if cache.len() >= 32 { cache.clear(); }
+                        cache.insert(key, supported);
+                    }
                 }
-                let (out, out_complete) = stdout
-                    .recv_timeout(Duration::from_millis(150))
-                    .unwrap_or_default();
-                let (err, err_complete) = stderr
-                    .recv_timeout(Duration::from_millis(150))
-                    .unwrap_or_default();
-                if Self::documented(&out) || Self::documented(&err) {
-                    return Ok(Some(true));
-                }
-                // An ambiguous login line is not a negative capability report.
-                let text = format!("{out}\n{err}");
-                let mut descriptions = text.lines().filter_map(Self::login_description).peekable();
-                let is_acp_help = text.lines().any(|line| {
-                    line.trim_start_matches('\u{feff}')
-                        .trim_start()
-                        .starts_with("Usage: agy acp")
-                });
-                return Ok((out_complete
-                    && err_complete
-                    && ((is_acp_help && descriptions.peek().is_none())
-                        || descriptions.any(|description| {
-                            Self::incompatible_description(&description.to_ascii_lowercase())
-                        })))
-                .then_some(false));
+                return Ok(status);
             }
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
+            if Instant::now() >= deadline { return Ok(None); }
             std::thread::sleep(Duration::from_millis(40));
         }
     }
 
-    pub(super) fn command(
-        &self,
-        executable: &Path,
-        profile: &Path,
-        proxy: &str,
-    ) -> Result<Command, String> {
-        let mut command = rpc::command_with_args(executable, profile, proxy, &["--login"])?;
-        command.stderr(Stdio::piped());
-        Ok(command)
+    pub(super) fn command(&self, executable: &Path, profile: &Path, proxy: &str) -> Result<Command, String> {
+        let mut cmd = rpc::command_with_args(executable, profile, proxy, &["--login"])?;
+        cmd.stderr(Stdio::piped());
+        Ok(cmd)
     }
 }
 
@@ -323,56 +228,36 @@ struct Input {
 struct ClearInput<'a>(&'a ManualAuth);
 impl Drop for ClearInput<'_> {
     fn drop(&mut self) {
-        if let Ok(mut input) = self.0 .0.lock() {
-            input.take();
-        }
+        if let Ok(mut input) = self.0 .0.lock() { input.take(); }
     }
 }
 
 impl ManualAuth {
     pub(super) fn submit(&self, attempt: &str, response: &str) -> Result<(), String> {
         let mut slot = self.0.lock().map_err(|_| INACTIVE)?;
-        let input = slot
-            .as_ref()
-            .filter(|input| input.attempt == attempt)
-            .ok_or(INACTIVE)?;
-        if Instant::now() >= input.deadline {
-            return Err(WAIT_EXPIRED.into());
-        }
+        let input = slot.as_ref().filter(|i| i.attempt == attempt).ok_or(INACTIVE)?;
+        if Instant::now() >= input.deadline { return Err(WAIT_EXPIRED.into()); }
         let response = validate_response(response, &input.state).ok_or(INVALID)?;
-        input
-            .sender
-            .try_send(response.into())
-            .map_err(|_| INACTIVE)?;
+        input.sender.try_send(response.into()).map_err(|_| INACTIVE)?;
         slot.take();
         Ok(())
     }
 
     pub(super) fn run(
-        &self,
-        command: Command,
-        attempt: &str,
-        cancel: &AtomicBool,
+        &self, command: Command, attempt: &str, cancel: &AtomicBool,
         show: impl FnMut(ManualLink) -> Result<(), String>,
     ) -> Result<Option<String>, String> {
         self.run_with_wait(command, attempt, cancel, show, response_wait())
     }
 
     fn run_with_wait(
-        &self,
-        command: Command,
-        attempt: &str,
-        cancel: &AtomicBool,
-        mut show: impl FnMut(ManualLink) -> Result<(), String>,
-        wait: Duration,
+        &self, command: Command, attempt: &str, cancel: &AtomicBool,
+        mut show: impl FnMut(ManualLink) -> Result<(), String>, wait: Duration,
     ) -> Result<Option<String>, String> {
-        if cancel.load(Ordering::Acquire) {
-            return Err(CANCELLED.into());
-        }
+        if cancel.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
         let _cleanup = ClearInput(self);
         let mut child = ecpa_core::spawn_core_child(command).map_err(|_| FAILED)?;
-        let input = child.stdin.take().ok_or(FAILED)?;
-        let output = child.stdout.take().ok_or(FAILED)?;
+        let (input, output) = (child.stdin.take().ok_or(FAILED)?, child.stdout.take().ok_or(FAILED)?);
         let (links, next_link) = mpsc::sync_channel(1);
         let (identity, reported_identity) = mpsc::sync_channel(1);
         let (codes, next_code) = mpsc::sync_channel::<String>(1);
@@ -386,40 +271,22 @@ impl ManualAuth {
             diagnostic: Arc<std::sync::atomic::AtomicU8>,
         ) {
             std::thread::spawn(move || {
-                let mut output = BufReader::new(reader);
-                let mut bytes = Vec::new();
-                let mut discarding = false;
+                let (mut output, mut bytes, mut discarding) = (BufReader::new(reader), Vec::with_capacity(512), false);
                 loop {
-                    bytes.clear();
-                    let limit = 8192;
-                    match (&mut output)
-                        .take(limit as u64)
-                        .read_until(b'\n', &mut bytes)
-                    {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {}
+                    match read_bounded_line(&mut output, &mut bytes, 8192) {
+                        Ok(LineRead::Eof) | Err(_) => break,
+                        Ok(LineRead::Oversized) => { discarding = bytes.last() != Some(&b'\n'); continue; }
+                        Ok(LineRead::Line | LineRead::PartialEof) if std::mem::take(&mut discarding) => continue,
+                        Ok(LineRead::Line | LineRead::PartialEof) => {}
                     }
-                    let continued = bytes.len() == limit && !bytes.ends_with(b"\n");
-                    if discarding || continued {
-                        discarding = continued;
-                        continue;
-                    }
-                    // A localized line in a legacy code page must not stop
-                    // draining the pipe before the subsequent ASCII OAuth URL.
-                    let Ok(line) = std::str::from_utf8(&bytes) else {
-                        continue;
-                    };
+                    let Ok(line) = std::str::from_utf8(&bytes) else { continue };
                     let line = line.trim_start_matches('\u{feff}').trim();
-                    if let Some((_, category)) = exchange_diagnostic(line) {
-                        diagnostic.fetch_max(category, Ordering::Relaxed);
+                    if let Some((_, cat)) = exchange_diagnostic(line) {
+                        diagnostic.fetch_max(cat, Ordering::Relaxed);
                     }
                     if let Some(state) = official_state(line) {
                         let _ = links.try_send((line.to_owned(), state));
-                    } else if let Some(email) = line
-                        .strip_prefix("Logged in as ")
-                        .and_then(|s| s.strip_suffix('.'))
-                        .and_then(rpc::valid_account_email)
-                    {
+                    } else if let Some(email) = line.strip_prefix("Logged in as ").and_then(|s| s.strip_suffix('.')).and_then(rpc::valid_account_email) {
                         let _ = identity.try_send(email.to_owned());
                     }
                 }
@@ -435,63 +302,31 @@ impl ManualAuth {
                 let _ = written.send(writeln!(input, "{code}").is_ok() && input.flush().is_ok());
             }
         });
-        let mut deadline = Instant::now() + Duration::from_secs(30);
-        let mut codes = Some(codes);
-        let mut writing = false;
-        let mut submitted = false;
-        let mut writer = Some(write_code);
+        let (mut deadline, mut codes, mut writing, mut submitted, mut writer) =
+            (Instant::now() + Duration::from_secs(30), Some(codes), false, false, Some(write_code));
         loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err(CANCELLED.into());
-            }
+            if cancel.load(Ordering::Acquire) { return Err(CANCELLED.into()); }
             if let (Some(_), Ok((url, state))) = (&codes, next_link.try_recv()) {
                 deadline = Instant::now() + wait;
-                *self.0.lock().map_err(|_| FAILED)? = Some(Input {
-                    attempt: attempt.into(),
-                    state,
-                    sender: codes.take().unwrap(),
-                    deadline,
-                });
-                show(ManualLink {
-                    attempt: attempt.into(),
-                    url,
-                })?;
+                *self.0.lock().map_err(|_| FAILED)? = Some(Input { attempt: attempt.into(), state, sender: codes.take().unwrap(), deadline });
+                show(ManualLink { attempt: attempt.into(), url })?;
             }
             if !writing && !submitted {
-                // Serialize expiry and queue consumption against IPC submission.
-                // A response accepted before the deadline starts its own phase.
                 let mut slot = self.0.lock().map_err(|_| FAILED)?;
                 if let Ok(code) = next_code.try_recv() {
-                    writer
-                        .take()
-                        .ok_or(WRITE_FAILED)?
-                        .try_send(code)
-                        .map_err(|_| WRITE_FAILED)?;
+                    writer.take().ok_or(WRITE_FAILED)?.try_send(code).map_err(|_| WRITE_FAILED)?;
                     writing = true;
                     deadline = Instant::now() + Duration::from_secs(5);
                 } else if Instant::now() >= deadline {
                     slot.take();
-                    return Err(if codes.is_some() {
-                        NO_LINK_TIMEOUT
-                    } else {
-                        WAIT_EXPIRED
-                    }
-                    .into());
+                    return Err(if codes.is_some() { NO_LINK_TIMEOUT } else { WAIT_EXPIRED }.into());
                 }
             }
             if writing {
                 match write_result.try_recv() {
-                    Ok(true) => {
-                        writing = false;
-                        submitted = true;
-                        deadline = Instant::now() + Duration::from_secs(60);
-                    }
-                    Ok(false) | Err(mpsc::TryRecvError::Disconnected) => {
-                        return Err(WRITE_FAILED.into())
-                    }
-                    Err(mpsc::TryRecvError::Empty) if Instant::now() >= deadline => {
-                        return Err(WRITE_FAILED.into())
-                    }
+                    Ok(true) => { writing = false; submitted = true; deadline = Instant::now() + Duration::from_secs(60); }
+                    Ok(false) | Err(mpsc::TryRecvError::Disconnected) => return Err(WRITE_FAILED.into()),
+                    Err(mpsc::TryRecvError::Empty) if Instant::now() >= deadline => return Err(WRITE_FAILED.into()),
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
@@ -500,99 +335,56 @@ impl ManualAuth {
                     return Err(WRITE_FAILED.into());
                 }
                 if !submitted && !writing {
-                    return Err(if codes.is_some() {
-                        NO_LINK_EXIT
-                    } else {
-                        EARLY_EXIT
-                    }
-                    .into());
+                    return Err(if codes.is_some() { NO_LINK_EXIT } else { EARLY_EXIT }.into());
                 }
-                // Output readers can still drain the final pipe bytes after exit.
-                let identity = reported_identity
-                    .recv_timeout(Duration::from_millis(150))
-                    .ok();
-                if exit.success() {
-                    return Ok(identity);
-                }
-                return Err(match diagnostic.load(Ordering::Relaxed) {
-                    2 => REJECTED,
-                    1 => NETWORK,
-                    _ => FAILED,
-                }
-                .into());
+                let identity = reported_identity.recv_timeout(Duration::from_millis(150)).ok();
+                if exit.success() { return Ok(identity); }
+                return Err(match diagnostic.load(Ordering::Relaxed) { 2 => REJECTED, 1 => NETWORK, _ => FAILED }.into());
             }
-            if submitted && Instant::now() >= deadline {
-                return Err(EXCHANGE_TIMEOUT.into());
-            }
+            if submitted && Instant::now() >= deadline { return Err(EXCHANGE_TIMEOUT.into()); }
             std::thread::sleep(Duration::from_millis(40));
         }
     }
 }
 
 fn exact_url(url: &reqwest::Url, host: &str, path: &str) -> bool {
-    url.scheme() == "https"
-        && url.host_str() == Some(host)
-        && url.path() == path
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && url.fragment().is_none()
+    url.scheme() == "https" && url.host_str() == Some(host) && url.path() == path
+        && url.username().is_empty() && url.password().is_none() && url.port().is_none() && url.fragment().is_none()
 }
 
 fn official_state(input: &str) -> Option<String> {
     let url = reqwest::Url::parse(input).ok()?;
     if !exact_url(&url, "accounts.google.com", "/o/oauth2/auth")
-        || input
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        || input.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
     {
         return None;
     }
-    let mut query = url.query_pairs();
-    if !query
-        .clone()
-        .any(|(k, v)| k == "redirect_uri" && v == "https://antigravity.google/oauth-callback")
-    {
-        return None;
+    let (mut has_redirect, mut has_s256, mut state) = (false, false, None);
+    for (k, v) in url.query_pairs() {
+        match (k.as_ref(), v.as_ref()) {
+            ("redirect_uri", "https://antigravity.google/oauth-callback") => has_redirect = true,
+            ("code_challenge_method", "S256") => has_s256 = true,
+            ("state", s) if !s.is_empty() && state.is_none() => state = Some(v.into_owned()),
+            _ => {}
+        }
     }
-    if !query
-        .clone()
-        .any(|(k, v)| k == "code_challenge_method" && v == "S256")
-    {
-        return None;
-    }
-    query.find_map(|(k, v)| (k == "state" && !v.is_empty()).then(|| v.into_owned()))
+    (has_redirect && has_s256).then_some(state).flatten()
 }
 
 fn validate_response<'a>(input: &'a str, expected_state: &str) -> Option<&'a str> {
     let input = input.trim();
-    if input.is_empty()
-        || input.len() > 3072
-        || input
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
-    {
+    if input.is_empty() || input.len() > 3072 || input.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
         return None;
     }
     if let Ok(url) = reqwest::Url::parse(input) {
-        if !exact_url(&url, "antigravity.google", "/oauth-callback") {
-            return None;
+        if !exact_url(&url, "antigravity.google", "/oauth-callback") { return None; }
+        let mut states = url.query_pairs().filter(|(k, _)| k == "state");
+        if let Some((_, s)) = states.next() {
+            if s != expected_state || states.next().is_some() { return None; }
         }
-        let mut states = url.query_pairs().filter(|(key, _)| key == "state");
-        if let Some((_, state)) = states.next() {
-            if state != expected_state || states.next().is_some() {
-                return None;
-            }
-        }
-        if url.query_pairs().any(|(k, v)| k == "code" && !v.is_empty()) {
-            return Some(input);
-        }
-        return None;
+        return url.query_pairs().any(|(k, v)| k == "code" && !v.is_empty()).then_some(input);
     }
-    input
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
-        .then_some(input)
+    input.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b)).then_some(input)
 }
 
 #[cfg(test)]

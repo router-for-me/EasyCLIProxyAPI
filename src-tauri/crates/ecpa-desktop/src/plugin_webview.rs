@@ -7,11 +7,14 @@ use tauri_plugin_opener::OpenerExt;
 
 const MAIN_WINDOW: &str = "main";
 const PLUGIN_WEBVIEW: &str = "plugin-page";
-
 const SUPERSEDED: &str = "Plugin page request was superseded";
+const PAGE_SCRIPT: &str = include_str!("plugin_webview_script.js");
 
 #[derive(Default)]
-pub(crate) struct PluginWebviewState(Mutex<Inner>);
+pub(crate) struct PluginWebviewState {
+    inner: Mutex<Inner>,
+    op_lock: tokio::sync::Mutex<()>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -25,46 +28,31 @@ struct Inner {
 
 impl Inner {
     fn begin(&mut self, token: u64, placed: Option<PlacedBounds>) -> bool {
-        if token <= self.latest {
-            return false;
-        }
+        if token <= self.latest { return false; }
         self.latest = token;
         self.owner = Some(token);
         self.placed = placed;
         true
     }
-
     fn place(&mut self, token: u64, placed: Option<PlacedBounds>) -> bool {
         let owned = self.owns(token);
-        if owned {
-            self.placed = placed;
-        }
+        if owned { self.placed = placed; }
         owned
     }
-
-    fn owns(&self, token: u64) -> bool {
-        self.owner == Some(token)
-    }
-
+    fn owns(&self, token: u64) -> bool { self.owner == Some(token) }
     fn release(&mut self, token: u64) -> bool {
-        if token < self.latest {
-            return false;
-        }
+        if token < self.latest { return false; }
         self.latest = token;
         self.owner = None;
         true
     }
-
     fn clear(&mut self) {
         self.owner = None;
         self.placed = None;
         self.session = None;
         #[cfg(any(windows, test))]
-        {
-            self.browser_pid = None;
-        }
+        { self.browser_pid = None; }
     }
-
     #[cfg(any(windows, test))]
     fn frontend_lost(&mut self, exited_pid: u32) -> bool {
         self.owner = None;
@@ -80,9 +68,7 @@ impl Inner {
 
 impl PluginWebviewState {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, String> {
-        self.0
-            .lock()
-            .map_err(|_| "Plugin page state is unavailable".to_string())
+        self.inner.lock().map_err(|_| "Plugin page state is unavailable".into())
     }
 }
 
@@ -122,184 +108,113 @@ struct PlacedBounds {
 }
 
 #[derive(Debug, PartialEq)]
-enum EntryAction {
-    Keep,
-    Navigate,
-    Reload,
-}
+enum EntryAction { Keep, Navigate, Reload }
 
-// `main` is the actual webview client rectangle in physical pixels, relative to
-// the window. CSS pixels can differ from OS logical pixels (zoom/DPI changes).
 fn place_bounds(bounds: Bounds, main: PlacedBounds) -> Result<Option<PlacedBounds>, String> {
-    let values = [
-        bounds.x,
-        bounds.y,
-        bounds.width,
-        bounds.height,
-        bounds.viewport_height,
-        main.x,
-        main.y,
-        main.width,
-        main.height,
-    ];
-    if values.iter().any(|value| !value.is_finite()) {
-        return Err("Plugin page bounds must be finite numbers".to_string());
+    let vals = [bounds.x, bounds.y, bounds.width, bounds.height, bounds.viewport_height, main.x, main.y, main.width, main.height];
+    if vals.iter().any(|v| !v.is_finite()) {
+        return Err("Plugin page bounds must be finite numbers".into());
     }
-    if bounds.width <= 0.0
-        || bounds.height <= 0.0
-        || bounds.viewport_height <= 0.0
-        || main.width <= 0.0
-        || main.height <= 0.0
-    {
+    if bounds.width <= 0.0 || bounds.height <= 0.0 || bounds.viewport_height <= 0.0 || main.width <= 0.0 || main.height <= 0.0 {
         return Ok(None);
     }
-    // Browser zoom is uniform. Derive its physical scale from the webview,
-    // never infer a titlebar inset from a difference in differently scaled heights.
     let scale = main.height / bounds.viewport_height;
     let left = (bounds.x.max(0.0) * scale).round().min(main.width);
     let top = (bounds.y.max(0.0) * scale).round().min(main.height);
-    let right = ((bounds.x.max(0.0) + bounds.width) * scale)
-        .round()
-        .min(main.width);
-    let bottom = ((bounds.y.max(0.0) + bounds.height) * scale)
-        .round()
-        .min(main.height);
+    let right = ((bounds.x.max(0.0) + bounds.width) * scale).round().min(main.width);
+    let bottom = ((bounds.y.max(0.0) + bounds.height) * scale).round().min(main.height);
     Ok((right > left && bottom > top).then_some(PlacedBounds {
-        x: main.x + left,
-        y: main.y + top,
-        width: right - left,
-        height: bottom - top,
+        x: main.x + left, y: main.y + top, width: right - left, height: bottom - top,
     }))
 }
 
 fn main_webview_bounds(app: &AppHandle) -> Result<PlacedBounds, String> {
-    let webview = app
-        .get_webview(MAIN_WINDOW)
-        .ok_or_else(|| "Main webview is unavailable".to_string())?;
-    let scale = webview
-        .window()
-        .scale_factor()
-        .map_err(|error| error.to_string())?;
-    let rect = webview.bounds().map_err(|error| error.to_string())?;
-    let position = rect.position.to_physical::<i32>(scale);
+    let webview = app.get_webview(MAIN_WINDOW).ok_or("Main webview is unavailable")?;
+    let scale = webview.window().scale_factor().map_err(|e| e.to_string())?;
+    let rect = webview.bounds().map_err(|e| e.to_string())?;
+    let pos = rect.position.to_physical::<i32>(scale);
     let size = rect.size.to_physical::<u32>(scale);
-    Ok(PlacedBounds {
-        x: position.x as f64,
-        y: position.y as f64,
-        width: size.width as f64,
-        height: size.height as f64,
-    })
-}
-
-fn to_rect(placed: PlacedBounds) -> Rect {
-    Rect {
-        position: tauri::PhysicalPosition::new(placed.x as i32, placed.y as i32).into(),
-        size: tauri::PhysicalSize::new(placed.width as u32, placed.height as u32).into(),
-    }
+    Ok(PlacedBounds { x: pos.x as f64, y: pos.y as f64, width: size.width as f64, height: size.height as f64 })
 }
 
 fn url_origin(url: &str) -> Result<String, String> {
     let url = Url::parse(url).map_err(|_| "Invalid plugin page URL".to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("Plugin pages must use http or https".to_string());
+        return Err("Plugin pages must use http or https".into());
     }
     Ok(url.origin().ascii_serialization())
 }
 
 fn js_string(value: &str) -> String {
     serde_json::to_string(value)
-        .unwrap_or_else(|_| "\"\"".to_string())
+        .unwrap_or_else(|_| "\"\"".into())
         .replace('<', "\\u003c")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029")
 }
 
-const PAGE_SCRIPT: &str = include_str!("plugin_webview_script.js");
-
 fn plugin_page_script(origin: &str, key: &str, labels: &Labels) -> String {
     format!(
-        "(function(){{var O={},K={},L={{back:{},reload:{},open:{},move:{}}};{}}})();",
-        js_string(origin),
-        js_string(key),
-        js_string(&labels.back),
-        js_string(&labels.reload),
-        js_string(&labels.open_external),
-        js_string(&labels.grip),
-        PAGE_SCRIPT
+        "(function(){{var O={},K={},L={{back:{},reload:{},open:{},move:{}}};{PAGE_SCRIPT}}})();",
+        js_string(origin), js_string(key), js_string(&labels.back),
+        js_string(&labels.reload), js_string(&labels.open_external), js_string(&labels.grip),
     )
 }
 
-fn entry_action(
-    url_changed: bool,
-    reload: bool,
-    current_origin: Option<&str>,
-    core_origin: &str,
-) -> EntryAction {
-    if url_changed {
-        EntryAction::Navigate
-    } else if !reload {
-        EntryAction::Keep
-    } else if current_origin == Some(core_origin) {
-        EntryAction::Reload
-    } else {
-        EntryAction::Navigate
-    }
+fn entry_action(url_changed: bool, reload: bool, current_origin: Option<&str>, core_origin: &str) -> EntryAction {
+    if url_changed { EntryAction::Navigate }
+    else if !reload { EntryAction::Keep }
+    else if current_origin == Some(core_origin) { EntryAction::Reload }
+    else { EntryAction::Navigate }
 }
 
 fn main_window_browser_args(windows: &[tauri::utils::config::WindowConfig]) -> Option<&str> {
-    windows
-        .iter()
-        .find(|window| window.label == MAIN_WINDOW)
-        .and_then(|window| window.additional_browser_args.as_deref())
+    windows.iter().find(|w| w.label == MAIN_WINDOW).and_then(|w| w.additional_browser_args.as_deref())
 }
 
-fn plugin_webview(app: &AppHandle) -> Option<Webview> {
-    app.get_webview(PLUGIN_WEBVIEW)
-}
+fn plugin_webview(app: &AppHandle) -> Option<Webview> { app.get_webview(PLUGIN_WEBVIEW) }
 
 #[cfg(windows)]
-fn browser_pid(webview: &Webview) -> Result<u32, String> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+async fn browser_pid(webview: &Webview) -> Result<u32, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
     webview
         .with_webview(move |native| {
             let result = (|| -> windows::core::Result<u32> {
                 let mut pid = 0;
-                unsafe {
-                    native.controller().CoreWebView2()?.BrowserProcessId(&mut pid)?;
-                }
+                unsafe { native.controller().CoreWebView2()?.BrowserProcessId(&mut pid)?; }
                 Ok(pid)
             })();
-            let _ = sender.send(result.map_err(|error| error.to_string()));
+            let _ = tx.send(result.map_err(|e| e.to_string()));
         })
-        .map_err(|error| error.to_string())?;
-    receiver.recv().map_err(|error| error.to_string())?
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())?
 }
 
 #[cfg(windows)]
 pub(crate) fn recover_main_frontend(app: &AppHandle, exited_pid: u32) -> Result<bool, String> {
     let state = app.state::<PluginWebviewState>();
-    let mut inner = match state.0.try_lock() {
-        Ok(inner) => inner,
-        Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
-        Err(error) => return Err(error.to_string()),
+    let should_close = {
+        let mut inner = match state.inner.try_lock() {
+            Ok(inner) => inner,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        inner.frontend_lost(exited_pid) || inner.session.is_none()
     };
-    let dead = inner.frontend_lost(exited_pid);
     if let Some(webview) = plugin_webview(app) {
-        if dead || inner.session.is_none() {
-            webview.close().map_err(|error| error.to_string())?;
-        } else {
-            webview.hide().map_err(|error| error.to_string())?;
-        }
+        if should_close { webview.close().map_err(|e| e.to_string())?; }
+        else { webview.hide().map_err(|e| e.to_string())?; }
     }
     Ok(true)
 }
 
-pub(crate) fn sync_window_activity(app: &AppHandle) -> Result<(), String> {
-    // Called on a worker, like the plugin commands. Serialize with navigation
-    // and read current placement; apply_bounds checks current native visibility.
+pub(crate) async fn sync_window_activity(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<PluginWebviewState>();
-    let inner = state.lock()?;
-    let placed = if inner.owner.is_some() { inner.placed } else { None };
+    let _op = state.op_lock.lock().await;
+    let placed = {
+        let inner = state.lock()?;
+        inner.owner.and(inner.placed)
+    };
     if let Some(webview) = plugin_webview(app) {
         apply_bounds(&webview, placed)?;
     }
@@ -307,31 +222,25 @@ pub(crate) fn sync_window_activity(app: &AppHandle) -> Result<(), String> {
 }
 
 fn apply_bounds(webview: &Webview, placed: Option<PlacedBounds>) -> Result<(), String> {
-    // Pending layout requests must not reshow a plugin while its window is hidden.
     let window = webview.window();
     let visible = window.is_visible().unwrap_or(false);
     match placed.filter(|_| visible) {
-        Some(placed) => {
+        Some(p) => {
             if !window.is_minimized().unwrap_or(false) {
-                webview
-                    .set_bounds(to_rect(placed))
-                    .map_err(|error| error.to_string())?;
+                let rect = Rect {
+                    position: tauri::PhysicalPosition::new(p.x as i32, p.y as i32).into(),
+                    size: tauri::PhysicalSize::new(p.width as u32, p.height as u32).into(),
+                };
+                webview.set_bounds(rect).map_err(|e| e.to_string())?;
             }
-            webview.show().map_err(|error| error.to_string())
+            webview.show().map_err(|e| e.to_string())
         }
-        None => webview.hide().map_err(|error| error.to_string()),
+        None => webview.hide().map_err(|e| e.to_string()),
     }
 }
 
-fn build_webview(
-    app: &AppHandle,
-    url: &str,
-    script: String,
-    placed: Option<PlacedBounds>,
-) -> Result<Webview, String> {
-    let window = app
-        .get_window(MAIN_WINDOW)
-        .ok_or_else(|| "Main window is unavailable".to_string())?;
+fn build_webview(app: &AppHandle, url: &str, script: String, placed: Option<PlacedBounds>) -> Result<Webview, String> {
+    let window = app.get_window(MAIN_WINDOW).ok_or("Main window is unavailable")?;
     let parsed = Url::parse(url).map_err(|_| "Invalid plugin page URL".to_string())?;
     let new_window_app = app.clone();
     let mut builder = WebviewBuilder::new(PLUGIN_WEBVIEW, WebviewUrl::External(parsed))
@@ -345,19 +254,14 @@ fn build_webview(
     if let Some(args) = main_window_browser_args(&app.config().app.windows) {
         builder = builder.additional_browser_args(args);
     }
-    let initial = placed.unwrap_or(PlacedBounds {
-        x: 0.0,
-        y: 0.0,
-        width: 1.0,
-        height: 1.0,
-    });
+    let init = placed.unwrap_or(PlacedBounds { x: 0.0, y: 0.0, width: 1.0, height: 1.0 });
     let webview = window
         .add_child(
             builder,
-            tauri::PhysicalPosition::new(initial.x as i32, initial.y as i32),
-            tauri::PhysicalSize::new(initial.width as u32, initial.height as u32),
+            tauri::PhysicalPosition::new(init.x as i32, init.y as i32),
+            tauri::PhysicalSize::new(init.width as u32, init.height as u32),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
     apply_bounds(&webview, placed)?;
     Ok(webview)
 }
@@ -375,35 +279,15 @@ pub(crate) async fn show_plugin_webview(
     reload: bool,
     token: u64,
 ) -> Result<String, String> {
-    if !state.lock()?.begin(token, None) {
-        return Err(SUPERSEDED.to_string());
-    }
+    if !state.lock()?.begin(token, None) { return Err(SUPERSEDED.into()); }
     let placed = main_webview_bounds(&app).and_then(|main| place_bounds(bounds, main));
-    if !state.lock()?.place(token, placed.clone().unwrap_or(None)) {
-        return Err(SUPERSEDED.to_string());
-    }
-    let gui_config_state = core_app.state::<GuiConfigState>();
+    if !state.lock()?.place(token, placed.clone().unwrap_or(None)) { return Err(SUPERSEDED.into()); }
     let result = match placed {
-        Ok(_) => {
-            open_plugin_page(
-                &app,
-                gui_config_state.inner(),
-                &state,
-                plugin_id,
-                menu_index,
-                labels,
-                reload,
-                token,
-            )
-            .await
-        }
+        Ok(_) => open_plugin_page(&app, core_app.state::<GuiConfigState>().inner(), &state, plugin_id, menu_index, labels, reload, token).await,
         Err(error) => Err(error),
     };
-    let mut inner = state.lock()?;
-    if result.is_err() && inner.release(token) {
-        if let Some(webview) = plugin_webview(&app) {
-            let _ = webview.hide();
-        }
+    if result.is_err() && state.lock()?.release(token) {
+        if let Some(webview) = plugin_webview(&app) { let _ = webview.hide(); }
     }
     result
 }
@@ -423,68 +307,66 @@ async fn open_plugin_page(
     let url = resolve_plugin_entry_url(&config, &plugin_id, menu_index).await?;
     let key = management_plaintext_key(&config)?.to_string();
     let origin = url_origin(&url)?;
-    let mut inner = state.lock()?;
-    if !inner.owns(token) {
-        return Err(SUPERSEDED.to_string());
-    }
-    let placed = inner.placed;
+
+    let _op = state.op_lock.lock().await;
     let existing = plugin_webview(app);
-    let reusable = existing
-        .as_ref()
-        .filter(|_| {
-            inner.session.as_ref().is_some_and(|current| {
-                current.origin == origin && current.key == key && current.labels == labels
-            })
-        })
-        .cloned();
-    match reusable {
-        Some(webview) => {
-            let url_changed = inner
-                .session
-                .as_ref()
-                .is_some_and(|current| current.url != url);
-            let current_origin = webview
-                .url()
-                .ok()
-                .map(|current| current.origin().ascii_serialization());
+    let (placed, reuse_info) = {
+        let mut inner = state.lock()?;
+        if !inner.owns(token) { return Err(SUPERSEDED.into()); }
+        let reusable = existing.as_ref().and_then(|wv| {
+            inner.session.as_ref()
+                .filter(|s| s.origin == origin && s.key == key && s.labels == labels)
+                .map(|s| (wv.clone(), s.url != url))
+        });
+        if reusable.is_none() {
+            inner.session = None;
+            #[cfg(windows)]
+            { inner.browser_pid = None; }
+        }
+        (inner.placed, reusable)
+    };
+
+    #[cfg(windows)]
+    let mut new_pid: Option<u32> = None;
+
+    match reuse_info {
+        Some((webview, url_changed)) => {
+            let current_origin = webview.url().ok().map(|u| u.origin().ascii_serialization());
             match entry_action(url_changed, reload, current_origin.as_deref(), &origin) {
                 EntryAction::Keep => {}
-                EntryAction::Reload => webview.reload().map_err(|error| error.to_string())?,
+                EntryAction::Reload => webview.reload().map_err(|e| e.to_string())?,
                 EntryAction::Navigate => {
-                    let parsed =
-                        Url::parse(&url).map_err(|_| "Invalid plugin page URL".to_string())?;
-                    webview
-                        .navigate(parsed)
-                        .map_err(|error| error.to_string())?;
+                    let parsed = Url::parse(&url).map_err(|_| "Invalid plugin page URL".to_string())?;
+                    webview.navigate(parsed).map_err(|e| e.to_string())?;
                 }
             }
             apply_bounds(&webview, placed)?;
         }
         None => {
-            inner.session = None;
-            #[cfg(windows)]
-            {
-                inner.browser_pid = None;
-            }
             if let Some(webview) = existing {
-                webview.close().map_err(|error| error.to_string())?;
+                webview.close().map_err(|e| e.to_string())?;
             }
             let script = plugin_page_script(&origin, &key, &labels);
-            let webview = build_webview(app, &url, script, placed)?;
+            let (app_bg, url_bg) = (app.clone(), url.clone());
+            let webview = tauri::async_runtime::spawn_blocking(move || build_webview(&app_bg, &url_bg, script, placed))
+                .await
+                .map_err(|e| e.to_string())??;
             #[cfg(windows)]
-            {
-                inner.browser_pid = Some(browser_pid(&webview)?);
-            }
+            { new_pid = Some(browser_pid(&webview).await?); }
             #[cfg(not(windows))]
             let _ = webview;
         }
     }
-    inner.session = Some(Session {
-        origin,
-        key,
-        labels,
-        url: url.clone(),
-    });
+
+    let mut inner = state.lock()?;
+    if !inner.owns(token) {
+        drop(inner);
+        if let Some(wv) = plugin_webview(app) { let _ = wv.hide(); }
+        return Err(SUPERSEDED.into());
+    }
+    #[cfg(windows)]
+    if let Some(pid) = new_pid { inner.browser_pid = Some(pid); }
+    inner.session = Some(Session { origin, key, labels, url: url.clone() });
     Ok(url)
 }
 
@@ -496,14 +378,10 @@ pub(crate) async fn set_plugin_webview_bounds(
     token: u64,
 ) -> Result<(), String> {
     let placed = place_bounds(bounds, main_webview_bounds(&app)?)?;
-    let mut inner = state.lock()?;
-    if !inner.place(token, placed) {
-        return Ok(());
-    }
-    match plugin_webview(&app) {
-        Some(webview) => apply_bounds(&webview, placed),
-        None => Ok(()),
-    }
+    let _op = state.op_lock.lock().await;
+    if !state.lock()?.place(token, placed) { return Ok(()); }
+    if let Some(webview) = plugin_webview(&app) { apply_bounds(&webview, placed)?; }
+    Ok(())
 }
 
 #[tauri::command]
@@ -512,14 +390,10 @@ pub(crate) async fn hide_plugin_webview(
     state: State<'_, PluginWebviewState>,
     token: u64,
 ) -> Result<(), String> {
-    let mut inner = state.lock()?;
-    if !inner.release(token) {
-        return Ok(());
-    }
-    match plugin_webview(&app) {
-        Some(webview) => webview.hide().map_err(|error| error.to_string()),
-        None => Ok(()),
-    }
+    let _op = state.op_lock.lock().await;
+    if !state.lock()?.release(token) { return Ok(()); }
+    if let Some(webview) = plugin_webview(&app) { webview.hide().map_err(|e| e.to_string())?; }
+    Ok(())
 }
 
 #[tauri::command]
@@ -527,12 +401,10 @@ pub(crate) async fn close_plugin_webview(
     app: AppHandle,
     state: State<'_, PluginWebviewState>,
 ) -> Result<(), String> {
-    let mut inner = state.lock()?;
-    inner.clear();
-    match plugin_webview(&app) {
-        Some(webview) => webview.close().map_err(|error| error.to_string()),
-        None => Ok(()),
-    }
+    let _op = state.op_lock.lock().await;
+    state.lock()?.clear();
+    if let Some(webview) = plugin_webview(&app) { webview.close().map_err(|e| e.to_string())?; }
+    Ok(())
 }
 
 #[cfg(test)]

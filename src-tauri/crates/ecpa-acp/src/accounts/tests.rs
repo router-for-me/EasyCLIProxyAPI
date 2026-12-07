@@ -7,9 +7,15 @@ fn fixture() -> PathBuf {
 }
 fn add(root: &Path, label: &str) -> String {
     let mut pending = PendingAccount::new(root, label).unwrap();
-    pending
-        .commit(Some(format!("{}@example.test", label.to_lowercase())))
-        .unwrap();
+    pending.commit(Some(format!("{}@example.test", label.to_lowercase()))).unwrap();
+    pending.id.clone()
+}
+fn add_isolated_with_token(root: &Path, label: &str, token_bytes: &[u8], email: &str, replace: Option<&str>, activate: bool) -> String {
+    let mut pending = PendingAccount::new_isolated(root, label, replace.is_some()).unwrap();
+    let token = isolated_token(&pending.directory().unwrap());
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, token_bytes).unwrap();
+    pending.commit_replacing(Some(email.into()), replace, activate).unwrap();
     pending.id.clone()
 }
 fn saved_default(root: &Path) {
@@ -32,8 +38,7 @@ fn legacy_metadata_migrates_without_claiming_empty_default_is_saved() {
 fn notes_validate_unicode_trim_and_show_errors() {
     let root = fixture();
     for bad in ["", "   ", "a\nb", "hello\u{0}", &"字".repeat(81)] {
-        assert!(rename(&root, "default", bad).is_err());
-        assert!(PendingAccount::new(&root, bad).is_err());
+        assert!(rename(&root, "default", bad).is_err() && PendingAccount::new(&root, bad).is_err());
     }
     rename(&root, "default", &format!("  {}  ", "字".repeat(80))).unwrap();
     assert_eq!(read(&root).unwrap().accounts[0].label, "字".repeat(80));
@@ -47,31 +52,16 @@ fn failed_and_cancelled_provisional_accounts_never_consume_slots_or_selection() 
     saved_default(&root);
     for _ in 0..35 {
         let mut pending = PendingAccount::new(&root, "Cancelled").unwrap();
-        std::fs::write(
-            pending.directory().unwrap().join("auth-result"),
-            "uncertain-private-data",
-        )
-        .unwrap();
-        assert_eq!(read(&root).unwrap().active, "default");
-        assert_eq!(read(&root).unwrap().accounts.len(), 1);
         let source = pending.directory().unwrap();
+        std::fs::write(source.join("auth-result"), "uncertain-private-data").unwrap();
+        let reg = read(&root).unwrap();
+        assert_eq!((reg.active.as_str(), reg.accounts.len()), ("default", 1));
         pending.rollback().unwrap();
-        assert!(!source.exists());
-        assert!(root.join(".gemini/test-login").exists());
+        assert!(!source.exists() && root.join(".gemini/test-login").exists());
     }
-    assert_eq!(
-        std::fs::read_dir(root.join("removed-accounts"))
-            .unwrap()
-            .count(),
-        35
-    );
-    let id;
-    {
-        let pending = PendingAccount::new(&root, "Dropped").unwrap();
-        id = pending.id.clone();
-    }
-    assert!(!directory(&root, &id).unwrap().exists());
-    assert_eq!(read(&root).unwrap().accounts.len(), 1);
+    assert_eq!(std::fs::read_dir(root.join("removed-accounts")).unwrap().count(), 35);
+    let id = { PendingAccount::new(&root, "Dropped").unwrap().id.clone() };
+    assert!(!directory(&root, &id).unwrap().exists() && read(&root).unwrap().accounts.len() == 1);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -79,11 +69,9 @@ fn failed_and_cancelled_provisional_accounts_never_consume_slots_or_selection() 
 fn successful_pending_commit_survives_drop_and_replaces_only_empty_placeholder() {
     let root = fixture();
     let id = add(&root, "Work");
-    assert_eq!(read(&root).unwrap().accounts.len(), 1);
-    assert_eq!(read(&root).unwrap().active, id);
-    assert!(read(&root).unwrap().accounts[0].saved);
-    assert!(directory(&root, &id).unwrap().exists());
-    assert!(!root.join("removed-accounts").exists());
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.accounts.len(), reg.active.as_str(), reg.accounts[0].saved), (1, id.as_str(), true));
+    assert!(directory(&root, &id).unwrap().exists() && !root.join("removed-accounts").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -100,48 +88,29 @@ fn remove_default_is_recoverable_and_preserves_other_accounts_and_bridge() {
     std::fs::write(work_dir.join("private-marker"), "work-only").unwrap();
     select(&root, "default").unwrap();
     let recovery = remove(&root, "default").unwrap();
-    assert_eq!(read(&root).unwrap().active, work);
-    assert_eq!(read(&root).unwrap().accounts.len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(recovery.join(".gemini/test-login")).unwrap(),
-        "legacy-only"
-    );
-    assert!(recovery.join("workspace").is_dir());
-    assert!(recovery.join("selected-model.json").is_file());
-    assert!(!root.join(".gemini").exists());
-    assert_eq!(
-        std::fs::read_to_string(work_dir.join("private-marker")).unwrap(),
-        "work-only"
-    );
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.active.as_str(), reg.accounts.len()), (work.as_str(), 1));
+    assert_eq!(std::fs::read_to_string(recovery.join(".gemini/test-login")).unwrap(), "legacy-only");
+    assert!(recovery.join("workspace").is_dir() && recovery.join("selected-model.json").is_file() && !root.join(".gemini").exists());
+    assert_eq!(std::fs::read_to_string(work_dir.join("private-marker")).unwrap(), "work-only");
     assert!(super::super::bridge::upstream_enabled(&root).unwrap());
-    assert_eq!(
-        std::fs::read_to_string(root.join("unknown-infrastructure")).unwrap(),
-        "preserve-root"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.join("bridge-key.txt")).unwrap(),
-        "test-internal-key"
-    );
+    assert_eq!(std::fs::read_to_string(root.join("unknown-infrastructure")).unwrap(), "preserve-root");
+    assert_eq!(std::fs::read_to_string(root.join("bridge-key.txt")).unwrap(), "test-internal-key");
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn remove_inactive_active_and_last_have_deterministic_landing() {
     let root = fixture();
-    let personal = add(&root, "Personal");
-    let work = add(&root, "Work");
-    let third = add(&root, "Third");
-    let removed = remove(&root, &work).unwrap();
-    assert!(removed.join(&work).is_dir());
+    let (personal, work, third) = (add(&root, "Personal"), add(&root, "Work"), add(&root, "Third"));
+    assert!(remove(&root, &work).unwrap().join(&work).is_dir());
     assert_eq!(read(&root).unwrap().active, third);
     remove(&root, &third).unwrap();
     assert_eq!(read(&root).unwrap().active, personal);
     remove(&root, &personal).unwrap();
-    let registry = read(&root).unwrap();
-    assert_eq!(registry.active, "default");
-    assert_eq!(registry.accounts.len(), 1);
-    assert!(!registry.accounts[0].saved);
-    assert!(registry.accounts[0].email.is_none());
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.active.as_str(), reg.accounts.len(), reg.accounts[0].saved), ("default", 1, false));
+    assert!(reg.accounts[0].email.is_none());
     remove(&root, "default").unwrap();
     assert_eq!(read(&root).unwrap().active, "default");
     std::fs::remove_dir_all(root).unwrap();
@@ -158,19 +127,10 @@ fn account_selection_model_and_email_stay_isolated() {
     std::fs::write(selected_path(&second), br#""work-model""#).unwrap();
     set_active_email(&root, None).unwrap();
     select(&root, "default").unwrap();
-    assert_eq!(
-        read_selected(&active(&root).unwrap()).unwrap(),
-        "personal-model"
-    );
-    assert_eq!(
-        read(&root).unwrap().accounts[0].email.as_deref(),
-        Some("legacy@example.test")
-    );
+    assert_eq!(read_selected(&active(&root).unwrap()).unwrap(), "personal-model");
+    assert_eq!(read(&root).unwrap().accounts[0].email.as_deref(), Some("legacy@example.test"));
     select(&root, &work).unwrap();
-    assert_eq!(
-        read_selected(&active(&root).unwrap()).unwrap(),
-        "work-model"
-    );
+    assert_eq!(read_selected(&active(&root).unwrap()).unwrap(), "work-model");
     assert!(read(&root).unwrap().accounts[1].email.is_none());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -179,15 +139,9 @@ fn account_selection_model_and_email_stay_isolated() {
 fn rejects_traversal_unknown_ids_and_invalid_registries() {
     let root = fixture();
     for id in ["../outside", "", "/tmp", "default/..", "a", "../../default"] {
-        assert!(directory(&root, id).is_err());
-        assert!(remove(&root, id).is_err());
-        assert!(select(&root, id).is_err());
+        assert!(directory(&root, id).is_err() && remove(&root, id).is_err() && select(&root, id).is_err());
     }
-    std::fs::write(
-        root.join("accounts.json"),
-        br#"{"active":"default","accounts":[{"id":"../outside","label":"bad"}]}"#,
-    )
-    .unwrap();
+    std::fs::write(root.join("accounts.json"), br#"{"active":"default","accounts":[{"id":"../outside","label":"bad"}]}"#).unwrap();
     assert!(read(&root).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -211,22 +165,15 @@ fn rejects_symlink_root_account_parent_account_and_default_login() {
     let account = directory(&root, &id).unwrap();
     std::fs::rename(&account, root.join("preserved-account")).unwrap();
     symlink(&outside, &account).unwrap();
-    assert!(remove(&root, &id).is_err());
-    assert!(select(&root, &id).is_err());
+    assert!(remove(&root, &id).is_err() && select(&root, &id).is_err());
     std::fs::remove_file(account).unwrap();
     symlink(&outside, root.join(".gemini")).unwrap();
     mark_saved(&root).unwrap();
-    // Include a default record explicitly; it must never follow the link.
     let mut registry = read(&root).unwrap();
-    registry
-        .accounts
-        .push(Accounts::default().accounts.remove(0));
+    registry.accounts.push(Accounts::default().accounts.remove(0));
     write(&root, &registry).unwrap();
     assert!(remove(&root, "default").is_err());
-    assert_eq!(
-        std::fs::read_to_string(outside.join("never-touch")).unwrap(),
-        "safe"
-    );
+    assert_eq!(std::fs::read_to_string(outside.join("never-touch")).unwrap(), "safe");
     assert_eq!(read(&root).unwrap().accounts.len(), 2);
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
@@ -253,8 +200,7 @@ fn removal_rolls_back_moves_when_registry_cannot_be_replaced() {
     std::fs::remove_file(root.join("accounts.json")).unwrap();
     std::fs::create_dir(root.join("accounts.json")).unwrap();
     assert!(quarantine(&root, "default", Some(&registry)).is_err());
-    assert!(root.join(".gemini/test-login").exists());
-    assert!(root.join("workspace").is_dir());
+    assert!(root.join(".gemini/test-login").exists() && root.join("workspace").is_dir());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -264,20 +210,10 @@ fn registry_and_recovery_data_are_private_and_registry_link_is_refused() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     let root = fixture();
     saved_default(&root);
-    assert_eq!(
-        std::fs::metadata(root.join("accounts.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(root.join("accounts.json")).unwrap().permissions().mode() & 0o777, 0o600);
     let recovery = remove(&root, "default").unwrap();
-    for directory in [recovery, recoveries_path(&root)] {
-        assert_eq!(
-            std::fs::metadata(directory).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+    for dir in [recovery, recoveries_path(&root)] {
+        assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
     }
     let outside = ecpa_core::unique_test_temp_path("acp-registry-outside");
     std::fs::write(&outside, b"never-modify").unwrap();
@@ -303,48 +239,25 @@ fn empty_placeholder_does_not_reduce_capacity_and_unsuccessful_add_is_not_saved(
 #[test]
 fn legacy_default_without_email_survives_new_authorization_and_new_account_removal() {
     let root = fixture();
-    std::fs::write(
-        root.join("accounts.json"),
-        br#"{"active":"default","accounts":[{"id":"default","label":"Legacy personal note"}]}"#,
-    )
-    .unwrap();
+    std::fs::write(root.join("accounts.json"), br#"{"active":"default","accounts":[{"id":"default","label":"Legacy personal note"}]}"#).unwrap();
     std::fs::write(selected_path(&root), br#""historical-model""#).unwrap();
     std::fs::create_dir_all(root.join(".gemini")).unwrap();
-    std::fs::write(
-        root.join(".gemini/history-marker"),
-        "fixture-not-a-credential",
-    )
-    .unwrap();
+    std::fs::write(root.join(".gemini/history-marker"), "fixture-not-a-credential").unwrap();
     assert!(read(&root).unwrap().accounts[0].saved);
     let mut pending = PendingAccount::new(&root, "Unverified").unwrap();
-    assert_eq!(
-        pending.commit(Some("new@example.test".into())).unwrap_err(),
-        IDENTITY_UNKNOWN
-    );
+    assert_eq!(pending.commit(Some("new@example.test".into())).unwrap_err(), IDENTITY_UNKNOWN);
     pending.rollback().unwrap();
     assert_eq!(read(&root).unwrap().accounts.len(), 1);
-    // A successful official connection can subsequently supply identity.
     set_active_email(&root, Some("legacy@example.test".into())).unwrap();
     let new = add(&root, "New");
-    let registry = read(&root).unwrap();
-    assert_eq!(registry.accounts.len(), 2);
-    assert_eq!(registry.accounts[0].label, "Legacy personal note");
-    assert_eq!(
-        registry.accounts[0].email.as_deref(),
-        Some("legacy@example.test")
-    );
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.accounts.len(), reg.accounts[0].label.as_str(), reg.accounts[0].email.as_deref()), (2, "Legacy personal note", Some("legacy@example.test")));
     select(&root, "default").unwrap();
-    assert_eq!(
-        read_selected(&active(&root).unwrap()).unwrap(),
-        "historical-model"
-    );
+    assert_eq!(read_selected(&active(&root).unwrap()).unwrap(), "historical-model");
     select(&root, &new).unwrap();
     remove(&root, &new).unwrap();
-    let registry = read(&root).unwrap();
-    assert_eq!(registry.active, "default");
-    assert_eq!(registry.accounts.len(), 1);
-    assert_eq!(registry.accounts[0].label, "Legacy personal note");
-    assert!(registry.accounts[0].saved);
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.active.as_str(), reg.accounts.len(), reg.accounts[0].label.as_str(), reg.accounts[0].saved), ("default", 1, "Legacy personal note", true));
     assert!(root.join(".gemini/history-marker").is_file());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -354,36 +267,20 @@ fn missing_registry_with_legacy_profile_or_selected_model_preserves_default_acro
     for history in ["selected-model", "official-profile", "workspace"] {
         let root = fixture();
         match history {
-            "selected-model" => {
-                std::fs::write(selected_path(&root), br#""historical-model""#).unwrap()
-            }
+            "selected-model" => std::fs::write(selected_path(&root), br#""historical-model""#).unwrap(),
             "official-profile" => {
-                let directory = root.join(".gemini/antigravity-cli");
-                std::fs::create_dir_all(&directory).unwrap();
-                std::fs::write(
-                    directory.join("history-fixture"),
-                    "fixture-only-not-a-credential",
-                )
-                .unwrap();
+                let dir = root.join(".gemini/antigravity-cli");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("history-fixture"), "fixture-only-not-a-credential").unwrap();
             }
-            _ => std::fs::write(
-                root.join("workspace/history-fixture"),
-                "historical workspace fixture",
-            )
-            .unwrap(),
+            _ => std::fs::write(root.join("workspace/history-fixture"), "historical workspace fixture").unwrap(),
         }
         assert!(!root.join("accounts.json").exists());
         let legacy = read(&root).unwrap();
-        assert_eq!(legacy.active, "default");
-        assert!(legacy.accounts[0].saved, "{history}");
-        assert!(legacy.accounts[0].email.is_none());
-        // Reading migration state is side-effect free and does not invent email.
+        assert!(legacy.active == "default" && legacy.accounts[0].saved && legacy.accounts[0].email.is_none(), "{history}");
         assert!(!root.join("accounts.json").exists());
         let mut pending = PendingAccount::new(&root, "Unverified").unwrap();
-        assert_eq!(
-            pending.commit(Some("new@example.test".into())).unwrap_err(),
-            IDENTITY_UNKNOWN
-        );
+        assert_eq!(pending.commit(Some("new@example.test".into())).unwrap_err(), IDENTITY_UNKNOWN);
         pending.rollback().unwrap();
         assert!(!root.join("accounts.json").exists());
         set_active_email(&root, Some("legacy@example.test".into())).unwrap();
@@ -396,19 +293,10 @@ fn missing_registry_with_legacy_profile_or_selected_model_preserves_default_acro
         }
         select(&root, &new).unwrap();
         remove(&root, &new).unwrap();
-        let registry = read(&root).unwrap();
-        assert_eq!(registry.active, "default");
-        assert_eq!(registry.accounts.len(), 1);
-        assert!(registry.accounts[0].saved);
-        assert_eq!(registry.accounts[0].label, "Default");
-        assert_eq!(
-            registry.accounts[0].email.as_deref(),
-            Some("legacy@example.test")
-        );
+        let reg = read(&root).unwrap();
+        assert_eq!((reg.active.as_str(), reg.accounts.len(), reg.accounts[0].saved, reg.accounts[0].label.as_str(), reg.accounts[0].email.as_deref()), ("default", 1, true, "Default", Some("legacy@example.test")));
         if history == "official-profile" {
-            assert!(root
-                .join(".gemini/antigravity-cli/history-fixture")
-                .is_file());
+            assert!(root.join(".gemini/antigravity-cli/history-fixture").is_file());
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -417,55 +305,36 @@ fn missing_registry_with_legacy_profile_or_selected_model_preserves_default_acro
 #[test]
 fn absent_or_new_empty_profile_and_nonaccount_infrastructure_do_not_save_default() {
     let root = ecpa_core::unique_test_temp_path("acp-empty-default-migration");
-    assert!(!root.exists());
-    assert!(!read(&root).unwrap().accounts[0].saved);
-    assert!(!root.exists(), "status reads must not create the profile");
+    assert!(!root.exists() && !read(&root).unwrap().accounts[0].saved && !root.exists());
     prepare_profile(&root).unwrap();
     assert!(!read(&root).unwrap().accounts[0].saved);
-    // Even nested empty CLI/workspace directories contain no historical data.
     std::fs::create_dir_all(root.join(".gemini/antigravity-cli/empty")).unwrap();
     std::fs::create_dir_all(root.join("workspace/empty/nested")).unwrap();
     std::fs::write(root.join("bridge.json"), r#"{"enabled":false}"#).unwrap();
     std::fs::write(root.join("bridge-key.txt"), "fixture-infrastructure").unwrap();
     std::fs::create_dir_all(root.join("removed-accounts/fixture")).unwrap();
-    std::fs::write(
-        root.join("removed-accounts/fixture/history"),
-        "other-isolated-account",
-    )
-    .unwrap();
+    std::fs::write(root.join("removed-accounts/fixture/history"), "other-isolated-account").unwrap();
     assert!(!read(&root).unwrap().accounts[0].saved);
     let mut pending = PendingAccount::new(&root, "New").unwrap();
-    std::fs::write(
-        pending.directory().unwrap().join("pending-history"),
-        "not-default-history",
-    )
-    .unwrap();
+    std::fs::write(pending.directory().unwrap().join("pending-history"), "not-default-history").unwrap();
     assert!(!read(&root).unwrap().accounts[0].saved);
     pending.commit(None).unwrap();
-    assert_eq!(read(&root).unwrap().accounts.len(), 1);
-    assert_eq!(read(&root).unwrap().active, pending.id);
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.accounts.len(), reg.active.as_str()), (1, pending.id.as_str()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn explicit_unsaved_placeholder_stays_unsaved_even_with_old_profile_artifacts() {
     let root = fixture();
-    std::fs::write(
-        root.join("accounts.json"),
-        br#"{"active":"default","accounts":[{"id":"default","label":"Default","saved":false}]}"#,
-    )
-    .unwrap();
+    std::fs::write(root.join("accounts.json"), br#"{"active":"default","accounts":[{"id":"default","label":"Default","saved":false}]}"#).unwrap();
     std::fs::write(selected_path(&root), br#""unverified-model-preference""#).unwrap();
     std::fs::create_dir_all(root.join(".gemini")).unwrap();
-    std::fs::write(
-        root.join(".gemini/history-fixture"),
-        "explicitly-unsaved-fixture",
-    )
-    .unwrap();
+    std::fs::write(root.join(".gemini/history-fixture"), "explicitly-unsaved-fixture").unwrap();
     assert!(!read(&root).unwrap().accounts[0].saved);
     let new = add(&root, "New");
-    assert_eq!(read(&root).unwrap().accounts.len(), 1);
-    assert_eq!(read(&root).unwrap().active, new);
+    let reg = read(&root).unwrap();
+    assert_eq!((reg.accounts.len(), reg.active.as_str()), (1, new.as_str()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -478,9 +347,7 @@ fn missing_registry_history_probe_never_follows_a_profile_symlink() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("marker"), "not-read").unwrap();
     symlink(&outside, root.join(".gemini")).unwrap();
-    assert!(read(&root).is_err());
-    assert!(!root.join("accounts.json").exists());
-    assert!(outside.join("marker").is_file());
+    assert!(read(&root).is_err() && !root.join("accounts.json").exists() && outside.join("marker").is_file());
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(outside).unwrap();
 }
@@ -491,54 +358,28 @@ fn isolated_accounts_restore_and_read_separate_files_across_fresh_processes() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     use std::process::Stdio;
     let root = fixture();
-    mark_saved(&root).unwrap(); // Legacy account with no recorded email.
-    let first = PendingAccount::new_isolated(&root, "A", false).unwrap();
-    let second = PendingAccount::new_isolated(&root, "B", false).unwrap();
+    mark_saved(&root).unwrap();
     let executable = root.join("agy-fixture");
     std::fs::write(&executable, "#!/bin/sh\n[ \"$HOME\" = \"$GEMINI_CLI_HOME\" ] || exit 4\n[ \"$SSH_CONNECTION\" = '127.0.0.1 0 127.0.0.1 0' ] || exit 5\np=\"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"\nif [ \"$FIXTURE_LOGOUT\" = yes ]; then /bin/rm \"$p\"; else /bin/cat \"$p\"; fi\n").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut ids = Vec::new();
-    for (mut account, value, email) in [
-        (first, "fixture-a", "first@example.test"),
-        (second, "fixture-b", "second@example.test"),
-    ] {
-        let token = isolated_token(&account.directory().unwrap());
-        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-        std::fs::write(token, value).unwrap();
-        account.commit(Some(email.into())).unwrap();
-        ids.push(account.id.clone());
-    }
+    let ids = [
+        add_isolated_with_token(&root, "A", b"fixture-a", "first@example.test", None, true),
+        add_isolated_with_token(&root, "B", b"fixture-b", "second@example.test", None, true),
+    ];
     let launch = |id: &str, logout| {
         select(&root, id).unwrap();
-        let registry = read(&root).unwrap(); // Reopen persisted registry for every launch.
+        let registry = read(&root).unwrap();
         assert_eq!(registry.active, id);
-        assert!(registry
-            .accounts
-            .iter()
-            .any(|account| account.id == id && account.isolated));
-        let home = active(&root).unwrap();
-        rpc::command(&executable, &home, "")
-            .unwrap()
+        assert!(registry.accounts.iter().any(|a| a.id == id && a.isolated));
+        rpc::command(&executable, &active(&root).unwrap(), "").unwrap()
             .env("FIXTURE_LOGOUT", if logout { "yes" } else { "no" })
-            .stderr(Stdio::null())
-            .output()
-            .unwrap()
+            .stderr(Stdio::null()).output().unwrap()
     };
-    for (id, expected) in [
-        (&ids[0], b"fixture-a"),
-        (&ids[1], b"fixture-b"),
-        (&ids[0], b"fixture-a"),
-    ] {
+    for (id, expected) in [(&ids[0], b"fixture-a"), (&ids[1], b"fixture-b"), (&ids[0], b"fixture-a")] {
         let out = launch(id, false);
-        assert!(out.status.success());
-        assert_eq!(&out.stdout, expected);
+        assert!(out.status.success() && out.stdout == expected);
     }
-    let home = active(&root).unwrap();
-    let negative = rpc::command(&executable, &home, "")
-        .unwrap()
-        .env_remove("SSH_CONNECTION")
-        .output()
-        .unwrap();
+    let negative = rpc::command(&executable, &active(&root).unwrap(), "").unwrap().env_remove("SSH_CONNECTION").output().unwrap();
     assert_eq!(negative.status.code(), Some(5));
     assert!(launch(&ids[1], true).status.success());
     assert!(!isolated_token(&active(&root).unwrap()).exists());
@@ -551,29 +392,16 @@ fn isolated_accounts_restore_and_read_separate_files_across_fresh_processes() {
     assert!(rpc::command(&executable, &active(&root).unwrap(), "").is_err());
     assert_eq!(directory(&root, "default").unwrap(), root);
     let legacy = rpc::command(&executable, &root, "").unwrap();
-    assert!(!legacy
-        .get_envs()
-        .any(|(name, _)| name == "HOME" || name == "SSH_CONNECTION"));
+    assert!(!legacy.get_envs().any(|(name, _)| name == "HOME" || name == "SSH_CONNECTION"));
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn per_account_settings_validate_persist_and_survive_reauthorization() {
     let root = fixture();
-    // Legacy accounts.json without new fields deserializes with safe defaults.
-    std::fs::write(
-        root.join("accounts.json"),
-        br#"{"active":"default","accounts":[{"id":"default","label":"Default","saved":true,"email":"a@example.test"}]}"#,
-    )
-    .unwrap();
-    let legacy = read(&root).unwrap();
-    assert!(legacy.accounts[0].enabled);
-    assert_eq!(legacy.accounts[0].priority, 0);
-    assert_eq!(legacy.accounts[0].weight, 1);
-    assert_eq!(legacy.accounts[0].max_concurrency, 1);
-    assert_eq!(legacy.accounts[0].proxy_url, None);
-
-    // Invalid weights, concurrencies, and proxies are rejected cleanly.
+    std::fs::write(root.join("accounts.json"), br#"{"active":"default","accounts":[{"id":"default","label":"Default","saved":true,"email":"a@example.test"}]}"#).unwrap();
+    let legacy = &read(&root).unwrap().accounts[0];
+    assert_eq!((legacy.enabled, legacy.priority, legacy.weight, legacy.max_concurrency, legacy.proxy_url.as_deref()), (true, 0, 1, 1, None));
     for bad in [
         AccountSettingsPatch { weight: Some(0), ..Default::default() },
         AccountSettingsPatch { weight: Some(101), ..Default::default() },
@@ -584,65 +412,25 @@ fn per_account_settings_validate_persist_and_survive_reauthorization() {
     ] {
         assert!(update_settings(&root, "default", &bad).is_err());
     }
-
-    let updated = update_settings(
-        &root,
-        "default",
-        &AccountSettingsPatch {
-            label: Some("  Primary Pool  ".into()),
-            enabled: Some(false),
-            priority: Some(2),
-            weight: Some(5),
-            max_concurrency: Some(4),
-            proxy_url: Some("http://127.0.0.1:7890".into()),
-        },
-    )
-    .unwrap();
-    assert_eq!(updated.label, "Primary Pool");
-    assert!(!updated.enabled);
-    assert_eq!(updated.priority, 2);
-    assert_eq!(updated.weight, 5);
-    assert_eq!(updated.max_concurrency, 4);
-    assert_eq!(updated.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
+    let updated = update_settings(&root, "default", &AccountSettingsPatch {
+        label: Some("  Primary Pool  ".into()),
+        enabled: Some(false),
+        priority: Some(2),
+        weight: Some(5),
+        max_concurrency: Some(4),
+        proxy_url: Some("http://127.0.0.1:7890".into()),
+    }).unwrap();
+    assert_eq!((updated.label.as_str(), updated.enabled, updated.priority, updated.weight, updated.max_concurrency, updated.proxy_url.as_deref()), ("Primary Pool", false, 2, 5, 4, Some("http://127.0.0.1:7890")));
     assert_eq!(resolve_proxy(updated.proxy_url.as_deref(), "http://global:1080"), "http://127.0.0.1:7890");
     assert_eq!(resolve_proxy(Some("direct"), "http://global:1080"), "");
     assert_eq!(resolve_proxy(None, "http://global:1080"), "http://global:1080");
-    // Disabled account must not yield a pool route.
     assert!(route_profile(&root, &updated).is_none());
 
-    // Isolated account reauthorization preserves its routing settings.
-    let mut iso = PendingAccount::new_isolated(&root, "Work", false).unwrap();
-    let token = isolated_token(&iso.directory().unwrap());
-    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-    std::fs::write(&token, b"synthetic").unwrap();
-    iso.commit_replacing(Some("work@example.test".into()), None, false).unwrap();
-    let iso_id = iso.id.clone();
-    update_settings(
-        &root,
-        &iso_id,
-        &AccountSettingsPatch {
-            priority: Some(1),
-            weight: Some(7),
-            max_concurrency: Some(3),
-            proxy_url: Some("direct".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let iso_account = get(&root, &iso_id).unwrap();
-    assert!(route_profile(&root, &iso_account).is_some());
-
-    let mut replacement = PendingAccount::new_isolated(&root, "Work", true).unwrap();
-    let rtoken = isolated_token(&replacement.directory().unwrap());
-    std::fs::create_dir_all(rtoken.parent().unwrap()).unwrap();
-    std::fs::write(&rtoken, b"synthetic-v2").unwrap();
-    replacement
-        .commit_replacing(Some("work@example.test".into()), Some(&iso_id), false)
-        .unwrap();
-    let replaced = get(&root, &replacement.id).unwrap();
-    assert_eq!(replaced.priority, 1);
-    assert_eq!(replaced.weight, 7);
-    assert_eq!(replaced.max_concurrency, 3);
-    assert_eq!(replaced.proxy_url.as_deref(), Some("direct"));
+    let iso_id = add_isolated_with_token(&root, "Work", b"synthetic", "work@example.test", None, false);
+    update_settings(&root, &iso_id, &AccountSettingsPatch { priority: Some(1), weight: Some(7), max_concurrency: Some(3), proxy_url: Some("direct".into()), ..Default::default() }).unwrap();
+    assert!(route_profile(&root, &get(&root, &iso_id).unwrap()).is_some());
+    let rep_id = add_isolated_with_token(&root, "Work", b"synthetic-v2", "work@example.test", Some(&iso_id), false);
+    let replaced = get(&root, &rep_id).unwrap();
+    assert_eq!((replaced.priority, replaced.weight, replaced.max_concurrency, replaced.proxy_url.as_deref()), (1, 7, 3, Some("direct")));
     std::fs::remove_dir_all(root).unwrap();
 }

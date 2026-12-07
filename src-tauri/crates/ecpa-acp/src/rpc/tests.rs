@@ -14,40 +14,27 @@ fn only_structured_error_fields_classify_a_remote_rejection() {
         let failure = RpcFailure::remote(
             &json!({"code":-32603,"message":"not the status","data":{"error":{"status":status}}}),
         );
-        assert!(
-            matches!(failure, RpcFailure::Remote { kind, .. } if !matches!(kind, Rejection::Unknown))
-        );
+        assert!(matches!(failure, RpcFailure::Remote { kind, .. } if !matches!(kind, Rejection::Unknown)));
     }
     assert!(matches!(
         RpcFailure::remote(&json!({"code":-32603,"message":"UNAVAILABLE HTTP 503"})),
-        RpcFailure::Remote {
-            kind: Rejection::Unknown,
-            ..
-        }
+        RpcFailure::Remote { kind: Rejection::Unknown, .. }
     ));
     assert!(matches!(
         RpcFailure::remote(&json!({"code":-32000,"message":"only local UI detail"})),
-        RpcFailure::Remote {
-            kind: Rejection::Authentication,
-            ..
-        }
+        RpcFailure::Remote { kind: Rejection::Authentication, .. }
     ));
 }
 
 #[test]
 fn identity_uses_only_latest_official_auth_result() {
     let valid = "I1117 01:41:28.850018 98 server_oauth.go:224] applyAuthResult: email=person@example.test, authMethod=consumer, quotaProject=";
-    assert_eq!(
-        email_from_auth_log(valid).as_deref(),
-        Some("person@example.test")
-    );
+    assert_eq!(email_from_auth_log(valid).as_deref(), Some("person@example.test"));
     assert_eq!(
         email_from_auth_log(&format!("{valid}\nunrelated email=other@example.test")).as_deref(),
         Some("person@example.test")
     );
-    assert!(
-        email_from_auth_log("user said applyAuthResult: email=other@example.test,").is_none()
-    );
+    assert!(email_from_auth_log("user said applyAuthResult: email=other@example.test,").is_none());
     for email in ["", "unknown", "a@b@c.test", "person @example.test"] {
         let cleared = format!("{valid}\nI1117 server_oauth.go:224] applyAuthResult: email={email}, authMethod=consumer");
         assert!(email_from_auth_log(&cleared).is_none());
@@ -59,65 +46,35 @@ fn identity_uses_only_latest_official_auth_result() {
 fn windows_isolated_launch_handles_absolute_and_verbatim_profile_paths() {
     use super::super::{accounts, prepare_profile};
     let root = ecpa_core::unique_test_temp_path("acp Windows profile with spaces");
-    let home = root
-        .join("accounts")
-        .join("a".repeat(32))
-        .join(accounts::ISOLATED_HOME);
+    let home = root.join("accounts").join("a".repeat(32)).join(accounts::ISOLATED_HOME);
     prepare_profile(&home).unwrap();
     for path in [&home, &home.canonicalize().unwrap()] {
         let command = command_with_args(Path::new("agy.exe"), path, "", &["--login"]).unwrap();
-        let args = command.get_args().collect::<Vec<_>>();
-        assert_eq!(args[0], "acp");
-        assert_eq!(args.len(), 2);
-        assert_eq!(args.last().copied(), Some(std::ffi::OsStr::new("--login")));
-        assert!(command
-            .get_envs()
-            .any(|(key, value)| key == "USERPROFILE" && value == Some(path.as_os_str())));
-        assert!(command
-            .get_envs()
-            .any(|(key, value)| key == "SSH_CONNECTION"
-                && value == Some(std::ffi::OsStr::new("127.0.0.1 0 127.0.0.1 0"))));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new("acp"), std::ffi::OsStr::new("--login")]);
+        assert!(command.get_envs().any(|(k, v)| k == "USERPROFILE" && v == Some(path.as_os_str())));
+        assert!(command.get_envs().any(|(k, v)| k == "SSH_CONNECTION" && v == Some(std::ffi::OsStr::new("127.0.0.1 0 127.0.0.1 0"))));
     }
     std::fs::remove_dir_all(root).unwrap();
 }
 
-// Executes real child processes on Windows; cross-compilation alone does not run it.
 #[cfg(windows)]
 #[test]
 fn windows_isolated_launch_runs_npm_shims() {
     use super::super::{accounts, prepare_profile};
     let root = ecpa_core::unique_test_temp_path("acp Windows & profile");
-    let home = root
-        .join("accounts")
-        .join("a".repeat(32))
-        .join(accounts::ISOLATED_HOME);
+    let home = root.join("accounts").join("a".repeat(32)).join(accounts::ISOLATED_HOME);
     prepare_profile(&home).unwrap();
-    let script = root.join("probe.mjs");
     std::fs::write(
-        script,
-        r#"
-import assert from 'node:assert/strict';
-const root = process.env.USERPROFILE;
-assert.equal(process.env.HOME, root);
-assert.equal(process.env.GEMINI_CLI_HOME, root);
-assert.equal(process.env.SSH_CONNECTION, '127.0.0.1 0 127.0.0.1 0');
-assert.deepEqual(process.argv.slice(2), ['acp', '--login']);
-console.log('ACP_WINDOWS_FIXTURE_OK');
-"#,
-    )
-    .unwrap();
+        root.join("probe.mjs"),
+        "import assert from 'node:assert/strict';\nconst root = process.env.USERPROFILE;\nassert.equal(process.env.HOME, root);\nassert.equal(process.env.GEMINI_CLI_HOME, root);\nassert.equal(process.env.SSH_CONNECTION, '127.0.0.1 0 127.0.0.1 0');\nassert.deepEqual(process.argv.slice(2), ['acp', '--login']);\nconsole.log('ACP_WINDOWS_FIXTURE_OK');\n",
+    ).unwrap();
     for name in ["agy.cmd", "agy.bat"] {
         let shim = root.join(name);
         std::fs::write(&shim, "@echo off\r\nnode \"%dp0%\\probe.mjs\" %*\r\n").unwrap();
-        let output = command_with_args(&shim, &home, "", &["--login"])
-            .unwrap()
-            .output()
-            .unwrap();
+        let output = command_with_args(&shim, &home, "", &["--login"]).unwrap().output().unwrap();
         assert!(output.status.success());
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().trim(),
-            "ACP_WINDOWS_FIXTURE_OK"
-        );
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "ACP_WINDOWS_FIXTURE_OK");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -127,39 +84,23 @@ console.log('ACP_WINDOWS_FIXTURE_OK');
 #[ignore = "requires checksum-verified official CLI and a private synthetic Secret Service"]
 fn official_isolated_credential_read_without_authorization() {
     use super::super::{accounts, prepare_profile};
-    let executable =
-        std::path::PathBuf::from(std::env::var_os("ECPA_ACP_UNAUTHORIZED_PROBE_CLI").unwrap());
+    let executable = std::path::PathBuf::from(std::env::var_os("ECPA_ACP_UNAUTHORIZED_PROBE_CLI").unwrap());
     let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-    assert!(root
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .starts_with("ecpa-acp-integrated-"));
-    assert_eq!(
-        std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap(),
-        format!("unix:path={}/bus", root.display()).as_str()
-    );
+    assert!(root.file_name().unwrap().to_string_lossy().starts_with("ecpa-acp-integrated-"));
+    assert_eq!(std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap(), format!("unix:path={}/bus", root.display()).as_str());
     let control = std::env::var_os("ECPA_ACP_CONTROL_NO_SSH").is_some();
     for (id, marker) in [("a", "{"), ("b", "{}"), ("a", "{")] {
-        let directory = root
-            .join("accounts")
-            .join(id.repeat(32))
-            .join(accounts::ISOLATED_HOME);
+        let directory = root.join("accounts").join(id.repeat(32)).join(accounts::ISOLATED_HOME);
         prepare_profile(&directory).unwrap();
         let token = accounts::isolated_token(&directory);
         std::fs::create_dir_all(token.parent().unwrap()).unwrap();
         std::fs::write(&token, marker).unwrap();
         let mut command = command(&executable, &directory, "").unwrap();
-        if control {
-            command.env_remove("SSH_CONNECTION");
-        }
+        if control { command.env_remove("SSH_CONNECTION"); }
         let mut client = Client::spawn_command(command).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         client.initialize(&cancel).unwrap();
-        assert_eq!(
-            client.session(&directory, &cancel).unwrap_err(),
-            "Authentication required"
-        );
+        assert_eq!(client.session(&directory, &cancel).unwrap_err(), "Authentication required");
         assert!(client.account_email(&directory).is_none());
     }
 }
@@ -167,19 +108,13 @@ fn official_isolated_credential_read_without_authorization() {
 #[test]
 #[ignore]
 fn official_acp_email_probe() {
-    let profile = std::path::PathBuf::from(
-        std::env::var_os("ECPA_ACP_PROBE_PROFILE").expect("Set profile"),
-    );
-    let executable =
-        std::path::PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_CLI").expect("Set CLI"));
+    let profile = std::path::PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_PROFILE").expect("Set profile"));
+    let executable = std::path::PathBuf::from(std::env::var_os("ECPA_ACP_PROBE_CLI").expect("Set CLI"));
     let cancel = Arc::new(AtomicBool::new(false));
     let mut client = Client::spawn(&executable, &profile, "").unwrap();
     client.initialize(&cancel).unwrap();
     client.session(&profile, &cancel).unwrap();
-    assert!(
-        client.account_email(&profile).is_some(),
-        "Official CLI did not expose an email in its process log"
-    );
+    assert!(client.account_email(&profile).is_some(), "Official CLI did not expose an email in its process log");
     println!("Official ACP email extraction passed; identity not printed, no model inference requested.");
 }
 
@@ -197,15 +132,9 @@ fn unresponsive_server_helper() {
     if mode == "permission-session" {
         let prompt: Value = serde_json::from_str(&request).unwrap();
         let mut outcomes = Vec::new();
-        for (index, session) in [json!("other"), Value::Null, json!("test")]
-            .into_iter()
-            .enumerate()
-        {
+        for (index, session) in [json!("other"), Value::Null, json!("test")].into_iter().enumerate() {
             let id = format!("permission-{index}");
-            println!(
-                "{}",
-                json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":session,"toolCall":{"title":"api_client/lookup"},"options":[{"optionId":"once","kind":"allow_once"}]}})
-            );
+            println!("{}", json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{"sessionId":session,"toolCall":{"title":"api_client/lookup"},"options":[{"optionId":"once","kind":"allow_once"}]}}));
             std::io::stdout().flush().unwrap();
             let mut reply = String::new();
             std::io::stdin().read_line(&mut reply).unwrap();
@@ -213,20 +142,14 @@ fn unresponsive_server_helper() {
             assert_eq!(reply["id"], id);
             outcomes.push(reply["result"]["outcome"].clone());
         }
-        println!(
-            "{}",
-            json!({"jsonrpc":"2.0","id":prompt["id"],"result":outcomes})
-        );
+        println!("{}", json!({"jsonrpc":"2.0","id":prompt["id"],"result":outcomes}));
         std::io::stdout().flush().unwrap();
         return;
     }
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(15) {
         if mode == "updates" {
-            println!(
-                "{}",
-                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"test","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"still working"}}}})
-            );
+            println!("{}", json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"test","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"still working"}}}}));
             std::io::stdout().flush().unwrap();
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -236,11 +159,7 @@ fn unresponsive_server_helper() {
 fn unresponsive_client(mode: &str) -> Client {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([
-            "--exact",
-            "rpc::tests::unresponsive_server_helper",
-            "--nocapture",
-        ])
+        .args(["--exact", "rpc::tests::unresponsive_server_helper", "--nocapture"])
         .env("ECPA_ACP_RPC_TEST_HELPER", mode)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -254,77 +173,35 @@ fn only_the_active_prompt_can_request_its_declared_tool() {
     let mut client = unresponsive_client("permission-session");
     client.allow_api_tools(&[json!({"function":{"name":"lookup"}})]);
     let outcomes = client
-        .call_with_timeout(
-            "session/prompt",
-            json!({"sessionId":"test"}),
-            &Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(3),
-            |_| {},
-        )
+        .call_with_timeout("session/prompt", json!({"sessionId":"test"}), &Arc::new(AtomicBool::new(false)), Duration::from_secs(3), |_| {})
         .unwrap();
-    assert_eq!(
-        outcomes,
-        json!([{"outcome":"cancelled"},{"outcome":"cancelled"},{"outcome":"selected","optionId":"once"}])
-    );
+    assert_eq!(outcomes, json!([{"outcome":"cancelled"},{"outcome":"cancelled"},{"outcome":"selected","optionId":"once"}]));
 }
 
 #[test]
 fn silent_server_times_out_and_is_reaped() {
     let mut client = unresponsive_client("silent");
-    let cancel = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
-    let error = client
-        .call_with_timeout(
-            "initialize",
-            json!({}),
-            &cancel,
-            Duration::from_millis(100),
-            |_| {},
-        )
-        .unwrap_err()
-        .local_message();
+    let error = client.call_with_timeout("initialize", json!({}), &Arc::new(AtomicBool::new(false)), Duration::from_millis(100), |_| {}).unwrap_err().local_message();
     assert!(error.contains("initialize timed out"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(client.child.try_wait().unwrap().is_some());
+    assert!(started.elapsed() < Duration::from_secs(5) && client.child.try_wait().unwrap().is_some());
 }
 
 #[test]
 fn blocked_input_write_times_out_and_reaps_child() {
     let mut client = unresponsive_client("no-read");
-    let cancel = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
-    let error = client
-        .call_with_timeout(
-            "session/prompt",
-            json!({"text":"x".repeat(2*1024*1024)}),
-            &cancel,
-            Duration::from_millis(150),
-            |_| {},
-        )
-        .unwrap_err()
-        .local_message();
+    let error = client.call_with_timeout("session/prompt", json!({"text":"x".repeat(2*1024*1024)}), &Arc::new(AtomicBool::new(false)), Duration::from_millis(150), |_| {}).unwrap_err().local_message();
     assert!(error.contains("write timed out"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(client.child.try_wait().unwrap().is_some());
+    assert!(started.elapsed() < Duration::from_secs(5) && client.child.try_wait().unwrap().is_some());
 }
 
 #[test]
 fn progress_updates_do_not_extend_request_deadline() {
     let mut client = unresponsive_client("updates");
-    let cancel = Arc::new(AtomicBool::new(false));
     let mut updates = 0;
-    let error = client
-        .call_with_timeout(
-            "session/prompt",
-            json!({"sessionId":"test"}),
-            &cancel,
-            Duration::from_secs(1),
-            |_| updates += 1,
-        )
-        .unwrap_err()
-        .local_message();
-    assert!(updates > 0);
-    assert!(error.contains("session/prompt timed out"), "{error}");
+    let error = client.call_with_timeout("session/prompt", json!({"sessionId":"test"}), &Arc::new(AtomicBool::new(false)), Duration::from_secs(1), |_| updates += 1).unwrap_err().local_message();
+    assert!(updates > 0 && error.contains("session/prompt timed out"), "{error}");
     assert!(client.child.try_wait().unwrap().is_some());
 }
 
@@ -338,30 +215,17 @@ fn cancellation_interrupts_wait_and_reaps_child() {
         signal.store(true, Ordering::Release);
     });
     let started = Instant::now();
-    let error = client
-        .call(
-            "session/prompt",
-            json!({"sessionId":"test"}),
-            &cancel,
-            |_| {},
-        )
-        .unwrap_err();
+    let error = client.call("session/prompt", json!({"sessionId":"test"}), &cancel, |_| {}).unwrap_err();
     trigger.join().unwrap();
     assert_eq!(error, "ACP request cancelled");
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(client.child.try_wait().unwrap().is_some());
+    assert!(started.elapsed() < Duration::from_secs(5) && client.child.try_wait().unwrap().is_some());
 }
 
 #[test]
 fn pre_cancelled_request_is_not_sent() {
     let mut client = unresponsive_client("silent");
-    let cancel = Arc::new(AtomicBool::new(true));
-    assert_eq!(
-        client
-            .call("initialize", json!({}), &cancel, |_| {})
-            .unwrap_err(),
-        "ACP request cancelled"
-    );
+    let error = client.call("initialize", json!({}), &Arc::new(AtomicBool::new(true)), |_| {}).unwrap_err();
+    assert_eq!(error, "ACP request cancelled");
     assert_eq!(client.next_id, 0);
     assert!(client.child.try_wait().unwrap().is_some());
 }
