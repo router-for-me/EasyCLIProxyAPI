@@ -54,9 +54,10 @@
 }
 
 :where(.surface-sunken) {
-  border: var(--card-border-width) solid var(--surface-sunken-border, var(--color-border-subtle));
+  border: var(--card-border-width) solid var(--color-border-subtle);
+  border-color: var(--surface-sunken-border, var(--color-border-subtle));
   border-radius: var(--radius-md);
-  background: var(--surface-sunken-bg, var(--color-surface-subtle));
+  background: var(--color-surface-subtle);
   box-shadow: none;
 }
 

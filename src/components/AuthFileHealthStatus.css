@@ -1,77 +1,31 @@
 @layer components {
 .auth-file-health {
-  --health-accent: var(--text-tertiary);
-  grid-column: 2 / -1;
-  min-width: 0;
-  color: var(--text-secondary);
-  font-size: var(--font-size-label);
-  line-height: 1.55;
+  --health-accent: var(--text-tertiary); grid-column: 2 / -1; min-width: 0; color: var(--text-secondary);
+  font-size: var(--font-size-label); line-height: 1.55;
 }
-
 .auth-file-health.success { --health-accent: var(--success-color); }
 .auth-file-health.warning { --health-accent: var(--amber-text); }
 .auth-file-health.error { --health-accent: var(--failure-badge-text); }
 .auth-file-health.info { --health-accent: var(--primary-color); }
-
 .auth-file-health.detailed {
-  border: 1px solid color-mix(in srgb, var(--health-accent) 32%, var(--border-color));
-  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--health-accent) 32%, var(--border-color)); border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--health-accent) 4%, var(--bg-card));
 }
-
-.auth-health-summary {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  min-width: 0;
-  list-style: none;
-}
-
-.auth-file-health.detailed .auth-health-summary {
-  padding: 9px 12px;
-  cursor: pointer;
-}
-
+.auth-health-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; list-style: none; }
+.auth-file-health.detailed .auth-health-summary { padding: 9px 12px; cursor: pointer; }
 .auth-health-summary::-webkit-details-marker { display: none; }
-.auth-health-summary:focus-visible {
-  outline: 2px solid var(--primary-color);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
+.auth-health-summary:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: var(--radius-sm); }
 .auth-health-icon { flex-shrink: 0; color: var(--health-accent); }
 .auth-health-summary-content { flex: 1; min-width: 0; }
-.auth-health-heading,
-.auth-health-record-heading,
-.auth-health-record-meta {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-}
+.auth-health-heading, .auth-health-record-heading, .auth-health-record-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; }
 .auth-health-heading strong { color: var(--health-accent); font-weight: var(--font-weight-semibold); }
 .auth-health-heading > span { color: var(--text-secondary); }
 .auth-health-message-preview {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
   color: var(--text-secondary);
 }
-.auth-health-countdown,
-.auth-health-record-heading > span {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.auth-health-disclosure {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-meta);
-}
+.auth-health-countdown, .auth-health-record-heading > span { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.auth-health-disclosure { display: inline-flex; align-items: center; gap: 4px; color: var(--text-tertiary); font-size: var(--font-size-meta); }
 .auth-file-health details[open] .auth-health-disclosure svg { transform: rotate(180deg); }
 .auth-health-body { padding: 0 12px 10px; }
 .auth-health-core-state { margin: 0 0 8px; }
@@ -84,55 +38,29 @@
 .auth-health-record-meta { margin: 3px 0; }
 .auth-health-hint { display: block; margin: 3px 0 0; color: var(--text-tertiary); font-size: var(--font-size-meta); overflow-wrap: anywhere; }
 .auth-health-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 8px 12px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px;
   border-top: 1px solid var(--border-color);
 }
 .auth-health-actions .auth-health-hint { flex: 1; min-width: 140px; margin: 0; }
 .auth-health-appeal {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  margin: 8px 0 0;
-  color: var(--text-tertiary);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0 0; color: var(--text-tertiary);
   font-size: var(--font-size-meta);
 }
 .auth-health-appeal button { flex-shrink: 0; }
 .auth-health-reset { flex-shrink: 0; margin-left: auto; }
-
 @media (max-width: 760px) {
   .auth-health-summary-content { flex-basis: calc(100% - 30px); }
   .auth-health-countdown { margin-left: 26px; }
   .auth-health-disclosure { margin-left: auto; }
 }
-
-/* A visible cooldown strip below the credential row, independent of file details. */
 .auth-file-health.auth-file-health-compact {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 0 12px;
-  grid-column: auto;
-  border: 0;
-  border-top: 1px solid var(--auth-border, var(--border-color));
-  border-radius: var(--radius-none);
-  background: transparent;
-  font-size: 12px;
-  line-height: 1.5;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 12px; grid-column: auto; border: 0;
+  border-top: 1px solid var(--auth-border, var(--border-color)); border-radius: var(--radius-none); background: transparent;
+  font-size: 12px; line-height: 1.5;
 }
-
 .auth-file-health-compact > details { min-width: 0; }
 .auth-file-health-compact > details[open] { grid-column: 1 / -1; }
-.auth-file-health-compact .auth-health-summary {
-  min-height: 38px;
-  padding: 7px 0;
-  gap: 4px 8px;
-}
+.auth-file-health-compact .auth-health-summary { min-height: 38px; padding: 7px 0; gap: 4px 8px; }
 .auth-file-health-compact .auth-health-summary-content { flex: 1; flex-basis: auto; }
 .auth-file-health-compact .auth-health-icon { width: 14px; height: 14px; }
 .auth-file-health-compact .auth-health-heading { gap: 4px 8px; }
@@ -152,14 +80,10 @@
 .auth-file-health-compact .auth-health-core-message p { margin-bottom: 8px; font-size: 12px; }
 .auth-file-health-compact .auth-health-actions { padding: 4px 0; border: 0; }
 .auth-file-health-compact:has(> details[open]) .auth-health-actions {
-  grid-column: 1 / -1;
-  justify-content: flex-end;
-  padding: 8px 0;
-  border-top: 1px solid var(--auth-border, var(--border-color));
+  grid-column: 1 / -1; justify-content: flex-end; padding: 8px 0; border-top: 1px solid var(--auth-border, var(--border-color));
 }
 .auth-file-health-compact .auth-health-reset { margin: 0; }
 .auth-file-health-compact .auth-health-actions .auth-health-hint { display: none; }
-
 @container credential-files (max-width: 700px) {
   .auth-file-health.auth-file-health-compact { gap: 0 8px; }
   .auth-file-health-compact .auth-health-summary { position: relative; padding-right: 18px; }
@@ -169,5 +93,4 @@
   .auth-file-health-compact > details[open] .auth-health-summary-content { flex-basis: auto; }
   .auth-file-health-compact > details[open] .auth-health-countdown { margin-left: auto; }
 }
-
 }

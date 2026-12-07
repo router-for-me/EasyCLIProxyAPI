@@ -1,21 +1,7 @@
 @layer components {
-.ui-spinner-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-meta);
-}
-
-.ui-spinner {
-  flex: none;
-  color: currentColor;
-}
-
+.ui-spinner-inline { display: inline-flex; align-items: center; gap: 8px; color: var(--text-tertiary); font-size: var(--font-size-meta); }
+.ui-spinner { flex: none; color: currentColor; }
 @media (prefers-reduced-motion: reduce) {
-  .ui-spinner.spin {
-    animation: none;
-    opacity: 0.72;
-  }
+  .ui-spinner.spin { animation: none; opacity: 0.72; }
 }
 }
