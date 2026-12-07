@@ -1,14 +1,14 @@
 use chrono::{DateTime, Local};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use super::zstd_frames::{is_zstd_path, open_jsonl_reader};
 use super::{
-    collect_files_under, contains_any_str, env_path, first_counter, record_sample, sample_time,
-    sanitize_model_name, string_field, FileDelta, SourceSyncContext, UsageCounter,
-    MAX_JSON_LINE_BYTES,
+    bytes_contains, collect_files_under, env_path, first_counter, for_each_jsonl_value,
+    record_sample, sample_time, sanitize_model_name, string_field, FileDelta, SourceSyncContext,
+    UsageCounter, MAX_JSON_LINE_BYTES,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -22,13 +22,8 @@ pub(super) struct RawUsage {
 
 impl RawUsage {
     fn is_zero(self) -> bool {
-        self.input == 0
-            && self.cached == 0
-            && self.cache_write == 0
-            && self.output == 0
-            && self.reasoning == 0
+        (self.input | self.cached | self.cache_write | self.output | self.reasoning) == 0
     }
-
     fn monotonic_ge(self, prev: Self) -> bool {
         self.input >= prev.input
             && self.cached >= prev.cached
@@ -36,7 +31,6 @@ impl RawUsage {
             && self.output >= prev.output
             && self.reasoning >= prev.reasoning
     }
-
     fn saturating_sub(self, prev: Self) -> Self {
         Self {
             input: self.input.saturating_sub(prev.input),
@@ -46,33 +40,11 @@ impl RawUsage {
             reasoning: self.reasoning.saturating_sub(prev.reasoning),
         }
     }
-
-    fn to_counter(self) -> UsageCounter {
+    fn to_counter(self) -> Option<UsageCounter> {
         let cached = self.cached.min(self.input);
         let cache_write = self.cache_write.min(self.input.saturating_sub(cached));
-        let fresh_input = self
-            .input
-            .saturating_sub(cached)
-            .saturating_sub(cache_write);
-        // OpenAI/Codex `output_tokens` already includes `reasoning_output_tokens`.
-        let output = self.output;
-        let total = fresh_input
-            .saturating_add(output)
-            .saturating_add(cached)
-            .saturating_add(cache_write);
-        UsageCounter {
-            input_tokens: fresh_input,
-            output_tokens: output,
-            cache_creation_tokens: cache_write,
-            cache_creation_1h_tokens: 0,
-            cache_read_tokens: cached,
-            reasoning_tokens: self.reasoning,
-            total_tokens: total,
-            cost_usd: 0.0,
-            reported_cost_usd: 0.0,
-            reported_samples: 0,
-            samples: 1,
-        }
+        let fresh = self.input.saturating_sub(cached).saturating_sub(cache_write);
+        UsageCounter::new(fresh, self.output, cached, cache_write, self.reasoning)
     }
 }
 
@@ -98,23 +70,28 @@ pub(super) struct RolloutMeta {
 
 #[derive(Debug, Default)]
 pub(super) struct CodexSourceIndex {
-    all_files: Vec<PathBuf>,
-    /// Populated lazily only if filename-based parent lookup misses (e.g. non-UUID filenames).
+    /// Pre-indexed embedded filename UUID -> matching rollout paths (O(1) lookup).
+    by_filename_uuid: HashMap<String, Vec<PathBuf>>,
+    /// Files whose filenames do not contain a canonical 36-char UUID.
+    non_uuid_files: Vec<PathBuf>,
     full_header_scan_done: bool,
-    /// Maps `thread_id` -> list of rollout paths ordered oldest-first (by ordinal, path).
     by_thread: HashMap<String, Vec<PathBuf>>,
-    /// Maps path -> cached rollout metadata.
     meta_by_path: HashMap<PathBuf, RolloutMeta>,
-    /// Cached parent event timelines keyed by path.
     timeline_cache: HashMap<PathBuf, Vec<ParentUsageEvent>>,
 }
 
 impl CodexSourceIndex {
     pub(super) fn build(files: &[PathBuf]) -> Self {
-        Self {
-            all_files: files.to_vec(),
-            ..Self::default()
+        let mut by_filename_uuid: HashMap<String, Vec<PathBuf>> = HashMap::with_capacity(files.len());
+        let mut non_uuid_files = Vec::new();
+        for path in files {
+            if let Some(uuid) = extract_filename_uuid(path) {
+                by_filename_uuid.entry(uuid).or_default().push(path.clone());
+            } else {
+                non_uuid_files.push(path.clone());
+            }
         }
+        Self { by_filename_uuid, non_uuid_files, ..Self::default() }
     }
 
     fn meta_for(&mut self, path: &Path) -> RolloutMeta {
@@ -131,84 +108,67 @@ impl CodexSourceIndex {
             return;
         }
         self.full_header_scan_done = true;
-        // Standard rollout filenames already contain their thread UUID; only non-UUID
-        // filenames need a fallback header scan when filename matching misses.
-        let paths: Vec<PathBuf> = self
-            .all_files
-            .iter()
-            .filter(|p| !filename_contains_uuid(p))
-            .cloned()
-            .collect();
+        let paths = self.non_uuid_files.clone();
         for path in paths {
             let meta = self.meta_for(&path);
-            if let Some(thread_id) = meta.thread_id {
-                let entry = self.by_thread.entry(thread_id).or_default();
+            if let Some(tid) = meta.thread_id {
+                let entry = self.by_thread.entry(tid).or_default();
                 if !entry.contains(&path) {
                     entry.push(path);
                 }
             }
         }
         for paths in self.by_thread.values_mut() {
-            paths.sort_by(|left, right| {
-                let l_ord = self.meta_by_path.get(left).and_then(|m| m.ordinal);
-                let r_ord = self.meta_by_path.get(right).and_then(|m| m.ordinal);
-                l_ord.cmp(&r_ord).then_with(|| left.cmp(right))
+            paths.sort_by(|l, r| {
+                self.meta_by_path.get(l).and_then(|m| m.ordinal)
+                    .cmp(&self.meta_by_path.get(r).and_then(|m| m.ordinal))
+                    .then_with(|| l.cmp(r))
             });
         }
+    }
+
+    fn filename_matches_count(&self, thread_id: &str) -> usize {
+        if let Some(paths) = self.by_filename_uuid.get(thread_id) {
+            return paths.len();
+        }
+        self.non_uuid_files
+            .iter()
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(thread_id)))
+            .count()
     }
 
     fn find_paths_for_thread(&mut self, thread_id: &str) -> Vec<PathBuf> {
         if let Some(cached) = self.by_thread.get(thread_id) {
             return cached.clone();
         }
-        // Fast path: Codex rollout filenames embed the thread UUID (e.g. `rollout-...-<uuid>.jsonl`).
-        let mut matches: Vec<PathBuf> = self
-            .all_files
-            .iter()
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains(thread_id))
-            })
-            .cloned()
-            .collect();
+        let mut matches = self.by_filename_uuid.get(thread_id).cloned().unwrap_or_else(|| {
+            self.non_uuid_files
+                .iter()
+                .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(thread_id)))
+                .cloned()
+                .collect()
+        });
         if !matches.is_empty() {
-            matches.sort_by(|left, right| {
-                let l_ord = self.meta_for(left).ordinal;
-                let r_ord = self.meta_for(right).ordinal;
-                l_ord.cmp(&r_ord).then_with(|| left.cmp(right))
-            });
+            matches.sort_by(|l, r| self.meta_for(l).ordinal.cmp(&self.meta_for(r).ordinal).then_with(|| l.cmp(r)));
             self.by_thread.insert(thread_id.to_string(), matches.clone());
             return matches;
         }
-        // Fallback for non-standard filenames without the UUID in the filename.
         self.ensure_full_header_scan();
         self.by_thread.get(thread_id).cloned().unwrap_or_default()
     }
 
-    /// Returns parent files whose replayed events may appear as a prefix in `path`.
     fn ancestor_paths(&mut self, path: &Path) -> Vec<PathBuf> {
         let meta = self.meta_for(path);
         let mut ancestors = Vec::new();
         if let Some(parent_id) = &meta.parent_id {
-            for parent_file in self.find_paths_for_thread(parent_id) {
-                if parent_file != path {
-                    ancestors.push(parent_file);
+            for p in self.find_paths_for_thread(parent_id) {
+                if p != path {
+                    ancestors.push(p);
                 }
             }
         }
-        // Check continuations sharing the same `thread_id` (only if >1 file matches the thread ID).
         if let Some(thread_id) = &meta.thread_id {
-            let matches_by_name = self
-                .all_files
-                .iter()
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.contains(thread_id.as_str()))
-                })
-                .count();
-            if matches_by_name > 1 || self.full_header_scan_done {
+            if self.filename_matches_count(thread_id) > 1 || self.full_header_scan_done {
                 for sibling in self.find_paths_for_thread(thread_id) {
                     if sibling == path {
                         break;
@@ -235,243 +195,117 @@ impl CodexSourceIndex {
                 .collect();
             self.timeline_cache.insert(path.to_path_buf(), events);
         }
-        self.timeline_cache
-            .get(path)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.timeline_cache.get(path).map(Vec::as_slice).unwrap_or(&[])
     }
 }
 
-/// Returns true when the filename contains an embedded canonical 36-char UUID (`8-4-4-4-12`).
-fn filename_contains_uuid(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let bytes = name.as_bytes();
-    if bytes.len() < 36 {
-        return false;
-    }
-    for i in 0..=bytes.len() - 36 {
-        let s = &bytes[i..i + 36];
-        if s[8] == b'-'
-            && s[13] == b'-'
-            && s[18] == b'-'
-            && s[23] == b'-'
-            && s[0..8].iter().all(u8::is_ascii_hexdigit)
-            && s[9..13].iter().all(u8::is_ascii_hexdigit)
-            && s[14..18].iter().all(u8::is_ascii_hexdigit)
-            && s[19..23].iter().all(u8::is_ascii_hexdigit)
-            && s[24..36].iter().all(u8::is_ascii_hexdigit)
-        {
-            return true;
-        }
-    }
-    false
+fn extract_filename_uuid(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let b = name.as_bytes();
+    (0..=b.len().checked_sub(36)?).rev().find_map(|i| {
+        b[i..i + 36].iter().enumerate().all(|(k, &c)| match k { 8 | 13 | 18 | 23 => c == b'-', _ => c.is_ascii_hexdigit() })
+            .then(|| name[i..i + 36].to_string())
+    })
 }
 
-/// Strips `.zst` suffix so `rollout-a.jsonl` and compressed `rollout-a.jsonl.zst`
-/// share one logical key.
 pub(super) fn logical_filename(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if let Some(stripped) = name.strip_suffix(".zst") {
-        stripped.to_string()
-    } else if let Some(stripped) = name.strip_suffix(".zstd") {
-        stripped.to_string()
-    } else {
-        name
-    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    name.strip_suffix(".zst").or_else(|| name.strip_suffix(".zstd")).map_or(name.clone(), str::to_string)
 }
 
 pub(super) fn discover_files(home: &Path) -> Vec<PathBuf> {
     let base = env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-    let active_root = base.join("sessions");
-    let archived_root = base.join("archived_sessions");
-
-    let mut raw_files: Vec<(bool, PathBuf)> = Vec::new();
-    for (is_active, root) in [(true, active_root), (false, archived_root)] {
+    let mut best: BTreeMap<String, (bool, bool, PathBuf)> = BTreeMap::new();
+    for (is_active, sub) in [(true, "sessions"), (false, "archived_sessions")] {
         let mut found = Vec::new();
-        collect_files_under(&root, &mut found, &|path| {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                return false;
-            };
-            name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")
+        collect_files_under(&base.join(sub), &mut found, &|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".jsonl") || n.ends_with(".jsonl.zst"))
         });
         for path in found {
-            raw_files.push((is_active, path));
-        }
-    }
-
-    // Deduplicate sibling `.jsonl` vs `.jsonl.zst` and active vs archived copies
-    // of the same logical rollout filename.
-    // Preference rank: (is_active, !is_zstd).
-    let mut best: BTreeMap<String, (bool, bool, PathBuf)> = BTreeMap::new();
-    for (is_active, path) in raw_files {
-        let logical = logical_filename(&path);
-        let uncompressed = !is_zstd_path(&path);
-        match best.get(&logical) {
-            Some((prev_active, prev_uncompressed, _))
-                if (*prev_active, *prev_uncompressed) >= (is_active, uncompressed) => {}
-            _ => {
+            let logical = logical_filename(&path);
+            let uncompressed = !is_zstd_path(&path);
+            if !best.get(&logical).is_some_and(|(pa, pu, _)| (*pa, *pu) >= (is_active, uncompressed)) {
                 best.insert(logical, (is_active, uncompressed, path));
             }
         }
     }
-    best.into_values().map(|(_, _, path)| path).collect()
+    best.into_values().map(|(_, _, p)| p).collect()
 }
 
 pub(super) fn normalize_codex_model(raw: &str) -> String {
-    let tail = raw
-        .trim()
-        .rsplit_once('/')
-        .map(|(_, right)| right)
-        .unwrap_or(raw.trim())
-        .to_ascii_lowercase();
-    let stripped = strip_codex_date_suffix(&tail).unwrap_or(tail);
-    sanitize_model_name(&stripped)
-}
-
-fn strip_codex_date_suffix(model: &str) -> Option<String> {
-    let bytes = model.as_bytes();
-    if bytes.len() > 11 {
-        let start = bytes.len() - 11;
-        let s = &bytes[start..];
-        if s[0] == b'-'
-            && s[1..5].iter().all(|b| b.is_ascii_digit())
-            && s[5] == b'-'
-            && s[6..8].iter().all(|b| b.is_ascii_digit())
-            && s[8] == b'-'
-            && s[9..11].iter().all(|b| b.is_ascii_digit())
-        {
-            return Some(model[..start].to_string());
-        }
-    }
-    let (base, suffix) = model.rsplit_once('-')?;
-    if !base.is_empty() && suffix.len() == 8 && suffix.chars().all(|c| c.is_ascii_digit()) {
-        return Some(base.to_string());
-    }
-    None
+    let tail = raw.trim().rsplit_once('/').map_or(raw.trim(), |(_, r)| r).to_ascii_lowercase();
+    let b = tail.as_bytes();
+    let stripped = if b.len() > 11 && b[b.len() - 11..].iter().enumerate().all(|(i, &c)| match i { 0 | 5 | 8 => c == b'-', _ => c.is_ascii_digit() }) {
+        &tail[..b.len() - 11]
+    } else if let Some((head, suf)) = tail.rsplit_once('-') {
+        if !head.is_empty() && suf.len() == 8 && suf.bytes().all(|c| c.is_ascii_digit()) { head } else { &tail }
+    } else {
+        &tail
+    };
+    sanitize_model_name(stripped)
 }
 
 fn read_rollout_meta(path: &Path) -> RolloutMeta {
-    let Ok(mut reader) = open_jsonl_reader(path) else {
-        return RolloutMeta::default();
-    };
-    let mut buffer = Vec::new();
+    let Ok(mut reader) = open_jsonl_reader(path) else { return RolloutMeta::default() };
+    let mut buf = Vec::with_capacity(1024);
     for _ in 0..32 {
-        buffer.clear();
-        let Ok(bytes) = reader.read_until(b'\n', &mut buffer) else {
-            break;
-        };
-        if bytes == 0 {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf).unwrap_or(0) == 0 {
             break;
         }
-        if buffer.len() > MAX_JSON_LINE_BYTES {
+        if buf.len() > MAX_JSON_LINE_BYTES || !bytes_contains(&buf, b"session_meta") {
             continue;
         }
-        if !contains_any_str(&buffer, &["session_meta"]) {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
-            continue;
-        };
+        let Ok(value) = serde_json::from_slice::<Value>(&buf) else { continue };
         if value.get("type").and_then(Value::as_str) != Some("session_meta") {
             continue;
         }
-        let Some(payload) = value.get("payload").and_then(Value::as_object) else {
-            continue;
-        };
+        let Some(payload) = value.get("payload").and_then(Value::as_object) else { continue };
         let thread_id = string_field(payload, &["id", "thread_id"]);
         let parent_id = string_field(payload, &["forked_from_id"]).or_else(|| {
-            payload
-                .get("source")
+            payload.get("source")
                 .and_then(|s| s.pointer("/subagent/thread_spawn/parent_thread_id"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         });
-        let ordinal = payload.get("ordinal").and_then(Value::as_u64);
-        return RolloutMeta {
-            thread_id,
-            parent_id,
-            ordinal,
-        };
+        return RolloutMeta { thread_id, parent_id, ordinal: payload.get("ordinal").and_then(Value::as_u64) };
     }
     RolloutMeta::default()
 }
 
-fn parse_raw_usage(map: &serde_json::Map<String, Value>) -> Option<RawUsage> {
+fn parse_raw_usage(map: &Map<String, Value>) -> Option<RawUsage> {
     let input = first_counter(map, &["input_tokens", "inputTokens", "prompt_tokens"]);
     let output = first_counter(map, &["output_tokens", "outputTokens", "completion_tokens"]);
-    let cached = first_counter(
-        map,
-        &[
-            "cached_input_tokens",
-            "cache_read_input_tokens",
-            "cachedInputTokens",
-            "cacheReadTokens",
-        ],
-    );
-    let cache_write = first_counter(
-        map,
-        &[
-            "cache_write_input_tokens",
-            "cache_creation_input_tokens",
-            "cacheWriteInputTokens",
-            "cacheCreationTokens",
-        ],
-    );
-    let reasoning = first_counter(
-        map,
-        &["reasoning_output_tokens", "reasoningOutputTokens", "reasoning_tokens"],
-    );
-    if input.is_none()
-        && output.is_none()
-        && cached.is_none()
-        && cache_write.is_none()
-        && reasoning.is_none()
-    {
+    let cached = first_counter(map, &["cached_input_tokens", "cache_read_input_tokens", "cachedInputTokens", "cacheReadTokens"]);
+    let cache_write = first_counter(map, &["cache_write_input_tokens", "cache_creation_input_tokens", "cacheWriteInputTokens", "cacheCreationTokens"]);
+    let reasoning = first_counter(map, &["reasoning_output_tokens", "reasoningOutputTokens", "reasoning_tokens"]);
+    if input.is_none() && output.is_none() && cached.is_none() && cache_write.is_none() && reasoning.is_none() {
         return None;
     }
     Some(RawUsage {
-        input: input.unwrap_or(0),
-        cached: cached.unwrap_or(0),
-        cache_write: cache_write.unwrap_or(0),
-        output: output.unwrap_or(0),
-        reasoning: reasoning.unwrap_or(0),
+        input: input.unwrap_or(0), cached: cached.unwrap_or(0), cache_write: cache_write.unwrap_or(0),
+        output: output.unwrap_or(0), reasoning: reasoning.unwrap_or(0),
     })
 }
 
 fn model_from_record(value: &Value) -> Option<String> {
-    let record_type = value.get("type").and_then(Value::as_str)?;
+    let keys = ["model", "model_name", "modelName"];
     let payload = value.get("payload")?.as_object()?;
-    match record_type {
-        "turn_context" => string_field(payload, &["model", "model_name", "modelName"])
-            .or_else(|| {
-                payload
-                    .get("info")
-                    .and_then(Value::as_object)
-                    .and_then(|info| string_field(info, &["model", "model_name", "modelName"]))
-            }),
+    let raw = match value.get("type").and_then(Value::as_str)? {
+        "turn_context" => string_field(payload, &keys)
+            .or_else(|| payload.get("info").and_then(Value::as_object).and_then(|i| string_field(i, &keys))),
         "event_msg" => match payload.get("type").and_then(Value::as_str) {
-            Some("thread_settings_applied") => payload
-                .get("thread_settings")
-                .and_then(Value::as_object)
-                .and_then(|s| string_field(s, &["model", "model_name", "modelName"])),
-            Some("token_count") => payload
-                .get("info")
-                .and_then(Value::as_object)
-                .and_then(|info| string_field(info, &["model", "model_name", "modelName"]))
-                .or_else(|| string_field(payload, &["model", "model_name", "modelName"])),
+            Some("thread_settings_applied") => payload.get("thread_settings").and_then(Value::as_object).and_then(|s| string_field(s, &keys)),
+            Some("token_count") => payload.get("info").and_then(Value::as_object).and_then(|i| string_field(i, &keys))
+                .or_else(|| string_field(payload, &keys)),
             _ => None,
         },
         _ => None,
-    }
-    .map(|m| normalize_codex_model(&m))
-    .filter(|m| !m.is_empty())
+    }?;
+    let norm = normalize_codex_model(&raw);
+    (!norm.is_empty()).then_some(norm)
 }
 
 pub(super) struct ParsedCodexEvent {
@@ -482,9 +316,18 @@ pub(super) struct ParsedCodexEvent {
     pub counter: UsageCounter,
 }
 
-fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
-    let mut reader = open_jsonl_reader(path)?;
-    let mut buffer = Vec::new();
+fn diff_totals(total: RawUsage, previous: Option<RawUsage>) -> Option<RawUsage> {
+    match previous {
+        Some(prev) if total.monotonic_ge(prev) => {
+            let d = total.saturating_sub(prev);
+            (!d.is_zero()).then_some(d)
+        }
+        None if !total.is_zero() => Some(total),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
     let mut events = Vec::new();
     let mut current_model: Option<String> = None;
     let mut pending_usage_record: Option<RawUsage> = None;
@@ -492,263 +335,136 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
     let mut previous_sig: Option<SnapshotSignature> = None;
     let mut previous_totals: Option<RawUsage> = None;
 
-    loop {
-        buffer.clear();
-        let bytes = reader.read_until(b'\n', &mut buffer).map_err(|_| ())?;
-        if bytes == 0 {
-            break;
-        }
-        if buffer.len() > MAX_JSON_LINE_BYTES {
-            continue;
-        }
-        if !contains_any_str(
-            &buffer,
-            &[
-                "token_count",
-                "turn_context",
-                "thread_settings_applied",
-                "token_usage_record",
-            ],
-        ) {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
-            continue;
-        };
-        if let Some(model) = model_from_record(&value) {
-            current_model = Some(model);
-        }
-        let Some(payload) = value.get("payload").and_then(Value::as_object) else {
-            continue;
-        };
-        match payload.get("type").and_then(Value::as_str) {
-            Some("token_usage_record") => {
-                let raw = payload
-                    .get("token_usage")
-                    .or_else(|| payload.get("usage"))
-                    .and_then(Value::as_object)
-                    .and_then(parse_raw_usage)
-                    .or_else(|| parse_raw_usage(payload));
-                if let Some(rec) = raw.filter(|r| !r.is_zero()) {
-                    pending_usage_record = Some(rec);
-                }
+    for_each_jsonl_value(
+        path,
+        &[b"token_count", b"turn_context", b"thread_settings_applied", b"token_usage_record"],
+        |_, value| {
+            if let Some(m) = model_from_record(&value) {
+                current_model = Some(m);
             }
-            Some("token_count") => {
-                let info = payload.get("info").and_then(Value::as_object);
-                let total_usage = info
-                    .and_then(|i| i.get("total_token_usage"))
-                    .and_then(Value::as_object)
-                    .and_then(parse_raw_usage);
-                let last_usage = info
-                    .and_then(|i| i.get("last_token_usage"))
-                    .and_then(Value::as_object)
-                    .and_then(parse_raw_usage);
-                let fallback_usage = payload
-                    .get("usage")
-                    .and_then(Value::as_object)
-                    .and_then(parse_raw_usage);
-
-                if total_usage.is_none() && last_usage.is_none() && fallback_usage.is_none() {
-                    continue;
-                }
-
-                let lane = payload
-                    .get("rate_limits")
-                    .and_then(|r| r.get("limit_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let sig = SnapshotSignature {
-                    total: total_usage,
-                    last: last_usage.or(fallback_usage),
-                };
-
-                // Rate-limit refreshes repeat the exact previous snapshot unchanged.
-                if last_sig_by_lane.get(&lane) == Some(&sig) || previous_sig == Some(sig) {
-                    continue;
-                }
-                last_sig_by_lane.insert(lane, sig);
-                previous_sig = Some(sig);
-
-                let delta = if let Some(last) = last_usage.filter(|u| !u.is_zero()) {
-                    pending_usage_record = None;
-                    Some(last)
-                } else if last_usage.is_some_and(RawUsage::is_zero) {
-                    // Remote compaction writes a token_usage_record followed by a zero last_token_usage.
-                    pending_usage_record.take().or_else(|| {
-                        let total = total_usage?;
-                        match previous_totals {
-                            Some(prev) if total.monotonic_ge(prev) => {
-                                let diff = total.saturating_sub(prev);
-                                (!diff.is_zero()).then_some(diff)
-                            }
-                            None if !total.is_zero() => Some(total),
-                            _ => None,
-                        }
-                    })
-                } else if let Some(total) = total_usage {
-                    pending_usage_record = None;
-                    match previous_totals {
-                        Some(prev) if total.monotonic_ge(prev) => {
-                            let diff = total.saturating_sub(prev);
-                            (!diff.is_zero()).then_some(diff)
-                        }
-                        None if !total.is_zero() => Some(total),
-                        _ => None,
+            let Some(payload) = value.get("payload").and_then(Value::as_object) else { return };
+            match payload.get("type").and_then(Value::as_str) {
+                Some("token_usage_record") => {
+                    let raw = payload.get("token_usage").or_else(|| payload.get("usage"))
+                        .and_then(Value::as_object).and_then(parse_raw_usage)
+                        .or_else(|| parse_raw_usage(payload));
+                    if let Some(rec) = raw.filter(|r| !r.is_zero()) {
+                        pending_usage_record = Some(rec);
                     }
-                } else {
-                    pending_usage_record = None;
-                    fallback_usage.filter(|u| !u.is_zero())
-                };
-
-                if let Some(total) = total_usage {
-                    previous_totals = Some(total);
                 }
+                Some("token_count") => {
+                    let info = payload.get("info").and_then(Value::as_object);
+                    let total_usage = info.and_then(|i| i.get("total_token_usage")).and_then(Value::as_object).and_then(parse_raw_usage);
+                    let last_usage = info.and_then(|i| i.get("last_token_usage")).and_then(Value::as_object).and_then(parse_raw_usage);
+                    let fallback_usage = payload.get("usage").and_then(Value::as_object).and_then(parse_raw_usage);
+                    if total_usage.is_none() && last_usage.is_none() && fallback_usage.is_none() {
+                        return;
+                    }
+                    let lane = payload.get("rate_limits").and_then(|r| r.get("limit_id")).and_then(Value::as_str).unwrap_or("").to_string();
+                    let sig = SnapshotSignature { total: total_usage, last: last_usage.or(fallback_usage) };
+                    if last_sig_by_lane.get(&lane) == Some(&sig) || previous_sig == Some(sig) {
+                        return;
+                    }
+                    last_sig_by_lane.insert(lane, sig);
+                    previous_sig = Some(sig);
 
-                let Some(raw_delta) = delta.filter(|u| !u.is_zero()) else {
-                    continue;
-                };
-                let counter = raw_delta.to_counter();
-                if counter.total_tokens == 0 {
-                    continue;
+                    let delta = if let Some(last) = last_usage.filter(|u| !u.is_zero()) {
+                        pending_usage_record = None;
+                        Some(last)
+                    } else if last_usage.is_some_and(RawUsage::is_zero) {
+                        pending_usage_record.take().or_else(|| total_usage.and_then(|t| diff_totals(t, previous_totals)))
+                    } else if let Some(total) = total_usage {
+                        pending_usage_record = None;
+                        diff_totals(total, previous_totals)
+                    } else {
+                        pending_usage_record = None;
+                        fallback_usage.filter(|u| !u.is_zero())
+                    };
+                    if let Some(total) = total_usage {
+                        previous_totals = Some(total);
+                    }
+                    let Some(raw_delta) = delta.filter(|u| !u.is_zero()) else { return };
+                    let Some(counter) = raw_delta.to_counter() else { return };
+                    let Some(time) = sample_time(&value, path) else { return };
+                    let model = model_from_record(&value)
+                        .or_else(|| info.and_then(|i| i.get("last_token_usage")).and_then(Value::as_object).and_then(|u| string_field(u, &["model", "modelName"])).map(|m| normalize_codex_model(&m)))
+                        .or_else(|| current_model.clone());
+                    events.push(ParsedCodexEvent { time, model, total_sig: total_usage, raw_delta, counter });
                 }
-                let Some(time) = sample_time(&value, path) else {
-                    continue;
-                };
-                let model = model_from_record(&value)
-                    .or_else(|| {
-                        info.and_then(|i| i.get("last_token_usage"))
-                            .and_then(Value::as_object)
-                            .and_then(|u| string_field(u, &["model", "modelName"]))
-                            .map(|m| normalize_codex_model(&m))
-                    })
-                    .or_else(|| current_model.clone());
-                events.push(ParsedCodexEvent {
-                    time,
-                    model,
-                    total_sig: total_usage,
-                    raw_delta,
-                    counter,
-                });
+                _ => {}
             }
-            _ => {}
-        }
-    }
+        },
+    )?;
     Ok(events)
 }
 
-/// Strips a leading prefix of `child_events` that replays events already present
-/// in any ancestor rollout timeline (parent thread on fork/subagent spawn, or
-/// earlier continuation rollout of the same thread).
-fn strip_replayed_prefix(
-    child_events: Vec<ParsedCodexEvent>,
-    ancestors: &[&[ParentUsageEvent]],
-) -> Vec<ParsedCodexEvent> {
+fn strip_replayed_prefix(child_events: Vec<ParsedCodexEvent>, ancestors: &[&[ParentUsageEvent]]) -> Vec<ParsedCodexEvent> {
     if child_events.is_empty() || ancestors.is_empty() {
         return child_events;
     }
+    let matches = |p: &ParentUsageEvent, c: &ParsedCodexEvent| {
+        p.delta_sig == c.raw_delta && match (p.total_sig, c.total_sig) { (Some(a), Some(b)) => a == b, _ => true }
+    };
     let mut max_prefix = 0usize;
     for parent in ancestors {
-        if parent.is_empty() {
-            continue;
-        }
-        // Match the longest prefix of child events that aligns consecutively in `parent`
-        // (either from index 0, or matching a contiguous slice starting where the first
-        // child snapshot matches an ancestor snapshot).
-        let first = &child_events[0];
         for start in 0..parent.len() {
-            if !events_match(&parent[start], first) {
+            if !matches(&parent[start], &child_events[0]) {
                 continue;
             }
-            let mut matched = 1usize;
-            while matched < child_events.len() && start + matched < parent.len() {
-                if events_match(&parent[start + matched], &child_events[matched]) {
-                    matched += 1;
-                } else {
-                    break;
-                }
+            let mut m = 1usize;
+            while m < child_events.len() && start + m < parent.len() && matches(&parent[start + m], &child_events[m]) {
+                m += 1;
             }
-            if matched > max_prefix {
-                max_prefix = matched;
-            }
+            max_prefix = max_prefix.max(m);
         }
     }
     child_events.into_iter().skip(max_prefix).collect()
 }
 
-fn events_match(parent: &ParentUsageEvent, child: &ParsedCodexEvent) -> bool {
-    if parent.delta_sig != child.raw_delta {
-        return false;
-    }
-    match (parent.total_sig, child.total_sig) {
-        (Some(p_tot), Some(c_tot)) => p_tot == c_tot,
-        _ => true,
-    }
-}
-
-pub(super) fn read_file(
+pub(super) fn apply_parsed_events(
     path: &Path,
+    events: Vec<ParsedCodexEvent>,
     ctx: &mut SourceSyncContext,
     delta: &mut FileDelta,
-) -> Result<(), ()> {
-    let events = parse_rollout_events(path)?;
+) {
     let events = if let Some(index) = ctx.codex_index.as_mut() {
-        // Cache this file's parsed timeline so any descendant fork avoids re-parsing it.
-        if !index.timeline_cache.contains_key(path) {
-            let cached: Vec<ParentUsageEvent> = events
-                .iter()
-                .map(|e| ParentUsageEvent {
-                    total_sig: e.total_sig,
-                    delta_sig: e.raw_delta,
-                    timestamp_ms: e.time.timestamp_millis(),
-                })
-                .collect();
-            index.timeline_cache.insert(path.to_path_buf(), cached);
-        }
+        index.timeline_cache.entry(path.to_path_buf()).or_insert_with(|| {
+            events.iter().map(|e| ParentUsageEvent {
+                total_sig: e.total_sig, delta_sig: e.raw_delta, timestamp_ms: e.time.timestamp_millis(),
+            }).collect()
+        });
         let ancestors = index.ancestor_paths(path);
         if ancestors.is_empty() {
             events
         } else {
-            let mut ancestor_timelines: Vec<Vec<ParentUsageEvent>> =
-                Vec::with_capacity(ancestors.len());
-            for ancestor in ancestors {
-                ancestor_timelines.push(index.events_for_path(&ancestor).to_vec());
-            }
-            let refs: Vec<&[ParentUsageEvent]> =
-                ancestor_timelines.iter().map(Vec::as_slice).collect();
+            let timelines: Vec<Vec<ParentUsageEvent>> = ancestors.iter().map(|a| index.events_for_path(a).to_vec()).collect();
+            let refs: Vec<&[ParentUsageEvent]> = timelines.iter().map(Vec::as_slice).collect();
             strip_replayed_prefix(events, &refs)
         }
     } else {
         events
     };
-
     for event in events {
         record_sample(delta, event.time, event.model, event.counter);
     }
+}
+
+pub(super) fn read_file(path: &Path, ctx: &mut SourceSyncContext, delta: &mut FileDelta) -> Result<(), ()> {
+    let events = parse_rollout_events(path)?;
+    apply_parsed_events(path, events, ctx, delta);
     Ok(())
 }
 
-/// Single-record helper retained for direct unit testing of Codex `token_count` parsing.
 #[cfg(test)]
 pub(super) fn extract_single_token_count(value: &Value) -> Option<(UsageCounter, Option<String>)> {
     let payload = value.get("payload")?.as_object()?;
     if payload.get("type").and_then(Value::as_str) != Some("token_count") {
         return None;
     }
-    let info = payload.get("info").and_then(Value::as_object);
-    let usage = info
-        .and_then(|object| {
-            object
-                .get("last_token_usage")
-                .and_then(Value::as_object)
-                .or_else(|| object.get("total_token_usage").and_then(Value::as_object))
-        })
+    let usage = payload.get("info").and_then(Value::as_object)
+        .and_then(|o| o.get("last_token_usage").or_else(|| o.get("total_token_usage")).and_then(Value::as_object))
         .or_else(|| payload.get("usage").and_then(Value::as_object))?;
-    let raw = parse_raw_usage(usage)?;
-    let counter = raw.to_counter();
-    if counter.total_tokens == 0 {
-        return None;
-    }
+    let counter = parse_raw_usage(usage)?.to_counter()?;
     let model = model_from_record(value)
         .or_else(|| string_field(usage, &["model", "modelName"]).map(|m| normalize_codex_model(&m)));
     Some((counter, model))
