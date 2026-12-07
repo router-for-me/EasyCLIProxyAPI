@@ -492,18 +492,38 @@ fn codex_config_oauth_catalog_and_transactions() {
     assert_eq!(val["model_catalog_json"].as_str(), Some(CODEX_MODEL_CATALOG_FILE));
     assert_eq!(val["model_providers"][MANAGED_AGENT_PROVIDER_ID]["base_url"].as_str(), Some(BASE_V1));
     assert_eq!(val["model_providers"][MANAGED_AGENT_PROVIDER_ID]["experimental_bearer_token"].as_str(), Some(DEFAULT_API_KEY));
+    assert_eq!(val["model_providers"][MANAGED_AGENT_PROVIDER_ID]["supports_standalone_web_search"].as_bool(), Some(true));
 
     let oauth_home = TestHome::new("codex-oauth-configuration");
     let oauth_rendered = build_codex_agent_config_with_oauth(
-        Some("[model_providers.cpa-gui]\nexperimental_bearer_token = \"old-key\"\n"), BASE_V1, DEFAULT_API_KEY, "gpt-test", true,
+        Some("[model_providers.cpa-gui]\nexperimental_bearer_token = \"old-key\"\nsupports_standalone_web_search = false\n"), BASE_V1, DEFAULT_API_KEY, "gpt-test", true,
     ).unwrap();
     let oauth_val = toml_val(&oauth_rendered);
     let provider = oauth_val["model_providers"][MANAGED_AGENT_PROVIDER_ID].as_table().unwrap();
     assert_eq!(provider.get("requires_openai_auth").and_then(toml::Value::as_bool), Some(true));
     assert_eq!(provider.get("experimental_bearer_token").and_then(toml::Value::as_str), Some(DEFAULT_API_KEY));
-    let path = oauth_home.write(".codex/config.toml", oauth_rendered);
+    assert_eq!(provider.get("supports_standalone_web_search").and_then(toml::Value::as_bool), Some(true));
+    let path = oauth_home.write(".codex/config.toml", &oauth_rendered);
     oauth_home.write(".codex/auth.json", r#"{"tokens":{"access_token":"oauth-access-token"}}"#);
     assert_eq!(inspect_codex_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into()), true));
+    for disabled in [
+        oauth_rendered.replace("supports_standalone_web_search = true", "supports_standalone_web_search = false"),
+        oauth_rendered.replace("supports_standalone_web_search = true\n", ""),
+    ] {
+        oauth_home.write(".codex/config.toml", disabled);
+        assert_eq!(inspect_codex_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into()), true));
+    }
+    let restored_none = build_restored_codex_agent_config_with_policy(Some(&rendered), Some("# keep this comment\napproval_policy = \"on-request\"\n"), false).unwrap().unwrap();
+    assert!(!restored_none.contains("supports_standalone_web_search") && !restored_none.contains("model_providers"));
+    let restored_false = build_restored_codex_agent_config_with_policy(
+        Some(&oauth_rendered),
+        Some("[model_providers.cpa-gui]\nsupports_standalone_web_search = false\n"),
+        false,
+    ).unwrap().unwrap();
+    assert_eq!(
+        toml_val(&restored_false)["model_providers"][MANAGED_AGENT_PROVIDER_ID]["supports_standalone_web_search"].as_bool(),
+        Some(false),
+    );
 
     let legacy_home = TestHome::new("codex-oauth-preserved-update");
     legacy_home.write(".codex/config.toml", "[model_providers.cpa-gui]\nrequires_openai_auth = true\n");
