@@ -29,16 +29,23 @@ export const claudeResponseLanguagePresets = [
   ['yo', 'Yoruba'], ['zu', 'Zulu'],
 ] as const;
 
+const presetNames = new Set<string>(claudeResponseLanguagePresets.map(([, name]) => name));
+const optionsCache = new Map<string, Array<{ value: string; label: string }>>();
+
 export function claudeResponseLanguageOptions(locale: string) {
-  const names = new Intl.DisplayNames([locale], { type: 'language' });
-  return claudeResponseLanguagePresets.map(([code, value]) => ({
-    value,
-    label: names.of(code) ?? value,
-  })).sort((left, right) => left.label.localeCompare(right.label, locale));
+  let list = optionsCache.get(locale);
+  if (!list) {
+    const names = new Intl.DisplayNames([locale], { type: 'language' });
+    list = claudeResponseLanguagePresets
+      .map(([code, value]) => ({ value, label: names.of(code) ?? value }))
+      .sort((a, b) => a.label.localeCompare(b.label, locale));
+    optionsCache.set(locale, list);
+  }
+  return list;
 }
 
 export function claudeResponseLanguageMode(value: string | null | undefined) {
   if (value == null) return 'unmanaged';
   if (value === '') return 'default';
-  return claudeResponseLanguagePresets.some(([, preset]) => preset === value) ? value : 'custom';
+  return presetNames.has(value) ? value : 'custom';
 }

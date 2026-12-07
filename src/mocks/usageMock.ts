@@ -1,100 +1,95 @@
 import type { ModelPrice, UsageAnalysis, UsageOverview, UsagePriceRow, UsageQuery, UsageRecord } from '../services/usage';
 
 export function filterMockUsage(events: UsageRecord[], query: UsageQuery): UsageRecord[] {
-  return events.filter(event => {
-    for (const key of ['model', 'provider', 'source', 'api_key_hash'] as const) {
-      if (query[key] && event[key] !== query[key]) return false;
-    }
-    for (const key of ['failed', 'canceled'] as const) {
-      if (typeof query[key] === 'boolean' && event[key] !== query[key]) return false;
-    }
-    if (query.upstream && query.upstream !== `auth:${event.auth_index}`) return false;
-    const timestamp = Date.parse(event.timestamp);
-    return (!query.start || timestamp >= Date.parse(query.start))
-      && (!query.end || timestamp <= Date.parse(query.end));
+  return events.filter((e) => {
+    for (const k of ['model', 'provider', 'source', 'api_key_hash'] as const) if (query[k] && e[k] !== query[k]) return false;
+    for (const k of ['failed', 'canceled'] as const) if (typeof query[k] === 'boolean' && e[k] !== query[k]) return false;
+    if (query.upstream && query.upstream !== `auth:${e.auth_index}`) return false;
+    const ts = Date.parse(e.timestamp);
+    return (!query.start || ts >= Date.parse(query.start)) && (!query.end || ts <= Date.parse(query.end));
   });
 }
 
 export function mockUsagePricing(events: UsageRecord[], prices: ModelPrice[]) {
   const rows = new Map<string, UsagePriceRow>();
   let pricedRequests = 0;
-  for (const event of events) {
-    const price = prices.find(price => price.model === event.model) ?? null;
-    const row = rows.get(event.model) ?? { model: event.model, requests: 0, inputTokens: 0, outputTokens: 0,
-      cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, estimatedCost: 0, price };
+  for (const { model, tokens: t } of events) {
+    const price = prices.find((p) => p.model === model) ?? null;
+    const row = rows.get(model) ?? { model, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, estimatedCost: 0, price };
     row.requests++;
-    row.inputTokens += event.tokens.input_tokens;
-    row.outputTokens += event.tokens.output_tokens;
-    row.cacheReadTokens += event.tokens.cache_read_tokens;
-    row.cacheCreationTokens += event.tokens.cache_creation_tokens;
-    row.totalTokens += event.tokens.total_tokens;
+    row.inputTokens += t.input_tokens;
+    row.outputTokens += t.output_tokens;
+    row.cacheReadTokens += t.cache_read_tokens;
+    row.cacheCreationTokens += t.cache_creation_tokens;
+    row.totalTokens += t.total_tokens;
     if (price) {
       pricedRequests++;
-      const input = Math.max(0, event.tokens.input_tokens - event.tokens.cache_read_tokens - event.tokens.cache_creation_tokens);
-      row.estimatedCost += (input * price.prompt + event.tokens.output_tokens * price.completion
-        + event.tokens.cache_read_tokens * price.cacheRead + event.tokens.cache_creation_tokens * price.cacheCreation) / 1_000_000;
+      const input = Math.max(0, t.input_tokens - t.cache_read_tokens - t.cache_creation_tokens);
+      row.estimatedCost += (input * price.prompt + t.output_tokens * price.completion + t.cache_read_tokens * price.cacheRead + t.cache_creation_tokens * price.cacheCreation) / 1_000_000;
     }
-    rows.set(event.model, row);
+    rows.set(model, row);
   }
-  return { rows: [...rows.values()], totalCost: [...rows.values()].reduce((sum, row) => sum + row.estimatedCost, 0),
-    totalRequests: events.length, pricedRequests, savedPrices: prices.length };
+  const list = [...rows.values()];
+  return { rows: list, totalCost: list.reduce((s, r) => s + r.estimatedCost, 0), totalRequests: events.length, pricedRequests, savedPrices: prices.length };
 }
 
 export function mockUsageAnalysis(events: UsageRecord[]): UsageAnalysis {
-  const category = (key: (event: UsageRecord) => string, label: (event: UsageRecord) => string) => {
-    const groups = new Map<string, { key: string; label: string; requests: number; failures: number; tokens: number; provider: string }>();
-    for (const event of events) {
-      const id = key(event);
-      const row = groups.get(id) ?? { key: id, label: label(event), requests: 0, failures: 0, tokens: 0, provider: event.provider };
+  const group = (key: (e: UsageRecord) => string, label: (e: UsageRecord) => string) => {
+    const map = new Map<string, { key: string; label: string; requests: number; failures: number; tokens: number; provider: string }>();
+    for (const e of events) {
+      const id = key(e);
+      const row = map.get(id) ?? { key: id, label: label(e), requests: 0, failures: 0, tokens: 0, provider: e.provider };
       row.requests++;
-      row.failures += Number(event.failed && !event.canceled);
-      row.tokens += event.tokens.total_tokens;
-      groups.set(id, row);
+      row.failures += Number(e.failed && !e.canceled);
+      row.tokens += e.tokens.total_tokens;
+      map.set(id, row);
     }
-    return [...groups.values()];
+    return [...map.values()];
   };
   return {
-    models: category(event => event.model, event => event.model),
-    providers: category(event => event.provider, event => event.provider),
-    sources: category(event => event.source, event => event.source_display),
-    apiKeys: category(event => event.api_key_hash, event => event.api_key_remark || event.api_key_display),
-    upstreams: category(event => `auth:${event.auth_index}`, event => event.source_display),
+    models: group((e) => e.model, (e) => e.model),
+    providers: group((e) => e.provider, (e) => e.provider),
+    sources: group((e) => e.source, (e) => e.source_display),
+    apiKeys: group((e) => e.api_key_hash, (e) => e.api_key_remark || e.api_key_display),
+    upstreams: group((e) => `auth:${e.auth_index}`, (e) => e.source_display),
   };
 }
 
 export function mockUsageOverview(events: UsageRecord[], prices: ModelPrice[], speedMode?: unknown): UsageOverview {
-  const sum = (read: (event: UsageRecord) => number) => events.reduce((total, event) => total + read(event), 0);
-  const successCount = events.filter(event => !event.failed && !event.canceled).length;
-  const completedCount = events.filter(event => !event.canceled).length;
-  const inputTokens = sum(event => event.tokens.input_tokens);
-  const cacheReadTokens = sum(event => event.tokens.cache_read_tokens);
+  const sum = (read: (e: UsageRecord) => number) => events.reduce((t, e) => t + read(e), 0);
+  const successCount = events.filter((e) => !e.failed && !e.canceled).length;
+  const completedCount = events.filter((e) => !e.canceled).length;
+  const inputTokens = sum((e) => e.tokens.input_tokens);
+  const cacheReadTokens = sum((e) => e.tokens.cache_read_tokens);
+  const pad = (n: number) => String(n).padStart(2, '0');
   const timeline = new Map<string, UsageOverview['timeline'][number]>();
-  for (const event of events) {
-    const date = new Date(event.timestamp);
-    const hour = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0'), String(date.getHours()).padStart(2, '0')].join('-');
-    const point = timeline.get(hour) ?? { hour, requests: 0, success: 0, failure: 0, canceled: 0, tokens: 0, models: [] };
-    point.requests++;
-    point.success += Number(!event.failed && !event.canceled);
-    point.failure += Number(event.failed && !event.canceled);
-    point.canceled += Number(event.canceled);
-    point.tokens += event.tokens.total_tokens;
-    const model = point.models!.find(model => model.key === event.model);
-    if (model) { model.tokens += event.tokens.total_tokens; model.requests = (model.requests ?? 0) + 1; }
-    else point.models!.push({ key: event.model, label: event.model, tokens: event.tokens.total_tokens, requests: 1 });
-    timeline.set(hour, point);
+  for (const e of events) {
+    const d = new Date(e.timestamp);
+    const hour = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}`;
+    const pt = timeline.get(hour) ?? { hour, requests: 0, success: 0, failure: 0, canceled: 0, tokens: 0, models: [] };
+    pt.requests++;
+    pt.success += Number(!e.failed && !e.canceled);
+    pt.failure += Number(e.failed && !e.canceled);
+    pt.canceled += Number(e.canceled);
+    pt.tokens += e.tokens.total_tokens;
+    const m = pt.models!.find((x) => x.key === e.model);
+    if (m) { m.tokens += e.tokens.total_tokens; m.requests = (m.requests ?? 0) + 1; }
+    else pt.models!.push({ key: e.model, label: e.model, tokens: e.tokens.total_tokens, requests: 1 });
+    timeline.set(hour, pt);
   }
-  const samples = events.filter(event => !event.failed && !event.canceled && event.tokens.output_tokens > 0
-    && event.latency_ms > (speedMode === 'ttft' ? event.ttft_ms ?? event.latency_ms : 0));
-  const seconds = samples.reduce((total, event) => total + (event.latency_ms - (speedMode === 'ttft' ? event.ttft_ms ?? 0 : 0)) / 1000, 0);
-  const recent = events.filter(event => Date.parse(event.timestamp) >= Date.now() - 60_000);
+  const samples = events.filter((e) => !e.failed && !e.canceled && e.tokens.output_tokens > 0 && e.latency_ms > (speedMode === 'ttft' ? e.ttft_ms ?? e.latency_ms : 0));
+  const seconds = samples.reduce((t, e) => t + (e.latency_ms - (speedMode === 'ttft' ? e.ttft_ms ?? 0 : 0)) / 1000, 0);
+  const recent = events.filter((e) => Date.parse(e.timestamp) >= Date.now() - 60_000);
   const pricing = mockUsagePricing(events, prices);
-  return { totalRequests: events.length, successCount, failureCount: events.filter(event => event.failed && !event.canceled).length,
-    canceledCount: events.filter(event => event.canceled).length, successRate: completedCount ? successCount / completedCount * 100 : 0,
-    inputTokens, outputTokens: sum(event => event.tokens.output_tokens), reasoningTokens: sum(event => event.tokens.reasoning_tokens),
-    cacheReadTokens, cacheCreationTokens: sum(event => event.tokens.cache_creation_tokens), totalTokens: sum(event => event.tokens.total_tokens),
-    rpm: recent.length, tpm: recent.reduce((total, event) => total + event.tokens.total_tokens, 0),
-    tps: seconds ? samples.reduce((total, event) => total + event.tokens.output_tokens, 0) / seconds : 0, tpsSampleCount: samples.length,
-    averageLatencyMs: events.length ? sum(event => event.latency_ms) / events.length : 0,
+  return {
+    totalRequests: events.length, successCount, failureCount: events.filter((e) => e.failed && !e.canceled).length,
+    canceledCount: events.filter((e) => e.canceled).length, successRate: completedCount ? (successCount / completedCount) * 100 : 0,
+    inputTokens, outputTokens: sum((e) => e.tokens.output_tokens), reasoningTokens: sum((e) => e.tokens.reasoning_tokens),
+    cacheReadTokens, cacheCreationTokens: sum((e) => e.tokens.cache_creation_tokens), totalTokens: sum((e) => e.tokens.total_tokens),
+    rpm: recent.length, tpm: recent.reduce((t, e) => t + e.tokens.total_tokens, 0),
+    tps: seconds ? samples.reduce((t, e) => t + e.tokens.output_tokens, 0) / seconds : 0, tpsSampleCount: samples.length,
+    averageLatencyMs: events.length ? sum((e) => e.latency_ms) / events.length : 0,
     cacheHitRate: inputTokens ? cacheReadTokens / inputTokens : 0, estimatedCost: pricing.totalCost, pricedRequests: pricing.pricedRequests,
-    timeline: [...timeline.values()].sort((a, b) => a.hour.localeCompare(b.hour)) };
+    timeline: [...timeline.values()].sort((a, b) => a.hour.localeCompare(b.hour)),
+  };
 }

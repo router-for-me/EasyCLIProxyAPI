@@ -2,7 +2,6 @@ import { pluginsApi, pluginStoreApi, type PluginListResponse, type PluginStoreIn
 
 export type PluginActionStatus = 'ready' | 'globalDisabled' | 'restart' | 'pending' | 'cancelled';
 
-/** A successful write is not evidence that the runtime has applied it. */
 export async function waitForPluginAction(
   check: () => Promise<PluginActionStatus>,
   cancelled: () => boolean = () => false,
@@ -28,19 +27,17 @@ export function pluginToggleStatus(response: PluginListResponse, id: string, ena
 }
 
 export const waitForPluginToggle = (id: string, enabled: boolean, cancelled: () => boolean) =>
-  waitForPluginAction(async () => pluginToggleStatus(await pluginsApi.list(), id, enabled), cancelled);
+  waitForPluginAction(async () => pluginToggleStatus(await pluginsApi.list({ force: true }), id, enabled), cancelled);
 
 export async function waitForPluginInstall(result: PluginStoreInstallResult, cancelled: () => boolean): Promise<PluginActionStatus> {
-  // A restart is authoritative: polling cannot make a restart-required install active.
   if (result.restartRequired) return 'restart';
+  const normVer = (v: string) => v.replace(/^[vV](?=\d)/, '');
   return waitForPluginAction(async () => {
     const response = await pluginStoreApi.list();
     const plugin = response.plugins.find(item => item.id === result.id && item.sourceId === result.sourceId);
     if (!plugin?.installed || !plugin.configured) return 'pending';
-    const normalize = (version: string) => version.replace(/^[vV](?=\d)/, '');
-    if (result.version && normalize(plugin.installedVersion) !== normalize(result.version)) return 'pending';
+    if (result.version && normVer(plugin.installedVersion) !== normVer(result.version)) return 'pending';
     if (!response.pluginsEnabled) return 'globalDisabled';
-    if (!plugin.enabled) return 'ready';
-    return plugin.registered && plugin.effectiveEnabled ? 'ready' : 'pending';
+    return !plugin.enabled || (plugin.registered && plugin.effectiveEnabled) ? 'ready' : 'pending';
   }, cancelled);
 }

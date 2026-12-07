@@ -2,10 +2,10 @@ import type { ModelOption } from './modelService';
 
 const normalized = (value: string) => value.trim().toLocaleLowerCase();
 
-const matchScore = (model: ModelOption, query: string) => {
+const matchScore = (model: ModelOption, query: string): number => {
+  if (!query) return 10;
   const name = normalized(model.name);
   const alias = normalized(model.alias ?? '');
-  if (!query) return 10;
   if (name === query) return 0;
   if (alias === query) return 1;
   if (name.startsWith(query)) return 2;
@@ -20,39 +20,23 @@ export function filterAgentModels(models: ModelOption[], search: string): ModelO
   return models
     .map((model, index) => ({ model, index, score: matchScore(model, query) }))
     .filter((item) => Number.isFinite(item.score))
-    .sort((left, right) => (
-      left.score - right.score
-      || left.model.name.localeCompare(right.model.name, undefined, { sensitivity: 'base' })
-      || left.index - right.index
-    ))
+    .sort((l, r) => l.score - r.score || l.model.name.localeCompare(r.model.name, undefined, { sensitivity: 'base' }) || l.index - r.index)
     .map((item) => item.model);
 }
 
-export function filterAgentModelsByAlias(
-  models: ModelOption[],
-  aliasesOnly: boolean,
-): ModelOption[] {
-  // An alias does not make its source model unavailable.
-  return models.filter((model) => Boolean(model.isAlias) === aliasesOnly);
-}
+export const filterAgentModelsByAlias = (models: ModelOption[], aliasesOnly: boolean): ModelOption[] =>
+  models.filter((model) => Boolean(model.isAlias) === aliasesOnly);
 
-export function resolveAgentModelForAliasMode(
-  models: ModelOption[],
-  current: string,
-  aliasesOnly: boolean,
-): string {
+export function resolveAgentModelForAliasMode(models: ModelOption[], current: string, aliasesOnly: boolean): string {
   const candidates = filterAgentModelsByAlias(models, aliasesOnly);
   const selected = findAgentModel(models, current);
-  if (selected && candidates.some((candidate) => normalized(candidate.name) === normalized(selected.name))) {
-    return selected.name;
-  }
-
+  if (selected && candidates.some((c) => normalized(c.name) === normalized(selected.name))) return selected.name;
   if (selected && aliasesOnly) {
-    const alias = candidates.find((candidate) => normalized(candidate.alias ?? '') === normalized(selected.name));
+    const alias = candidates.find((c) => normalized(c.alias ?? '') === normalized(selected.name));
     if (alias) return alias.name;
   }
   if (selected?.isAlias && !aliasesOnly) {
-    const original = candidates.find((candidate) => normalized(candidate.name) === normalized(selected.alias ?? ''));
+    const original = candidates.find((c) => normalized(c.name) === normalized(selected.alias ?? ''));
     if (original) return original.name;
   }
   return candidates[0]?.name ?? '';
@@ -60,24 +44,16 @@ export function resolveAgentModelForAliasMode(
 
 export function hasExactAgentModel(models: ModelOption[], value: string): boolean {
   const query = normalized(value);
-  if (!query) return false;
-  return models.some((model) => (
-    normalized(model.name) === query || normalized(model.alias ?? '') === query
-  ));
+  return Boolean(query) && models.some((m) => normalized(m.name) === query || normalized(m.alias ?? '') === query);
 }
 
-export function agentModelAlias(models: ModelOption[], value: string): string {
-  const query = normalized(value);
-  return models.find((model) => normalized(model.name) === query)?.alias ?? '';
-}
+export const agentModelAlias = (models: ModelOption[], value: string): string =>
+  findAgentModel(models, value)?.alias ?? '';
 
 export function findAgentModel(models: ModelOption[], value: string): ModelOption | null {
   const query = normalized(value);
-  if (!query) return null;
-  return models.find((model) => normalized(model.name) === query) ?? null;
+  return query ? models.find((m) => normalized(m.name) === query) ?? null : null;
 }
 
-export function resolveAgentModelSelection(models: ModelOption[], previous: string): string {
-  // A refresh may temporarily omit a model; only default when no choice exists.
-  return findAgentModel(models, previous)?.name ?? (previous.trim() || models[0]?.name.trim() || '');
-}
+export const resolveAgentModelSelection = (models: ModelOption[], previous: string): string =>
+  findAgentModel(models, previous)?.name ?? (previous.trim() || models[0]?.name.trim() || '');

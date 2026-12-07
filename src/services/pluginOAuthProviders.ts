@@ -1,5 +1,7 @@
 import type { PluginListEntry } from './plugins';
 
+const VALID_PROVIDER = /^[a-z0-9-]+$/;
+
 /** OAuth providers are declared by the running plugins, independently of their IDs or menus. */
 export function collectPluginOAuthProviders(
   plugins: PluginListEntry[],
@@ -7,44 +9,26 @@ export function collectPluginOAuthProviders(
 ): PluginListEntry[] {
   const seen = new Set(builtInProviderIds);
   const result: PluginListEntry[] = [];
+  const accept = (id: string | undefined): id is string => Boolean(id && VALID_PROVIDER.test(id) && !seen.has(id) && seen.add(id));
   for (const plugin of plugins) {
     if (!plugin.effectiveEnabled || !plugin.supportsOAuth) continue;
-    if (plugin.oauthProviderEntries && plugin.oauthProviderEntries.length > 0) {
-      for (const entry of plugin.oauthProviderEntries) {
-        const id = entry.identifier;
-        if (!id || !/^[a-z0-9-]+$/.test(id) || seen.has(id)) continue;
-        seen.add(id);
+    if (plugin.oauthProviderEntries?.length) {
+      for (const e of plugin.oauthProviderEntries) {
+        if (!accept(e.identifier)) continue;
         result.push({
-          ...plugin,
-          oauthProvider: id,
-          logo: entry.logo || plugin.logo,
+          ...plugin, oauthProvider: e.identifier, logo: e.logo || plugin.logo,
           metadata: {
-            name: entry.name || plugin.metadata?.name || plugin.id,
-            version: plugin.metadata?.version ?? '',
-            author: plugin.metadata?.author ?? '',
-            githubRepository: plugin.metadata?.githubRepository ?? '',
-            logo: entry.logo || plugin.metadata?.logo || plugin.logo,
-            configFields: plugin.metadata?.configFields ?? plugin.configFields,
+            name: e.name || plugin.metadata?.name || plugin.id, version: plugin.metadata?.version ?? '',
+            author: plugin.metadata?.author ?? '', githubRepository: plugin.metadata?.githubRepository ?? '',
+            logo: e.logo || plugin.metadata?.logo || plugin.logo, configFields: plugin.metadata?.configFields ?? plugin.configFields,
           },
         });
       }
-      continue;
+    } else if (plugin.oauthProviders?.length) {
+      for (const id of plugin.oauthProviders) if (accept(id)) result.push({ ...plugin, oauthProvider: id });
+    } else if (accept(plugin.oauthProvider)) {
+      result.push(plugin);
     }
-    if (plugin.oauthProviders && plugin.oauthProviders.length > 0) {
-      for (const id of plugin.oauthProviders) {
-        if (!id || !/^[a-z0-9-]+$/.test(id) || seen.has(id)) continue;
-        seen.add(id);
-        result.push({
-          ...plugin,
-          oauthProvider: id,
-        });
-      }
-      continue;
-    }
-    const provider = plugin.oauthProvider;
-    if (!provider || !/^[a-z0-9-]+$/.test(provider) || seen.has(provider)) continue;
-    seen.add(provider);
-    result.push(plugin);
   }
   return result;
 }

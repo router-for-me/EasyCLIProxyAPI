@@ -10,13 +10,7 @@ import {
 } from '../services/autoUpdate';
 import './AutoUpdatePanel.css';
 
-type AutoUpdatePanelProps = {
-  /** Renders as an inset block instead of a standalone card. */
-  embedded?: boolean;
-  hostOnly?: boolean;
-  /** Application capability is informational; core updates are configured independently. */
-  appUnavailableHint?: string;
-};
+type AutoUpdatePanelProps = { embedded?: boolean; hostOnly?: boolean; appUnavailableHint?: string };
 
 export function AutoUpdatePanel({ embedded = false, hostOnly = false, appUnavailableHint }: AutoUpdatePanelProps = {}) {
   const { t } = useI18n();
@@ -29,10 +23,12 @@ export function AutoUpdatePanel({ embedded = false, hostOnly = false, appUnavail
   const revision = useRef(0);
   const mounted = useRef(false);
   const mutating = useRef(false);
+
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; ++revision.current; };
   }, []);
+
   useEffect(() => {
     if (hostOnly) return;
     let pending = false;
@@ -40,66 +36,69 @@ export function AutoUpdatePanel({ embedded = false, hostOnly = false, appUnavail
       if (pending || mutating.current) return;
       pending = true;
       const epoch = revision.current;
-      void getAutoUpdateStatus().then(result => {
+      void getAutoUpdateStatus().then((result) => {
         if (!mounted.current || epoch !== revision.current) return;
-        setStatus(result);
-        setReadError('');
-        setDraft(current => current ?? result.settings);
-      }).catch(nextError => {
-        if (mounted.current && epoch === revision.current) setReadError(String(nextError));
-      }).finally(() => { pending = false; });
+        setStatus(result); setReadError(''); setDraft((c) => c ?? result.settings);
+      }).catch((e) => { if (mounted.current && epoch === revision.current) setReadError(String(e)); })
+        .finally(() => { pending = false; });
     }, 5000);
     return () => { ++revision.current; stop(); };
   }, [hostOnly]);
 
   const action = async (operation: () => Promise<AutoUpdateStatus>, replaceDraft = false) => {
-    ++revision.current;
-    mutating.current = true;
-    setSaving(true); setError('');
+    ++revision.current; mutating.current = true; setSaving(true); setError('');
     try {
       const result = await operation();
-      if (mounted.current) {
-        setStatus(result);
-        if (replaceDraft) setDraft(result.settings);
-      }
-    } catch (nextError) { if (mounted.current) setError(String(nextError)); }
+      if (mounted.current) { setStatus(result); if (replaceDraft) setDraft(result.settings); }
+    } catch (e) { if (mounted.current) setError(String(e)); }
     finally { mutating.current = false; ++revision.current; if (mounted.current) setSaving(false); }
   };
+
   const save = () => {
     if (!draft) return;
     const invalid = validateAutoUpdateSettings(draft);
     if (invalid) { setError(t(invalid)); return; }
     void action(() => saveAutoUpdateSettings(draft), true);
   };
-  const change = (patch: Partial<AutoUpdateSettings>) => setDraft(current => current ? { ...current, ...patch } : current);
-  const dirty = Boolean(draft && JSON.stringify(draft) !== JSON.stringify(status?.settings));
-  const disabled = saving || !draft || status?.phase === 'installing';
-  return <section className={`auto-update-panel${embedded ? ' auto-update-panel-inset' : ' surface-panel'}`} aria-label={t('autoUpdate.title')}>
-    {/* Off is the common state, so the card shows only the label and its switch. */}
-    <div className="auto-update-row">
-      <label className="auto-update-title" htmlFor={switchId}>{t('autoUpdate.title')}</label>
-      <Switch id={switchId} size="sm" checked={draft?.enabled ?? false} onChange={event => change({ enabled: event.target.checked })}
-        aria-label={t('autoUpdate.enabled')} title={t('autoUpdate.enabled')} disabled={Boolean(disabled)} />
-      {draft?.enabled ? <fieldset disabled={Boolean(disabled)} className="auto-update-fields">
-        <legend className="sr-only">{t('autoUpdate.settings')}</legend>
-        <div className="auto-update-targets">
-          <Checkbox inputClassName="auto-update-checkbox" checked={draft.updateApp} onChange={event => change({ updateApp: event.target.checked })} label={t('autoUpdate.app')} />
-          <Checkbox inputClassName="auto-update-checkbox" checked={draft.updateCore} onChange={event => change({ updateCore: event.target.checked })} label={t('autoUpdate.core')} />
+  const change = (patch: Partial<AutoUpdateSettings>) => setDraft((c) => (c ? { ...c, ...patch } : c));
+  const dirty = Boolean(draft && status?.settings && (
+    draft.enabled !== status.settings.enabled || draft.updateApp !== status.settings.updateApp || draft.updateCore !== status.settings.updateCore
+  ));
+  const disabled = Boolean(saving || !draft || status?.phase === 'installing');
+
+  return (
+    <section className={`auto-update-panel${embedded ? ' auto-update-panel-inset' : ' surface-panel'}`} aria-label={t('autoUpdate.title')}>
+      <div className="auto-update-row">
+        <label className="auto-update-title" htmlFor={switchId}>{t('autoUpdate.title')}</label>
+        <Switch id={switchId} size="sm" checked={draft?.enabled ?? false} onChange={(e) => change({ enabled: e.target.checked })}
+          aria-label={t('autoUpdate.enabled')} title={t('autoUpdate.enabled')} disabled={disabled} />
+        {draft?.enabled ? (
+          <fieldset disabled={disabled} className="auto-update-fields">
+            <legend className="sr-only">{t('autoUpdate.settings')}</legend>
+            <div className="auto-update-targets">
+              <Checkbox inputClassName="auto-update-checkbox" checked={draft.updateApp} onChange={(e) => change({ updateApp: e.target.checked })} label={t('autoUpdate.app')} />
+              <Checkbox inputClassName="auto-update-checkbox" checked={draft.updateCore} onChange={(e) => change({ updateCore: e.target.checked })} label={t('autoUpdate.core')} />
+            </div>
+          </fieldset>
+        ) : null}
+        {status?.phase === 'failed' && draft?.enabled ? (
+          <button type="button" className="link-button" disabled={disabled} onClick={() => void action(retryAutoUpdate)}>{t('autoUpdate.retry')}</button>
+        ) : null}
+        {dirty ? (
+          <div className="auto-update-actions">
+            <button type="button" className="primary-button compact-button" disabled={disabled} onClick={save}>{t('common.save')}</button>
+          </div>
+        ) : null}
+      </div>
+      <p className="auto-update-note">{appUnavailableHint || t('autoUpdate.hint')}</p>
+      <InlineNotice notice={error || readError ? { owner: 'auto-update-settings', message: error || readError, tone: 'error' } : null} onDismiss={() => { setError(''); setReadError(''); }} />
+      {draft && status?.settings.enabled ? (
+        <div className="auto-update-status" aria-live="polite">
+          <strong>{t(`autoUpdate.phase.${status.phase}`)}</strong>
+          {status.version ? <span>{t(status.target === 'core' ? 'autoUpdate.core' : 'autoUpdate.app')} {status.version}</span> : null}
         </div>
-      </fieldset> : null}
-      {status?.phase === 'failed' && draft?.enabled ? <button type="button" className="link-button" disabled={Boolean(disabled)}
-        onClick={() => void action(retryAutoUpdate)}>{t('autoUpdate.retry')}</button> : null}
-      {/* Save follows the dirty state, so switching the master toggle off can still be committed. */}
-      {dirty ? <div className="auto-update-actions">
-        <button type="button" className="primary-button compact-button" disabled={Boolean(disabled)} onClick={save}>{t('common.save')}</button>
-      </div> : null}
-    </div>
-    <p className="auto-update-note">{appUnavailableHint || t('autoUpdate.hint')}</p>
-    <InlineNotice notice={error || readError ? { owner: 'auto-update-settings', message: error || readError, tone: 'error' } : null} onDismiss={() => { setError(''); setReadError(''); }} />
-    {draft && status?.settings.enabled ? <div className="auto-update-status" aria-live="polite">
-      <strong>{t(`autoUpdate.phase.${status.phase}`)}</strong>
-      {status?.version ? <span>{t(status.target === 'core' ? 'autoUpdate.core' : 'autoUpdate.app')} {status.version}</span> : null}
-    </div> : null}
-    <InlineNotice notice={status?.error ? { owner: 'auto-update-status', message: status.error, tone: 'error' } : null} />
-  </section>;
+      ) : null}
+      <InlineNotice notice={status?.error ? { owner: 'auto-update-status', message: status.error, tone: 'error' } : null} />
+    </section>
+  );
 }
