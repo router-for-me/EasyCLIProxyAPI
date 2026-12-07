@@ -1,37 +1,30 @@
 //! OpenAI-compatible / CPA API model discovery, chat & tool-calling probe,
 //! catalogue injection preview, and Cloud Proxy diagnostics reader.
 
+use crate::StrErr;
 use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use regex::Regex;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_CONTEXT_TOKENS: u32 = 512_000;
-pub(crate) const MIN_CONTEXT_TOKENS: u32 = 8_000;
-pub(crate) const MAX_CONTEXT_TOKENS: u32 = 10_000_000;
-const OUTPUT_TOKENS: u32 = 32_768;
-const GPT_OUTPUT_TOKENS: u32 = 128_000;
-const HOST_OUTPUT_RESERVE: u32 = 40_000;
-const MODEL_PREFIX: &str = "ecpa-ext-";
-const SLOT_FIRST: u32 = 1200;
+const MIN_CONTEXT_TOKENS: u32 = 8_000;
+const MAX_CONTEXT_TOKENS: u32 = 10_000_000;
+const VALID_REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const DEFAULT_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-pub(crate) const VALID_REASONING_EFFORTS: &[&str] = &[
-    "none", "minimal", "low", "medium", "high", "xhigh", "max",
-];
-
-pub(crate) const DEFAULT_REASONING_EFFORTS: &[&str] = &[
-    "low", "medium", "high", "xhigh", "max",
-];
+static DATE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d{4}-\d{2}-\d{2}$").expect("valid regex"));
+static GPT_LARGE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^gpt-([5-9]|\d{2,})").expect("valid regex"));
 
 pub(crate) fn default_reasoning_efforts() -> Vec<String> {
-    DEFAULT_REASONING_EFFORTS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    DEFAULT_REASONING_EFFORTS.iter().map(|s| (*s).to_string()).collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,6 +48,11 @@ pub(crate) struct ModelTestResult {
     pub response_preview: Option<String>,
     pub latency_ms: u64,
 }
+impl ModelTestResult {
+    fn new(ok: bool, mode: &str, wire_used: &str, message: impl Into<String>, response_preview: Option<String>, latency_ms: u64) -> Self {
+        Self { ok, mode: mode.into(), wire_used: wire_used.into(), message: message.into(), response_preview, latency_ms }
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,8 +72,8 @@ pub(crate) struct CataloguePreviewEntry {
     pub supports_thinking: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct ExternalCallRecord {
     pub at: Option<String>,
     pub model: Option<String>,
@@ -105,64 +103,36 @@ pub(crate) struct DiagnosticsSnapshot {
 
 pub(crate) fn normalize_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    let url = reqwest::Url::parse(trimmed)
-        .map_err(|_| format!("Invalid model endpoint URL: {trimmed:?}"))?;
-    let host = url.host_str().unwrap_or("");
-    let is_local = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    let url = reqwest::Url::parse(trimmed).map_err(|_| format!("Invalid model endpoint URL: {trimmed:?}"))?;
+    let is_local = matches!(url.host_str().unwrap_or(""), "localhost" | "127.0.0.1" | "::1" | "[::1]");
     if url.scheme() != "https" && !(url.scheme() == "http" && is_local) {
-        return Err("The model endpoint must use HTTPS or loopback HTTP".to_string());
+        return Err("The model endpoint must use HTTPS or loopback HTTP".into());
     }
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(
-            "The model endpoint must not contain credentials, a query, or a fragment".to_string(),
-        );
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
+        return Err("The model endpoint must not contain credentials, a query, or a fragment".into());
     }
-    Ok(url.as_str().trim_end_matches('/').to_string())
+    Ok(url.as_str().trim_end_matches('/').into())
 }
 
 pub(crate) fn normalize_reasoning_efforts(values: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in values {
-        let lower = item.trim().to_ascii_lowercase();
-        if VALID_REASONING_EFFORTS.contains(&lower.as_str()) && seen.insert(lower.clone()) {
-            out.push(lower);
-        }
-    }
-    out
+    values.iter().map(|s| s.trim().to_ascii_lowercase())
+        .filter(|l| VALID_REASONING_EFFORTS.contains(&l.as_str()) && seen.insert(l.clone()))
+        .collect()
 }
 
 pub(crate) fn validate_context_tokens(value: u32) -> Result<u32, String> {
     if !(MIN_CONTEXT_TOKENS..=MAX_CONTEXT_TOKENS).contains(&value) {
-        return Err(format!(
-            "Context window size must be between {}K and {}K",
-            MIN_CONTEXT_TOKENS / 1000,
-            MAX_CONTEXT_TOKENS / 1000
-        ));
+        return Err(format!("Context window size must be between {}K and {}K", MIN_CONTEXT_TOKENS / 1000, MAX_CONTEXT_TOKENS / 1000));
     }
     Ok(value)
 }
 
 pub(crate) fn known_reasoning_efforts(model: &str) -> Vec<String> {
-    let family = regex::Regex::new(r"-\d{4}-\d{2}-\d{2}$")
-        .ok()
-        .map(|re| re.replace(model, "").into_owned())
-        .unwrap_or_else(|| model.to_string());
-    let list: &[&str] = match family.as_str() {
-        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-astra" => {
-            &["low", "medium", "high", "xhigh", "max"]
-        }
-        "gpt-6.1-terra"
-        | "gpt-6-sol"
-        | "gpt-6-luna"
-        | "gpt-5.6"
-        | "gpt-5.6-sol"
-        | "gpt-5.6-terra"
-        | "gpt-5.6-luna" => &["none", "low", "medium", "high", "xhigh", "max"],
+    let list: &[&str] = match DATE_SUFFIX_RE.replace(model, "").as_ref() {
+        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-astra" => &["low", "medium", "high", "xhigh", "max"],
+        "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6" | "gpt-5.6-sol"
+        | "gpt-5.6-terra" | "gpt-5.6-luna" => &["none", "low", "medium", "high", "xhigh", "max"],
         "gpt-5.5" | "gpt-5.4" | "gpt-5.2" => &["none", "low", "medium", "high", "xhigh"],
         "gpt-5" | "gpt-5-mini" | "gpt-5-nano" => &["minimal", "low", "medium", "high"],
         "o3" | "o3-mini" | "o4-mini" => &["low", "medium", "high"],
@@ -171,778 +141,365 @@ pub(crate) fn known_reasoning_efforts(model: &str) -> Vec<String> {
     list.iter().map(|s| (*s).to_string()).collect()
 }
 
-pub(crate) fn uses_responses_api(
-    base_url: &str,
-    model: &str,
-    wire_mode: &str,
-    has_tools: bool,
-    effort: Option<&str>,
-) -> bool {
+fn uses_responses_api(base_url: &str, model: &str, wire_mode: &str, has_tools: bool) -> bool {
     match wire_mode {
         "responses" => true,
         "chat_completions" => false,
-        _ => {
-            let official_openai = reqwest::Url::parse(base_url)
-                .ok()
-                .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("api.openai.com"));
-            official_openai
-                && !known_reasoning_efforts(model).is_empty()
-                && (effort.is_some() || has_tools)
-        }
+        _ => has_tools
+            && reqwest::Url::parse(base_url).ok().is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("api.openai.com"))
+            && !known_reasoning_efforts(model).is_empty(),
     }
 }
 
-fn output_tokens_for(model: &str, context_tokens: u32) -> u32 {
-    let is_gpt_large = regex::Regex::new(r"(?i)^gpt-([5-9]|\d{2,})")
-        .ok()
-        .is_some_and(|re| re.is_match(model));
-    let limit = if is_gpt_large {
-        GPT_OUTPUT_TOKENS
-    } else {
-        OUTPUT_TOKENS
-    };
-    limit.min(context_tokens / 2)
-}
-
-fn title_case(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
-}
-
-pub(crate) fn build_catalogue_preview(
-    connections: &[super::ResolvedConnection],
-) -> Vec<CataloguePreviewEntry> {
-    let mut entries = Vec::new();
-    let mut slot = SLOT_FIRST;
-    for conn in connections {
-        if !conn.enabled {
-            continue;
-        }
-        let compact_id: String = conn.id.chars().filter(|&c| c != '-').take(12).collect();
-        let group = format!("{MODEL_PREFIX}{compact_id}");
-        let host_label = if conn.source == "cpa" {
-            "CPA".to_string()
-        } else {
-            reqwest::Url::parse(&conn.base_url)
-                .ok()
-                .and_then(|u| {
-                    let h = u.host_str()?.to_string();
-                    Some(match u.port() {
-                        Some(p) => format!("{h}:{p}"),
-                        None => h,
-                    })
-                })
-                .unwrap_or_else(|| conn.base_url.clone())
+pub(crate) fn build_catalogue_preview(connections: &[super::ResolvedConnection]) -> Vec<CataloguePreviewEntry> {
+    let (mut entries, mut slot) = (Vec::new(), 1200u32);
+    for conn in connections.iter().filter(|c| c.enabled) {
+        let group = format!("ecpa-ext-{}", conn.id.chars().filter(|&c| c != '-').take(12).collect::<String>());
+        let host = if conn.source == "cpa" { "CPA".into() } else {
+            reqwest::Url::parse(&conn.base_url).ok().and_then(|u| {
+                let h = u.host_str()?.to_string();
+                Some(u.port().map_or(h.clone(), |p| format!("{h}:{p}")))
+            }).unwrap_or_else(|| conn.base_url.clone())
         };
-        let base_label = match conn.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(name) => format!("{name} · {host_label}"),
-            None => format!("{} · {host_label}", conn.model),
-        };
-        let efforts = if !conn.reasoning_efforts.is_empty() {
-            conn.reasoning_efforts.clone()
-        } else {
-            known_reasoning_efforts(&conn.model)
-        };
+        let head = conn.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&conn.model);
+        let base_label = format!("{head} · {host}");
+        let efforts = if conn.reasoning_efforts.is_empty() { known_reasoning_efforts(&conn.model) } else { conn.reasoning_efforts.clone() };
         let context_tokens = conn.context_tokens.clamp(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS);
-        let max_output_tokens = output_tokens_for(&conn.model, context_tokens);
-        let max_tokens = context_tokens.saturating_add(max_output_tokens.max(HOST_OUTPUT_RESERVE));
-
-        if efforts.is_empty() {
+        let max_output_tokens = (if GPT_LARGE_RE.is_match(&conn.model) { 128_000 } else { 32_768 }).min(context_tokens / 2);
+        let max_tokens = context_tokens.saturating_add(max_output_tokens.max(40_000));
+        let opts: Vec<Option<String>> = if efforts.is_empty() { vec![None] } else { efforts.into_iter().map(Some).collect() };
+        for effort in opts {
+            let (id, display_name, supports_thinking) = match &effort {
+                Some(e) => {
+                    let mut ch = e.chars();
+                    let cap = ch.next().map_or_else(String::new, |c| c.to_uppercase().collect::<String>() + ch.as_str());
+                    (format!("{group}-{e}"), format!("{base_label} ({cap})"), true)
+                }
+                None => (group.clone(), base_label.clone(), false),
+            };
             entries.push(CataloguePreviewEntry {
-                id: group.clone(),
-                group_id: group,
-                connection_id: conn.id.clone(),
-                display_name: base_label,
-                placeholder_model: format!("MODEL_PLACEHOLDER_M{slot}"),
-                model: conn.model.clone(),
-                source: conn.source.clone(),
-                effort: None,
-                context_tokens,
-                max_tokens,
-                max_output_tokens,
-                supports_images: conn.supports_images,
-                supports_thinking: false,
+                id, group_id: group.clone(), connection_id: conn.id.clone(), display_name,
+                placeholder_model: format!("MODEL_PLACEHOLDER_M{slot}"), model: conn.model.clone(),
+                source: conn.source.clone(), effort, context_tokens, max_tokens, max_output_tokens,
+                supports_images: conn.supports_images, supports_thinking,
             });
             slot += 1;
-        } else {
-            for effort in efforts {
-                entries.push(CataloguePreviewEntry {
-                    id: format!("{group}-{effort}"),
-                    group_id: group.clone(),
-                    connection_id: conn.id.clone(),
-                    display_name: format!("{base_label} ({})", title_case(&effort)),
-                    placeholder_model: format!("MODEL_PLACEHOLDER_M{slot}"),
-                    model: conn.model.clone(),
-                    source: conn.source.clone(),
-                    effort: Some(effort),
-                    context_tokens,
-                    max_tokens,
-                    max_output_tokens,
-                    supports_images: conn.supports_images,
-                    supports_thinking: true,
-                });
-                slot += 1;
-            }
         }
     }
     entries
 }
 
-fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("ecpa-antigravity")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| format!("Failed to construct HTTP client: {e}"))
-}
-
-pub(crate) async fn discover_models(
-    base_url: &str,
-    api_key: Option<&str>,
-) -> Result<Vec<DiscoveredModel>, String> {
-    let base = normalize_base_url(base_url)?;
-    let url = format!("{base}/models");
-    let client = build_http_client(30)?;
-    let mut req = client.get(&url).header(ACCEPT, "application/json");
+async fn send_api_request(
+    url: &str, api_key: Option<&str>, accept: &str, timeout_secs: u64, json_body: Option<&Value>, err_prefix: &str,
+) -> Result<reqwest::Response, String> {
+    let client = ecpa_core::shared_http_client("", false, false)?;
+    let mut req = match json_body {
+        Some(body) => client.post(url).header(CONTENT_TYPE, "application/json").json(body),
+        None => client.get(url),
+    }
+    .timeout(Duration::from_secs(timeout_secs))
+    .header(USER_AGENT, "ecpa-antigravity")
+    .header(ACCEPT, accept);
     if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
         req = req.header(AUTHORIZATION, format!("Bearer {key}"));
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch models from {url}: {e}"))?;
+    let resp = req.send().await.ctx(&format!("Request to {url} failed"))?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        let detail = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|v| {
-                v.get("error")
-                    .and_then(|e| e.get("message"))
-                    .or_else(|| v.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
+        let detail = serde_json::from_str::<Value>(&body).ok()
+            .and_then(|v| v.get("error").and_then(|e| e.get("message")).or_else(|| v.get("message")).and_then(Value::as_str).map(str::to_string))
             .unwrap_or_default();
-        return Err(if detail.is_empty() {
-            format!("Failed to fetch models: HTTP {}", status.as_u16())
-        } else {
-            format!("Failed to fetch models: HTTP {} ({})", status.as_u16(), detail)
-        });
+        return Err(if detail.is_empty() { format!("{err_prefix}: HTTP {}", status.as_u16()) }
+            else { format!("{err_prefix}: HTTP {} ({})", status.as_u16(), detail.chars().take(400).collect::<String>()) });
     }
-    let json: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid model list JSON: {e}"))?;
-    let Some(data) = json.get("data").and_then(Value::as_array) else {
-        return Err("Provider returned an unsupported /models response format".to_string());
-    };
-    let mut map: BTreeMap<String, DiscoveredModel> = BTreeMap::new();
+    Ok(resp)
+}
+
+pub(crate) async fn discover_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<DiscoveredModel>, String> {
+    let url = format!("{}/models", normalize_base_url(base_url)?);
+    let json: Value = send_api_request(&url, api_key, "application/json", 30, None, "Failed to fetch models")
+        .await?.json().await.ctx("Invalid model list JSON")?;
+    let data = json.get("data").and_then(Value::as_array)
+        .ok_or_else(|| "Provider returned an unsupported /models response format".to_string())?;
+    let mut map = BTreeMap::new();
     for item in data {
-        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if map.contains_key(id) {
-            continue;
-        }
-        let efforts_raw: Vec<String> = item
-            .get("supported_reasoning_efforts")
-            .or_else(|| item.get("reasoning_efforts"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let reasoning_efforts = normalize_reasoning_efforts(&efforts_raw);
-        let context_tokens = item
-            .get("context_window")
-            .or_else(|| item.get("context_length"))
-            .or_else(|| item.get("max_context_length"))
-            .and_then(Value::as_u64)
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue; };
+        if map.contains_key(id) { continue; }
+        let efforts_raw: Vec<String> = item.get("supported_reasoning_efforts").or_else(|| item.get("reasoning_efforts"))
+            .and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let context_tokens = ["context_window", "context_length", "max_context_length"].into_iter()
+            .find_map(|k| item.get(k).and_then(Value::as_u64))
             .and_then(|n| u32::try_from(n).ok())
             .filter(|&n| (MIN_CONTEXT_TOKENS..=MAX_CONTEXT_TOKENS).contains(&n));
-        map.insert(
-            id.to_string(),
-            DiscoveredModel {
-                id: id.to_string(),
-                reasoning_efforts,
-                context_tokens,
-            },
-        );
+        map.insert(id.to_string(), DiscoveredModel { id: id.into(), reasoning_efforts: normalize_reasoning_efforts(&efforts_raw), context_tokens });
     }
     Ok(map.into_values().collect())
 }
 
-async fn read_sse_events(resp: reqwest::Response) -> Result<Vec<String>, String> {
-    let mut stream = resp.bytes_stream();
-    let mut buffer = String::new();
-    let mut events = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Stream read error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(pos) = find_sse_boundary(&buffer) {
-            let (idx, sep_len) = pos;
-            let raw_event = buffer[..idx].to_string();
-            buffer.drain(..idx + sep_len);
-            let data_lines: Vec<&str> = raw_event
-                .lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(|line| line.strip_prefix(' ').unwrap_or(line))
-                .collect();
-            if !data_lines.is_empty() {
-                let joined = data_lines.join("\n");
-                if joined == "[DONE]" {
-                    return Ok(events);
-                }
-                events.push(joined);
-            }
-        }
-    }
-    if !buffer.trim().is_empty() {
-        let data_lines: Vec<&str> = buffer
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|line| line.strip_prefix(' ').unwrap_or(line))
-            .collect();
-        if !data_lines.is_empty() {
-            let joined = data_lines.join("\n");
-            if joined != "[DONE]" {
-                events.push(joined);
-            }
-        }
-    }
-    Ok(events)
-}
-
 fn find_sse_boundary(s: &str) -> Option<(usize, usize)> {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
-            if i + 3 < bytes.len() && bytes[i + 2] == b'\r' && bytes[i + 3] == b'\n' {
-                return Some((i, 4));
-            }
-            if i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
-                return Some((i, 3));
-            }
-        } else if bytes[i] == b'\n' {
-            if bytes[i + 1] == b'\n' {
-                return Some((i, 2));
-            }
-            if i + 2 < bytes.len() && bytes[i + 1] == b'\r' && bytes[i + 2] == b'\n' {
-                return Some((i, 3));
-            }
+    let b = s.as_bytes();
+    for i in 0..b.len().saturating_sub(1) {
+        match (b[i], b[i + 1]) {
+            (b'\r', b'\n') if b.get(i + 2..i + 4) == Some(b"\r\n") => return Some((i, 4)),
+            (b'\r', b'\n') if b.get(i + 2) == Some(&b'\n') => return Some((i, 3)),
+            (b'\n', b'\n') => return Some((i, 2)),
+            (b'\n', b'\r') if b.get(i + 2) == Some(&b'\n') => return Some((i, 3)),
+            _ => {}
         }
-        i += 1;
     }
     None
 }
 
-async fn post_sse(
-    url: &str,
-    api_key: &str,
-    payload: &Value,
-) -> Result<Vec<String>, String> {
-    let client = build_http_client(60)?;
-    let mut req = client
-        .post(url)
-        .header(CONTENT_TYPE, "application/json")
-        .header(ACCEPT, "text/event-stream");
-    if !api_key.trim().is_empty() {
-        req = req.header(AUTHORIZATION, format!("Bearer {}", api_key.trim()));
+fn extract_sse_data(frame: &str) -> Option<String> {
+    let lines: Vec<&str> = frame.lines().filter_map(|l| l.strip_prefix("data:")).map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+async fn read_sse_events(resp: reqwest::Response) -> Result<Vec<String>, String> {
+    let (mut stream, mut buf, mut events) = (resp.bytes_stream(), String::new(), Vec::new());
+    while let Some(chunk) = stream.next().await {
+        buf.push_str(&String::from_utf8_lossy(&chunk.ctx("Stream read error")?));
+        while let Some((idx, sep)) = find_sse_boundary(&buf) {
+            let raw = buf[..idx].to_string();
+            buf.drain(..idx + sep);
+            if let Some(joined) = extract_sse_data(&raw) {
+                if joined == "[DONE]" { return Ok(events); }
+                events.push(joined);
+            }
+        }
     }
-    let resp = req
-        .json(payload)
-        .send()
-        .await
-        .map_err(|e| format!("Request to {url} failed: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let detail = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|v| {
-                v.get("error")
-                    .and_then(|e| e.get("message"))
-                    .or_else(|| v.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
-        return Err(if detail.is_empty() {
-            format!("Model provider returned HTTP {}", status.as_u16())
-        } else {
-            format!(
-                "Model provider returned HTTP {}: {}",
-                status.as_u16(),
-                detail.chars().take(400).collect::<String>()
-            )
-        });
-    }
-    read_sse_events(resp).await
+    if let Some(joined) = extract_sse_data(&buf).filter(|s| s != "[DONE]") { events.push(joined); }
+    Ok(events)
 }
 
 #[derive(Default)]
-struct ParsedToolCall {
-    id: String,
-    name: String,
-    arguments: String,
-}
+struct ParsedToolCall { id: String, name: String, arguments: String }
+struct StreamOutcome { text: String, tool_calls: Vec<ParsedToolCall>, finish_reason: Option<String> }
 
-struct StreamOutcome {
-    text: String,
-    tool_calls: Vec<ParsedToolCall>,
-    finish_reason: Option<String>,
-}
-
-fn parse_chat_completions_events(events: &[String]) -> Result<StreamOutcome, String> {
-    let mut text = String::new();
-    let mut calls: BTreeMap<usize, ParsedToolCall> = BTreeMap::new();
-    let mut finish_reason = None;
-
+fn parse_sse_outcome(events: &[String], use_responses: bool) -> Result<StreamOutcome, String> {
+    fn vstr<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(Value::as_str) }
+    let (mut text, mut finish_reason, mut calls_map, mut tool_calls) = (String::new(), None, BTreeMap::<usize, ParsedToolCall>::new(), Vec::new());
     for data in events {
-        let event: Value = serde_json::from_str(data)
-            .map_err(|_| "Model provider returned invalid JSON in SSE stream".to_string())?;
-        if let Some(err) = event.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Stream error");
-            return Err(format!("Model provider reported a stream error: {msg}"));
-        }
-        let choice = event
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|c| matches!(c.get("index").and_then(Value::as_u64), None | Some(0)))
-            });
-        if let Some(choice) = choice {
+        let ev: Value = serde_json::from_str(data).map_err(|_| "Model provider returned invalid JSON in SSE stream".to_string())?;
+        if !use_responses {
+            if let Some(err) = ev.get("error") {
+                return Err(format!("Model provider reported a stream error: {}", vstr(err, "message").unwrap_or("Stream error")));
+            }
+            let Some(choice) = ev.get("choices").and_then(Value::as_array)
+                .and_then(|a| a.iter().find(|c| matches!(c.get("index").and_then(Value::as_u64), None | Some(0)))) else { continue; };
             if let Some(delta) = choice.get("delta") {
-                if let Some(c) = delta.get("content").and_then(Value::as_str) {
-                    text.push_str(c);
-                }
-                if let Some(r) = delta.get("refusal").and_then(Value::as_str) {
-                    text.push_str(r);
-                }
-                if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
-                    for tc in tcs {
-                        let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let entry = calls.entry(idx).or_default();
-                        if let Some(id) = tc.get("id").and_then(Value::as_str) {
-                            entry.id.push_str(id);
-                        }
-                        if let Some(func) = tc.get("function") {
-                            if let Some(name) = func.get("name").and_then(Value::as_str) {
-                                entry.name.push_str(name);
-                            }
-                            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                                entry.arguments.push_str(args);
-                            }
-                        }
+                for k in ["content", "refusal"] { if let Some(s) = vstr(delta, k) { text.push_str(s); } }
+                for tc in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                    let e = calls_map.entry(tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize).or_default();
+                    if let Some(id) = vstr(tc, "id") { e.id.push_str(id); }
+                    if let Some(f) = tc.get("function") {
+                        if let Some(n) = vstr(f, "name") { e.name.push_str(n); }
+                        if let Some(a) = vstr(f, "arguments") { e.arguments.push_str(a); }
                     }
                 }
             }
-            if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
-                finish_reason = Some(fr.to_string());
-            }
-        }
-    }
-    Ok(StreamOutcome {
-        text,
-        tool_calls: calls.into_values().collect(),
-        finish_reason,
-    })
-}
-
-fn parse_responses_events(events: &[String]) -> Result<StreamOutcome, String> {
-    let mut text = String::new();
-    let mut tool_calls = Vec::new();
-    let mut finish_reason = None;
-
-    for data in events {
-        let event: Value = serde_json::from_str(data)
-            .map_err(|_| "Model provider returned invalid JSON in Responses SSE stream".to_string())?;
-        match event.get("type").and_then(Value::as_str) {
-            Some("response.output_text.delta" | "response.refusal.delta") => {
-                if let Some(d) = event.get("delta").and_then(Value::as_str) {
-                    text.push_str(d);
-                }
-            }
-            Some("response.completed" | "response.incomplete") => {
-                if let Some(resp) = event.get("response") {
-                    finish_reason = resp
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    if let Some(outputs) = resp.get("output").and_then(Value::as_array) {
-                        for item in outputs {
-                            if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                                tool_calls.push(ParsedToolCall {
-                                    id: item
-                                        .get("call_id")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    name: item
-                                        .get("name")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    arguments: item
-                                        .get("arguments")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("{}")
-                                        .to_string(),
-                                });
-                            }
+            if let Some(fr) = vstr(choice, "finish_reason") { finish_reason = Some(fr.into()); }
+        } else {
+            match vstr(&ev, "type") {
+                Some("response.output_text.delta" | "response.refusal.delta") => if let Some(d) = vstr(&ev, "delta") { text.push_str(d); },
+                Some("response.completed" | "response.incomplete") => if let Some(resp) = ev.get("response") {
+                    finish_reason = vstr(resp, "status").map(str::to_string);
+                    for item in resp.get("output").and_then(Value::as_array).into_iter().flatten() {
+                        if vstr(item, "type") == Some("function_call") {
+                            tool_calls.push(ParsedToolCall {
+                                id: vstr(item, "call_id").unwrap_or("").into(),
+                                name: vstr(item, "name").unwrap_or("").into(),
+                                arguments: vstr(item, "arguments").unwrap_or("{}").into(),
+                            });
                         }
                     }
+                },
+                Some("response.failed" | "error") => {
+                    let msg = ev.get("error").or_else(|| ev.get("response").and_then(|r| r.get("error")))
+                        .and_then(|e| vstr(e, "message")).unwrap_or("Responses API stream error");
+                    return Err(format!("Model provider reported a response error: {msg}"));
                 }
+                _ => {}
             }
-            Some("response.failed" | "error") => {
-                let msg = event
-                    .get("error")
-                    .or_else(|| event.get("response").and_then(|r| r.get("error")))
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Responses API stream error");
-                return Err(format!("Model provider reported a response error: {msg}"));
-            }
-            _ => {}
         }
     }
-    Ok(StreamOutcome {
-        text,
-        tool_calls,
-        finish_reason,
-    })
+    if !use_responses { tool_calls = calls_map.into_values().collect(); }
+    Ok(StreamOutcome { text, tool_calls, finish_reason })
 }
 
-pub(crate) async fn test_connection_chat(
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    wire_mode: &str,
-) -> Result<ModelTestResult, String> {
+async fn send_wire_probe(base: &str, api_key: &str, use_resp: bool, payload: &Value) -> Result<StreamOutcome, String> {
+    let url = format!("{base}/{}", if use_resp { "responses" } else { "chat/completions" });
+    let resp = send_api_request(&url, Some(api_key), "text/event-stream", 60, Some(payload), "Model provider returned").await?;
+    parse_sse_outcome(&read_sse_events(resp).await?, use_resp)
+}
+
+fn wire_payload(use_resp: bool, model: &str, items: Value, tools: Option<(Value, &str, bool)>) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("model".into(), json!(model));
+    obj.insert((if use_resp { "input" } else { "messages" }).into(), items);
+    obj.insert("stream".into(), json!(true));
+    if use_resp { obj.insert("store".into(), json!(false)); }
+    if let Some((schema, choice, disable_parallel)) = tools {
+        obj.insert("tools".into(), schema);
+        obj.insert("tool_choice".into(), json!(choice));
+        if use_resp && disable_parallel { obj.insert("parallel_tool_calls".into(), json!(false)); }
+    }
+    Value::Object(obj)
+}
+
+fn tool_schema(use_resp: bool) -> Value {
+    let (params, desc) = (json!({ "type": "object", "properties": {} }), "Read the short text generated for this connection test.");
+    if use_resp { json!([{ "type": "function", "name": "read_sample", "description": desc, "parameters": params, "strict": false }]) }
+    else { json!([{ "type": "function", "function": { "name": "read_sample", "description": desc, "parameters": params } }]) }
+}
+
+pub(crate) async fn test_connection_chat(base_url: &str, api_key: &str, model: &str, wire_mode: &str) -> Result<ModelTestResult, String> {
     let base = normalize_base_url(base_url)?;
-    let use_responses = uses_responses_api(&base, model, wire_mode, false, None);
-    let wire_used = if use_responses {
-        "responses"
-    } else {
-        "chat_completions"
-    };
+    let use_resp = uses_responses_api(&base, model, wire_mode, false);
+    let wire = if use_resp { "responses" } else { "chat_completions" };
     let started = Instant::now();
-    let outcome = if use_responses {
-        let payload = json!({
-            "model": model,
-            "input": [{ "role": "user", "content": "Reply with OK." }],
-            "store": false,
-            "stream": true
-        });
-        let events = post_sse(&format!("{base}/responses"), api_key, &payload).await?;
-        parse_responses_events(&events)?
-    } else {
-        let payload = json!({
-            "model": model,
-            "messages": [{ "role": "user", "content": "Reply with OK." }],
-            "stream": true
-        });
-        let events = post_sse(&format!("{base}/chat/completions"), api_key, &payload).await?;
-        parse_chat_completions_events(&events)?
-    };
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let payload = wire_payload(use_resp, model, json!([{ "role": "user", "content": "Reply with OK." }]), None);
+    let outcome = send_wire_probe(&base, api_key, use_resp, &payload).await?;
+    let ms = started.elapsed().as_millis() as u64;
     if outcome.finish_reason.is_none() {
-        return Ok(ModelTestResult {
-            ok: false,
-            mode: "chat".to_string(),
-            wire_used: wire_used.to_string(),
-            message: "Model stream ended before a finish event.".to_string(),
-            response_preview: None,
-            latency_ms,
-        });
+        return Ok(ModelTestResult::new(false, "chat", wire, "Model stream ended before a finish event.", None, ms));
     }
     let trimmed = outcome.text.trim();
     if trimmed.is_empty() {
-        return Ok(ModelTestResult {
-            ok: false,
-            mode: "chat".to_string(),
-            wire_used: wire_used.to_string(),
-            message: "Provider returned no text content.".to_string(),
-            response_preview: None,
-            latency_ms,
-        });
+        return Ok(ModelTestResult::new(false, "chat", wire, "Provider returned no text content.", None, ms));
     }
     let preview: String = trimmed.chars().take(200).collect();
-    Ok(ModelTestResult {
-        ok: true,
-        mode: "chat".to_string(),
-        wire_used: wire_used.to_string(),
-        message: preview.clone(),
-        response_preview: Some(preview),
-        latency_ms,
-    })
+    Ok(ModelTestResult::new(true, "chat", wire, preview.clone(), Some(preview), ms))
 }
 
-/// Verifies a full 2-turn tool call + tool result roundtrip against the target model.
-pub(crate) async fn test_connection_tools(
-    base_url: &str,
-    api_key: &str,
-    model: &str,
-    wire_mode: &str,
-) -> Result<ModelTestResult, String> {
+pub(crate) async fn test_connection_tools(base_url: &str, api_key: &str, model: &str, wire_mode: &str) -> Result<ModelTestResult, String> {
     let base = normalize_base_url(base_url)?;
-    let use_responses = uses_responses_api(&base, model, wire_mode, true, None);
-    let wire_used = if use_responses {
-        "responses"
-    } else {
-        "chat_completions"
-    };
+    let use_resp = uses_responses_api(&base, model, wire_mode, true);
+    let wire = if use_resp { "responses" } else { "chat_completions" };
     let started = Instant::now();
     let mut rand_bytes = [0u8; 8];
-    getrandom::fill(&mut rand_bytes).map_err(|e| format!("Failed to generate probe token: {e}"))?;
-    let hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let sample = format!("ecpa-probe-{hex}");
-
+    getrandom::fill(&mut rand_bytes).ctx("Failed to generate probe token")?;
+    let sample = format!("ecpa-probe-{}", rand_bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let prompt = "Call read_sample, then reply with the exact text returned by the tool.";
-    // The ACP bridge accepts automatic tool selection. The probe verifies the
-    // actual call and result below rather than requiring an unsupported mode.
-    // Keep the tool list active on the second turn so the pending ACP session
-    // continues with the same tool identity.
-    let acp = model.starts_with("acp/");
-    let first_tool_choice = if acp { "auto" } else { "required" };
-    let second_tool_choice = if acp { "auto" } else { "none" };
+    let (first_choice, second_choice) = if model.starts_with("acp/") { ("auto", "auto") } else { ("required", "none") };
+    let tools = tool_schema(use_resp);
 
-    // Turn 1: require calling read_sample
-    let first = if use_responses {
-        let payload = json!({
-            "model": model,
-            "input": [{ "role": "user", "content": prompt }],
-            "tools": [{
-                "type": "function",
-                "name": "read_sample",
-                "description": "Read the short text generated for this connection test.",
-                "parameters": { "type": "object", "properties": {} },
-                "strict": false
-            }],
-            "tool_choice": first_tool_choice,
-            "parallel_tool_calls": false,
-            "store": false,
-            "stream": true
-        });
-        let events = post_sse(&format!("{base}/responses"), api_key, &payload).await?;
-        parse_responses_events(&events)?
-    } else {
-        let payload = json!({
-            "model": model,
-            "messages": [{ "role": "user", "content": prompt }],
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "read_sample",
-                    "description": "Read the short text generated for this connection test.",
-                    "parameters": { "type": "object", "properties": {} }
-                }
-            }],
-            "tool_choice": first_tool_choice,
-            "stream": true
-        });
-        let events = post_sse(&format!("{base}/chat/completions"), api_key, &payload).await?;
-        parse_chat_completions_events(&events)?
-    };
-
+    let turn1 = wire_payload(use_resp, model, json!([{ "role": "user", "content": prompt }]), Some((tools.clone(), first_choice, true)));
+    let first = send_wire_probe(&base, api_key, use_resp, &turn1).await?;
     if first.tool_calls.len() != 1 || first.tool_calls[0].name != "read_sample" {
-        return Ok(ModelTestResult {
-            ok: false,
-            mode: "tools".to_string(),
-            wire_used: wire_used.to_string(),
-            message: "Model did not invoke the read_sample test tool as requested.".to_string(),
-            response_preview: None,
-            latency_ms: started.elapsed().as_millis() as u64,
-        });
+        return Ok(ModelTestResult::new(false, "tools", wire, "Model did not invoke the read_sample test tool as requested.", None, started.elapsed().as_millis() as u64));
     }
     let call = &first.tool_calls[0];
-    let parsed_args: Value =
-        serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments })
-            .unwrap_or(Value::Null);
+    let parsed_args: Value = serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments }).unwrap_or(Value::Null);
     if !parsed_args.as_object().is_some_and(|m| m.is_empty()) {
-        return Ok(ModelTestResult {
-            ok: false,
-            mode: "tools".to_string(),
-            wire_used: wire_used.to_string(),
-            message: "Model returned unexpected arguments for read_sample.".to_string(),
-            response_preview: None,
-            latency_ms: started.elapsed().as_millis() as u64,
-        });
+        return Ok(ModelTestResult::new(false, "tools", wire, "Model returned unexpected arguments for read_sample.", None, started.elapsed().as_millis() as u64));
     }
-    let call_id = if call.id.is_empty() {
-        "call_probe_1".to_string()
+    let call_id = if call.id.is_empty() { "call_probe_1" } else { call.id.as_str() };
+    let tool_out = serde_json::to_string(&json!({ "content": sample })).unwrap();
+    let turn2_items = if use_resp {
+        json!([
+            { "role": "user", "content": prompt },
+            { "type": "function_call", "call_id": call_id, "name": "read_sample", "arguments": "{}" },
+            { "type": "function_call_output", "call_id": call_id, "output": tool_out }
+        ])
     } else {
-        call.id.clone()
+        json!([
+            { "role": "user", "content": prompt },
+            { "role": "assistant", "content": Value::Null, "tool_calls": [{ "id": call_id, "type": "function", "function": { "name": "read_sample", "arguments": "{}" } }] },
+            { "role": "tool", "tool_call_id": call_id, "content": tool_out }
+        ])
     };
-
-    // Turn 2: return tool result and verify exact echo
-    let second = if use_responses {
-        let payload = json!({
-            "model": model,
-            "input": [
-                { "role": "user", "content": prompt },
-                {
-                    "type": "function_call",
-                    "call_id": call_id,
-                    "name": "read_sample",
-                    "arguments": "{}"
-                },
-                {
-                    "type": "function_call_output",
-                    "call_id": call_id,
-                    "output": serde_json::to_string(&json!({ "content": sample })).unwrap()
-                }
-            ],
-            "tools": [{
-                "type": "function",
-                "name": "read_sample",
-                "description": "Read the short text generated for this connection test.",
-                "parameters": { "type": "object", "properties": {} },
-                "strict": false
-            }],
-            "tool_choice": second_tool_choice,
-            "store": false,
-            "stream": true
-        });
-        let events = post_sse(&format!("{base}/responses"), api_key, &payload).await?;
-        parse_responses_events(&events)?
-    } else {
-        let payload = json!({
-            "model": model,
-            "messages": [
-                { "role": "user", "content": prompt },
-                {
-                    "role": "assistant",
-                    "content": Value::Null,
-                    "tool_calls": [{
-                        "id": call_id,
-                        "type": "function",
-                        "function": { "name": "read_sample", "arguments": "{}" }
-                    }]
-                },
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": serde_json::to_string(&json!({ "content": sample })).unwrap()
-                }
-            ],
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "read_sample",
-                    "description": "Read the short text generated for this connection test.",
-                    "parameters": { "type": "object", "properties": {} }
-                }
-            }],
-            "tool_choice": second_tool_choice,
-            "stream": true
-        });
-        let events = post_sse(&format!("{base}/chat/completions"), api_key, &payload).await?;
-        parse_chat_completions_events(&events)?
-    };
-
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let second = send_wire_probe(&base, api_key, use_resp, &wire_payload(use_resp, model, turn2_items, Some((tools, second_choice, false)))).await?;
     let passed = second.tool_calls.is_empty() && second.text.contains(&sample);
     let preview: String = second.text.trim().chars().take(200).collect();
-    Ok(ModelTestResult {
-        ok: passed,
-        mode: "tools".to_string(),
-        wire_used: wire_used.to_string(),
-        message: if passed {
-            "Tool call and result roundtrip succeeded.".to_string()
-        } else {
-            "Model did not echo the tool result sample accurately.".to_string()
-        },
-        response_preview: if preview.is_empty() { None } else { Some(preview) },
-        latency_ms,
-    })
+    let msg = if passed { "Tool call and result roundtrip succeeded." } else { "Model did not echo the tool result sample accurately." };
+    Ok(ModelTestResult::new(passed, "tools", wire, msg, (!preview.is_empty()).then_some(preview), started.elapsed().as_millis() as u64))
 }
 
-pub(crate) fn read_diagnostics(
-    diagnostics_dir: &Path,
-    connections: &[super::ResolvedConnection],
-) -> DiagnosticsSnapshot {
-    let inventory_path = diagnostics_dir.join("cloud-request-inventory.json");
-    let calls_path = diagnostics_dir.join("external-calls.jsonl");
-    let mut snapshot = DiagnosticsSnapshot {
-        inventory_path: inventory_path.to_string_lossy().into_owned(),
+fn json_field_present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let _ = serde::de::IgnoredAny::deserialize(d)?;
+    Ok(true)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalCallLine {
+    #[serde(default, deserialize_with = "json_field_present")]
+    variant: bool,
+    #[serde(flatten)]
+    record: ExternalCallRecord,
+}
+
+fn push_call_line(raw: &[u8], out: &mut Vec<ExternalCallRecord>) {
+    let trimmed = raw.trim_ascii();
+    if !trimmed.is_empty() {
+        if let Ok(parsed) = serde_json::from_slice::<ExternalCallLine>(trimmed) {
+            if !parsed.variant { out.push(parsed.record); }
+        }
+    }
+}
+
+/// Reads up to `limit` most recent non-variant call records via reverse chunked tail scanning.
+pub(crate) fn read_recent_external_calls(path: &Path, limit: usize) -> Vec<ExternalCallRecord> {
+    let (Ok(mut file), Ok(meta)) = (File::open(path), fs::metadata(path)) else { return Vec::new(); };
+    let (mut pos, mut records, mut carry, mut buf) = (meta.len(), Vec::with_capacity(limit), Vec::<u8>::new(), vec![0u8; 64 * 1024]);
+    while pos > 0 && records.len() < limit {
+        let to_read = (pos as usize).min(buf.len());
+        pos -= to_read as u64;
+        if file.seek(SeekFrom::Start(pos)).is_err() || file.read_exact(&mut buf[..to_read]).is_err() { break; }
+        let mut end = to_read;
+        for i in (0..to_read).rev() {
+            if buf[i] == b'\n' {
+                let seg = &buf[i + 1..end];
+                if carry.is_empty() {
+                    push_call_line(seg, &mut records);
+                } else {
+                    let line = [seg, &carry].concat();
+                    carry.clear();
+                    push_call_line(&line, &mut records);
+                }
+                if records.len() >= limit { return records; }
+                end = i;
+            }
+        }
+        if end > 0 { carry = [&buf[..end], &carry].concat(); }
+    }
+    if !carry.is_empty() && records.len() < limit { push_call_line(&carry, &mut records); }
+    records
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct InventoryCache { prompt_tokens: u64, cached_tokens: u64 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct InventoryEntry { count: u64, path: String, cache: Option<InventoryCache> }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct InventoryFile { updated_at: Option<String>, requests: Vec<InventoryEntry> }
+
+pub(crate) fn read_diagnostics(diagnostics_dir: &Path, connections: &[super::ResolvedConnection]) -> DiagnosticsSnapshot {
+    let (inv_path, calls_path) = (diagnostics_dir.join("cloud-request-inventory.json"), diagnostics_dir.join("external-calls.jsonl"));
+    let mut snap = DiagnosticsSnapshot {
+        inventory_path: inv_path.to_string_lossy().into_owned(),
         calls_path: calls_path.to_string_lossy().into_owned(),
         catalogue_preview: build_catalogue_preview(connections),
+        recent_calls: read_recent_external_calls(&calls_path, 50),
         ..Default::default()
     };
-
-    if let Ok(raw) = fs::read_to_string(&inventory_path) {
-        if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-            snapshot.updated_at = parsed
-                .get("updatedAt")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            if let Some(requests) = parsed.get("requests").and_then(Value::as_array) {
-                for entry in requests {
-                    let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0);
-                    snapshot.total_requests += count;
-                    let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
-                    if path.starts_with("/ecpa-external") {
-                        snapshot.external_requests += count;
-                        if let Some(cache) = entry.get("cache") {
-                            snapshot.prompt_tokens +=
-                                cache.get("promptTokens").and_then(Value::as_u64).unwrap_or(0);
-                            snapshot.cached_tokens +=
-                                cache.get("cachedTokens").and_then(Value::as_u64).unwrap_or(0);
-                        }
-                    }
-                }
-            }
-            if snapshot.prompt_tokens > 0 {
-                snapshot.cache_hit_rate =
-                    snapshot.cached_tokens as f64 / snapshot.prompt_tokens as f64;
+    if let Some(parsed) = fs::read_to_string(&inv_path).ok().and_then(|r| serde_json::from_str::<InventoryFile>(&r).ok()) {
+        snap.updated_at = parsed.updated_at;
+        for e in parsed.requests {
+            snap.total_requests += e.count;
+            if e.path.starts_with("/ecpa-external") {
+                snap.external_requests += e.count;
+                if let Some(c) = e.cache { snap.prompt_tokens += c.prompt_tokens; snap.cached_tokens += c.cached_tokens; }
             }
         }
+        if snap.prompt_tokens > 0 { snap.cache_hit_rate = snap.cached_tokens as f64 / snap.prompt_tokens as f64; }
     }
-
-    if let Ok(raw) = fs::read_to_string(&calls_path) {
-        let mut records = Vec::new();
-        for line in raw.lines().rev() {
-            if records.len() >= 50 {
-                break;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if v.get("variant").is_some() {
-                continue;
-            }
-            records.push(ExternalCallRecord {
-                at: v.get("at").and_then(Value::as_str).map(str::to_string),
-                model: v.get("model").and_then(Value::as_str).map(str::to_string),
-                session: v.get("session").and_then(Value::as_str).map(str::to_string),
-                request_type: v
-                    .get("requestType")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                user_turns: v.get("userTurns").and_then(Value::as_u64),
-                system_update: v.get("systemUpdate").and_then(Value::as_bool),
-                prompt_tokens: v.get("promptTokens").and_then(Value::as_u64),
-                cached_tokens: v.get("cachedTokens").and_then(Value::as_u64),
-                cache_write_tokens: v.get("cacheWriteTokens").and_then(Value::as_u64),
-            });
-        }
-        snapshot.recent_calls = records;
-    }
-
-    snapshot
+    snap
 }
 
 #[cfg(test)]
@@ -990,20 +547,16 @@ mod tests {
                             );
                         }
                         if path == "/v1/chat/completions" {
-                            let req_json: Value =
-                                serde_json::from_slice(&body_bytes).unwrap_or_default();
+                            let req_json: Value = serde_json::from_slice(&body_bytes).unwrap_or_default();
                             let messages = req_json["messages"].as_array().cloned().unwrap_or_default();
                             if req_json["model"].as_str().is_some_and(|model| model.starts_with("acp/"))
                                 && req_json.get("tools").is_some()
                             {
                                 assert_eq!(req_json["tool_choice"], "auto");
                             }
-                            let sse = if let Some(tool_msg) =
-                                messages.iter().find(|m| m["role"] == "tool")
-                            {
+                            let sse = if let Some(tool_msg) = messages.iter().find(|m| m["role"] == "tool") {
                                 let content_str = tool_msg["content"].as_str().unwrap_or("");
-                                let parsed: Value =
-                                    serde_json::from_str(content_str).unwrap_or_default();
+                                let parsed: Value = serde_json::from_str(content_str).unwrap_or_default();
                                 let sample = parsed["content"].as_str().unwrap_or("missing");
                                 format!(
                                     "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
@@ -1086,17 +639,19 @@ mod tests {
     #[test]
     fn catalogue_preview_assigns_placeholders_and_efforts() {
         let conns = vec![super::super::ResolvedConnection {
-            id: "11111111-2222-3333-4444-555555555555".to_string(),
-            source: "cpa".to_string(),
-            model: "gpt-5.4".to_string(),
-            display_name: None,
-            base_url: "http://127.0.0.1:8317/v1".to_string(),
+            core: super::super::ConnectionCore {
+                id: "11111111-2222-3333-4444-555555555555".to_string(),
+                source: "cpa".to_string(),
+                model: "gpt-5.4".to_string(),
+                display_name: None,
+                base_url: "http://127.0.0.1:8317/v1".to_string(),
+                wire_mode: "auto".to_string(),
+                context_tokens: 512_000,
+                reasoning_efforts: vec!["low".to_string(), "high".to_string()],
+                supports_images: true,
+                enabled: true,
+            },
             api_key: "123456".to_string(),
-            wire_mode: "auto".to_string(),
-            context_tokens: 512_000,
-            reasoning_efforts: vec!["low".to_string(), "high".to_string()],
-            supports_images: true,
-            enabled: true,
         }];
         let preview = build_catalogue_preview(&conns);
         assert_eq!(preview.len(), 2);
@@ -1108,5 +663,33 @@ mod tests {
         assert!(preview[0].supports_images);
         assert!(preview[0].supports_thinking);
         assert_eq!(preview[1].placeholder_model, "MODEL_PLACEHOLDER_M1201");
+    }
+
+    #[test]
+    fn reverse_tail_reader_handles_chunk_boundaries_variants_and_malformed_lines() {
+        let root = ecpa_core::unique_test_temp_path("cpa-agy-tail-jsonl");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("external-calls.jsonl");
+        let mut content = String::new();
+        for i in 0..800 {
+            if i % 5 == 0 {
+                content.push_str(&format!(r#"{{"variant":"system","hash":"h{i}","padding":"{}"}}"#, "x".repeat(120)));
+                content.push('\n');
+            }
+            content.push_str(&format!(
+                r#"{{"at":"2026-01-01T00:00:00Z","model":"m-{i}","session":"s-{i}","promptTokens":{i},"padding":"{}"}}"#,
+                "p".repeat(180)
+            ));
+            content.push_str(if i % 3 == 0 { "\r\n" } else { "\n" });
+        }
+        content.push_str("not valid json\n");
+        fs::write(&path, &content).unwrap();
+
+        let tail = read_recent_external_calls(&path, 50);
+        assert_eq!(tail.len(), 50);
+        assert_eq!(tail[0].model.as_deref(), Some("m-799"));
+        assert_eq!(tail[49].model.as_deref(), Some("m-750"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

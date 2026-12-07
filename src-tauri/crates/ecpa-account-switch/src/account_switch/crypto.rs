@@ -1,8 +1,7 @@
-use aes_gcm::{
-    aead::{Aead, KeyInit, Payload},
-    Aes256Gcm, Nonce,
-};
+use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use serde::Serialize;
+use serde_json::{Map, Value};
 use std::fs;
 use std::path::Path;
 
@@ -11,30 +10,26 @@ const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 
 pub(crate) fn fill_random_bytes(target: &mut [u8]) -> Result<(), String> {
-    getrandom::fill(target).map_err(|error| format!("Failed to generate random bytes: {error}"))
+    getrandom::fill(target).map_err(|e| format!("Failed to generate random bytes: {e}"))
 }
 
 pub(crate) fn write_atomic_secure(path: &Path, content: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("Invalid target file path: {}", path.display()))?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("Failed to create directory {}: {error}", parent.display()))?;
+    write_atomic_secure_with_sync(path, content, true)
+}
+
+pub(crate) fn write_atomic_secure_with_sync(path: &Path, content: &[u8], sync: bool) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("Invalid target file path: {}", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
-
-    let file_name = path
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("data");
+    let file_name = path.file_name().and_then(|v| v.to_str()).unwrap_or("data");
     let mut suffix = [0u8; 6];
     let _ = fill_random_bytes(&mut suffix);
     let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
     let temp_path = parent.join(format!(".{file_name}.tmp-{}-{hex}", std::process::id()));
-
     {
         use std::io::Write;
         let mut options = fs::OpenOptions::new();
@@ -44,436 +39,276 @@ pub(crate) fn write_atomic_secure(path: &Path, content: &[u8]) -> Result<(), Str
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&temp_path).map_err(|error| {
-            format!(
-                "Failed to open temporary file {}: {error}",
-                temp_path.display()
-            )
-        })?;
-        file.write_all(content).map_err(|error| {
+        let mut file = options.open(&temp_path)
+            .map_err(|e| format!("Failed to open temporary file {}: {e}", temp_path.display()))?;
+        if let Err(e) = file.write_all(content).and_then(|_| if sync { file.sync_all() } else { Ok(()) }) {
             let _ = fs::remove_file(&temp_path);
-            format!(
-                "Failed to write temporary file {}: {error}",
-                temp_path.display()
-            )
-        })?;
-        file.sync_all().map_err(|error| {
-            let _ = fs::remove_file(&temp_path);
-            format!(
-                "Failed to flush temporary file {}: {error}",
-                temp_path.display()
-            )
-        })?;
-    }
-
-    #[cfg(windows)]
-    {
-        if path.exists() {
-            if let Err(error) = fs::rename(&temp_path, path) {
-                let backup = parent.join(format!(".{file_name}.bak-{hex}"));
-                let _ = fs::rename(path, &backup);
-                match fs::rename(&temp_path, path) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&backup);
-                    }
-                    Err(second_error) => {
-                        let _ = fs::rename(&backup, path);
-                        let _ = fs::remove_file(&temp_path);
-                        return Err(format!(
-                            "Failed to replace {}: {error}; retry error: {second_error}",
-                            path.display()
-                        ));
-                    }
-                }
-            }
-            return Ok(());
+            return Err(format!("Failed to write temporary file {}: {e}", temp_path.display()));
         }
     }
-
-    fs::rename(&temp_path, path).map_err(|error| {
+    #[cfg(windows)]
+    if path.exists() {
+        if let Err(err) = fs::rename(&temp_path, path) {
+            let backup = parent.join(format!(".{file_name}.bak-{hex}"));
+            let _ = fs::rename(path, &backup);
+            match fs::rename(&temp_path, path) {
+                Ok(()) => { let _ = fs::remove_file(&backup); }
+                Err(err2) => {
+                    let _ = fs::rename(&backup, path);
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(format!("Failed to replace {}: {err}; retry error: {err2}", path.display()));
+                }
+            }
+        }
+        return Ok(());
+    }
+    fs::rename(&temp_path, path).map_err(|e| {
         let _ = fs::remove_file(&temp_path);
-        format!("Failed to commit file {}: {error}", path.display())
+        format!("Failed to commit file {}: {e}", path.display())
     })
+}
+
+pub(crate) fn sync_dir_best_effort(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(file) = fs::File::open(dir) { let _ = file.sync_all(); }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+pub(crate) fn read_json_map(path: &Path) -> Map<String, Value> {
+    if !path.is_file() { return Map::new(); }
+    fs::read_to_string(path).ok()
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn read_json_file(path: &Path, label: &str) -> Result<Option<Value>, String> {
+    if !path.is_file() { return Ok(None); }
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read {label}: {e}"))?;
+    serde_json::from_str::<Value>(&raw).map(Some).map_err(|e| format!("Invalid {label} JSON: {e}"))
+}
+
+pub(crate) fn write_json_pretty_secure<T: Serialize>(path: &Path, value: &T, label: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("Failed to serialize {label}: {e}"))?;
+    write_atomic_secure(path, &bytes)
 }
 
 pub(crate) fn load_or_create_vault_key(key_path: &Path) -> Result<[u8; KEY_LEN], String> {
     if key_path.is_file() {
         let raw = fs::read_to_string(key_path)
-            .map_err(|error| format!("Failed to read vault key {}: {error}", key_path.display()))?;
-        let trimmed = raw.trim();
-        let decoded = BASE64
-            .decode(trimmed)
-            .map_err(|error| format!("Failed to decode vault key: {error}"))?;
-        if decoded.len() != KEY_LEN {
-            return Err(format!(
-                "Invalid vault key length: expected {KEY_LEN}, got {}",
-                decoded.len()
-            ));
-        }
-        let mut key = [0u8; KEY_LEN];
-        key.copy_from_slice(&decoded);
-        return Ok(key);
+            .map_err(|e| format!("Failed to read vault key {}: {e}", key_path.display()))?;
+        let decoded = BASE64.decode(raw.trim()).map_err(|e| format!("Failed to decode vault key: {e}"))?;
+        return decoded.try_into()
+            .map_err(|v: Vec<u8>| format!("Invalid vault key length: expected {KEY_LEN}, got {}", v.len()));
     }
-
     let mut key = [0u8; KEY_LEN];
     fill_random_bytes(&mut key)?;
-    let encoded = BASE64.encode(key);
-    write_atomic_secure(key_path, encoded.as_bytes())?;
+    write_atomic_secure(key_path, BASE64.encode(key).as_bytes())?;
     Ok(key)
 }
 
-pub(crate) fn encrypt_envelope(
-    key: &[u8; KEY_LEN],
-    plaintext: &[u8],
-    aad: Option<&[u8]>,
-) -> Result<String, String> {
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|error| format!("Failed to initialize AES-256-GCM cipher: {error}"))?;
+pub(crate) fn aes256_gcm_encrypt(key: &[u8; KEY_LEN], plaintext: &[u8], aad: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("AES-256-GCM init failed: {e}"))?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
     fill_random_bytes(&mut nonce_bytes)?;
     let nonce = Nonce::from_slice(&nonce_bytes);
-    let ciphertext = match aad {
-        Some(aad_bytes) => cipher.encrypt(
-            nonce,
-            Payload {
-                msg: plaintext,
-                aad: aad_bytes,
-            },
-        ),
+    let ct = match aad {
+        Some(aad) => cipher.encrypt(nonce, Payload { msg: plaintext, aad }),
         None => cipher.encrypt(nonce, plaintext),
     }
-    .map_err(|error| format!("Failed to encrypt account vault payload: {error}"))?;
-
-    let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    .map_err(|e| format!("AES-256-GCM encryption failed: {e}"))?;
+    let mut blob = Vec::with_capacity(NONCE_LEN + ct.len());
     blob.extend_from_slice(&nonce_bytes);
-    blob.extend_from_slice(&ciphertext);
-    Ok(format!("{ENVELOPE_PREFIX}{}", BASE64.encode(blob)))
+    blob.extend_from_slice(&ct);
+    Ok(blob)
 }
 
-pub(crate) fn decrypt_envelope(
-    key: &[u8; KEY_LEN],
-    stored: &str,
-    aad: Option<&[u8]>,
-) -> Result<(Vec<u8>, bool), String> {
-    let trimmed = stored.trim();
-    let Some(encoded) = trimmed.strip_prefix(ENVELOPE_PREFIX) else {
-        // Legacy / plaintext migration path.
+pub(crate) fn aes256_gcm_decrypt(key: &[u8; KEY_LEN], blob: &[u8], aad: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    if blob.len() <= NONCE_LEN + 16 { return Err("Corrupted encrypted payload: truncated ciphertext".into()); }
+    let (nonce_bytes, ct) = blob.split_at(NONCE_LEN);
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("AES-256-GCM init failed: {e}"))?;
+    let nonce = Nonce::from_slice(nonce_bytes);
+    match aad {
+        Some(aad) => cipher.decrypt(nonce, Payload { msg: ct, aad }),
+        None => cipher.decrypt(nonce, ct),
+    }
+    .map_err(|_| "AES-256-GCM authentication failed (wrong key or tampered data)".to_string())
+}
+
+pub(crate) fn encrypt_envelope(key: &[u8; KEY_LEN], plaintext: &[u8], aad: Option<&[u8]>) -> Result<String, String> {
+    Ok(format!("{ENVELOPE_PREFIX}{}", BASE64.encode(aes256_gcm_encrypt(key, plaintext, aad)?)))
+}
+
+pub(crate) fn decrypt_envelope(key: &[u8; KEY_LEN], stored: &str, aad: Option<&[u8]>) -> Result<(Vec<u8>, bool), String> {
+    let Some(encoded) = stored.trim().strip_prefix(ENVELOPE_PREFIX) else {
         return Ok((stored.as_bytes().to_vec(), false));
     };
-    let blob = BASE64
-        .decode(encoded.trim())
-        .map_err(|error| format!("Corrupted account envelope base64: {error}"))?;
-    if blob.len() <= NONCE_LEN + 16 {
-        return Err("Corrupted account envelope: truncated ciphertext".into());
-    }
-    let (nonce_bytes, ciphertext) = blob.split_at(NONCE_LEN);
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|error| format!("Failed to initialize AES-256-GCM cipher: {error}"))?;
-    let nonce = Nonce::from_slice(nonce_bytes);
-    let plaintext = match aad {
-        Some(aad_bytes) => cipher.decrypt(
-            nonce,
-            Payload {
-                msg: ciphertext,
-                aad: aad_bytes,
-            },
-        ),
-        None => cipher.decrypt(nonce, ciphertext),
-    }
-    .map_err(|_| "Account vault authentication failed (wrong key or tampered file)".to_string())?;
-    Ok((plaintext, true))
+    let blob = BASE64.decode(encoded.trim()).map_err(|e| format!("Corrupted account envelope base64: {e}"))?;
+    Ok((aes256_gcm_decrypt(key, &blob, aad)?, true))
 }
 
 /// Shared Chromium/Electron `os_crypt` helpers used by VS Code Copilot and Devin/Windsurf.
 pub(crate) mod os_crypt {
     use super::*;
-    use serde_json::Value;
 
     pub(crate) const V10_PREFIX: &[u8] = b"v10";
     #[cfg(target_os = "linux")]
     pub(crate) const V11_PREFIX: &[u8] = b"v11";
     #[cfg(not(target_os = "windows"))]
-    const SALT: &[u8] = b"saltysalt";
-    #[cfg(not(target_os = "windows"))]
     const CBC_IV: [u8; 16] = [b' '; 16];
-    #[cfg(target_os = "linux")]
-    const LINUX_V10_PASSWORD: &str = "peanuts";
 
     #[cfg(target_os = "windows")]
-    pub(crate) fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    fn windows_local_state_key(data_root: &Path) -> Result<[u8; 32], String> {
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
 
-        let input = CRYPT_INTEGER_BLOB {
-            cbData: data.len() as u32,
-            pbData: data.as_ptr() as *mut u8,
-        };
-        let mut output = CRYPT_INTEGER_BLOB {
-            cbData: 0,
-            pbData: std::ptr::null_mut(),
-        };
-        let ok = unsafe {
-            CryptUnprotectData(
-                &input,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                0,
-                &mut output,
-            )
-        };
-        if ok == 0 {
-            return Err("Windows DPAPI CryptUnprotectData failed".into());
-        }
-        let slice = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
-        let result = slice.to_vec();
-        unsafe {
-            LocalFree(output.pbData as _);
-        }
-        Ok(result)
-    }
-
-    #[cfg(target_os = "windows")]
-    pub(crate) fn windows_local_state_key(data_root: &Path) -> Result<[u8; 32], String> {
-        let local_state_path = data_root.join("Local State");
-        let content = fs::read_to_string(&local_state_path).map_err(|error| {
-            format!(
-                "Failed to read Electron Local State {}: {error}",
-                local_state_path.display()
-            )
-        })?;
-        let json: Value = serde_json::from_str(&content)
-            .map_err(|error| format!("Invalid Local State JSON: {error}"))?;
-        let encrypted_b64 = json
-            .get("os_crypt")
-            .and_then(|v| v.get("encrypted_key"))
-            .and_then(Value::as_str)
+        let content = fs::read_to_string(data_root.join("Local State"))
+            .map_err(|e| format!("Failed to read Electron Local State: {e}"))?;
+        let json: Value = serde_json::from_str(&content).map_err(|e| format!("Invalid Local State JSON: {e}"))?;
+        let b64 = json.get("os_crypt").and_then(|v| v.get("encrypted_key")).and_then(Value::as_str)
             .ok_or("Local State is missing os_crypt.encrypted_key")?;
-        let raw = BASE64
-            .decode(encrypted_b64)
-            .map_err(|error| format!("Invalid base64 in encrypted_key: {error}"))?;
-        if raw.len() < 6 || &raw[..5] != b"DPAPI" {
-            return Err("Unexpected os_crypt.encrypted_key prefix (expected DPAPI)".into());
-        }
-        let decrypted = dpapi_unprotect(&raw[5..])?;
-        if decrypted.len() != 32 {
-            return Err(format!(
-                "Unexpected DPAPI AES key length: {}",
-                decrypted.len()
-            ));
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&decrypted);
-        Ok(key)
-    }
-
-    #[cfg(target_os = "windows")]
-    pub(crate) fn encrypt_windows_v10(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        let cipher = Aes256Gcm::new_from_slice(key)
-            .map_err(|error| format!("AES-GCM init failed: {error}"))?;
-        let mut nonce_bytes = [0u8; 12];
-        fill_random_bytes(&mut nonce_bytes)?;
-        let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
-            .map_err(|error| format!("AES-GCM encrypt failed: {error}"))?;
-        let mut out = Vec::with_capacity(3 + 12 + ciphertext.len());
-        out.extend_from_slice(V10_PREFIX);
-        out.extend_from_slice(&nonce_bytes);
-        out.extend_from_slice(&ciphertext);
-        Ok(out)
-    }
-
-    #[cfg(target_os = "windows")]
-    pub(crate) fn decrypt_windows_v10(key: &[u8; 32], payload: &[u8]) -> Result<Vec<u8>, String> {
-        if payload.len() <= 3 + 12 + 16 || &payload[..3] != V10_PREFIX {
-            return Err("Invalid Windows v10 encrypted secret buffer".into());
-        }
-        let cipher = Aes256Gcm::new_from_slice(key)
-            .map_err(|error| format!("AES-GCM init failed: {error}"))?;
-        cipher
-            .decrypt(Nonce::from_slice(&payload[3..15]), &payload[15..])
-            .map_err(|_| "Windows v10 AES-GCM decryption failed".into())
+        let raw = BASE64.decode(b64).map_err(|e| format!("Invalid base64 in encrypted_key: {e}"))?;
+        let data = raw.strip_prefix(b"DPAPI").ok_or("Unexpected os_crypt.encrypted_key prefix (expected DPAPI)")?;
+        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+        let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), 0, &mut output)
+        };
+        if ok == 0 { return Err("Windows DPAPI CryptUnprotectData failed".into()); }
+        let decrypted = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+        unsafe { LocalFree(output.pbData as _) };
+        decrypted.try_into().map_err(|v: Vec<u8>| format!("Unexpected DPAPI AES key length: {}", v.len()))
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub(crate) fn pbkdf2_sha1_16(password: &str, iterations: u32) -> [u8; 16] {
+    fn pbkdf2_sha1_16(password: &str, iterations: u32) -> [u8; 16] {
         let mut key = [0u8; 16];
-        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), SALT, iterations, &mut key);
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), b"saltysalt", iterations, &mut key);
         key
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub(crate) fn encrypt_cbc_prefixed(
-        prefix: &[u8],
-        key: &[u8; 16],
-        plaintext: &[u8],
-    ) -> Result<Vec<u8>, String> {
+    fn encrypt_cbc_prefixed(prefix: &[u8], key: &[u8; 16], plaintext: &[u8]) -> Result<Vec<u8>, String> {
         use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
-        type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
-
-        let cipher = Aes128CbcEnc::new_from_slices(key, &CBC_IV)
-            .map_err(|error| format!("AES-128-CBC init failed: {error}"))?;
-        let mut buf = plaintext.to_vec();
-        let msg_len = buf.len();
-        let pad_len = 16 - (msg_len % 16);
-        buf.resize(msg_len + pad_len, 0);
-        let ciphertext = cipher
-            .encrypt_padded_mut::<Pkcs7>(&mut buf, msg_len)
-            .map_err(|error| format!("AES-128-CBC encrypt failed: {error}"))?;
-        let mut out = Vec::with_capacity(prefix.len() + ciphertext.len());
+        let cipher = cbc::Encryptor::<aes::Aes128>::new_from_slices(key, &CBC_IV)
+            .map_err(|e| format!("AES-128-CBC init failed: {e}"))?;
+        let mut buf = vec![0u8; plaintext.len() + 16 - (plaintext.len() % 16)];
+        buf[..plaintext.len()].copy_from_slice(plaintext);
+        let ct = cipher.encrypt_padded_mut::<Pkcs7>(&mut buf, plaintext.len())
+            .map_err(|e| format!("AES-128-CBC encrypt failed: {e}"))?;
+        let mut out = Vec::with_capacity(prefix.len() + ct.len());
         out.extend_from_slice(prefix);
-        out.extend_from_slice(ciphertext);
+        out.extend_from_slice(ct);
         Ok(out)
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub(crate) fn decrypt_cbc_prefixed(key: &[u8; 16], payload: &[u8]) -> Result<Vec<u8>, String> {
+    fn decrypt_cbc_prefixed(key: &[u8; 16], payload: &[u8]) -> Result<Vec<u8>, String> {
         use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-        type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
-
-        if payload.len() < 3 + 16 {
-            return Err("Truncated AES-128-CBC payload".into());
-        }
-        let cipher = Aes128CbcDec::new_from_slices(key, &CBC_IV)
-            .map_err(|error| format!("AES-128-CBC init failed: {error}"))?;
+        if payload.len() < 19 { return Err("Truncated AES-128-CBC payload".into()); }
+        let cipher = cbc::Decryptor::<aes::Aes128>::new_from_slices(key, &CBC_IV)
+            .map_err(|e| format!("AES-128-CBC init failed: {e}"))?;
         let mut buf = payload[3..].to_vec();
-        let plain = cipher
-            .decrypt_padded_mut::<Pkcs7>(&mut buf)
-            .map_err(|error| format!("AES-128-CBC decrypt failed: {error}"))?;
-        Ok(plain.to_vec())
+        cipher.decrypt_padded_mut::<Pkcs7>(&mut buf)
+            .map(|p| p.to_vec())
+            .map_err(|e| format!("AES-128-CBC decrypt failed: {e}"))
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn macos_safe_storage_password(
-        candidates: &[(&str, Option<&str>)],
-    ) -> Result<String, String> {
-        use std::process::Command;
+    fn macos_safe_storage_key(candidates: &[(&str, Option<&str>)]) -> Result<[u8; 16], String> {
         for (service, account) in candidates {
-            let mut cmd = Command::new("security");
+            let mut cmd = std::process::Command::new("security");
             cmd.args(["find-generic-password", "-w", "-s", service]);
-            if let Some(account) = account {
-                cmd.args(["-a", account]);
-            }
-            if let Ok(output) = cmd.output() {
-                if output.status.success() {
-                    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !value.is_empty() {
-                        return Ok(value);
-                    }
-                }
+            if let Some(account) = account { cmd.args(["-a", account]); }
+            if let Some(out) = cmd.output().ok().filter(|o| o.status.success()) {
+                let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !value.is_empty() { return Ok(pbkdf2_sha1_16(&value, 1003)); }
             }
         }
         Err("Failed to read macOS Safe Storage password from Keychain".into())
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn linux_v11_key(app_names: &[&str]) -> Option<[u8; 16]> {
-        use std::process::Command;
-        for app in app_names {
-            if let Ok(output) = Command::new("secret-tool")
-                .args(["lookup", "application", app])
-                .output()
-            {
-                if output.status.success() {
-                    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !value.is_empty() {
-                        return Some(pbkdf2_sha1_16(&value, 1));
-                    }
-                }
-            }
-        }
-        None
+    fn linux_v11_key(app_names: &[&str]) -> Option<[u8; 16]> {
+        app_names.iter().find_map(|app| {
+            let out = std::process::Command::new("secret-tool").args(["lookup", "application", app]).output().ok()?;
+            if !out.status.success() { return None; }
+            let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!val.is_empty()).then(|| pbkdf2_sha1_16(&val, 1))
+        })
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn linux_v10_key() -> [u8; 16] {
-        pbkdf2_sha1_16(LINUX_V10_PASSWORD, 1)
-    }
+    fn linux_v10_key() -> [u8; 16] { pbkdf2_sha1_16("peanuts", 1) }
 
     pub(crate) fn encrypt_electron_secret(
-        data_root: &Path,
-        plaintext: &[u8],
+        data_root: &Path, plaintext: &[u8],
         #[allow(unused_variables)] macos_candidates: &[(&str, Option<&str>)],
         #[allow(unused_variables)] linux_apps: &[&str],
         #[allow(unused_variables)] preferred_prefix: Option<&str>,
     ) -> Result<Vec<u8>, String> {
         #[cfg(target_os = "windows")]
         {
-            let key = windows_local_state_key(data_root)?;
-            encrypt_windows_v10(&key, plaintext)
+            let blob = aes256_gcm_encrypt(&windows_local_state_key(data_root)?, plaintext, None)?;
+            let mut out = Vec::with_capacity(V10_PREFIX.len() + blob.len());
+            out.extend_from_slice(V10_PREFIX);
+            out.extend_from_slice(&blob);
+            Ok(out)
         }
         #[cfg(target_os = "macos")]
         {
             let _ = data_root;
-            let password = macos_safe_storage_password(macos_candidates)?;
-            let key = pbkdf2_sha1_16(&password, 1003);
-            encrypt_cbc_prefixed(V10_PREFIX, &key, plaintext)
+            encrypt_cbc_prefixed(V10_PREFIX, &macos_safe_storage_key(macos_candidates)?, plaintext)
         }
         #[cfg(target_os = "linux")]
         {
             let _ = data_root;
-            let use_v11 = match preferred_prefix {
-                Some("v10") => false,
-                Some("v11") => true,
-                _ => linux_v11_key(linux_apps).is_some(),
-            };
-            if use_v11 {
-                let key = linux_v11_key(linux_apps)
-                    .ok_or_else(|| "Linux Secret Service key unavailable".to_string())?;
-                encrypt_cbc_prefixed(V11_PREFIX, &key, plaintext)
-            } else {
-                encrypt_cbc_prefixed(V10_PREFIX, &linux_v10_key(), plaintext)
+            match preferred_prefix {
+                Some("v10") => encrypt_cbc_prefixed(V10_PREFIX, &linux_v10_key(), plaintext),
+                Some("v11") => encrypt_cbc_prefixed(V11_PREFIX, &linux_v11_key(linux_apps).ok_or("Linux Secret Service key unavailable")?, plaintext),
+                _ => match linux_v11_key(linux_apps) {
+                    Some(k) => encrypt_cbc_prefixed(V11_PREFIX, &k, plaintext),
+                    None => encrypt_cbc_prefixed(V10_PREFIX, &linux_v10_key(), plaintext),
+                },
             }
         }
     }
 
     pub(crate) fn decrypt_electron_secret(
-        data_root: &Path,
-        payload: &[u8],
+        data_root: &Path, payload: &[u8],
         #[allow(unused_variables)] macos_candidates: &[(&str, Option<&str>)],
         #[allow(unused_variables)] linux_apps: &[&str],
     ) -> Result<Vec<u8>, String> {
         #[cfg(target_os = "windows")]
         {
-            let key = windows_local_state_key(data_root)?;
-            decrypt_windows_v10(&key, payload)
+            let rest = payload.strip_prefix(V10_PREFIX).ok_or("Invalid Windows v10 encrypted secret buffer")?;
+            aes256_gcm_decrypt(&windows_local_state_key(data_root)?, rest, None)
         }
         #[cfg(target_os = "macos")]
         {
             let _ = data_root;
-            let password = macos_safe_storage_password(macos_candidates)?;
-            let key = pbkdf2_sha1_16(&password, 1003);
-            decrypt_cbc_prefixed(&key, payload)
+            decrypt_cbc_prefixed(&macos_safe_storage_key(macos_candidates)?, payload)
         }
         #[cfg(target_os = "linux")]
         {
             let _ = data_root;
-            if payload.starts_with(V11_PREFIX) {
-                let key = linux_v11_key(linux_apps)
-                    .ok_or_else(|| "Linux Secret Service key unavailable".to_string())?;
-                decrypt_cbc_prefixed(&key, payload)
+            let key = if payload.starts_with(V11_PREFIX) {
+                linux_v11_key(linux_apps).ok_or("Linux Secret Service key unavailable")?
             } else {
-                decrypt_cbc_prefixed(&linux_v10_key(), payload)
-            }
+                linux_v10_key()
+            };
+            decrypt_cbc_prefixed(&key, payload)
         }
     }
 
     pub(crate) fn decode_buffer_json(raw: &str) -> Option<Vec<u8>> {
-        let value: Value = serde_json::from_str(raw).ok()?;
-        let arr = value.get("data")?.as_array()?;
-        let mut bytes = Vec::with_capacity(arr.len());
-        for item in arr {
-            bytes.push(item.as_u64()? as u8);
-        }
-        Some(bytes)
+        serde_json::from_str::<Value>(raw).ok()?.get("data")?.as_array()?
+            .iter().map(|v| v.as_u64().map(|n| n as u8)).collect()
     }
 
     pub(crate) fn encode_buffer_json(bytes: &[u8]) -> Result<String, String> {
-        serde_json::to_string(&serde_json::json!({
-            "type": "Buffer",
-            "data": bytes,
-        }))
-        .map_err(|error| format!("Failed to serialize Electron secret Buffer JSON: {error}"))
+        serde_json::to_string(&serde_json::json!({ "type": "Buffer", "data": bytes }))
+            .map_err(|e| format!("Failed to serialize Electron secret Buffer JSON: {e}"))
     }
 }
