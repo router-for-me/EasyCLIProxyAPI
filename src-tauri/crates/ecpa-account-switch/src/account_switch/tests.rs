@@ -699,3 +699,130 @@ fn codex_desktop_process_matching_covers_linux_macos_and_windows() {
         Some(std::path::Path::new("/usr/bin/easycliproxyapi")),
     ));
 }
+
+#[test]
+fn perf_batch_import_single_sysinfo_and_concurrent_quota() {
+    use super::adapters::common::{http_client, send_json};
+    use super::commands::refresh_quota_concurrent;
+    use super::process_control::{detect_all_running_pids, detect_running_pids};
+    use super::types::{QuotaMetric, QuotaSnapshot};
+    use std::time::{Duration, Instant};
+
+    // 1. Batch import of 100 accounts (no O(N^2) index.json rebuilds, single lock + cached key)
+    let root = unique_test_temp_path("ecpa-as-bench");
+    let vault = AccountVault::for_root(root.clone()).unwrap();
+    let items: Vec<Value> = (0..100)
+        .map(|i| {
+            json!({
+                "type": "codex",
+                "email": format!("user{i}@example.test"),
+                "account_id": format!("acct_{i}"),
+                "access_token": format!("at_token_{i}"),
+                "refresh_token": format!("rt_token_{i}")
+            })
+        })
+        .collect();
+    let payload = serde_json::to_string(&items).unwrap();
+    let t_batch = Instant::now();
+    let imported = import_json_payload(&vault, SwitchPlatformId::Codex, &payload).unwrap();
+    let batch_ms = t_batch.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(imported.imported, 100);
+    assert_eq!(imported.errors.len(), 0);
+    assert!(!root.join("index.json").exists(), "dead write-only index.json must not be written");
+    assert_eq!(vault.list_records(SwitchPlatformId::Codex).unwrap().len(), 100);
+
+    // Re-importing the same 100 accounts updates in O(N) without duplicates
+    let reimport = import_json_payload(&vault, SwitchPlatformId::Codex, &payload).unwrap();
+    assert_eq!(reimport.updated, 100);
+    assert_eq!(vault.list_records(SwitchPlatformId::Codex).unwrap().len(), 100);
+
+    // 2. Single-pass sysinfo vs 8x per-platform sysinfo scans
+    let t_8x = Instant::now();
+    for p in SwitchPlatformId::ALL {
+        let _ = detect_running_pids(p);
+    }
+    let scan_8x_ms = t_8x.elapsed().as_secs_f64() * 1000.0;
+    let t_1x = Instant::now();
+    let _ = detect_all_running_pids();
+    let scan_1x_ms = t_1x.elapsed().as_secs_f64() * 1000.0;
+
+    // 3. Concurrent quota refresh (24 accounts against local mock HTTP server, 20ms latency)
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (serial_ms, concurrent_ms) = rt.block_on(async {
+        use http_body_util::Full;
+        use hyper::body::Bytes;
+        use hyper::service::service_fn;
+        use hyper::{Request, Response, StatusCode};
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let svc = service_fn(|_req: Request<hyper::body::Incoming>| async {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok::<_, Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header("Content-Type", "application/json")
+                                .body(Full::new(Bytes::from(r#"{"plan_type":"pro","used_percent":25.0}"#)))
+                                .unwrap(),
+                        )
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/usage");
+        let recs: Vec<AccountRecord> = (0..24)
+            .map(|i| sample_record(SwitchPlatformId::Codex, &format!("q{i}@example.test"), &format!("tok_{i}")))
+            .collect();
+
+        let make_fetcher = |url: String| {
+            move |rec: AccountRecord| {
+                let url = url.clone();
+                async move {
+                    let res = async {
+                        let client = http_client(None)?;
+                        let v = send_json(client.get(&url), "mock quota", false).await?;
+                        let plan = v.get("plan_type").and_then(Value::as_str).map(str::to_string);
+                        let used = v.get("used_percent").and_then(Value::as_f64);
+                        Ok(QuotaSnapshot::ok(plan, None, vec![QuotaMetric::from_used("5h", "5h", used, None, None)]))
+                    }
+                    .await;
+                    (rec, res)
+                }
+            }
+        };
+
+        let t_serial = Instant::now();
+        let out_serial = refresh_quota_concurrent(recs.clone(), 1, make_fetcher(url.clone())).await;
+        let serial_ms = t_serial.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(out_serial.len(), 24);
+        assert!(out_serial.iter().all(|(_, e)| e.is_none()));
+
+        let t_conc = Instant::now();
+        let out_conc = refresh_quota_concurrent(recs, 12, make_fetcher(url)).await;
+        let conc_ms = t_conc.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(out_conc.len(), 24);
+        assert!(out_conc.iter().all(|(_, e)| e.is_none()));
+        assert_eq!(out_conc[0].0.label, "q0@example.test");
+        assert_eq!(out_conc[23].0.label, "q23@example.test");
+
+        server.abort();
+        (serial_ms, conc_ms)
+    });
+
+    println!(
+        "[bench ecpa-account-switch] import_100={batch_ms:.1}ms | sysinfo 8x={scan_8x_ms:.1}ms -> 1x={scan_1x_ms:.1}ms ({:.1}x) | quota_24 serial={serial_ms:.1}ms -> conc12={concurrent_ms:.1}ms ({:.1}x)",
+        scan_8x_ms / scan_1x_ms.max(0.01),
+        serial_ms / concurrent_ms.max(0.01),
+    );
+    let _ = fs::remove_dir_all(&root);
+}

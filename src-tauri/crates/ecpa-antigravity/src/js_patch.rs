@@ -1,8 +1,6 @@
 //! JavaScript patcher for the extracted `app.asar` of the isolated Antigravity CPA copy.
-//!
-//! Injects the embedded EasyCLIProxyAPI bridge runtime into `dist/ecpa-bridge/` and wires
-//! `main.js`, `paths.js`, `languageServer.js`, `menu.js`, and `updater.js`.
 
+use crate::StrErr;
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -27,32 +25,7 @@ const BRIDGE_RUNTIME_FILES: &[(&str, &str)] = &[
     ("ls-restart.cjs", include_str!("bridge_runtime/ls-restart.cjs")),
 ];
 
-fn replace_once(text: &str, expected: &str, replacement: &str, description: &str) -> Result<String, String> {
-    let count = text.matches(expected).count();
-    if count != 1 {
-        return Err(format!(
-            "Unsupported runtime: expected 1 {description}, found {count}"
-        ));
-    }
-    Ok(text.replacen(expected, replacement, 1))
-}
-
-fn update_file(
-    path: &Path,
-    transform: impl FnOnce(String) -> Result<String, String>,
-) -> Result<(), String> {
-    let original = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
-    // Normalize CRLF to LF for deterministic anchor matching
-    let normalized = original.replace("\r\n", "\n");
-    let updated = transform(normalized)?;
-    fs::write(path, updated)
-        .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
-}
-
-fn patch_main(app_root: &Path) -> Result<(), String> {
-    let path = app_root.join("dist/main.js");
-    let bootstrap = r#""use strict";
+const MAIN_BOOTSTRAP: &str = r#""use strict";
 {
     const app = require("electron").app;
     if (process.platform === "win32") app.setAppUserModelId("com.ecpa.antigravity");
@@ -74,188 +47,82 @@ fn patch_main(app_root: &Path) -> Result<(), String> {
     app.setPath("logs", logs);
 }
 "#;
-    let lock_guard = "if (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}";
-    let lock_init = format!(
-        "{lock_guard}\ntry {{\n    require(\"./ecpa-bridge/main.cjs\");\n}} catch (error) {{\n    console.error('[ecpa-antigravity] startup failed:', error);\n    electron_1.app.once('ready', () => {{\n        try {{\n            electron_1.dialog.showErrorBox('Antigravity CPA 无法启动', error.message);\n        }} finally {{\n            electron_1.app.exit(1);\n        }}\n    }});\n    return;\n}}"
-    );
-    update_file(&path, |mut source| {
-        source = replace_once(&source, "\"use strict\";\n", bootstrap, "main strict directive")?;
-        source = replace_once(
-            &source,
-            lock_guard,
-            &lock_init,
-            "bridge initialization after single-instance lock",
-        )?;
-        source = replace_once(
-            &source,
-            "        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);",
-            "        // The independent copy has no IDE data migration.",
-            "IDE migration wizard",
-        )?;
-        source = replace_once(
-            &source,
-            "const PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());",
-            "const PROTOCOL = 'ecpa-agy';",
-            "protocol selection",
-        )?;
-        source = replace_once(
-            &source,
+
+const MAIN_LOCK_GUARD: &str = "if (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}";
+const MAIN_LOCK_INIT: &str = "if (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}\ntry {\n    require(\"./ecpa-bridge/main.cjs\");\n} catch (error) {\n    console.error('[ecpa-antigravity] startup failed:', error);\n    electron_1.app.once('ready', () => {\n        try {\n            electron_1.dialog.showErrorBox('Antigravity CPA 无法启动', error.message);\n        } finally {\n            electron_1.app.exit(1);\n        }\n    });\n    return;\n}";
+
+const PATCH_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
+    ("dist/main.js", &[
+        ("\"use strict\";\n", MAIN_BOOTSTRAP, "main strict directive"),
+        (MAIN_LOCK_GUARD, MAIN_LOCK_INIT, "bridge initialization after single-instance lock"),
+        ("        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);", "        // The independent copy has no IDE data migration.", "IDE migration wizard"),
+        ("const PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());", "const PROTOCOL = 'ecpa-agy';", "protocol selection"),
+        (
             "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
             "        });\n        if (process.platform === \"win32\") require('./ecpa-bridge/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
             "Windows tray insertion point",
-        )?;
-        Ok(source)
-    })
-}
-
-fn patch_paths(app_root: &Path) -> Result<(), String> {
-    let path = app_root.join("dist/paths.js");
-    update_file(&path, |mut source| {
-        source = replace_once(
-            &source,
+        ),
+    ]),
+    ("dist/paths.js", &[
+        (
             "function getAppDataDirName() {\n    if (!electron_1.app.isPackaged) {\n        return 'antigravity-dev';\n    }\n    return electron_1.app.getName().toLowerCase().replace(/\\s+/g, '');\n}",
             "function getAppDataDirName() {\n    return 'ecpa-antigravity';\n}",
             "application data directory",
-        )?;
-        source = replace_once(
-            &source,
-            "return path_1.default.join(os_1.default.homedir(), '.gemini', getAppDataDirName());",
-            "return path_1.default.join(electron_1.app.getPath('userData'), 'gemini', getAppDataDirName());",
-            "application data path",
-        )?;
-        source = replace_once(
-            &source,
-            "return path_1.default.join(os_1.default.homedir(), '.gemini', 'config', 'config.json');",
-            "return path_1.default.join(electron_1.app.getPath('userData'), 'gemini', 'config', 'config.json');",
-            "settings path",
-        )?;
-        Ok(source)
-    })
-}
-
-fn patch_language_server(app_root: &Path) -> Result<(), String> {
-    let path = app_root.join("dist/languageServer.js");
-    update_file(&path, |mut source| {
-        source = replace_once(
-            &source,
+        ),
+        ("return path_1.default.join(os_1.default.homedir(), '.gemini', getAppDataDirName());", "return path_1.default.join(electron_1.app.getPath('userData'), 'gemini', getAppDataDirName());", "application data path"),
+        ("return path_1.default.join(os_1.default.homedir(), '.gemini', 'config', 'config.json');", "return path_1.default.join(electron_1.app.getPath('userData'), 'gemini', 'config', 'config.json');", "settings path"),
+    ]),
+    ("dist/languageServer.js", &[
+        (
             "            '--enable_sidecars',",
             "            '--gemini_dir',\n            require(\"path\").join(require(\"electron\").app.getPath(\"userData\"), \"gemini\"),\n            '--config_dir',\n            'config',\n            '--enable_sidecars',",
             "language-server argument list",
-        )?;
-        source = replace_once(
-            &source,
+        ),
+        (
             "    const loginShellEnv = await shellEnvReads.take();",
             "    const loginShellEnv = await shellEnvReads.take();\n    const bridgeCloudEndpoint = await require('./ecpa-bridge/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);",
             "language-server startup",
-        )?;
-        source = replace_once(
-            &source,
+        ),
+        (
             "            '--enable_sidecars',\n        ];",
             "            '--enable_sidecars',\n        ];\n        const bridgeCloudFlag = args.indexOf('--cloud_code_endpoint');\n        if (bridgeCloudFlag < 0) throw new Error('Language server arguments have no Cloud Code endpoint');\n        args[bridgeCloudFlag + 1] = bridgeCloudEndpoint;",
             "language-server cloud endpoint",
-        )?;
-        source = replace_once(
-            &source,
+        ),
+        (
             "        const env = { ...process.env, ...loginShellEnv };",
             "        const env = { ...process.env, ...loginShellEnv };\n        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'ecpa-agy';",
             "language-server environment",
-        )?;
-        source = replace_once(
-            &source,
+        ),
+        (
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
             "        const isSelfRestart = (code === LS_RESTART_EXIT_CODE && !signal) || await require('./ecpa-bridge/ls-restart.cjs').beforeRestart();",
             "language-server restart request",
-        )?;
-        Ok(source)
-    })
-}
+        ),
+    ]),
+];
 
-fn patch_menu(app_root: &Path) -> Result<(), String> {
-    let path = app_root.join("dist/menu.js");
-    update_file(&path, |source| {
-        let start = "    // Add \"Check for Updates\" to the application menu on macOS.\n";
-        let end = "    // Adds Docs to the Help menu.\n";
-        if source.matches(start).count() != 1 || source.matches(end).count() != 1 {
-            return Err("Unsupported runtime: updater menu is unrecognized".to_string());
-        }
-        let (before, remainder) = source.split_once(start).unwrap();
-        let (_, after) = remainder.split_once(end).unwrap();
-        let combined = format!("{before}{end}{after}");
-        let marker = "    electron_1.Menu.setApplicationMenu(menu);";
-        if combined.matches(marker).count() != 2 {
-            return Err("Unsupported runtime: expected 2 application menu hooks".to_string());
-        }
-        Ok(combined.replace(
-            marker,
-            &format!("    require('./ecpa-bridge/main.cjs').addModelMenu(menu);\n{marker}"),
-        ))
-    })
-}
+const UPDATER_GUARDS: &[(&str, &str)] = &[
+    ("function initAutoUpdater(isHeadless, settingsService) {", "return;"),
+    ("function checkForUpdates(isManual = false) {", "return;"),
+    ("async function quitAndInstall(isSilent = false) {", "return;"),
+    ("function applyHostUpdate() {", "return false;"),
+    ("function headlessQuitAndInstall(downloadedFilePath) {", "return;"),
+];
 
-fn patch_updater(app_root: &Path) -> Result<(), String> {
-    let path = app_root.join("dist/updater.js");
-    let guards = [
-        ("function initAutoUpdater(isHeadless, settingsService) {", "return;"),
-        ("function checkForUpdates(isManual = false) {", "return;"),
-        ("async function quitAndInstall(isSilent = false) {", "return;"),
-        ("function applyHostUpdate() {", "return false;"),
-        ("function headlessQuitAndInstall(downloadedFilePath) {", "return;"),
-    ];
-    update_file(&path, |mut source| {
-        for (sig, guard) in guards {
-            source = replace_once(
-                &source,
-                sig,
-                &format!("{sig}\n    {guard} // This independent copy is managed by EasyCLIProxyAPI."),
-                &format!("updater {sig}"),
-            )?;
-        }
-        Ok(source)
-    })
-}
-
-/// Applies macOS-specific development Electron runtime shims (`isPackaged`, `resourcesPath`, protocol).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn patch_macos_development_runtime(app_root: &Path) -> Result<(), String> {
-    const RESOURCES_EXPRESSION: &str =
-        r#"require("path").dirname(require("electron").app.getAppPath())"#;
-    const PACKAGED_FILES: &[&str] = &[
-        "cablev2.js",
-        "computer/index.js",
-        "computer/permissionsIpc.js",
-        "debugConsole.js",
-        "keybindings.js",
-        "languageServer.js",
-        "main.js",
-        "paths.js",
-        "updater.js",
-        "utils.js",
-    ];
-    let dist = app_root.join("dist");
-    for name in PACKAGED_FILES {
-        let path = dist.join(name);
-        if path.is_file() {
-            update_file(&path, |source| {
-                Ok(source
-                    .replace("electron_1.app?.isPackaged", "true")
-                    .replace("electron_1.app.isPackaged", "true")
-                    .replace("process.resourcesPath", RESOURCES_EXPRESSION))
-            })?;
-        }
+fn replace_once(text: &str, expected: &str, replacement: &str, desc: &str) -> Result<String, String> {
+    let count = text.matches(expected).count();
+    if count != 1 {
+        return Err(format!("Unsupported runtime: expected 1 {desc}, found {count}"));
     }
-    let main = dist.join("main.js");
-    update_file(&main, |source| {
-        replace_once(
-            &source,
-            "if (!electron_1.app.isDefaultProtocolClient(PROTOCOL, ...protocolClientArgs)) {\n    electron_1.app.setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);\n}",
-            "// The application launcher owns this copy's URL scheme.",
-            "protocol registration",
-        )
-    })
+    Ok(text.replacen(expected, replacement, 1))
 }
 
-/// Installs the embedded bridge runtime into `app_root/dist/ecpa-bridge`, writes `bridge-target.json`,
-/// and applies all JS patches + `package.json` branding.
+fn update_file(path: &Path, transform: impl FnOnce(String) -> Result<String, String>) -> Result<(), String> {
+    let original = fs::read_to_string(path).path_ctx("read", path)?;
+    fs::write(path, transform(original.replace("\r\n", "\n"))?).path_ctx("write", path)
+}
+
+/// Installs the embedded bridge runtime into `app_root/dist/ecpa-bridge` and patches JS + `package.json`.
 pub(crate) fn install_bridge_runtime(
     app_root: &Path,
     bridge_config_path: &Path,
@@ -263,11 +130,9 @@ pub(crate) fn install_bridge_runtime(
     profile_dir: &Path,
 ) -> Result<(), String> {
     let runtime_dir = app_root.join("dist/ecpa-bridge");
-    fs::create_dir_all(&runtime_dir)
-        .map_err(|e| format!("Failed to create dist/ecpa-bridge directory: {e}"))?;
-    for (name, contents) in BRIDGE_RUNTIME_FILES {
-        fs::write(runtime_dir.join(name), contents)
-            .map_err(|e| format!("Failed to write bridge runtime file '{name}': {e}"))?;
+    fs::create_dir_all(&runtime_dir).ctx("Failed to create dist/ecpa-bridge directory")?;
+    for &(name, contents) in BRIDGE_RUNTIME_FILES {
+        fs::write(runtime_dir.join(name), contents).ctx(&format!("Failed to write bridge runtime file '{name}'"))?;
     }
     let target = json!({
         "bridgeConfigPath": bridge_config_path.to_string_lossy(),
@@ -276,36 +141,48 @@ pub(crate) fn install_bridge_runtime(
     });
     fs::write(
         runtime_dir.join("bridge-target.json"),
-        serde_json::to_string_pretty(&target)
-            .map_err(|e| format!("Failed to serialize bridge-target.json: {e}"))?,
+        serde_json::to_string_pretty(&target).ctx("Failed to serialize bridge-target.json")?,
     )
-    .map_err(|e| format!("Failed to write bridge-target.json: {e}"))?;
+    .ctx("Failed to write bridge-target.json")?;
 
-    patch_main(app_root)?;
-    patch_paths(app_root)?;
-    patch_language_server(app_root)?;
-    patch_menu(app_root)?;
-    patch_updater(app_root)?;
+    for &(rel, replacements) in PATCH_TABLES {
+        update_file(&app_root.join(rel), |mut src| {
+            for &(expected, replacement, desc) in replacements {
+                src = replace_once(&src, expected, replacement, desc)?;
+            }
+            Ok(src)
+        })?;
+    }
+    update_file(&app_root.join("dist/menu.js"), |source| {
+        let (start, end) = ("    // Add \"Check for Updates\" to the application menu on macOS.\n", "    // Adds Docs to the Help menu.\n");
+        if source.matches(start).count() != 1 || source.matches(end).count() != 1 {
+            return Err("Unsupported runtime: updater menu is unrecognized".to_string());
+        }
+        let (before, rem) = source.split_once(start).unwrap();
+        let combined = format!("{before}{end}{}", rem.split_once(end).unwrap().1);
+        let marker = "    electron_1.Menu.setApplicationMenu(menu);";
+        if combined.matches(marker).count() != 2 {
+            return Err("Unsupported runtime: expected 2 application menu hooks".to_string());
+        }
+        Ok(combined.replace(marker, &format!("    require('./ecpa-bridge/main.cjs').addModelMenu(menu);\n{marker}")))
+    })?;
+    update_file(&app_root.join("dist/updater.js"), |mut src| {
+        for &(sig, guard) in UPDATER_GUARDS {
+            let rep = format!("{sig}\n    {guard} // This independent copy is managed by EasyCLIProxyAPI.");
+            src = replace_once(&src, sig, &rep, &format!("updater {sig}"))?;
+        }
+        Ok(src)
+    })?;
 
     let pkg_path = app_root.join("package.json");
-    let pkg_raw = fs::read_to_string(&pkg_path)
-        .map_err(|e| format!("Failed to read package.json: {e}"))?;
-    let mut pkg: serde_json::Value = serde_json::from_str(&pkg_raw)
-        .map_err(|e| format!("Failed to parse package.json: {e}"))?;
+    let mut pkg: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&pkg_path).ctx("Failed to read package.json")?)
+            .ctx("Failed to parse package.json")?;
     if let Some(obj) = pkg.as_object_mut() {
-        obj.insert("productName".to_string(), json!("Antigravity CPA"));
+        obj.insert("productName".into(), json!("Antigravity CPA"));
     }
-    fs::write(
-        &pkg_path,
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&pkg)
-                .map_err(|e| format!("Failed to serialize package.json: {e}"))?
-        ),
-    )
-    .map_err(|e| format!("Failed to write package.json: {e}"))?;
-
-    Ok(())
+    let out = format!("{}\n", serde_json::to_string_pretty(&pkg).ctx("Failed to serialize package.json")?);
+    fs::write(&pkg_path, out).ctx("Failed to write package.json")
 }
 
 #[cfg(test)]
