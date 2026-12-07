@@ -247,32 +247,49 @@ pub fn normalize_optional_config_string(
     Ok(value)
 }
 
+pub(crate) fn parse_go_duration_nanos(value: &str) -> Option<i64> {
+    if matches!(value, "0" | "+0" | "-0") {
+        return Some(0);
+    }
+    static PART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)").unwrap()
+    });
+    let text = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if text.is_empty() {
+        return None;
+    }
+    let mut end = 0;
+    let mut nanos = 0.0_f64;
+    for part in PART.captures_iter(text) {
+        let matched = part.get(0).unwrap();
+        if matched.start() != end {
+            return None;
+        }
+        let scale = match &part[2] {
+            "ns" => 1.0,
+            "us" | "µs" | "μs" => 1e3,
+            "ms" => 1e6,
+            "s" => 1e9,
+            "m" => 60e9,
+            "h" => 3600e9,
+            _ => unreachable!(),
+        };
+        nanos += (part[1].parse::<f64>().unwrap_or(f64::INFINITY) * scale).trunc();
+        end = matched.end();
+    }
+    (end == text.len() && nanos < i64::MAX as f64)
+        .then(|| (nanos as i64) * if value.starts_with('-') { -1 } else { 1 })
+}
+
 pub fn normalize_session_affinity_ttl(value: String) -> Result<String, String> {
     let value = normalize_optional_config_string(value, "Session affinity TTL")?;
     if value.is_empty() {
         return Ok(value);
     }
-    static PART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)").unwrap()
-    });
-    let text = value.strip_prefix('+').unwrap_or(&value);
-    let mut end = 0;
-    let mut nanos = 0.0_f64;
-    for part in PART.captures_iter(text) {
-        let matched = part.get(0).unwrap();
-        if matched.start() != end { break; }
-        let multiplier = match &part[2] {
-            "ns" => 1.0, "us" | "µs" | "μs" => 1_000.0, "ms" => 1_000_000.0,
-            "s" => 1_000_000_000.0, "m" => 60_000_000_000.0, "h" => 3_600_000_000_000.0,
-            _ => unreachable!(),
-        };
-        nanos += (part[1].parse::<f64>().unwrap_or(f64::INFINITY) * multiplier).trunc();
-        end = matched.end();
-    }
-    if end != text.len() || nanos <= 0.0 || nanos >= i64::MAX as f64 {
+    let Some(nanos) = parse_go_duration_nanos(&value).filter(|&n| n > 0) else {
         return Err("Session affinity TTL must be a positive duration such as 30m or 1h30m; leave it blank to use the core default".to_string());
-    }
-    Ok(if nanos < 1_000_000_000.0 { "1s".to_string() } else { value })
+    };
+    Ok(if nanos < 1_000_000_000 { "1s".to_string() } else { value })
 }
 
 pub fn normalize_core_tls_settings(
@@ -343,10 +360,10 @@ pub fn managed_core_loopback_origin(port: u16) -> String {
     }
     #[cfg(not(test))]
     {
-        let host = read_installed_core_config_settings()
-            .map(|settings| settings.host)
-            .unwrap_or_else(|_| "127.0.0.1".to_string());
-        core_origin(&host, port, managed_core_tls_enabled())
+        match cached_core_config_meta() {
+            Ok(meta) => core_origin(&meta.host, port, meta.tls.enabled),
+            Err(_) => core_origin("127.0.0.1", port, false),
+        }
     }
 }
 
@@ -394,11 +411,15 @@ pub fn merge_core_config_yaml(
     // software-side opt-out should disable statistics when starting the kernel.
     let mut startup_config = config.clone();
     // Preserve an explicit kernel choice, including false (cooling enabled).
-    // Read the existing file before template migration can inject defaults.
-    if let Some(current) = current {
-        let document: serde_norway::Value = serde_norway::from_str(current)
-            .map_err(|error| format!("Failed to parse kernel configuration: {error}"))?;
-        startup_config.disable_cooling = core_config_settings_from_value(&document)?.disable_cooling;
+    // Read the existing file once before template migration can inject defaults.
+    let current_doc = current
+        .map(|content| {
+            serde_norway::from_str::<serde_norway::Value>(content)
+                .map_err(|error| format!("Failed to parse kernel configuration: {error}"))
+        })
+        .transpose()?;
+    if let Some(document) = current_doc.as_ref() {
+        startup_config.disable_cooling = core_config_settings_from_value(document)?.disable_cooling;
         let transient_error_cooldown_seconds = document.as_mapping().and_then(|root| {
             nested_yaml_value(root, &["routing", "cooldown", "transient-error-cooldown-seconds"])
                 .or_else(|| nested_yaml_value(root, &["transient-error-cooldown-seconds"]))
@@ -411,18 +432,16 @@ pub fn merge_core_config_yaml(
     }
     startup_config.usage_statistics_enabled = config.usage_statistics_disabled != Some(true);
     let managed = apply_gui_managed_settings(&base, &startup_config)?;
-    let codex_compatibility_config = current
-        .and_then(|content| serde_norway::from_str::<serde_norway::Value>(content).ok());
     let managed = patch_core_yaml_document(&managed, |document| {
         for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
-            let explicitly_configured = codex_compatibility_config
+            let explicitly_configured = current_doc
                 .as_ref()
                 .and_then(serde_norway::Value::as_mapping)
                 .is_some_and(|root| [
-                    vec!["client", "codex", field],
-                    vec!["oauth", "providers", "codex", field],
-                    vec!["providers", "codex", field],
-                    vec!["codex", field],
+                    ["client", "codex", field].as_slice(),
+                    &["oauth", "providers", "codex", field],
+                    &["providers", "codex", field],
+                    &["codex", field],
                 ].iter().any(|path| nested_yaml_value(root, path).is_some()));
             if !explicitly_configured {
                 set_core_yaml_schema_value(document, &["client", "codex", field], &["client", "codex", field], serde_norway::Value::Bool(true))?;
@@ -499,15 +518,61 @@ pub fn merge_core_config_value(
     Ok(rendered)
 }
 
+fn apply_session_routing_settings(
+    document: &mut serde_norway::Value,
+    config: &GuiConfigFile,
+) -> Result<bool, String> {
+    let mut changed = false;
+    changed |= set_core_yaml_nested_value(
+        document,
+        "routing",
+        "session-affinity",
+        serde_norway::Value::Bool(config.routing_session_affinity),
+    )?;
+    changed |= set_core_yaml_nested_value(
+        document,
+        "routing",
+        "session-affinity-ttl",
+        serde_norway::Value::String(config.routing_session_affinity_ttl.clone()),
+    )?;
+    Ok(changed)
+}
+
+fn apply_retry_settings(
+    document: &mut serde_norway::Value,
+    config: &GuiConfigFile,
+) -> Result<bool, String> {
+    let mut changed = false;
+    for (legacy, v8, value) in [
+        (&["disable-cooling"][..], &["routing", "cooldown", "disable-cooling"][..], serde_norway::Value::Bool(config.disable_cooling)),
+        (&["transient-error-cooldown-seconds"], &["routing", "cooldown", "transient-error-cooldown-seconds"], serde_norway::to_value(config.transient_error_cooldown_seconds).map_err(|e| format!("Failed to serialize transient error cooldown: {e}"))?),
+        (&["request-retry"], &["routing", "retry", "request-retry"], serde_norway::to_value(config.request_retry).map_err(|e| format!("Failed to serialize request retry count: {e}"))?),
+        (&["max-retry-credentials"], &["routing", "retry", "max-retry-credentials"], serde_norway::to_value(config.max_retry_credentials).map_err(|e| format!("Failed to serialize maximum retry credentials: {e}"))?),
+        (&["max-retry-interval"], &["routing", "retry", "max-retry-interval"], serde_norway::to_value(config.max_retry_interval).map_err(|e| format!("Failed to serialize maximum retry interval: {e}"))?),
+        (&["streaming", "bootstrap-retries"], &["requests", "streaming", "bootstrap-retries"], serde_norway::to_value(config.streaming_bootstrap_retries).map_err(|e| format!("Failed to serialize streaming bootstrap retry count: {e}"))?),
+    ] {
+        changed |= set_core_yaml_schema_value(document, legacy, v8, value)?;
+    }
+    Ok(changed)
+}
+
+fn apply_proxy_url_setting(
+    document: &mut serde_norway::Value,
+    proxy_url: &str,
+) -> Result<bool, String> {
+    set_core_yaml_schema_value(
+        document,
+        &["proxy-url"],
+        &["requests", "proxy-url"],
+        serde_norway::Value::String(proxy_url.to_string()),
+    )
+}
+
 pub fn patch_core_network_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
-    patch_core_yaml_document(content, |document| {
-        let original = document.clone();
-        apply_network_settings(document, config)?;
-        Ok(*document != original)
-    })
+    patch_core_yaml_document(content, |document| apply_network_settings(document, config))
 }
 
 pub fn patch_core_network_routing_yaml(
@@ -515,68 +580,11 @@ pub fn patch_core_network_routing_yaml(
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
     patch_core_yaml_document(content, |document| {
-        let original = document.clone();
-        apply_network_settings(document, config)?;
-        set_core_yaml_schema_value(
-            document,
-            &["proxy-url"],
-            &["requests", "proxy-url"],
-            serde_norway::Value::String(config.proxy_url.clone()),
-        )?;
-        set_core_yaml_nested_value(
-            document,
-            "routing",
-            "session-affinity",
-            serde_norway::Value::Bool(config.routing_session_affinity),
-        )?;
-        set_core_yaml_nested_value(
-            document,
-            "routing",
-            "session-affinity-ttl",
-            serde_norway::Value::String(config.routing_session_affinity_ttl.clone()),
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["disable-cooling"],
-            &["routing", "cooldown", "disable-cooling"],
-            serde_norway::Value::Bool(config.disable_cooling),
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["transient-error-cooldown-seconds"],
-            &["routing", "cooldown", "transient-error-cooldown-seconds"],
-            serde_norway::to_value(config.transient_error_cooldown_seconds)
-                .map_err(|err| format!("Failed to serialize transient error cooldown: {err}"))?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["request-retry"],
-            &["routing", "retry", "request-retry"],
-            serde_norway::to_value(config.request_retry)
-                .map_err(|err| format!("Failed to serialize request retry count: {err}"))?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["max-retry-credentials"],
-            &["routing", "retry", "max-retry-credentials"],
-            serde_norway::to_value(config.max_retry_credentials)
-                .map_err(|err| format!("Failed to serialize maximum retry credentials: {err}"))?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["max-retry-interval"],
-            &["routing", "retry", "max-retry-interval"],
-            serde_norway::to_value(config.max_retry_interval)
-                .map_err(|err| format!("Failed to serialize maximum retry interval: {err}"))?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["streaming", "bootstrap-retries"],
-            &["requests", "streaming", "bootstrap-retries"],
-            serde_norway::to_value(config.streaming_bootstrap_retries)
-                .map_err(|err| format!("Failed to serialize streaming bootstrap retry count: {err}"))?,
-        )?;
-        Ok(*document != original)
+        let mut changed = apply_network_settings(document, config)?;
+        changed |= apply_proxy_url_setting(document, &config.proxy_url)?;
+        changed |= apply_session_routing_settings(document, config)?;
+        changed |= apply_retry_settings(document, config)?;
+        Ok(changed)
     })
 }
 
@@ -585,15 +593,9 @@ pub fn patch_core_network_endpoint_yaml(
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
     patch_core_yaml_document(content, |document| {
-        let original = document.clone();
-        apply_network_settings(document, config)?;
-        set_core_yaml_schema_value(
-            document,
-            &["proxy-url"],
-            &["requests", "proxy-url"],
-            serde_norway::Value::String(config.proxy_url.clone()),
-        )?;
-        Ok(*document != original)
+        let mut changed = apply_network_settings(document, config)?;
+        changed |= apply_proxy_url_setting(document, &config.proxy_url)?;
+        Ok(changed)
     })
 }
 
@@ -601,70 +603,14 @@ pub fn patch_core_retry_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
-    patch_core_yaml_document(content, |document| {
-        let original = document.clone();
-        set_core_yaml_schema_value(
-            document,
-            &["disable-cooling"],
-            &["routing", "cooldown", "disable-cooling"],
-            serde_norway::Value::Bool(config.disable_cooling),
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["transient-error-cooldown-seconds"],
-            &["routing", "cooldown", "transient-error-cooldown-seconds"],
-            serde_norway::to_value(config.transient_error_cooldown_seconds)
-                .map_err(|err| format!("Failed to serialize transient error cooldown: {err}"))?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["request-retry"],
-            &["routing", "retry", "request-retry"],
-            serde_norway::to_value(config.request_retry).map_err(|err| err.to_string())?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["max-retry-credentials"],
-            &["routing", "retry", "max-retry-credentials"],
-            serde_norway::to_value(config.max_retry_credentials).map_err(|err| err.to_string())?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["max-retry-interval"],
-            &["routing", "retry", "max-retry-interval"],
-            serde_norway::to_value(config.max_retry_interval).map_err(|err| err.to_string())?,
-        )?;
-        set_core_yaml_schema_value(
-            document,
-            &["streaming", "bootstrap-retries"],
-            &["requests", "streaming", "bootstrap-retries"],
-            serde_norway::to_value(config.streaming_bootstrap_retries)
-                .map_err(|err| err.to_string())?,
-        )?;
-        Ok(*document != original)
-    })
+    patch_core_yaml_document(content, |document| apply_retry_settings(document, config))
 }
 
 pub fn patch_core_session_routing_yaml(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<Option<String>, String> {
-    patch_core_yaml_document(content, |document| {
-        let original = document.clone();
-        set_core_yaml_nested_value(
-            document,
-            "routing",
-            "session-affinity",
-            serde_norway::Value::Bool(config.routing_session_affinity),
-        )?;
-        set_core_yaml_nested_value(
-            document,
-            "routing",
-            "session-affinity-ttl",
-            serde_norway::Value::String(config.routing_session_affinity_ttl.clone()),
-        )?;
-        Ok(*document != original)
-    })
+    patch_core_yaml_document(content, |document| apply_session_routing_settings(document, config))
 }
 
 pub fn merge_yaml_values(base: &mut serde_norway::Value, current: serde_norway::Value) {
@@ -688,107 +634,43 @@ pub fn merge_yaml_values(base: &mut serde_norway::Value, current: serde_norway::
 pub fn apply_network_settings(
     document: &mut serde_norway::Value,
     config: &GuiConfigFile,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let host = config.host.trim();
-    set_core_yaml_schema_value(
+    let mut changed = set_core_yaml_schema_value(
         document,
         &["host"],
         &["server", "host"],
         serde_norway::Value::String(host.to_string()),
     )?;
-    set_core_yaml_schema_value(
+    changed |= set_core_yaml_schema_value(
         document,
         &["port"],
         &["server", "port"],
         serde_norway::to_value(config.port).map_err(|err| format!("Failed to serialize kernel port: {err}"))?,
     )?;
-    Ok(())
+    Ok(changed)
 }
 
 pub fn apply_gui_managed_settings(
     content: &str,
     config: &GuiConfigFile,
 ) -> Result<String, String> {
-    let host = config.host.trim();
     let updated = patch_core_yaml_document(content, |document| {
-        let mut changed = false;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["host"],
-            &["server", "host"],
-            serde_norway::Value::String(host.to_string()),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["port"],
-            &["server", "port"],
-            serde_norway::to_value(config.port)
-                .map_err(|err| format!("Failed to serialize kernel port: {err}"))?,
-        )?;
+        let mut changed = apply_network_settings(document, config)?;
         changed |= set_core_yaml_auth_dir(document, &config.auth_dir)?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["debug"],
-            &["observability", "logs", "debug"],
-            serde_norway::Value::Bool(config.debug),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["commercial-mode"],
-            &["server", "commercial-mode"],
-            serde_norway::Value::Bool(config.commercial_mode),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["logging-to-file"],
-            &["observability", "logs", "logging-to-file"],
-            serde_norway::Value::Bool(config.logging_to_file),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["logs-max-total-size-mb"],
-            &["observability", "logs", "logs-max-total-size-mb"],
-            serde_norway::to_value(config.logs_max_total_size_mb)
-                .map_err(|err| format!("Failed to serialize log size limit: {err}"))?,
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["error-logs-max-files"],
-            &["observability", "logs", "error-logs-max-files"],
-            serde_norway::to_value(config.error_logs_max_files)
-                .map_err(|err| format!("Failed to serialize error log retention count: {err}"))?,
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["usage-statistics-enabled"],
-            &["observability", "usage", "usage-statistics-enabled"],
-            serde_norway::Value::Bool(config.usage_statistics_enabled),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["redis-usage-queue-retention-seconds"],
-            &["observability", "usage", "redis-usage-queue-retention-seconds"],
-            serde_norway::to_value(config.redis_usage_queue_retention_seconds)
-                .map_err(|err| format!("Failed to serialize Redis usage queue retention: {err}"))?,
-        )?;
+        changed |= apply_core_logging_settings(document, &CoreConfigSettings::from(config))?;
         changed |= set_core_yaml_schema_value(
             document,
             &["request-log"],
             &["observability", "logs", "request-log"],
             serde_norway::Value::Bool(config.request_log),
         )?;
-        // v8 kernels persist this credential as a bcrypt/argon2 hash after a
-        // successful start. It is already the canonical value the kernel
-        // expects; replacing it with the GUI plaintext needlessly enters the
-        // format-preserving YAML editor and can produce a duplicate top-level
-        // `management` mapping for some valid config layouts.
+        // v8 kernels persist this credential as a bcrypt/argon2 hash after a successful start.
         let stored_management_key = document
             .as_mapping()
-            .and_then(|root| nested_yaml_value(root, &["management", "secret-key"]))
-            .or_else(|| {
-                document.as_mapping().and_then(|root| {
-                    nested_yaml_value(root, &["remote-management", "secret-key"])
-                })
+            .and_then(|root| {
+                nested_yaml_value(root, &["management", "secret-key"])
+                    .or_else(|| nested_yaml_value(root, &["remote-management", "secret-key"]))
             });
         if !stored_management_key
             .and_then(serde_norway::Value::as_str)
@@ -801,77 +683,11 @@ pub fn apply_gui_managed_settings(
                 serde_norway::Value::String(config.management_secret_key.clone()),
             )?;
         }
-        changed |= set_core_yaml_nested_value(
-            document,
-            "plugins",
-            "enabled",
-            serde_norway::Value::Bool(config.plugins_enabled),
-        )?;
-        changed |= set_core_yaml_nested_value(
-            document,
-            "routing",
-            "strategy",
-            serde_norway::Value::String(config.routing_strategy.clone()),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["proxy-url"],
-            &["requests", "proxy-url"],
-            serde_norway::Value::String(config.proxy_url.clone()),
-        )?;
-        changed |= set_core_yaml_nested_value(
-            document,
-            "routing",
-            "session-affinity",
-            serde_norway::Value::Bool(config.routing_session_affinity),
-        )?;
-        changed |= set_core_yaml_nested_value(
-            document,
-            "routing",
-            "session-affinity-ttl",
-            serde_norway::Value::String(config.routing_session_affinity_ttl.clone()),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["disable-cooling"],
-            &["routing", "cooldown", "disable-cooling"],
-            serde_norway::Value::Bool(config.disable_cooling),
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["transient-error-cooldown-seconds"],
-            &["routing", "cooldown", "transient-error-cooldown-seconds"],
-            serde_norway::to_value(config.transient_error_cooldown_seconds)
-                .map_err(|err| format!("Failed to serialize transient error cooldown: {err}"))?,
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["request-retry"],
-            &["routing", "retry", "request-retry"],
-            serde_norway::to_value(config.request_retry)
-                .map_err(|err| format!("Failed to serialize request retry count: {err}"))?,
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["max-retry-credentials"],
-            &["routing", "retry", "max-retry-credentials"],
-            serde_norway::to_value(config.max_retry_credentials)
-                .map_err(|err| format!("Failed to serialize maximum retry credentials: {err}"))?,
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["max-retry-interval"],
-            &["routing", "retry", "max-retry-interval"],
-            serde_norway::to_value(config.max_retry_interval)
-                .map_err(|err| format!("Failed to serialize maximum retry interval: {err}"))?,
-        )?;
-        changed |= set_core_yaml_schema_value(
-            document,
-            &["streaming", "bootstrap-retries"],
-            &["requests", "streaming", "bootstrap-retries"],
-            serde_norway::to_value(config.streaming_bootstrap_retries)
-                .map_err(|err| format!("Failed to serialize streaming bootstrap retry count: {err}"))?,
-        )?;
+        changed |= set_core_yaml_nested_value(document, "plugins", "enabled", serde_norway::Value::Bool(config.plugins_enabled))?;
+        changed |= set_core_yaml_nested_value(document, "routing", "strategy", serde_norway::Value::String(config.routing_strategy.clone()))?;
+        changed |= apply_proxy_url_setting(document, &config.proxy_url)?;
+        changed |= apply_session_routing_settings(document, config)?;
+        changed |= apply_retry_settings(document, config)?;
         Ok(changed)
     })?
     .unwrap_or_else(|| content.to_string());
@@ -911,6 +727,7 @@ fn write_bytes_directly_inner(
     if record_software_write {
         remember_software_write(path, content);
     }
+    invalidate_core_config_meta_cache_if_matches(path);
     Ok(())
 }
 
@@ -928,6 +745,7 @@ pub fn write_yaml_if_changed(path: &Path, content: &str) -> Result<bool, String>
     }
 
     write_bytes_atomically(path, content.as_bytes())?;
+    invalidate_core_config_meta_cache_if_matches(path);
 
     Ok(true)
 }
@@ -937,6 +755,7 @@ pub fn write_core_config_if_changed(path: &Path, content: &str) -> Result<bool, 
         return Ok(false);
     }
     write_bytes_directly(path, content.as_bytes())?;
+    update_core_config_meta_cache(path, content);
     Ok(true)
 }
 
@@ -1479,6 +1298,13 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
                 )
             })?;
             let content = strip_utf8_bom(&raw_content);
+            let had_legacy_removed_key = [
+                "codex-session-repair-on-launch",
+                "claude-code-working-directory",
+                "claude-code-working-directory-prompt-disabled",
+            ]
+            .iter()
+            .any(|key| content.lines().any(|line| line.trim_start().starts_with(key)));
             let had_bom = content.len() != raw_content.len();
             match (
                 toml::from_str::<GuiConfigFile>(content),
@@ -1488,7 +1314,7 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
                     if presence.management_secret_key.is_none() {
                         config.management_secret_key.clear();
                     }
-                    (config, presence, had_bom, false, false)
+                    (config, presence, had_bom || had_legacy_removed_key, false, false)
                 }
                 _ => (
                     GuiConfigFile::fresh_with_random_secrets()?,
@@ -1525,22 +1351,6 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
 
     let saved_management_secret = presence.management_secret_key.as_deref();
 
-    if gui_config_exists {
-        if let Ok(content) = fs::read_to_string(&config_path) {
-            changed |= [
-                "codex-session-repair-on-launch",
-                "claude-code-working-directory",
-                "claude-code-working-directory-prompt-disabled",
-            ]
-            .iter()
-            .any(|key| {
-                content
-                    .lines()
-                    .any(|line| line.trim_start().starts_with(key))
-            });
-        }
-    }
-
     let core_config_path = install_dir.join(CORE_CONFIG_FILE);
     let core_is_newer = file_modified_time(&core_config_path)
         .zip(file_modified_time(&config_path))
@@ -1555,43 +1365,41 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
     }
 
     let mut imported_core_api_keys = false;
-    let missing_core_settings = presence.host.is_none()
-        || presence.port.is_none()
-        || presence.auth_dir.is_none()
-        || presence.api_keys.is_none()
-        || presence.management_secret_key.is_none()
-        || presence.debug.is_none()
-        || presence.commercial_mode.is_none()
-        || presence.logging_to_file.is_none()
-        || presence.logs_max_total_size_mb.is_none()
-        || presence.error_logs_max_files.is_none()
-        || presence.usage_statistics_enabled.is_none()
-        || presence.redis_usage_queue_retention_seconds.is_none()
-        || presence.request_log.is_none()
-        || presence.plugins_enabled.is_none()
-        || presence.routing_strategy.is_none()
-        || presence.proxy_url.is_none()
-        || presence.routing_session_affinity.is_none()
-        || presence.routing_session_affinity_ttl.is_none()
-        || presence.disable_cooling.is_none()
-        || presence.request_retry.is_none()
-        || presence.max_retry_credentials.is_none()
-        || presence.max_retry_interval.is_none()
-        || presence.transient_error_cooldown_seconds.is_none()
-        || presence.streaming_bootstrap_retries.is_none();
+    macro_rules! any_missing {
+        ($($field:ident),+ $(,)?) => { $(presence.$field.is_none())||+ };
+    }
+    macro_rules! copy_missing {
+        ($core:expr; copy: [$($cf:ident),* $(,)?]; clone: [$($lf:ident),* $(,)?]) => {
+            $(if presence.$cf.is_none() { config.$cf = $core.$cf; })*
+            $(if presence.$lf.is_none() { config.$lf = $core.$lf.clone(); })*
+        };
+    }
+    let missing_core_settings = any_missing!(
+        host, port, auth_dir, api_keys, management_secret_key, debug, commercial_mode,
+        logging_to_file, logs_max_total_size_mb, error_logs_max_files, usage_statistics_enabled,
+        redis_usage_queue_retention_seconds, request_log, plugins_enabled, routing_strategy,
+        proxy_url, routing_session_affinity, routing_session_affinity_ttl, disable_cooling,
+        request_retry, max_retry_credentials, max_retry_interval,
+        transient_error_cooldown_seconds, streaming_bootstrap_retries,
+    );
     if missing_core_settings && !gui_parse_failed {
         if let Some(core_settings) = existing_core_settings.as_ref() {
+            copy_missing!(
+                core_settings;
+                copy: [
+                    port, plugins_enabled, usage_statistics_enabled, debug, commercial_mode,
+                    logging_to_file, logs_max_total_size_mb, error_logs_max_files,
+                    redis_usage_queue_retention_seconds, request_log, routing_session_affinity,
+                    disable_cooling, request_retry, max_retry_credentials, max_retry_interval,
+                    transient_error_cooldown_seconds, streaming_bootstrap_retries,
+                ];
+                clone: [auth_dir, routing_strategy, routing_session_affinity_ttl]
+            );
             if presence.host.is_none() {
                 config.host = core_settings.host.clone();
                 if presence.allow_lan.is_none() {
                     config.allow_lan = !is_loopback_host(&config.host);
                 }
-            }
-            if presence.port.is_none() {
-                config.port = core_settings.port;
-            }
-            if presence.auth_dir.is_none() {
-                config.auth_dir = core_settings.auth_dir.clone();
             }
             if presence.api_keys.is_none()
                 && should_import_core_api_keys(had_existing_gui_config, &core_settings.api_keys)
@@ -1603,34 +1411,6 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
                 );
                 imported_core_api_keys = true;
             }
-            if presence.plugins_enabled.is_none() {
-                config.plugins_enabled = core_settings.plugins_enabled;
-            }
-            if presence.usage_statistics_enabled.is_none() {
-                config.usage_statistics_enabled = core_settings.usage_statistics_enabled;
-            }
-            if presence.debug.is_none() {
-                config.debug = core_settings.debug;
-            }
-            if presence.commercial_mode.is_none() {
-                config.commercial_mode = core_settings.commercial_mode;
-            }
-            if presence.logging_to_file.is_none() {
-                config.logging_to_file = core_settings.logging_to_file;
-            }
-            if presence.logs_max_total_size_mb.is_none() {
-                config.logs_max_total_size_mb = core_settings.logs_max_total_size_mb;
-            }
-            if presence.error_logs_max_files.is_none() {
-                config.error_logs_max_files = core_settings.error_logs_max_files;
-            }
-            if presence.redis_usage_queue_retention_seconds.is_none() {
-                config.redis_usage_queue_retention_seconds =
-                    core_settings.redis_usage_queue_retention_seconds;
-            }
-            if presence.request_log.is_none() {
-                config.request_log = core_settings.request_log;
-            }
             if presence.management_secret_key.is_none() {
                 if let Some(core_key) = core_settings.management_secret_key.as_deref() {
                     if validate_strong_management_secret_key(core_key).is_ok() {
@@ -1639,38 +1419,9 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
                     config.management_secret_key = core_key.to_string();
                 }
             }
-            if presence.routing_strategy.is_none() {
-                config.routing_strategy = core_settings.routing_strategy.clone();
-            }
             if presence.proxy_url.is_none() {
                 config.proxy_url = core_settings.proxy_url.clone();
                 config.proxy_override = !config.proxy_url.trim().is_empty();
-            }
-            if presence.routing_session_affinity.is_none() {
-                config.routing_session_affinity = core_settings.routing_session_affinity;
-            }
-            if presence.routing_session_affinity_ttl.is_none() {
-                config.routing_session_affinity_ttl =
-                    core_settings.routing_session_affinity_ttl.clone();
-            }
-            if presence.disable_cooling.is_none() {
-                config.disable_cooling = core_settings.disable_cooling;
-            }
-            if presence.request_retry.is_none() {
-                config.request_retry = core_settings.request_retry;
-            }
-            if presence.max_retry_credentials.is_none() {
-                config.max_retry_credentials = core_settings.max_retry_credentials;
-            }
-            if presence.max_retry_interval.is_none() {
-                config.max_retry_interval = core_settings.max_retry_interval;
-            }
-            if presence.transient_error_cooldown_seconds.is_none() {
-                config.transient_error_cooldown_seconds =
-                    core_settings.transient_error_cooldown_seconds;
-            }
-            if presence.streaming_bootstrap_retries.is_none() {
-                config.streaming_bootstrap_retries = core_settings.streaming_bootstrap_retries;
             }
         }
         changed = true;
@@ -1705,24 +1456,6 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
         }
         changed = true;
     }
-    if presence.host.is_none() || presence.auth_dir.is_none() {
-        changed = true;
-    }
-    if presence.locale.is_none() {
-        changed = true;
-    }
-    if presence.close_behavior.is_none() {
-        changed = true;
-    }
-    if presence.start_core_on_launch.is_none() {
-        changed = true;
-    }
-    if presence.silent_start.is_none() {
-        changed = true;
-    }
-    if presence.default_terminal.is_none() {
-        changed = true;
-    }
     if presence.download_source.is_none() {
         config.download_source = if config.prefer_gitcode_downloads {
             VersionDownloadSource::Gitcode
@@ -1731,14 +1464,11 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
         };
         changed = true;
     }
-    if presence.custom_download_mirrors.is_none()
-        || presence.active_custom_download_mirror.is_none()
-    {
-        changed = true;
-    }
-    if presence.prefer_gitcode_downloads.is_none() {
-        changed = true;
-    }
+    changed |= any_missing!(
+        host, auth_dir, locale, close_behavior, start_core_on_launch, silent_start,
+        default_terminal, custom_download_mirrors, active_custom_download_mirror,
+        prefer_gitcode_downloads,
+    );
     changed |= network_proxy::initialize_override(
         &mut config,
         presence.proxy_override.is_some(),
@@ -2023,35 +1753,27 @@ pub fn sanitize_gui_config_at(
     install_dir: &Path,
     persistent_auth_dir: &Path,
 ) -> Result<bool, String> {
+    fn set_changed<T: PartialEq>(slot: &mut T, next: T, changed: &mut bool) {
+        if *slot != next {
+            *slot = next;
+            *changed = true;
+        }
+    }
     let mut changed = false;
-    let normalized_locale = normalize_app_locale(&config.locale);
     if let Some(disarmed) = config.auto_update.without_unreachable_target() {
         // Narrow the record to the part that is coherent rather than rewriting
-        // the whole section. The loader persists this sanitized config, so a
-        // wholesale reset would silently turn the feature off after a
-        // half-finished hand edit and leave nothing to explain the change.
+        // the whole section.
         config.auto_update = disarmed;
         changed = true;
     }
-    if config.locale != normalized_locale {
-        config.locale = normalized_locale.to_string();
-        changed = true;
-    }
+    let normalized_locale = normalize_app_locale(&config.locale).to_string();
+    set_changed(&mut config.locale, normalized_locale, &mut changed);
     let default_terminal = normalize_agent_terminal(&config.default_terminal);
-    if config.default_terminal != default_terminal {
-        config.default_terminal = default_terminal;
-        changed = true;
-    }
-    let host = config.host.trim();
-    if config.host != host {
-        config.host = host.to_string();
-        changed = true;
-    }
+    set_changed(&mut config.default_terminal, default_terminal, &mut changed);
+    let host = config.host.trim().to_string();
+    set_changed(&mut config.host, host, &mut changed);
     let allow_lan = !is_loopback_host(&config.host);
-    if config.allow_lan != allow_lan {
-        config.allow_lan = allow_lan;
-        changed = true;
-    }
+    set_changed(&mut config.allow_lan, allow_lan, &mut changed);
     if !config.auth_dir_user_selected {
         match migrate_auth_dir_at(config, install_dir, persistent_auth_dir) {
             Ok(migrated) => changed |= migrated,
@@ -2253,109 +1975,43 @@ pub fn write_webui_config_to_path(
         _ => Table::new(),
     };
 
-    fn set_opt_str(table: &mut Table, key: &str, legacy_alias: Option<&str>, val: Option<&str>) {
-        if let Some(alias) = legacy_alias {
-            table.remove(alias);
-        }
-        if let Some(val) = val {
-            table.insert(key, value(val));
-        } else {
-            table.remove(key);
-        }
-    }
-
-    fn set_opt_bool(table: &mut Table, key: &str, legacy_alias: Option<&str>, val: Option<bool>) {
-        if let Some(alias) = legacy_alias {
-            table.remove(alias);
-        }
-        if let Some(val) = val {
-            table.insert(key, value(val));
-        } else {
-            table.remove(key);
-        }
-    }
-
-    fn set_opt_i64(
+    fn set_opt<V: Into<toml_edit::Value>>(
         table: &mut Table,
         key: &str,
         legacy_alias: Option<&str>,
-        val: Option<i64>,
+        val: Option<V>,
     ) {
         if let Some(alias) = legacy_alias {
             table.remove(alias);
         }
-        if let Some(val) = val {
-            table.insert(key, value(val));
-        } else {
-            table.remove(key);
+        match val {
+            Some(val) => { table.insert(key, value(val)); }
+            None => { table.remove(key); }
         }
     }
 
-    set_opt_str(&mut table, "host", None, webui.host.as_deref());
-    set_opt_i64(&mut table, "port", None, webui.port.map(i64::from));
-    set_opt_bool(&mut table, "trust-proxy", Some("trust_proxy"), webui.trust_proxy);
-    set_opt_str(
-        &mut table,
-        "trusted-proxy-cidrs",
-        Some("trusted_proxy_cidrs"),
-        webui.trusted_proxy_cidrs.as_deref(),
-    );
-    set_opt_str(
-        &mut table,
-        "tls-cert",
-        Some("tls_cert"),
-        webui.tls_cert.as_deref(),
-    );
-    set_opt_str(
-        &mut table,
-        "tls-key",
-        Some("tls_key"),
-        webui.tls_key.as_deref(),
-    );
-    set_opt_str(
-        &mut table,
-        "static-dir",
-        Some("static_dir"),
-        webui.static_dir.as_deref(),
-    );
-    set_opt_str(
-        &mut table,
-        "password-hash",
-        Some("password_hash"),
-        webui.password_hash.as_deref(),
-    );
-    set_opt_str(
-        &mut table,
-        "session-secret",
-        Some("session_secret"),
-        webui.session_secret.as_deref(),
-    );
-    let session_version = webui
-        .session_version
-        .map(|v| {
-            i64::try_from(v)
-                .map_err(|_| "WebUI session-version exceeds maximum TOML integer".to_string())
-        })
-        .transpose()?;
-    set_opt_i64(
-        &mut table,
-        "session-version",
-        Some("session_version"),
-        session_version,
-    );
-    let session_ttl_hours = webui
-        .session_ttl_hours
-        .map(|v| {
-            i64::try_from(v)
-                .map_err(|_| "WebUI session-ttl-hours exceeds maximum TOML integer".to_string())
-        })
-        .transpose()?;
-    set_opt_i64(
-        &mut table,
-        "session-ttl-hours",
-        Some("session_ttl_hours"),
-        session_ttl_hours,
-    );
+    set_opt(&mut table, "host", None, webui.host.as_deref());
+    set_opt(&mut table, "port", None, webui.port.map(i64::from));
+    set_opt(&mut table, "trust-proxy", Some("trust_proxy"), webui.trust_proxy);
+    for (key, alias, val) in [
+        ("trusted-proxy-cidrs", "trusted_proxy_cidrs", webui.trusted_proxy_cidrs.as_deref()),
+        ("tls-cert", "tls_cert", webui.tls_cert.as_deref()),
+        ("tls-key", "tls_key", webui.tls_key.as_deref()),
+        ("static-dir", "static_dir", webui.static_dir.as_deref()),
+        ("password-hash", "password_hash", webui.password_hash.as_deref()),
+        ("session-secret", "session_secret", webui.session_secret.as_deref()),
+    ] {
+        set_opt(&mut table, key, Some(alias), val);
+    }
+    for (key, alias, val) in [
+        ("session-version", "session_version", webui.session_version),
+        ("session-ttl-hours", "session_ttl_hours", webui.session_ttl_hours),
+    ] {
+        let converted = val
+            .map(|v| i64::try_from(v).map_err(|_| format!("WebUI {key} exceeds maximum TOML integer")))
+            .transpose()?;
+        set_opt(&mut table, key, Some(alias), converted);
+    }
 
     if table.is_empty() {
         root.remove("webui");
@@ -2582,19 +2238,14 @@ fn write_gui_config_to_path_unlocked(
     ] {
         root.remove(key);
     }
-    for (key, dimension) in [
-        ("window-width", config.window_width),
-        ("window-height", config.window_height),
+    for (key, value_opt) in [
+        ("window-width", config.window_width.map(i64::from)),
+        ("window-height", config.window_height.map(i64::from)),
+        ("window-x", config.window_x.map(i64::from)),
+        ("window-y", config.window_y.map(i64::from)),
     ] {
-        if let Some(dimension) = dimension {
-            set_codex_table_item(root, key, value(i64::from(dimension)));
-        } else {
-            root.remove(key);
-        }
-    }
-    for (key, coordinate) in [("window-x", config.window_x), ("window-y", config.window_y)] {
-        if let Some(coordinate) = coordinate {
-            set_codex_table_item(root, key, value(i64::from(coordinate)));
+        if let Some(val) = value_opt {
+            set_codex_table_item(root, key, value(val));
         } else {
             root.remove(key);
         }
@@ -2679,21 +2330,11 @@ pub fn validate_gui_config(config: &GuiConfigFile) -> Result<(), String> {
     }
     for entry in &config.api_access_remarks {
         validate_api_access_provider_section(&entry.provider_section)?;
-        if entry.api_key_hash.len() != 64
-            || !entry
-                .api_key_hash
-                .chars()
-                .all(|character| character.is_ascii_hexdigit())
-        {
+        let is_hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        if !is_hex64(&entry.api_key_hash) {
             return Err("Invalid key fingerprint in API access note".to_string());
         }
-        if !entry.record_hash.is_empty()
-            && (entry.record_hash.len() != 64
-                || !entry
-                    .record_hash
-                    .chars()
-                    .all(|character| character.is_ascii_hexdigit()))
-        {
+        if !entry.record_hash.is_empty() && !is_hex64(&entry.record_hash) {
             return Err("Invalid entry fingerprint in API access note".to_string());
         }
         validate_api_key_remark(&entry.remark)?;

@@ -1,3 +1,4 @@
+pub use ecpa_macros::rpc_routes;
 use serde::Serialize;
 use std::{
     any::{Any, TypeId},
@@ -33,38 +34,29 @@ pub struct RuntimeCapabilities {
 }
 
 impl RuntimeCapabilities {
-    pub fn desktop(data_dir: String) -> Self {
+    fn with_mode(mode: &'static str, desktop: bool, data_dir: String) -> Self {
         Self {
-            mode: "desktop",
-            can_open_local_browser: true,
-            can_open_file_manager: true,
-            can_launch_desktop_apps: true,
+            mode,
+            can_open_local_browser: desktop,
+            can_open_file_manager: desktop,
+            can_launch_desktop_apps: desktop,
             can_self_update: true,
-            supports_native_plugin_webview: true,
-            supports_native_dialog: true,
-            supports_tray: true,
-            supports_autostart: true,
-            supports_window_material: cfg!(any(target_os = "windows", target_os = "macos")),
+            supports_native_plugin_webview: desktop,
+            supports_native_dialog: desktop,
+            supports_tray: desktop,
+            supports_autostart: desktop,
+            supports_window_material: desktop && cfg!(any(target_os = "windows", target_os = "macos")),
             app_version: crate::app_version().to_string(),
             data_dir,
         }
     }
 
+    pub fn desktop(data_dir: String) -> Self {
+        Self::with_mode("desktop", true, data_dir)
+    }
+
     pub fn webui(data_dir: String) -> Self {
-        Self {
-            mode: "webui",
-            can_open_local_browser: false,
-            can_open_file_manager: false,
-            can_launch_desktop_apps: false,
-            can_self_update: true,
-            supports_native_plugin_webview: false,
-            supports_native_dialog: false,
-            supports_tray: false,
-            supports_autostart: false,
-            supports_window_material: false,
-            app_version: crate::app_version().to_string(),
-            data_dir,
-        }
+        Self::with_mode("webui", false, data_dir)
     }
 }
 
@@ -296,20 +288,6 @@ impl AppHandle {
         true
     }
 
-    pub fn manage_arc<T: Send + Sync + 'static>(&self, state: Arc<T>) -> bool {
-        let mut states = self
-            .inner
-            .states
-            .write()
-            .unwrap_or_else(|err| err.into_inner());
-        let id = TypeId::of::<T>();
-        if states.contains_key(&id) {
-            return false;
-        }
-        states.insert(id, state);
-        true
-    }
-
     pub fn try_state<T: Send + Sync + 'static>(&self) -> Option<State<'_, T>> {
         let states = self
             .inner
@@ -332,14 +310,23 @@ impl AppHandle {
         })
     }
 
-    pub fn emit<S: Serialize>(&self, event: &str, payload: S) -> Result<(), String> {
+    fn emit_inner<S: Serialize>(
+        &self,
+        target: Option<&str>,
+        event: &str,
+        payload: S,
+    ) -> Result<(), String> {
         let payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
         let _ = self.inner.events.send(AppEvent {
-            target: None,
+            target: target.map(str::to_string),
             event: event.to_string(),
             payload,
         });
         Ok(())
+    }
+
+    pub fn emit<S: Serialize>(&self, event: &str, payload: S) -> Result<(), String> {
+        self.emit_inner(None, event, payload)
     }
 
     pub fn emit_to<S: Serialize>(
@@ -348,13 +335,7 @@ impl AppHandle {
         event: &str,
         payload: S,
     ) -> Result<(), String> {
-        let payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
-        let _ = self.inner.events.send(AppEvent {
-            target: Some(target.to_string()),
-            event: event.to_string(),
-            payload,
-        });
-        Ok(())
+        self.emit_inner(Some(target), event, payload)
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<AppEvent> {

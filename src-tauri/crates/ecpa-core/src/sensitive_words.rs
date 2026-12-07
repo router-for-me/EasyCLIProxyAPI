@@ -178,6 +178,7 @@ fn catalog_request(
 
 async fn read_catalog_request(request: reqwest::RequestBuilder) -> Result<Catalog, String> {
     let mut response = request
+        .timeout(Duration::from_secs(20))
         .send()
         .await
         .map_err(|e| format!("Cloud sync failed: {e}"))?
@@ -194,14 +195,8 @@ async fn read_catalog_request(request: reqwest::RequestBuilder) -> Result<Catalo
 }
 
 async fn download_catalog(proxy_url: &str, token: Option<&str>) -> Result<Catalog, String> {
-    let client = build_http_client_with_proxy(
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none()),
-        proxy_url,
-        "Failed to create cloud rules client",
-    )?;
+    let client = crate::shared_http_client(proxy_url, false, false)
+        .map_err(|error| format!("Failed to create cloud rules client: {error}"))?;
     match read_catalog_request(catalog_request(&client, true, token)).await {
         Ok(catalog) => Ok(catalog),
         Err(api_error) => read_catalog_request(catalog_request(&client, false, None))

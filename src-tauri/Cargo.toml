@@ -103,6 +103,40 @@ debug = "line-tables-only"
 [profile.dev.package.brotli]
 opt-level = 3
 
+# Optimize hot crypto primitives in dev/test builds so PBKDF2 / AES-GCM / SHA-256 tests run >3x faster.
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
+[profile.dev.package.cbc]
+opt-level = 3
+[profile.dev.package.cipher]
+opt-level = 3
+[profile.dev.package.crypto-common]
+opt-level = 3
+[profile.dev.package.ctr]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.ghash]
+opt-level = 3
+[profile.dev.package.hkdf]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.polyval]
+opt-level = 3
+[profile.dev.package.ring]
+opt-level = 3
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 # Desktop/WebUI shells delegate hot-path proxying to cli-proxy-api; opt-level = 2
 # with lto = "off" disables Rust's default thin-local LTO pass (~30% of codegen time)

@@ -382,7 +382,7 @@ impl RemoteCpaState {
     }
 
     pub async fn is_remote(&self) -> bool {
-        !matches!(self.selection.lock().await.profile, Ok(Profile::Local))
+        self.external_dispatch.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) async fn workspace_request(
@@ -630,12 +630,19 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
         return serde_json::to_value(view).map_err(|e| e.to_string());
     }
     if matches!(operation, "get_core_tls_settings" | "get_core_sensitive_words_settings") {
+        drop(selection);
         let paths: &[&str] = if operation == "get_core_tls_settings" { &["server/tls"] } else { &["oauth/providers/antigravity/sensitive-words", "oauth/providers/antigravity/sensitive-words-replace", "oauth/providers/devin/sensitive-words", "oauth/providers/devin/sensitive-words-replace"] };
+        let responses = futures_util::future::try_join_all(
+            paths.iter().map(|path| {
+                let target = &target;
+                async move { Ok::<_, String>((*path, config_resource(target, &format!("config/{path}")).await?)) }
+            }),
+        )
+        .await?;
         let mut doc = serde_json::json!({"config-version":8});
         let mut version = None;
         let mut complete = true;
-        for path in paths {
-            let response = config_resource(&target,&format!("config/{path}")).await?;
+        for (path, response) in responses {
             if response.status() == StatusCode::NOT_FOUND {
                 if response.json::<serde_json::Value>().await.ok().is_some_and(|body| body["error"] == "not_found") { continue; }
                 complete = false; break;
@@ -646,19 +653,21 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
             if version.as_ref().is_some_and(|previous| previous != &tag) { return Err("Settings changed while reading; refresh".into()); }
             version = Some(tag);
             let value = response.json().await.map_err(|_| "Invalid settings response")?;
-            assign_field(&mut doc,path,Some(&value))?;
+            assign_field(&mut doc, path, Some(&value))?;
         }
         if complete {
             let document = serde_norway::to_value(doc).map_err(|_| "Invalid settings response")?;
             return (if operation == "get_core_tls_settings" { serde_json::to_value(core_tls_settings_from_value(&document)?) } else { serde_json::to_value(core_sensitive_words_settings_from_value(&document)?) }).map_err(|e| e.to_string());
         }
+    } else if matches!(operation, "get_core_config_settings" | "get_extended_core_config") {
+        drop(selection);
     }
     let read = || settings_snapshot(&target);
     let (content, etag) = read().await?;
     let parse = |content: &str| serde_norway::from_str::<serde_norway::Value>(content).map_err(|_| "Invalid CPA YAML".to_string());
     let mut document = parse(&content)?;
     let settings = core_config_settings_from_value(&document)?;
-    if contains_management_key(&selection, &settings.api_keys) { return Err("Management credential cannot be a client key".into()); }
+    if active_remote_key.as_deref().is_some_and(|key| settings.api_keys.iter().any(|client| client == key)) { return Err("Management credential cannot be a client key".into()); }
     let mut gui = GuiConfigFile::default();
     apply_core_settings_to_gui_config(&mut gui, &settings);
     gui.proxy_url = settings.proxy_url.clone();
@@ -728,7 +737,7 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
                 if operation == "delete_core_api_key" { keys.remove(index); } else { keys[index] = key.to_owned(); }
             }
             let keys = normalize_keys(keys).map_err(|_| "Invalid client keys")?;
-            if contains_management_key(&selection, &keys) { return Err("Management credential cannot be a client key".into()); }
+            if active_remote_key.as_deref().is_some_and(|key| keys.iter().any(|client| client == key)) { return Err("Management credential cannot be a client key".into()); }
             save_keys(&target, key_etag, &keys).await.map_err(|_| "Client key save failed; reload the configuration")?;
             if load_keys(&target).await.map_err(|_| "Client keys saved; readback unavailable")?.0 != keys { return Err("Client keys changed during verification".into()); }
             remarks.client_keys.retain(|hash, _| keys.iter().any(|value| sha256_bytes(value.as_bytes()) == *hash));
@@ -778,27 +787,40 @@ tokio::task_local! { pub static USAGE_TARGET: Option<Target>; }
 
 impl RemoteCpaState {
     pub async fn management_operation<T>(&self, revision: Option<u32>, work: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
-        let selection = self.selection.lock().await;
-        match &selection.profile {
-            Ok(Profile::Local) if revision.is_none() => work.await,
-            Ok(Profile::Remote { endpoint, key }) if revision == Some(selection.revision) => {
-                let target = Target::new(endpoint, key).map_err(|_| "Invalid CPA endpoint")?;
-                let config = crate::GuiConfigFile { port: target.endpoint.port_or_known_default().ok_or("Invalid CPA port")?, management_secret_key: key.clone(), ..Default::default() };
-                AGENT_CONFIG.scope(config, AGENT_ORIGIN.scope(endpoint.trim_end_matches('/').to_owned(), work)).await
+        let scope = {
+            let selection = self.selection.lock().await;
+            match &selection.profile {
+                Ok(Profile::Local) if revision.is_none() => None,
+                Ok(Profile::Remote { endpoint, key }) if revision == Some(selection.revision) => {
+                    let target = Target::new(endpoint, key).map_err(|_| "Invalid CPA endpoint")?;
+                    let config = crate::GuiConfigFile { port: target.endpoint.port_or_known_default().ok_or("Invalid CPA port")?, management_secret_key: key.clone(), ..Default::default() };
+                    Some((config, endpoint.trim_end_matches('/').to_owned()))
+                }
+                _ => return Err("CPA target changed; reopen the operation".into()),
             }
-            _ => Err("CPA target changed; reopen the operation".into()),
+        };
+        match scope {
+            None => work.await,
+            Some((config, origin)) => AGENT_CONFIG.scope(config, AGENT_ORIGIN.scope(origin, work)).await,
         }
     }
 
     pub async fn agent_operation<T>(&self, revision: Option<u32>, requested_key: Option<String>, operation: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
-        let selection = self.selection.lock().await;
-        if matches!(selection.profile, Ok(Profile::Local)) && revision.is_none() && !self.remote_launch {
-            drop(selection);
-            return operation.await;
-        }
-        let target = current_target(true, &selection, revision.ok_or("CPA target changed")?).map_err(|_| "CPA target changed")?;
+        let (target, management_key) = {
+            let selection = self.selection.lock().await;
+            if matches!(selection.profile, Ok(Profile::Local)) && revision.is_none() && !self.remote_launch {
+                drop(selection);
+                return operation.await;
+            }
+            let target = current_target(true, &selection, revision.ok_or("CPA target changed")?).map_err(|_| "CPA target changed")?;
+            let management_key = match &selection.profile {
+                Ok(Profile::Remote { key, .. }) => key.clone(),
+                _ => return Err("CPA target changed".into()),
+            };
+            (target, management_key)
+        };
         let (mut keys, _) = load_keys(&target).await.map_err(|_| "Unable to read remote client keys")?;
-        if contains_management_key(&selection, &keys) { return Err("Management key cannot be a client key".into()); }
+        if keys.iter().any(|client| client == &management_key) { return Err("Management key cannot be a client key".into()); }
         if let Some(key) = requested_key.filter(|value| !value.is_empty()) {
             let position = keys.iter().position(|value| value == &key).ok_or("Select a current remote client key")?;
             keys.swap(0, position);
@@ -807,7 +829,7 @@ impl RemoteCpaState {
         let mut config = crate::GuiConfigFile::default();
         config.api_keys = keys.into_iter().map(|key| crate::GuiApiKeyEntry { key, remark: String::new() }).collect();
         config.port = target.endpoint.port_or_known_default().ok_or("Invalid remote port")?;
-        config.management_secret_key = match &selection.profile { Ok(Profile::Remote {key, ..}) => key.clone(), _ => return Err("CPA target changed".into()) };
+        config.management_secret_key = management_key;
         let origin = target.endpoint.as_str().trim_end_matches('/').to_owned();
         USAGE_TARGET.scope(Some(target), AGENT_CONFIG.scope(config, AGENT_ORIGIN.scope(origin, operation))).await
     }
@@ -985,9 +1007,11 @@ pub(crate) async fn test_remote_cpa(
     endpoint: String,
     key: String,
 ) -> Result<(), RemoteError> {
-    let selection = state.selection.try_lock().map_err(|_| RemoteError::Busy)?;
-    check_revision(&selection, revision)?;
-    let (target, _) = candidate(&selection, endpoint, key)?;
+    let target = {
+        let selection = state.selection.try_lock().map_err(|_| RemoteError::Busy)?;
+        check_revision(&selection, revision)?;
+        candidate(&selection, endpoint, key)?.0
+    };
     probe_target(&target).await
 }
 

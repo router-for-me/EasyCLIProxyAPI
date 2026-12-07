@@ -262,17 +262,9 @@ pub(crate) async fn upload_auth_file(
         return Err("Credential filename must end with .json".to_string());
     }
 
-    let builder = if target_revision.is_some() || remote.is_remote().await || remote.remote_launch {
-        remote.workspace_request(reqwest::Method::POST, "credentials", target_revision.ok_or("CPA target changed")?).await?
-    } else {
-        let config = gui_config_state.snapshot()?;
-        management_http_client()?.post(management_endpoint(&config, "credentials")?)
-            .header("Authorization", management_authorization(&config)?)
-    };
-    let mut query = HashMap::new();
-    query.insert("name".to_string(), name);
+    let builder = target_request(&remote, target_revision, &gui_config_state, reqwest::Method::POST, "credentials").await?;
     let response = builder
-        .query(&query)
+        .query(&[("name", name)])
         .header("Content-Type", "application/json")
         .body(data)
         .send()
@@ -281,17 +273,26 @@ pub(crate) async fn upload_auth_file(
     read_management_value(response).await
 }
 
+fn open_core_managed_directory(
+    app: &crate::runtime::AppHandle,
+    gui_config_state: &GuiConfigState,
+    label: &str,
+    resolve: impl FnOnce(&str, &Path) -> Result<std::path::PathBuf, String>,
+) -> Result<(), String> {
+    let config = gui_config_state.snapshot()?;
+    let install_dir = core_install_dir()?;
+    let dir = resolve(&config.auth_dir, &install_dir)?;
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("Failed to create {label} {}: {error}", path_to_string(&dir)))?;
+    app.host().open_path(&dir)
+}
+
 #[ecpa_macros::ecpa_command]
 pub(crate) fn open_auth_files_directory(
     app: crate::runtime::AppHandle,
     gui_config_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<(), String> {
-    let config = gui_config_state.snapshot()?;
-    let install_dir = core_install_dir()?;
-    let auth_dir = auth_dir_path_for_core(&config.auth_dir, &install_dir)?;
-    fs::create_dir_all(&auth_dir)
-        .map_err(|error| format!("Failed to create credentials directory {}: {error}", path_to_string(&auth_dir)))?;
-    app.host().open_path(&auth_dir)
+    open_core_managed_directory(&app, gui_config_state.inner(), "credentials directory", auth_dir_path_for_core)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -299,13 +300,7 @@ pub(crate) fn open_core_logs_directory(
     app: crate::runtime::AppHandle,
     gui_config_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<(), String> {
-    let config = gui_config_state.snapshot()?;
-    let install_dir = core_install_dir()?;
-    let logs_dir = core_logs_dir_path(&config.auth_dir, &install_dir)?;
-    fs::create_dir_all(&logs_dir)
-        .map_err(|error| format!("Failed to create log directory {}: {error}", path_to_string(&logs_dir)))?;
-
-    app.host().open_path(&logs_dir)
+    open_core_managed_directory(&app, gui_config_state.inner(), "log directory", core_logs_dir_path)
 }
 
 pub fn open_directory_in_file_manager(path: &Path) -> Result<(), String> {
@@ -469,20 +464,22 @@ pub(crate) async fn submit_oauth_callback(
         .send()
         .await
         .map_err(|err| format_management_request_error("Failed to submit OAuth callback", &err))?;
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format_management_request_error("Failed to read OAuth callback response", &err))?;
-    if !status.is_success() {
-        return Err(format_management_error(status.as_u16(), &text));
-    }
+    read_management_text_with_label(response, "Failed to read OAuth callback response").await?;
     Ok(())
 }
 
 pub fn management_http_client() -> Result<reqwest::Client, String> {
     if crate::remote_cpa::AGENT_ORIGIN.try_with(|_| ()).is_ok() {
-        return reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).build().map_err(|error| error.to_string());
+        static REMOTE_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|error| error.to_string())
+        });
+        return REMOTE_CLIENT.as_ref().cloned().map_err(Clone::clone);
     }
     static CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
         reqwest::Client::builder()
@@ -549,38 +546,29 @@ pub fn management_endpoint(config: &GuiConfigFile, path: &str) -> Result<String,
     Ok(format!("{origin}/v8/management/{path}"))
 }
 
-pub(crate) fn normalize_oauth_request_provider(provider: &str, plugin_provider: bool) -> Result<String, String> {
-    if !plugin_provider {
-        return normalize_management_oauth_provider(provider);
-    }
-    // Plugin provider IDs are literal backend identifiers. A plugin named grok
-    // or cognition must not be redirected to the built-in xai or devin flow.
-    let key = provider.trim().to_ascii_lowercase();
-    if key.is_empty()
-        || !key
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-    {
-        return Err("Invalid OAuth provider".to_string());
-    }
-    Ok(key)
+#[cfg(test)]
+pub(crate) fn normalize_management_oauth_provider(provider: &str) -> Result<String, String> {
+    normalize_oauth_request_provider(provider, false)
 }
 
-fn normalize_management_oauth_provider(provider: &str) -> Result<String, String> {
-    let key = provider.trim().to_ascii_lowercase().replace('_', "-");
-    let key = match key.as_str() {
-        "claude" | "anthropic" => "claude".to_string(),
-        "anti-gravity" => "antigravity".to_string(),
-        "cognition" => "devin".to_string(),
-        "muse" => "meta".to_string(),
-        "github-copilot" => "copilot".to_string(),
-        "grok" | "x-ai" | "x.ai" => "xai".to_string(),
-        other => other.to_string(),
+pub(crate) fn normalize_oauth_request_provider(provider: &str, plugin_provider: bool) -> Result<String, String> {
+    let key = if plugin_provider {
+        // Plugin provider IDs are literal backend identifiers.
+        provider.trim().to_ascii_lowercase()
+    } else {
+        let normalized = provider.trim().to_ascii_lowercase().replace('_', "-");
+        match normalized.as_str() {
+            "claude" | "anthropic" => "claude".to_string(),
+            "anti-gravity" => "antigravity".to_string(),
+            "cognition" => "devin".to_string(),
+            "muse" => "meta".to_string(),
+            "github-copilot" => "copilot".to_string(),
+            "grok" | "x-ai" | "x.ai" => "xai".to_string(),
+            _ => normalized,
+        }
     };
     if key.is_empty()
-        || !key
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        || !key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
         return Err("Invalid OAuth provider".to_string());
     }
@@ -591,18 +579,25 @@ fn management_oauth_uses_webui_callback(provider_key: &str) -> bool {
     matches!(provider_key, "codex" | "claude" | "antigravity" | "xai" | "devin")
 }
 
-async fn read_management_json<T>(response: reqwest::Response) -> Result<T, String>
-where
-    T: for<'de> Deserialize<'de>,
-{
+async fn read_management_text_with_label(
+    response: reqwest::Response,
+    read_error_label: &str,
+) -> Result<String, String> {
     let status = response.status();
     let text = response
         .text()
         .await
-        .map_err(|err| format_management_request_error("Failed to read management API response", &err))?;
+        .map_err(|err| format_management_request_error(read_error_label, &err))?;
     if !status.is_success() {
         return Err(format_management_error(status.as_u16(), &text));
     }
+    Ok(text)
+}
+
+async fn read_management_json<T: for<'de> Deserialize<'de>>(
+    response: reqwest::Response,
+) -> Result<T, String> {
+    let text = read_management_text(response).await?;
     if text.trim().is_empty() {
         return Err("Management API returned an empty response".to_string());
     }
@@ -617,33 +612,15 @@ where
 pub(crate) async fn read_management_value(
     response: reqwest::Response,
 ) -> Result<serde_json::Value, String> {
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format_management_request_error("Failed to read management API response", &err))?;
-    if !status.is_success() {
-        return Err(format_management_error(status.as_u16(), &text));
-    }
+    let text = read_management_text(response).await?;
     if text.trim().is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(value) => Ok(value),
-        Err(_) => Ok(serde_json::Value::String(text)),
-    }
+    Ok(serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::Value::String(text)))
 }
 
 pub(crate) async fn read_management_text(response: reqwest::Response) -> Result<String, String> {
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|err| format_management_request_error("Failed to read management API response", &err))?;
-    if !status.is_success() {
-        return Err(format_management_error(status.as_u16(), &text));
-    }
-    Ok(text)
+    read_management_text_with_label(response, "Failed to read management API response").await
 }
 
 fn format_management_error(status: u16, body: &str) -> String {

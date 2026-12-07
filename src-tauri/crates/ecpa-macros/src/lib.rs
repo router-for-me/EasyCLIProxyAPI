@@ -2,7 +2,11 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote};
 use syn::{
-    parse_macro_input, FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType, Type,
+    bracketed, braced,
+    parse::{Parse, ParseStream},
+    parse_macro_input,
+    punctuated::Punctuated,
+    FnArg, GenericArgument, Ident, ItemFn, Pat, Path, PathArguments, ReturnType, Token, Type,
 };
 
 fn last_type_ident(ty: &Type) -> Option<&Ident> {
@@ -146,12 +150,6 @@ pub fn ecpa_command(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    let invocation = if is_async {
-        quote! { #fn_ident(#(#call_args),*).await }
-    } else {
-        quote! { #fn_ident(#(#call_args),*) }
-    };
-
     let convert_output = if is_result {
         quote! {
             match __ecpa_output {
@@ -170,6 +168,26 @@ pub fn ecpa_command(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
+    let body = if is_async {
+        quote! {
+            #deserialize_block
+            #(#state_bindings)*
+            let __ecpa_output = #fn_ident(#(#call_args),*).await;
+            #convert_output
+        }
+    } else {
+        quote! {
+            #deserialize_block
+            ::ecpa_runtime::async_runtime::spawn_blocking(move || {
+                #(#state_bindings)*
+                let __ecpa_output = #fn_ident(#(#call_args),*);
+                #convert_output
+            })
+            .await
+            .map_err(|error| serde_json::Value::String(format!("Command task failed: {error}")))?
+        }
+    };
+
     let expanded = quote! {
         #input_fn
 
@@ -178,14 +196,91 @@ pub fn ecpa_command(_attr: TokenStream, item: TokenStream) -> TokenStream {
             __ecpa_app: ::ecpa_runtime::AppHandle,
             __ecpa_raw_args: serde_json::Value,
         ) -> ::ecpa_runtime::RpcFuture {
-            Box::pin(async move {
-                #deserialize_block
-                #(#state_bindings)*
-                let __ecpa_output = #invocation;
-                #convert_output
-            })
+            Box::pin(async move { #body })
         }
     };
 
     TokenStream::from(expanded)
+}
+
+struct RpcGroup {
+    module: Path,
+    commands: Punctuated<Ident, Token![,]>,
+}
+
+impl Parse for RpcGroup {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let module: Path = input.parse()?;
+        input.parse::<Token![=>]>()?;
+        let content;
+        bracketed!(content in input);
+        let commands = content.parse_terminated(Ident::parse, Token![,])?;
+        Ok(Self { module, commands })
+    }
+}
+
+struct RpcRoutesInput {
+    shared: Vec<RpcGroup>,
+    remote_only: Vec<RpcGroup>,
+    local_only: Vec<RpcGroup>,
+}
+
+fn parse_section(input: ParseStream<'_>, expected: &str) -> syn::Result<Vec<RpcGroup>> {
+    let ident: Ident = input.parse()?;
+    if ident != expected {
+        return Err(syn::Error::new(ident.span(), format!("expected `{expected}`")));
+    }
+    let content;
+    braced!(content in input);
+    let groups = content.parse_terminated(RpcGroup::parse, Token![,])?;
+    Ok(groups.into_iter().collect())
+}
+
+impl Parse for RpcRoutesInput {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self {
+            shared: parse_section(input, "shared")?,
+            remote_only: parse_section(input, "remote_only")?,
+            local_only: parse_section(input, "local_only")?,
+        })
+    }
+}
+
+fn route_arms(groups: &[RpcGroup]) -> Vec<proc_macro2::TokenStream> {
+    let mut arms = Vec::new();
+    for group in groups {
+        let module = &group.module;
+        for cmd in &group.commands {
+            let name = cmd.to_string();
+            let handler = format_ident!("__ecpa_rpc_{}", cmd);
+            arms.push(quote! { #name => #module::#handler });
+        }
+    }
+    arms
+}
+
+/// Generates `lookup_remote` and `lookup_local` RPC route tables from grouped
+/// `module::path => [command_a, command_b]` lists without repeating command names.
+#[proc_macro]
+pub fn rpc_routes(input: TokenStream) -> TokenStream {
+    let parsed = parse_macro_input!(input as RpcRoutesInput);
+    let shared = route_arms(&parsed.shared);
+    let remote = route_arms(&parsed.remote_only);
+    let local = route_arms(&parsed.local_only);
+    TokenStream::from(quote! {
+        fn lookup_remote(command: &str) -> Option<RpcHandler> {
+            Some(match command {
+                #(#shared,)*
+                #(#remote,)*
+                _ => return None,
+            })
+        }
+        fn lookup_local(command: &str) -> Option<RpcHandler> {
+            Some(match command {
+                #(#shared,)*
+                #(#local,)*
+                _ => return None,
+            })
+        }
+    })
 }

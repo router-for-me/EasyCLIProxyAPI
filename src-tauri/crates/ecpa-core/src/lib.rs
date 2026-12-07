@@ -11,8 +11,10 @@ pub mod core_config;
 pub mod core_recovery;
 pub mod core_runtime;
 pub mod filesystem;
+pub mod http_client;
 pub mod instance_lock;
 pub mod management_api;
+pub use http_client::*;
 pub use ecpa_runtime::model_capabilities;
 pub mod network_proxy;
 pub mod oauth_browser;
@@ -1046,98 +1048,54 @@ pub enum AgentClient {
     Omp,
 }
 
+const AGENT_CLIENT_SPECS: [(AgentClient, &str, &str, &[&str]); 16] = [
+    (AgentClient::ClaudeCode, "claude-code", "Claude Code", &["claude"]),
+    (AgentClient::ClaudeDesktop, "claude-desktop", "Claude Desktop", &[]),
+    (AgentClient::Codex, "codex", "Codex", &["codex"]),
+    (AgentClient::OpenCode, "opencode", "OpenCode", &["opencode"]),
+    (AgentClient::OpenClaw, "openclaw", "OpenClaw", &["openclaw"]),
+    (AgentClient::Hermes, "hermes", "Hermes Agent", &["hermes"]),
+    (AgentClient::DeepSeekHarness, "deepseek-harness", "DeepSeek Harness", &["dsh"]),
+    (AgentClient::ZCode, "zcode", "ZCode", &["zcode"]),
+    (AgentClient::WorkBuddy, "workbuddy", "WorkBuddy", &[]),
+    (AgentClient::StepCode, "stepcode", "StepCode", &[]),
+    (AgentClient::AntigravityCli, "antigravity-cli", "Antigravity CLI", &["agy"]),
+    (AgentClient::CopilotCli, "copilot-cli", "Copilot CLI", &["copilot"]),
+    (AgentClient::VscodeCopilot, "vscode-copilot", "VSCode Copilot", &["code"]),
+    (AgentClient::KimiCode, "kimi-code", "Kimi Code", &["kimi"]),
+    (AgentClient::GrokBuild, "grok-build", "Grok Build", &["grok"]),
+    (AgentClient::Omp, "omp", "Oh My Pi", &["omp"]),
+];
+
 impl AgentClient {
+    fn spec(self) -> &'static (AgentClient, &'static str, &'static str, &'static [&'static str]) {
+        AGENT_CLIENT_SPECS.iter().find(|(client, ..)| *client == self).expect("all AgentClient variants listed")
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "claude-code" => Ok(Self::ClaudeCode),
-            "claude-desktop" => Ok(Self::ClaudeDesktop),
-            "codex" => Ok(Self::Codex),
-            "opencode" => Ok(Self::OpenCode),
-            "openclaw" => Ok(Self::OpenClaw),
-            "hermes" => Ok(Self::Hermes),
-            "deepseek-harness" => Ok(Self::DeepSeekHarness),
-            "zcode" => Ok(Self::ZCode),
-            "workbuddy" => Ok(Self::WorkBuddy),
-            "stepcode" => Ok(Self::StepCode),
-            "antigravity-cli" => Ok(Self::AntigravityCli),
-            "copilot-cli" => Ok(Self::CopilotCli),
-            "vscode-copilot" => Ok(Self::VscodeCopilot),
-            "kimi-code" => Ok(Self::KimiCode),
-            "grok-build" => Ok(Self::GrokBuild),
-            "omp" => Ok(Self::Omp),
-            _ => Err(format!("Unsupported agent client: {value}")),
-        }
+        let key = value.trim().to_ascii_lowercase();
+        AGENT_CLIENT_SPECS
+            .iter()
+            .find(|(_, id, ..)| *id == key)
+            .map(|(client, ..)| *client)
+            .ok_or_else(|| format!("Unsupported agent client: {value}"))
     }
 
     pub fn id(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude-code",
-            Self::ClaudeDesktop => "claude-desktop",
-            Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::OpenClaw => "openclaw",
-            Self::Hermes => "hermes",
-            Self::DeepSeekHarness => "deepseek-harness",
-            Self::ZCode => "zcode",
-            Self::WorkBuddy => "workbuddy",
-            Self::StepCode => "stepcode",
-            Self::AntigravityCli => "antigravity-cli",
-            Self::CopilotCli => "copilot-cli",
-            Self::VscodeCopilot => "vscode-copilot",
-            Self::KimiCode => "kimi-code",
-            Self::GrokBuild => "grok-build",
-            Self::Omp => "omp",
-        }
+        self.spec().1
     }
 
     pub fn name(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "Claude Code",
-            Self::ClaudeDesktop => "Claude Desktop",
-            Self::Codex => "Codex",
-            Self::OpenCode => "OpenCode",
-            Self::OpenClaw => "OpenClaw",
-            Self::Hermes => "Hermes Agent",
-            Self::DeepSeekHarness => "DeepSeek Harness",
-            Self::ZCode => "ZCode",
-            Self::WorkBuddy => "WorkBuddy",
-            Self::StepCode => "StepCode",
-            Self::AntigravityCli => "Antigravity CLI",
-            Self::CopilotCli => "Copilot CLI",
-            Self::VscodeCopilot => "VSCode Copilot",
-            Self::KimiCode => "Kimi Code",
-            Self::GrokBuild => "Grok Build",
-            Self::Omp => "Oh My Pi",
-        }
+        self.spec().2
     }
 
     pub fn supported_platform(self) -> bool {
         self != Self::ClaudeDesktop
-            || cfg!(any(
-                target_os = "windows",
-                target_os = "macos",
-                target_os = "linux"
-            ))
+            || cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
     }
 
     pub fn executable_names(self) -> &'static [&'static str] {
-        match self {
-            Self::ClaudeCode => &["claude"],
-            Self::ClaudeDesktop => &[],
-            Self::Codex => &["codex"],
-            Self::OpenCode => &["opencode"],
-            Self::OpenClaw => &["openclaw"],
-            Self::Hermes => &["hermes"],
-            Self::DeepSeekHarness => &["dsh"],
-            Self::ZCode => &["zcode"],
-            Self::WorkBuddy | Self::StepCode => &[],
-            Self::AntigravityCli => &["agy"],
-            Self::CopilotCli => &["copilot"],
-            Self::VscodeCopilot => &["code"],
-            Self::KimiCode => &["kimi"],
-            Self::GrokBuild => &["grok"],
-            Self::Omp => &["omp"],
-        }
+        self.spec().3
     }
 }
 
@@ -1697,26 +1655,38 @@ impl GuiConfigState {
         })
     }
 
-    pub fn set_run_on_startup(&self, run_on_startup: bool) -> Result<GuiConfigFile, String> {
+    fn patch_disk_fields(
+        &self,
+        mutate: impl FnOnce(&mut GuiConfigFile) -> bool,
+        patch_disk: impl FnOnce(&GuiConfigFile, &mut toml_edit::Table),
+    ) -> Result<GuiConfigFile, String> {
         let mut current = self
             .inner
             .lock()
             .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
-        if current.run_on_startup == run_on_startup {
+        let mut config = current.clone();
+        if !mutate(&mut config) {
             return Ok(current.clone());
         }
-        let mut config = current.clone();
-        config.run_on_startup = run_on_startup;
         sanitize_gui_config(&mut config)?;
-        patch_gui_config_fields_on_disk(&config, |root| {
-            set_codex_table_item(
-                root,
-                "run-on-startup",
-                toml_edit::value(config.run_on_startup),
-            );
-        })?;
+        patch_gui_config_fields_on_disk(&config, |root| patch_disk(&config, root))?;
         *current = config.clone();
         Ok(config)
+    }
+
+    pub fn set_run_on_startup(&self, run_on_startup: bool) -> Result<GuiConfigFile, String> {
+        self.patch_disk_fields(
+            |config| {
+                if config.run_on_startup == run_on_startup {
+                    return false;
+                }
+                config.run_on_startup = run_on_startup;
+                true
+            },
+            |config, root| {
+                set_codex_table_item(root, "run-on-startup", toml_edit::value(config.run_on_startup));
+            },
+        )
     }
 
     pub fn set_close_behavior(
@@ -1788,49 +1758,35 @@ impl GuiConfigState {
         size: SavedWindowSize,
         position: Option<(i32, i32)>,
     ) -> Result<GuiConfigFile, String> {
-        let mut current = self
-            .inner
-            .lock()
-            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
-        let next_width = Some(size.width);
-        let next_height = Some(size.height);
-        let next_x = position.map(|(x, _)| x);
-        let next_y = position.map(|(_, y)| y);
-        if current.window_width == next_width
-            && current.window_height == next_height
-            && current.window_x == next_x
-            && current.window_y == next_y
-        {
-            return Ok(current.clone());
-        }
-        let mut config = current.clone();
-        config.window_width = next_width;
-        config.window_height = next_height;
-        config.window_x = next_x;
-        config.window_y = next_y;
-        sanitize_gui_config(&mut config)?;
-        patch_gui_config_fields_on_disk(&config, |root| {
-            for (key, dimension) in [
-                ("window-width", config.window_width),
-                ("window-height", config.window_height),
-            ] {
-                if let Some(dimension) = dimension {
-                    set_codex_table_item(root, key, toml_edit::value(i64::from(dimension)));
-                } else {
-                    root.remove(key);
+        let (next_w, next_h) = (Some(size.width), Some(size.height));
+        let (next_x, next_y) = (position.map(|(x, _)| x), position.map(|(_, y)| y));
+        self.patch_disk_fields(
+            |config| {
+                if (config.window_width, config.window_height, config.window_x, config.window_y)
+                    == (next_w, next_h, next_x, next_y)
+                {
+                    return false;
                 }
-            }
-            for (key, coordinate) in [("window-x", config.window_x), ("window-y", config.window_y)]
-            {
-                if let Some(coordinate) = coordinate {
-                    set_codex_table_item(root, key, toml_edit::value(i64::from(coordinate)));
-                } else {
-                    root.remove(key);
+                config.window_width = next_w;
+                config.window_height = next_h;
+                config.window_x = next_x;
+                config.window_y = next_y;
+                true
+            },
+            |config, root| {
+                for (key, value) in [
+                    ("window-width", config.window_width.map(i64::from)),
+                    ("window-height", config.window_height.map(i64::from)),
+                    ("window-x", config.window_x.map(i64::from)),
+                    ("window-y", config.window_y.map(i64::from)),
+                ] {
+                    match value {
+                        Some(v) => set_codex_table_item(root, key, toml_edit::value(v)),
+                        None => { root.remove(key); }
+                    }
                 }
-            }
-        })?;
-        *current = config.clone();
-        Ok(config)
+            },
+        )
     }
 
     fn set_management_secret_key(&self, secret_key: String) -> Result<GuiConfigFile, String> {
@@ -1873,44 +1829,21 @@ impl GuiConfigState {
         management_key_override: Option<&str>,
     ) -> Result<GuiConfigFile, String> {
         self.update(|config| {
-            config.api_keys = merge_core_api_keys_with_gui_metadata(
+            let merged_keys = merge_core_api_keys_with_gui_metadata(
                 &config.api_keys,
                 &settings.api_keys,
                 added_api_key.as_ref(),
             );
-            config.host = settings.host.clone();
-            config.port = settings.port;
-            config.allow_lan = !is_loopback_host(&settings.host);
+            apply_core_settings_to_gui_config(config, settings);
+            config.api_keys = merged_keys;
             config.auth_dir = settings.auth_dir.clone();
-            config.debug = settings.debug;
-            config.commercial_mode = settings.commercial_mode;
-            config.logging_to_file = settings.logging_to_file;
-            config.logs_max_total_size_mb = settings.logs_max_total_size_mb;
-            config.error_logs_max_files = settings.error_logs_max_files;
-            config.usage_statistics_enabled = settings.usage_statistics_enabled;
             if save_usage_preference {
                 config.usage_statistics_disabled = (!settings.usage_statistics_enabled).then_some(true);
             }
-            config.redis_usage_queue_retention_seconds =
-                settings.redis_usage_queue_retention_seconds;
-            config.request_log = settings.request_log;
-            if let Some(secret_key) = management_key_override.or_else(|| {
-                settings.management_secret_key.as_deref()
-                    .filter(|secret_key| !is_hashed_management_secret_key(secret_key))
-            }) {
+            if let Some(secret_key) = management_key_override {
                 config.management_secret_key = secret_key.to_string();
-                config.management_secret_key_unmanaged = management_key_override == Some("");
+                config.management_secret_key_unmanaged = secret_key.is_empty();
             }
-            config.plugins_enabled = settings.plugins_enabled;
-            config.routing_strategy = settings.routing_strategy.clone();
-            config.routing_session_affinity = settings.routing_session_affinity;
-            config.routing_session_affinity_ttl = settings.routing_session_affinity_ttl.clone();
-            config.disable_cooling = settings.disable_cooling;
-            config.request_retry = settings.request_retry;
-            config.max_retry_credentials = settings.max_retry_credentials;
-            config.max_retry_interval = settings.max_retry_interval;
-            config.transient_error_cooldown_seconds = settings.transient_error_cooldown_seconds;
-            config.streaming_bootstrap_retries = settings.streaming_bootstrap_retries;
             if apply_external_proxy {
                 apply_external_core_proxy_override(config, settings)?;
             }

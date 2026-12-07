@@ -72,6 +72,32 @@ pub fn model_alias_edit_source_id(alias: &str) -> String {
     format!("alias-edit:{}", alias.to_ascii_lowercase())
 }
 
+fn config_provider_models<'a>(
+    root: &'a serde_norway::Mapping,
+    section: &str,
+    provider_index: usize,
+) -> Option<&'a Vec<serde_norway::Value>> {
+    yaml_mapping_value(root, section)?
+        .as_sequence()?
+        .get(provider_index)?
+        .as_mapping()
+        .and_then(|provider| yaml_mapping_value(provider, "models"))?
+        .as_sequence()
+}
+
+fn config_provider_models_mut<'a>(
+    root: &'a mut serde_norway::Mapping,
+    section: &str,
+    provider_index: usize,
+) -> Option<&'a mut Vec<serde_norway::Value>> {
+    yaml_mapping_value_mut(root, section)?
+        .as_sequence_mut()?
+        .get_mut(provider_index)?
+        .as_mapping_mut()
+        .and_then(|provider| yaml_mapping_value_mut(provider, "models"))?
+        .as_sequence_mut()
+}
+
 fn editable_model_alias_for_mapping(
     root: &serde_norway::Mapping,
     alias: &str,
@@ -83,38 +109,36 @@ fn editable_model_alias_for_mapping(
             let channel = entry.oauth_channel.as_deref()
                 .ok_or("Unknown OAuth alias channel")?;
             let (provider, kind, protocol) = oauth_alias_channel_details(channel);
-            let models = root.get(yaml_key("oauth-model-alias"))
+            let models = root.get("oauth-model-alias")
                 .and_then(|channels| channels.get(channel));
             (models, ThinkingAliasSourceLocation::Oauth {
                 channel: channel.to_string(), force_mapping: oauth_alias_force_mapping(root, channel),
             }, provider, kind, protocol)
         } else {
-            let (section, fallback, kind, protocol) = [
-                ("codex-api-key", "Codex API", "codex-api", "codex"),
-                ("openai-compatibility", "OpenAI-compatible", "openai-compatible", "openai"),
-                ("claude-api-key", "Claude API", "claude-api", "claude"),
-                ("gemini-api-key", "Gemini API", "gemini-api", "gemini"),
-            ].into_iter().find(|(section, ..)| *section == position.section)
+            let (section, fallback, kind, protocol) = CONFIG_ALIAS_PROVIDERS
+                .into_iter()
+                .find(|(section, ..)| *section == position.section)
                 .ok_or("Unknown model alias section")?;
             let provider_index = position.provider_index.ok_or("Missing alias provider position")?;
-            let provider = root.get(yaml_key(section))
+            let provider = root.get(section)
                 .and_then(serde_norway::Value::as_sequence)
                 .and_then(|providers| providers.get(provider_index))
                 .and_then(serde_norway::Value::as_mapping)
                 .ok_or("Alias provider no longer exists")?;
-            (provider.get(yaml_key("models")), ThinkingAliasSourceLocation::ConfigModel {
+            (provider.get("models"), ThinkingAliasSourceLocation::ConfigModel {
                 section, provider_index, model_index: position.model_index,
             }, thinking_alias_provider_name(provider, fallback, provider_index), kind.into(), protocol.into())
         };
         let model_list = models.and_then(serde_norway::Value::as_sequence)
             .ok_or("Alias model list no longer exists")?;
-        let model_index = if model_list.get(position.model_index)
-            .and_then(configured_model_identity)
-            .is_some_and(|(upstream, client, _)| upstream == entry.source_model && client == entry.alias) {
+        let matches_entry = |model: &serde_norway::Value| {
+            configured_model_identity(model)
+                .is_some_and(|(upstream, client, _)| upstream == entry.source_model && client == entry.alias)
+        };
+        let model_index = if model_list.get(position.model_index).is_some_and(matches_entry) {
             position.model_index
         } else {
-            model_list.iter().position(|model| configured_model_identity(model)
-                .is_some_and(|(upstream, client, _)| upstream == entry.source_model && client == entry.alias))
+            model_list.iter().position(matches_entry)
                 .ok_or("Alias row moved or changed. Refresh the list and select it again")?
         };
         let model = &model_list[model_index];
@@ -136,17 +160,7 @@ fn editable_model_alias_for_mapping(
     }
     let mut matches = Vec::new();
     let mut matching_names = 0;
-    for (section, provider, kind, protocol) in [
-        ("codex-api-key", "Codex API", "codex-api", "codex"),
-        (
-            "openai-compatibility",
-            "OpenAI-compatible",
-            "openai-compatible",
-            "openai",
-        ),
-        ("claude-api-key", "Claude API", "claude-api", "claude"),
-        ("gemini-api-key", "Gemini API", "gemini-api", "gemini"),
-    ] {
+    for (section, provider, kind, protocol) in CONFIG_ALIAS_PROVIDERS {
         let Some(providers) = yaml_mapping_value(root, section) else {
             continue;
         };
@@ -154,34 +168,23 @@ fn editable_model_alias_for_mapping(
             .as_sequence()
             .ok_or_else(|| format!("{section} must be an array"))?;
         for (provider_index, value) in providers.iter().enumerate() {
-            let Some(value) = value.as_mapping() else {
-                continue;
-            };
-            let Some(models) = yaml_mapping_value(value, "models") else {
-                continue;
-            };
+            let Some(value) = value.as_mapping() else { continue };
+            let Some(models) = yaml_mapping_value(value, "models") else { continue };
             let models = models
                 .as_sequence()
                 .ok_or_else(|| format!("{section}.models must be an array"))?;
             for (model_index, model) in models.iter().enumerate() {
-                let Some((upstream, client, display_name)) = configured_model_identity(model)
-                else {
+                let Some((upstream, client, display_name)) = configured_model_identity(model) else {
                     continue;
                 };
                 if !client.eq_ignore_ascii_case(alias) {
-                    continue;
-                }
-                let provider_name = thinking_alias_provider_name(value, provider, provider_index);
-                if entry.is_some_and(|entry| {
-                    entry.source_model != upstream || entry.provider != provider_name
-                        || entry.kind != kind || entry.oauth_channel.is_some()
-                }) {
                     continue;
                 }
                 matching_names += 1;
                 if upstream == client {
                     continue;
                 }
+                let provider_name = thinking_alias_provider_name(value, provider, provider_index);
                 matches.push(EditableModelAlias {
                     source: ResolvedThinkingAliasSource {
                         source: ThinkingAliasSource {
@@ -214,17 +217,10 @@ fn editable_model_alias_for_mapping(
                 .as_sequence()
                 .ok_or("oauth-model-alias channel configuration must be an array")?;
             for (model_index, model) in models.iter().enumerate() {
-                let Some((upstream, client, display_name)) = configured_model_identity(model)
-                else {
+                let Some((upstream, client, display_name)) = configured_model_identity(model) else {
                     continue;
                 };
                 if !client.eq_ignore_ascii_case(alias) {
-                    continue;
-                }
-                if entry.is_some_and(|entry| {
-                    entry.source_model != upstream
-                        || entry.oauth_channel.as_deref() != channel_name.as_str()
-                }) {
                     continue;
                 }
                 matching_names += 1;
@@ -354,12 +350,7 @@ pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
             provider_index,
             model_index,
         } => {
-            let model = yaml_mapping_value(root, section)
-                .and_then(serde_norway::Value::as_sequence)
-                .and_then(|providers| providers.get(*provider_index))
-                .and_then(serde_norway::Value::as_mapping)
-                .and_then(|provider| yaml_mapping_value(provider, "models"))
-                .and_then(serde_norway::Value::as_sequence)
+            let model = config_provider_models(root, section, *provider_index)
                 .and_then(|models| models.get(*model_index))
                 .ok_or("Source model configuration changed. Refresh and try again")?;
             let (upstream, _, _) = configured_model_identity(model).ok_or("Invalid source model configuration format")?;
@@ -456,17 +447,10 @@ pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
         remove_editable_model_alias(root, &original)?;
     }
     let models = match &source.location {
-        ThinkingAliasSourceLocation::ConfigModel {
-            section,
-            provider_index,
-            ..
-        } => yaml_mapping_value_mut(root, section)
-            .and_then(serde_norway::Value::as_sequence_mut)
-            .and_then(|providers| providers.get_mut(*provider_index))
-            .and_then(serde_norway::Value::as_mapping_mut)
-            .and_then(|provider| yaml_mapping_value_mut(provider, "models"))
-            .and_then(serde_norway::Value::as_sequence_mut)
-            .ok_or("Model provider changed. Refresh and try again")?,
+        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => {
+            config_provider_models_mut(root, section, *provider_index)
+                .ok_or("Model provider changed. Refresh and try again")?
+        }
         ThinkingAliasSourceLocation::Oauth { channel, .. } => root
             .entry(yaml_key("oauth-model-alias"))
             .or_insert_with(|| serde_norway::Value::Mapping(Default::default()))
@@ -497,13 +481,9 @@ pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
 
 fn remove_editable_model_alias(root: &mut serde_norway::Mapping, original: &EditableModelAlias) -> Result<(), String> {
     let models = match &original.source.location {
-        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } =>
-            yaml_mapping_value_mut(root, section)
-                .and_then(serde_norway::Value::as_sequence_mut)
-                .and_then(|providers| providers.get_mut(*provider_index))
-                .and_then(serde_norway::Value::as_mapping_mut)
-                .and_then(|provider| yaml_mapping_value_mut(provider, "models"))
-                .and_then(serde_norway::Value::as_sequence_mut),
+        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => {
+            config_provider_models_mut(root, section, *provider_index)
+        }
         ThinkingAliasSourceLocation::Oauth { channel, .. } =>
             yaml_mapping_value_mut(root, "oauth-model-alias")
                 .and_then(serde_norway::Value::as_mapping_mut)
@@ -646,10 +626,8 @@ fn edit_alias_payload(
                     let params = params
                         .as_mapping_mut()
                         .ok_or("payload.override.params must be a mapping")?;
-                    let has_effort = ALIAS_EFFORT_KEYS
-                        .iter()
-                        .any(|key| params.contains_key(yaml_key(key)));
-                    let has_fast = params.contains_key(yaml_key("service_tier"));
+                    let has_effort = ALIAS_EFFORT_KEYS.iter().any(|key| params.contains_key(*key));
+                    let has_fast = params.contains_key("service_tier");
                     found_effort |= has_effort;
                     found_fast |= has_fast;
                     let raw = section == "override-raw";
@@ -662,7 +640,7 @@ fn edit_alias_payload(
                             )?
                         };
                         for key in ALIAS_EFFORT_KEYS {
-                            params.remove(yaml_key(key));
+                            params.remove(*key);
                         }
                         if !effort.is_empty() {
                             let mut replacement = serde_norway::Mapping::new();
@@ -671,7 +649,7 @@ fn edit_alias_payload(
                         }
                     }
                     if has_fast && edit.change_fast {
-                        params.remove(yaml_key("service_tier"));
+                        params.remove("service_tier");
                         if let Some(tier) = edit.service_tier {
                             let replacement = serde_norway::Mapping::from_iter([(
                                 yaml_key("service_tier"),
@@ -684,7 +662,7 @@ fn edit_alias_payload(
                 }
             }
             let mut unchanged = mapping.clone();
-            unchanged.insert(yaml_key("models"), edited[yaml_key("models")].clone());
+            unchanged.insert(yaml_key("models"), edited["models"].clone());
             if !remove_target
                 && original_alias == alias
                 && original_protocol == protocol
@@ -704,11 +682,11 @@ fn edit_alias_payload(
         }
         *rules = result;
         if rules.is_empty() {
-            payload.remove(yaml_key(section));
+            payload.remove(section);
         }
     }
     if payload.is_empty() {
-        root.remove(yaml_key("payload"));
+        root.remove("payload");
     }
     let mut params = serde_norway::Mapping::new();
     if edit.change_effort && !found_effort && !edit.effort.is_empty() {

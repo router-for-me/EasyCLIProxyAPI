@@ -279,22 +279,40 @@ pub async fn fetch_core_versions_from_source(
         .map_err(|error| format!("Release API failed: {api_error}; Atom feed failed: {error}"))
 }
 
+async fn send_release_get(
+    client: &reqwest::Client,
+    url: &str,
+    accept: &str,
+    send_error: &str,
+) -> Result<reqwest::Response, String> {
+    client
+        .get(url)
+        .header(reqwest::header::ACCEPT, accept)
+        .header(reqwest::header::USER_AGENT, cpa_user_agent())
+        .send()
+        .await
+        .map_err(|error| format!("{send_error}: {error}"))
+}
+
+async fn fetch_release_json<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: &str,
+    label: &str,
+) -> Result<T, String> {
+    send_release_get(client, url, "application/json", &format!("Failed to query {label}"))
+        .await?
+        .error_for_status()
+        .map_err(|error| format!("Failed to read {label}: {error}"))?
+        .json::<T>()
+        .await
+        .map_err(|error| format!("Failed to parse {label}: {error}"))
+}
+
 async fn fetch_core_version_list(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<Vec<CoreReleaseVersion>, String> {
-    client
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, cpa_user_agent())
-        .send()
-        .await
-        .map_err(|error| format!("Failed to query CPA kernel versions: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("Failed to read CPA kernel versions: {error}"))?
-        .json::<Vec<CoreReleaseVersion>>()
-        .await
-        .map_err(|error| format!("Failed to parse CPA kernel versions: {error}"))
+    fetch_release_json(client, url, "CPA kernel versions").await
 }
 
 pub(crate) fn core_versions_from_atom(xml: &str) -> Vec<CoreReleaseVersion> {
@@ -327,17 +345,18 @@ pub(crate) fn core_version_options(
             continue;
         };
         let version = normalize_version(&parsed.to_string());
-        versions.push(CoreVersionOption {
-            asset_name: core_release_asset_name(&version, &platform),
-            version,
-            prerelease: release.prerelease || !parsed.pre.is_empty(),
-        });
+        let prerelease = release.prerelease || !parsed.pre.is_empty();
+        versions.push((
+            parsed,
+            CoreVersionOption {
+                asset_name: core_release_asset_name(&version, &platform),
+                version,
+                prerelease,
+            },
+        ));
     }
-    versions.sort_by(|left, right| {
-        let left_version = semver::Version::parse(left.version.trim_start_matches('v')).ok();
-        let right_version = semver::Version::parse(right.version.trim_start_matches('v')).ok();
-        right_version.cmp(&left_version)
-    });
+    versions.sort_by(|left, right| right.0.cmp(&left.0));
+    let mut versions: Vec<CoreVersionOption> = versions.into_iter().map(|(_, opt)| opt).collect();
     versions.dedup_by(|left, right| left.version == right.version);
     versions
 }
@@ -750,6 +769,25 @@ fn emit_current_core_status(app: &crate::runtime::AppHandle, process_state: &Cor
     }
 }
 
+fn start_or_restart_core_process(
+    process_state: &CoreProcessState,
+    gui_config_state: &GuiConfigState,
+    stop_if_running: bool,
+) -> Result<CoreStatus, String> {
+    network_proxy::refresh(gui_config_state)?;
+    let config = gui_config_state.snapshot()?;
+    process_state.recovery.cancel();
+    if stop_if_running && current_core_status(Some(process_state), None)?.running {
+        stop_core_process_inner(process_state)?;
+    }
+    start_core_process_inner(process_state, &config)?;
+    if let Err(error) = gui_config_state.set_run_on_startup(true) {
+        let _ = stop_core_process_inner(process_state);
+        return Err(error);
+    }
+    current_core_status(Some(process_state), Some(config.port))
+}
+
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn start_core_process(app: crate::runtime::AppHandle) -> Result<CoreStatus, String> {
     let status = run_core_command(app.clone(), start_core_process_with_state).await?;
@@ -761,15 +799,7 @@ pub fn start_core_process_with_state(
     process_state: &CoreProcessState,
     gui_config_state: &GuiConfigState,
 ) -> Result<CoreStatus, String> {
-    network_proxy::refresh(gui_config_state)?;
-    let config = gui_config_state.snapshot()?;
-    process_state.recovery.cancel();
-    start_core_process_inner(process_state, &config)?;
-    if let Err(error) = gui_config_state.set_run_on_startup(true) {
-        let _ = stop_core_process_inner(process_state);
-        return Err(error);
-    }
-    current_core_status(Some(process_state), Some(config.port))
+    start_or_restart_core_process(process_state, gui_config_state, false)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -805,18 +835,7 @@ pub fn restart_core_process_with_state(
     process_state: &CoreProcessState,
     gui_config_state: &GuiConfigState,
 ) -> Result<CoreStatus, String> {
-    network_proxy::refresh(gui_config_state)?;
-    let config = gui_config_state.snapshot()?;
-    process_state.recovery.cancel();
-    if current_core_status(Some(process_state), None)?.running {
-        stop_core_process_inner(process_state)?;
-    }
-    start_core_process_inner(process_state, &config)?;
-    if let Err(error) = gui_config_state.set_run_on_startup(true) {
-        let _ = stop_core_process_inner(process_state);
-        return Err(error);
-    }
-    current_core_status(Some(process_state), Some(config.port))
+    start_or_restart_core_process(process_state, gui_config_state, true)
 }
 
 pub(crate) async fn stage_core_version_inner(
@@ -833,6 +852,18 @@ pub(crate) async fn stage_core_version_inner(
     let (release, resolved_source) =
         fetch_release_cancelable(&client, version.as_deref(), &token, download_source).await?;
     stage_core_release(window, state, &client, &release, &resolved_source, &token).await
+}
+
+fn extract_core_archive(
+    archive_kind: &str,
+    archive_path: &Path,
+    staging_dir: &Path,
+) -> Result<(), String> {
+    match archive_kind {
+        "tar.gz" => extract_tar_gz(archive_path, staging_dir),
+        "zip" => extract_zip(archive_path, staging_dir),
+        other => Err(format!("Unsupported archive type: {other}")),
+    }
 }
 
 async fn stage_core_release(
@@ -886,11 +917,7 @@ async fn stage_core_release(
         Some(downloaded.size),
         false,
     );
-    match platform.archive_kind.as_str() {
-        "tar.gz" => extract_tar_gz(&archive_path, &staging_dir)?,
-        "zip" => extract_zip(&archive_path, &staging_dir)?,
-        other => return Err(format!("Unsupported archive type: {other}")),
-    }
+    extract_core_archive(&platform.archive_kind, &archive_path, &staging_dir)?;
     ensure_not_cancelled(token, Some(&archive_path))?;
 
     let binary_path = find_core_binary(&staging_dir)
@@ -953,11 +980,7 @@ pub(crate) fn install_bundled_core_inner(
         Some(archive_size),
         false,
     );
-    match platform.archive_kind.as_str() {
-        "tar.gz" => extract_tar_gz(archive_path, &staging_dir)?,
-        "zip" => extract_zip(archive_path, &staging_dir)?,
-        other => return Err(format!("Unsupported bundled archive type: {other}")),
-    }
+    extract_core_archive(&platform.archive_kind, archive_path, &staging_dir)?;
 
     let binary_path = find_core_binary(&staging_dir)
         .ok_or_else(|| "Bundled archive does not contain a CPA kernel binary".to_string())?;
@@ -1047,18 +1070,8 @@ pub(crate) async fn fetch_release_from_gitcode(
     repository: &str,
 ) -> Result<GithubRelease, String> {
     let release_url = format!("https://api.gitcode.com/api/v5/repos/{repository}/releases/latest");
-    let release = client
-        .get(release_url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::USER_AGENT, cpa_user_agent())
-        .send()
-        .await
-        .map_err(|error| format!("Failed to query latest GitCode kernel release: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("Failed to read latest GitCode kernel release: {error}"))?
-        .json::<GitcodeRelease>()
-        .await
-        .map_err(|error| format!("Failed to parse latest GitCode kernel release: {error}"))?;
+    let release: GitcodeRelease =
+        fetch_release_json(client, &release_url, "latest GitCode kernel release").await?;
     validate_release_tag(&release.tag_name)?;
     Ok(release_from_gitcode_tag(&release.tag_name, repository))
 }
@@ -1067,14 +1080,14 @@ pub(crate) async fn fetch_release_from_page(
     client: &reqwest::Client,
     source: &VersionDownloadCandidate,
 ) -> Result<GithubRelease, String> {
-    let release_page_url = version_source_url(source, RELEASE_PAGE_URL);
-    let response = client
-        .get(release_page_url)
-        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-        .header(reqwest::header::USER_AGENT, cpa_user_agent())
-        .send()
-        .await
-        .map_err(|err| format!("GitHub release page request failed: {err}"))?;
+    let url = version_source_url(source, RELEASE_PAGE_URL);
+    let response = send_release_get(
+        client,
+        &url,
+        "text/html,application/xhtml+xml",
+        "GitHub release page request failed",
+    )
+    .await?;
     let status = response.status();
     let final_url = response.url().clone();
     if !status.is_success() {
@@ -1098,17 +1111,14 @@ pub(crate) async fn fetch_release_from_atom(
     client: &reqwest::Client,
     source: &VersionDownloadCandidate,
 ) -> Result<GithubRelease, String> {
-    let release_atom_url = version_source_url(source, RELEASE_ATOM_URL);
-    let response = client
-        .get(release_atom_url)
-        .header(
-            reqwest::header::ACCEPT,
-            "application/atom+xml,application/xml,text/xml",
-        )
-        .header(reqwest::header::USER_AGENT, cpa_user_agent())
-        .send()
-        .await
-        .map_err(|err| format!("GitHub Atom feed request failed: {err}"))?;
+    let url = version_source_url(source, RELEASE_ATOM_URL);
+    let response = send_release_get(
+        client,
+        &url,
+        "application/atom+xml,application/xml,text/xml",
+        "GitHub Atom feed request failed",
+    )
+    .await?;
     let status = response.status();
     let body = response
         .text()
@@ -1511,8 +1521,11 @@ pub(crate) async fn download_asset_inner(
     .map_err(|err| format!("Download URL returned an error status: {err}"))?;
     let total = expected_total.or_else(|| response.content_length());
     let mut stream = response.bytes_stream();
-    let mut file =
-        File::create(archive_path).map_err(|err| format!("Failed to create kernel archive: {err}"))?;
+    let mut file = io::BufWriter::with_capacity(
+        256 * 1024,
+        File::create(archive_path)
+            .map_err(|err| format!("Failed to create kernel archive: {err}"))?,
+    );
     let mut downloaded = 0_u64;
     let mut hasher = Sha256::new();
     let mut progress = crate::progress::ProgressThrottle::default();
@@ -1639,8 +1652,8 @@ pub fn current_core_status(
 }
 
 pub(crate) fn is_management_port_open(port: u16) -> bool {
-    let listen_host = read_installed_core_config_settings()
-        .map(|settings| settings.host)
+    let listen_host = cached_core_config_meta()
+        .map(|meta| meta.host.clone())
         .unwrap_or_else(|_| "127.0.0.1".to_string());
     let Ok(address) = core_management_address(&listen_host, port) else {
         return false;
@@ -2198,6 +2211,17 @@ pub(crate) fn bundled_core_locations(
     locations
 }
 
+fn bundled_core_entry(
+    version: String,
+    asset_name: String,
+    archive_path: PathBuf,
+) -> Result<(BundledCoreInfo, PathBuf), String> {
+    let size_bytes = fs::metadata(&archive_path)
+        .map_err(|error| format!("Failed to read bundled kernel information: {error}"))?
+        .len();
+    Ok((BundledCoreInfo { version, asset_name, size_bytes }, archive_path))
+}
+
 pub(crate) fn bundled_core_archive() -> Result<Option<(BundledCoreInfo, PathBuf)>, String> {
     let platform = current_core_platform()?;
     let base_dir = core_base_dir()?;
@@ -2214,20 +2238,9 @@ pub(crate) fn bundled_core_archive() -> Result<Option<(BundledCoreInfo, PathBuf)
         let asset_name = core_release_asset_name(&version, &platform);
         for (_, archive_dir) in &locations {
             let archive_path = archive_dir.join(&asset_name);
-            if !archive_path.is_file() {
-                continue;
+            if archive_path.is_file() {
+                return bundled_core_entry(version, asset_name, archive_path).map(Some);
             }
-            let size_bytes = fs::metadata(&archive_path)
-                .map_err(|error| format!("Failed to read bundled kernel information: {error}"))?
-                .len();
-            return Ok(Some((
-                BundledCoreInfo {
-                    version,
-                    asset_name,
-                    size_bytes,
-                },
-                archive_path,
-            )));
         }
         return Ok(None);
     }
@@ -2246,11 +2259,7 @@ pub(crate) fn bundled_core_archive() -> Result<Option<(BundledCoreInfo, PathBuf)
             .filter_map(Result::ok)
         {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !entry.path().is_file()
-                || !name.starts_with("CLIProxyAPI_")
-                || !name.ends_with(&suffix)
-                || name.contains("_no-plugin")
-            {
+            if !entry.path().is_file() || name.contains("_no-plugin") {
                 continue;
             }
             let Some(version) = name
@@ -2260,10 +2269,9 @@ pub(crate) fn bundled_core_archive() -> Result<Option<(BundledCoreInfo, PathBuf)
                 continue;
             };
             let version = normalize_version(version);
-            if matches.iter().any(|(existing, _, _)| existing == &version) {
-                continue;
+            if !matches.iter().any(|(existing, _, _)| existing == &version) {
+                matches.push((version, name, entry.path()));
             }
-            matches.push((version, name, entry.path()));
         }
     }
     matches.sort_by(|left, right| left.0.cmp(&right.0));
@@ -2276,17 +2284,7 @@ pub(crate) fn bundled_core_archive() -> Result<Option<(BundledCoreInfo, PathBuf)
     let Some((version, asset_name, archive_path)) = matches.pop() else {
         return Ok(None);
     };
-    let size_bytes = fs::metadata(&archive_path)
-        .map_err(|error| format!("Failed to read bundled kernel information: {error}"))?
-        .len();
-    Ok(Some((
-        BundledCoreInfo {
-            version,
-            asset_name,
-            size_bytes,
-        },
-        archive_path,
-    )))
+    bundled_core_entry(version, asset_name, archive_path).map(Some)
 }
 
 pub(crate) fn source_project_root(start: &Path) -> Option<PathBuf> {
@@ -2613,22 +2611,27 @@ pub(crate) fn find_candidate_core_process_ids() -> Vec<u32> {
     process_ids
 }
 
-#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
+#[cfg(target_os = "linux")]
 pub(crate) fn find_candidate_core_process_ids() -> Vec<u32> {
-    Command::new("pgrep")
-        .args(["-x", core_binary_name()])
-        .output()
-        .ok()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| line.trim().parse::<u32>().ok())
-                .collect()
-        })
-        .unwrap_or_default()
+    let target = core_binary_name();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if fs::read_to_string(entry.path().join("comm"))
+            .is_ok_and(|comm| comm.trim_end() == target)
+        {
+            pids.push(pid);
+        }
+    }
+    pids
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
 pub(crate) fn find_candidate_core_process_ids() -> Vec<u32> {
     Command::new("pgrep")
         .args(["-x", core_binary_name()])
@@ -2972,7 +2975,29 @@ pub(crate) fn terminate_process_id(process_id: u32) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub(crate) fn send_process_signal(process_id: u32, signal: &str) -> Result<(), String> {
+    let pid = libc::pid_t::try_from(process_id)
+        .ok()
+        .filter(|&pid| pid > 0)
+        .ok_or_else(|| format!("Failed to send process signal: PID {process_id}"))?;
+    let sig = match signal {
+        "TERM" | "SIGTERM" => libc::SIGTERM,
+        "KILL" | "SIGKILL" => libc::SIGKILL,
+        "INT" | "SIGINT" => libc::SIGINT,
+        "HUP" | "SIGHUP" => libc::SIGHUP,
+        other => other
+            .parse::<libc::c_int>()
+            .map_err(|_| format!("Unsupported process signal: {other}"))?,
+    };
+    if unsafe { libc::kill(pid, sig) } == 0 {
+        Ok(())
+    } else {
+        Err(format!("Failed to send process signal: PID {process_id}"))
+    }
+}
+
+#[cfg(all(not(windows), not(unix)))]
 pub(crate) fn send_process_signal(process_id: u32, signal: &str) -> Result<(), String> {
     let status = Command::new("kill")
         .args([format!("-{signal}"), process_id.to_string()])
@@ -3003,7 +3028,21 @@ pub fn is_process_alive(process_id: u32) -> bool {
     result == WAIT_TIMEOUT
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn is_process_alive(process_id: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(process_id) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(all(not(windows), not(unix)))]
 pub fn is_process_alive(process_id: u32) -> bool {
     let process_id = process_id.to_string();
     Command::new("kill")
@@ -3388,8 +3427,10 @@ pub(crate) fn rematerialize_core_binary(binary_path: &Path) -> Result<(), String
 }
 
 pub(crate) fn extract_tar_gz(archive_path: &Path, install_dir: &Path) -> Result<(), String> {
-    let archive_file =
-        File::open(archive_path).map_err(|err| format!("Failed to open tar.gz: {err}"))?;
+    let archive_file = io::BufReader::with_capacity(
+        256 * 1024,
+        File::open(archive_path).map_err(|err| format!("Failed to open tar.gz: {err}"))?,
+    );
     let decoder = GzDecoder::new(archive_file);
     let mut archive = Archive::new(decoder);
     let entries = archive
@@ -3425,7 +3466,10 @@ pub(crate) fn extract_tar_gz(archive_path: &Path, install_dir: &Path) -> Result<
 }
 
 pub(crate) fn extract_zip(archive_path: &Path, install_dir: &Path) -> Result<(), String> {
-    let archive_file = File::open(archive_path).map_err(|err| format!("Failed to open zip: {err}"))?;
+    let archive_file = io::BufReader::with_capacity(
+        256 * 1024,
+        File::open(archive_path).map_err(|err| format!("Failed to open zip: {err}"))?,
+    );
     let mut archive =
         ZipArchive::new(archive_file).map_err(|err| format!("Failed to read zip: {err}"))?;
 
@@ -3451,8 +3495,12 @@ pub(crate) fn extract_zip(archive_path: &Path, install_dir: &Path) -> Result<(),
             fs::create_dir_all(parent).map_err(|err| format!("Failed to create directory: {err}"))?;
         }
 
-        let mut out_file = File::create(&out_path).map_err(|err| format!("Failed to create file: {err}"))?;
+        let mut out_file = io::BufWriter::with_capacity(
+            256 * 1024,
+            File::create(&out_path).map_err(|err| format!("Failed to create file: {err}"))?,
+        );
         io::copy(&mut file, &mut out_file).map_err(|err| format!("Failed to write file: {err}"))?;
+        out_file.flush().map_err(|err| format!("Failed to flush file: {err}"))?;
 
         #[cfg(unix)]
         if let Some(mode) = file.unix_mode() {

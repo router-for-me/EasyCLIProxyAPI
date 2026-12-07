@@ -299,3 +299,59 @@ async fn core_health_probe_reports_timeout_reason_on_stalled_response() {
         "timeout error should preserve timeout cause: {error}"
     );
 }
+
+#[test]
+fn bench_sse_scanner_vs_full_rescan_speedup() {
+    let mut chunks: Vec<Vec<u8>> = (0..200)
+        .map(|i| {
+            format!(
+                "data: {{\"id\":\"chatcmpl-{i}\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":null}}]}}\n\n"
+            )
+            .into_bytes()
+        })
+        .collect();
+    chunks.push(
+        b"data: {\"id\":\"chatcmpl-final\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\n"
+            .to_vec(),
+    );
+
+    const RUNS: usize = 4;
+    let naive_start = Instant::now();
+    for _ in 0..RUNS {
+        let mut buf = Vec::new();
+        let mut found = false;
+        for chunk in &chunks {
+            buf.extend_from_slice(chunk);
+            if provider_health_stream_has_text("openai-chat", &buf) {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+    }
+    let naive = naive_start.elapsed();
+
+    let streaming_start = Instant::now();
+    for _ in 0..RUNS {
+        let mut scanner = SseStreamScanner::new("openai-chat");
+        let mut found = false;
+        for chunk in &chunks {
+            scanner.push(chunk).unwrap();
+            if scanner.state.has_text {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+    }
+    let streaming = streaming_start.elapsed();
+    let speedup = naive.as_secs_f64() / streaming.as_secs_f64().max(1e-9);
+    eprintln!(
+        "[bench] SSE scanner ({RUNS}x{} chunks): naive_O(C^2)={naive:?}, SseStreamScanner_O(C)={streaming:?}, speedup={speedup:.1}x",
+        chunks.len()
+    );
+    assert!(
+        speedup > 10.0,
+        "Expected SseStreamScanner >10x speedup over O(C^2) full rescan, got {speedup:.1}x"
+    );
+}

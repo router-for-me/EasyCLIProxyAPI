@@ -28,14 +28,8 @@ pub(crate) async fn get_plugin_latest_releases(
         .map_err(|_| "Failed to read GitHub settings".to_string())?;
     let settings = read_plugin_github_settings(response).await?;
     let token = plugin_github_token(&settings, std::env::var("GITHUB_TOKEN").ok());
-    let client = super::build_http_client_with_proxy(
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(8))
-            .timeout(std::time::Duration::from_secs(20)),
-        &config.proxy_url,
-        "Failed to create GitHub client",
-    )?;
+    let client = super::shared_http_client(&config.proxy_url, false, false)
+        .map_err(|error| format!("Failed to create GitHub client: {error}"))?;
     let client = &client;
     let token = token.as_deref();
     Ok(futures_util::stream::iter(repositories)
@@ -67,6 +61,7 @@ async fn fetch_plugin_release(
     token: Option<&str>,
 ) -> Result<String, String> {
     let response = plugin_release_request(client, repository, token)?
+        .timeout(std::time::Duration::from_secs(20))
         .send()
         .await
         .map_err(|_| "Failed to fetch latest GitHub release".to_string())?;

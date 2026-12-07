@@ -50,28 +50,13 @@ pub fn sanitize_unsupported_provider_disabled_yaml(content: &str) -> Result<Stri
     if !sanitize_unsupported_provider_disabled(&mut updated) {
         return Ok(content.to_string());
     }
-    let file = content
-        .parse::<yaml_edit::YamlFile>()
-        .map_err(|error| format!("Failed to parse editable kernel configuration: {error}"))?;
-    let root = file
-        .document()
-        .and_then(|document| document.as_mapping())
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
-    let mut removed = Vec::new();
-    collect_removed_yaml_paths(&original, &updated, &mut Vec::new(), &mut removed);
-    for path in removed {
-        remove_yaml_edit_path(&root, &path);
-    }
-    let prepared = file.to_string();
-    let before = serde_norway::from_str::<serde_norway::Value>(&prepared)
-        .map_err(|error| format!("Failed to parse repaired kernel configuration: {error}"))?;
-    render_yaml_value_changes(&prepared, &before, &updated)
+    render_yaml_value_changes_with_deletions(content, &original, &updated)
 }
 
 fn sanitize_unsupported_provider_disabled(document: &mut serde_norway::Value) -> bool {
     let Some(keys) = document
         .as_mapping_mut()
-        .and_then(|root| root.get_mut(yaml_key("api-keys")))
+        .and_then(|root| root.get_mut("api-keys"))
         .and_then(serde_norway::Value::as_mapping_mut)
     else {
         return false;
@@ -86,15 +71,14 @@ fn sanitize_unsupported_provider_disabled(document: &mut serde_norway::Value) ->
         };
         for group in groups {
             changed |= strip_disabled_field(group);
-            let Some(entries) = group
+            if let Some(entries) = group
                 .as_mapping_mut()
-                .and_then(|group| group.get_mut(yaml_key("keys")))
+                .and_then(|group| group.get_mut("keys"))
                 .and_then(serde_norway::Value::as_sequence_mut)
-            else {
-                continue;
-            };
-            for entry in entries {
-                changed |= strip_disabled_field(entry);
+            {
+                for entry in entries {
+                    changed |= strip_disabled_field(entry);
+                }
             }
         }
     }
@@ -105,7 +89,7 @@ fn strip_disabled_field(value: &mut serde_norway::Value) -> bool {
     let Some(mapping) = value.as_mapping_mut() else {
         return false;
     };
-    let Some(disabled) = mapping.remove(yaml_key("disabled")) else {
+    let Some(disabled) = mapping.remove("disabled") else {
         return false;
     };
     if disabled.as_bool() == Some(true) {
@@ -139,7 +123,7 @@ fn collect_removed_yaml_paths(
     for (key, value) in before {
         let Some(key) = key.as_str() else { continue };
         path.push(key.to_string());
-        if let Some(next) = after.get(yaml_key(key)) {
+        if let Some(next) = after.get(key) {
             collect_removed_yaml_paths(value, next, path, removed);
         } else {
             removed.push(path.clone());
@@ -161,55 +145,38 @@ fn remove_yaml_edit_path(mapping: &yaml_edit::Mapping, path: &[String]) {
     }
 }
 
-pub fn patch_core_network_settings(config: &GuiConfigFile) -> Result<(), String> {
-    let _config_guard = lock_core_config_file()?;
-    let install_dir = core_install_dir()?;
-    let config_path = install_dir.join(CORE_CONFIG_FILE);
-    if !config_path.is_file() {
-        return Ok(());
+pub(crate) fn render_yaml_value_changes_with_deletions(
+    content: &str,
+    original: &serde_norway::Value,
+    updated: &serde_norway::Value,
+) -> Result<String, String> {
+    let mut removed = Vec::new();
+    collect_removed_yaml_paths(original, updated, &mut Vec::new(), &mut removed);
+    if removed.is_empty() {
+        return render_yaml_value_changes(content, original, updated);
     }
+    let (file, root) = parse_yaml_edit_root(content)?;
+    for path in removed {
+        remove_yaml_edit_path(&root, &path);
+    }
+    let prepared = file.to_string();
+    let before = serde_norway::from_str::<serde_norway::Value>(&prepared)
+        .map_err(|error| format!("Failed to parse repaired kernel configuration: {error}"))?;
+    render_yaml_value_changes(&prepared, &before, updated)
+}
 
-    let content = fs::read_to_string(&config_path)
-        .map_err(|err| format!("Failed to read kernel configuration {}: {err}", path_to_string(&config_path)))?;
-    let Some(updated) = patch_core_network_yaml(&content, config)? else {
-        return Ok(());
-    };
-    write_core_config_if_changed(&config_path, &updated).map(|_| ())
+pub fn patch_core_network_settings(config: &GuiConfigFile) -> Result<(), String> {
+    patch_installed_core_config_with(|content| patch_core_network_yaml(content, config))
 }
 
 pub fn patch_core_network_routing_settings(config: &GuiConfigFile) -> Result<(), String> {
-    let _config_guard = lock_core_config_file()?;
-    let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    if !config_path.is_file() {
-        return Ok(());
-    }
-
-    let content = fs::read_to_string(&config_path)
-        .map_err(|err| format!("Failed to read kernel configuration {}: {err}", path_to_string(&config_path)))?;
-    let Some(updated) = patch_core_network_routing_yaml(&content, config)? else {
-        return Ok(());
-    };
-    write_core_config_if_changed(&config_path, &updated).map(|_| ())
+    patch_installed_core_config_with(|content| patch_core_network_routing_yaml(content, config))
 }
 
 fn patch_installed_core_config_with(
     patch: impl FnOnce(&str) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
-    let _config_guard = lock_core_config_file()?;
-    let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    if !config_path.is_file() {
-        return Ok(());
-    }
-    let content = fs::read_to_string(&config_path).map_err(|err| {
-        format!(
-            "Failed to read core configuration {}: {err}",
-            path_to_string(&config_path)
-        )
-    })?;
-    let Some(updated) = patch(&content)? else {
-        return Ok(());
-    };
-    write_core_config_if_changed(&config_path, &updated).map(|_| ())
+    patch_installed_core_config_text(None, patch)
 }
 
 pub fn patch_core_network_endpoint_settings(config: &GuiConfigFile) -> Result<(), String> {
@@ -230,17 +197,149 @@ pub fn lock_core_config_file() -> Result<std::sync::MutexGuard<'static, ()>, Str
         .map_err(|_| "Kernel configuration file lock is poisoned".to_string())
 }
 
-pub fn read_installed_core_config_settings() -> Result<CoreConfigSettings, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CoreConfigFileStamp {
+    path: PathBuf,
+    len: u64,
+    mtime_nanos: Option<u128>,
+    #[cfg(unix)]
+    ctime_nanos: (i64, i64),
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl CoreConfigFileStamp {
+    fn from_metadata(path: &Path, metadata: &fs::Metadata) -> Self {
+        let mtime_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        #[cfg(unix)]
+        let (ctime_nanos, ino) = {
+            use std::os::unix::fs::MetadataExt;
+            ((metadata.ctime(), metadata.ctime_nsec()), metadata.ino())
+        };
+        Self {
+            path: path.to_path_buf(),
+            len: metadata.len(),
+            mtime_nanos,
+            #[cfg(unix)]
+            ctime_nanos,
+            #[cfg(unix)]
+            ino,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct CoreConfigMeta {
+    pub host: String,
+    pub port: u16,
+    pub tls: CoreTlsSettings,
+    pub tls_result: Result<CoreTlsSettings, String>,
+    pub settings: Result<CoreConfigSettings, String>,
+    pub antigravity_prompt_rules: Result<CoreAntigravityPromptRules, String>,
+}
+
+impl CoreConfigMeta {
+    fn from_document(document: &serde_norway::Value) -> Self {
+        let tls_result = core_tls_settings_from_value(document);
+        let tls = tls_result.clone().unwrap_or_else(|_| CoreTlsSettings {
+            enabled: false,
+            cert: String::new(),
+            key: String::new(),
+        });
+        let settings = core_config_settings_from_value(document);
+        let (host, port) = match &settings {
+            Ok(s) => (s.host.clone(), s.port),
+            Err(_) => ("127.0.0.1".to_string(), 8317),
+        };
+        let antigravity_prompt_rules = core_antigravity_prompt_rules_from_value(document);
+        Self {
+            host,
+            port,
+            tls,
+            tls_result,
+            settings,
+            antigravity_prompt_rules,
+        }
+    }
+}
+
+static CORE_CONFIG_META_CACHE: LazyLock<
+    std::sync::RwLock<Option<(CoreConfigFileStamp, std::sync::Arc<CoreConfigMeta>)>>,
+> = LazyLock::new(|| std::sync::RwLock::new(None));
+
+pub(crate) fn update_core_config_meta_cache(path: &Path, content: &str) {
+    let Ok(metadata) = fs::metadata(path) else {
+        invalidate_core_config_meta_cache_if_matches(path);
+        return;
+    };
+    let Ok(document) = serde_norway::from_str::<serde_norway::Value>(content) else {
+        invalidate_core_config_meta_cache_if_matches(path);
+        return;
+    };
+    let stamp = CoreConfigFileStamp::from_metadata(path, &metadata);
+    let meta = std::sync::Arc::new(CoreConfigMeta::from_document(&document));
+    if let Ok(mut guard) = CORE_CONFIG_META_CACHE.write() {
+        *guard = Some((stamp, meta));
+    }
+}
+
+pub(crate) fn invalidate_core_config_meta_cache_if_matches(path: &Path) {
+    if let Ok(guard) = CORE_CONFIG_META_CACHE.read() {
+        if guard.as_ref().is_none_or(|(stamp, _)| stamp.path != path) {
+            return;
+        }
+    }
+    if let Ok(mut guard) = CORE_CONFIG_META_CACHE.write() {
+        if guard.as_ref().is_some_and(|(stamp, _)| stamp.path == path) {
+            *guard = None;
+        }
+    }
+}
+
+pub fn read_core_config_meta_at(config_path: &Path) -> Result<std::sync::Arc<CoreConfigMeta>, String> {
+    if let Ok(metadata) = fs::metadata(config_path) {
+        if metadata.is_file() {
+            let stamp = CoreConfigFileStamp::from_metadata(config_path, &metadata);
+            if let Ok(guard) = CORE_CONFIG_META_CACHE.read() {
+                if let Some((cached_stamp, meta)) = guard.as_ref() {
+                    if *cached_stamp == stamp {
+                        return Ok(std::sync::Arc::clone(meta));
+                    }
+                }
+            }
+        }
+    }
+
+    let _config_guard = lock_core_config_file()?;
+    let metadata = fs::metadata(config_path).ok();
+    let (_, document) = read_core_config_document_at(config_path)?;
+    let meta = std::sync::Arc::new(CoreConfigMeta::from_document(&document));
+    if let Some(metadata) = metadata.filter(fs::Metadata::is_file) {
+        let stamp = CoreConfigFileStamp::from_metadata(config_path, &metadata);
+        if let Ok(mut guard) = CORE_CONFIG_META_CACHE.write() {
+            *guard = Some((stamp, std::sync::Arc::clone(&meta)));
+        }
+    }
+    Ok(meta)
+}
+
+pub fn cached_core_config_meta() -> Result<std::sync::Arc<CoreConfigMeta>, String> {
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    read_core_config_settings_at(&config_path)
+    read_core_config_meta_at(&config_path)
+}
+
+pub fn read_installed_core_config_settings() -> Result<CoreConfigSettings, String> {
+    cached_core_config_meta()?.settings.clone()
 }
 
 pub fn read_core_config_settings_at(
     config_path: &Path,
 ) -> Result<CoreConfigSettings, String> {
-    let _config_guard = lock_core_config_file()?;
-    let (_, document) = read_core_config_document_at(config_path)?;
-    core_config_settings_from_value(&document)
+    read_core_config_meta_at(config_path)?.settings.clone()
 }
 
 pub fn current_core_config_settings(
@@ -270,24 +369,31 @@ pub fn current_core_config_settings_at(
 }
 
 pub fn current_core_tls_settings() -> Result<CoreTlsSettings, String> {
-    let _config_guard = lock_core_config_file()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    if !config_path.is_file() {
-        return Ok(CoreTlsSettings {
-            enabled: false,
-            cert: String::new(),
-            key: String::new(),
-        });
+    match read_core_config_meta_at_opt(&config_path)? {
+        Some(meta) => meta.tls_result.clone(),
+        None => Ok(CoreTlsSettings { enabled: false, cert: String::new(), key: String::new() }),
     }
-    let content = fs::read_to_string(&config_path).map_err(|err| {
-        format!(
-            "Failed to read core configuration {}: {err}",
-            path_to_string(&config_path)
-        )
-    })?;
-    let document = serde_norway::from_str::<serde_norway::Value>(&content)
-        .map_err(|err| format!("Failed to parse core configuration: {err}"))?;
-    core_tls_settings_from_value(&document)
+}
+
+fn read_core_config_meta_at_opt(
+    config_path: &Path,
+) -> Result<Option<std::sync::Arc<CoreConfigMeta>>, String> {
+    let Ok(metadata) = fs::metadata(config_path) else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    let stamp = CoreConfigFileStamp::from_metadata(config_path, &metadata);
+    if let Ok(guard) = CORE_CONFIG_META_CACHE.read() {
+        if let Some((cached_stamp, meta)) = guard.as_ref() {
+            if *cached_stamp == stamp {
+                return Ok(Some(std::sync::Arc::clone(meta)));
+            }
+        }
+    }
+    read_core_config_meta_at(config_path).map(Some)
 }
 
 pub fn core_tls_settings_from_value(
@@ -356,22 +462,50 @@ pub fn patch_core_tls_settings_yaml(
     })
 }
 
-pub fn patch_core_tls_settings(settings: &CoreTlsSettings) -> Result<(), String> {
+pub(crate) fn parse_yaml_edit_root(
+    content: &str,
+) -> Result<(yaml_edit::YamlFile, yaml_edit::Mapping), String> {
+    let file = content
+        .parse::<yaml_edit::YamlFile>()
+        .map_err(|err| format!("Failed to parse editable kernel configuration: {err}"))?;
+    let document = file
+        .document()
+        .ok_or_else(|| "Kernel configuration has no YAML document".to_string())?;
+    let root = document
+        .as_mapping()
+        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    Ok((file, root))
+}
+
+fn patch_installed_core_config_text(
+    missing_error: Option<&str>,
+    patch: impl FnOnce(&str) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
     let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
     if !config_path.is_file() {
-        return Err("Core configuration has not been generated yet".to_string());
+        return match missing_error {
+            Some(msg) => Err(msg.to_string()),
+            None => Ok(()),
+        };
     }
     let content = fs::read_to_string(&config_path).map_err(|err| {
         format!(
-            "Failed to read core configuration {}: {err}",
+            "Failed to read kernel configuration {}: {err}",
             path_to_string(&config_path)
         )
     })?;
-    let Some(updated) = patch_core_tls_settings_yaml(&content, settings)? else {
-        return Ok(());
-    };
-    write_core_config_if_changed(&config_path, &updated).map(|_| ())
+    if let Some(updated) = patch(&content)? {
+        write_core_config_if_changed(&config_path, &updated)?;
+    }
+    Ok(())
+}
+
+pub fn patch_core_tls_settings(settings: &CoreTlsSettings) -> Result<(), String> {
+    patch_installed_core_config_text(
+        Some("Core configuration has not been generated yet"),
+        |content| patch_core_tls_settings_yaml(content, settings),
+    )
 }
 
 pub fn normalize_core_sensitive_words_settings(
@@ -475,9 +609,7 @@ pub struct CoreAntigravityPromptRules {
 }
 
 pub fn read_core_antigravity_prompt_rules() -> Result<CoreAntigravityPromptRules, String> {
-    let _config_guard = lock_core_config_file()?;
-    let (_, document) = read_core_config_document()?;
-    core_antigravity_prompt_rules_from_value(&document)
+    cached_core_config_meta()?.antigravity_prompt_rules.clone()
 }
 
 pub fn core_antigravity_prompt_rules_from_value(
@@ -627,31 +759,16 @@ pub fn patch_core_sensitive_words_yaml(
 pub fn patch_core_sensitive_words_settings(
     settings: &CoreSensitiveWordsSettings,
 ) -> Result<(), String> {
-    let _config_guard = lock_core_config_file()?;
-    let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    if !config_path.is_file() {
-        return Err("Kernel configuration has not been generated. Start the CPA kernel first".to_string());
-    }
-    let content = fs::read_to_string(&config_path)
-        .map_err(|error| format!("Failed to read kernel configuration {}: {error}", path_to_string(&config_path)))?;
-    if let Some(updated) = patch_core_sensitive_words_yaml(&content, settings)? {
-        write_core_config_if_changed(&config_path, &updated)?;
-    }
-    Ok(())
+    patch_installed_core_config_text(
+        Some("Kernel configuration has not been generated. Start the CPA kernel first"),
+        |content| patch_core_sensitive_words_yaml(content, settings),
+    )
 }
 
 pub fn patch_core_api_keys(api_keys: &[String]) -> Result<(), String> {
-    let _config_guard = lock_core_config_file()?;
-    let config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
-    if !config_path.is_file() {
-        return Ok(());
-    }
-
-    let content = fs::read_to_string(&config_path)
-        .map_err(|err| format!("Failed to read kernel configuration {}: {err}", path_to_string(&config_path)))?;
-    let updated = patch_core_api_keys_yaml(&content, api_keys)?;
-    write_core_config_if_changed(&config_path, &updated)?;
-    Ok(())
+    patch_installed_core_config_text(None, |content| {
+        patch_core_api_keys_yaml(content, api_keys).map(Some)
+    })
 }
 
 pub fn patch_core_management_secret_key(secret_key: &str) -> Result<(), String> {
@@ -934,15 +1051,7 @@ pub fn render_yaml_value_changes(
         }
     }
     remaining_changes = yaml_edit_changes;
-    let file = editable_content
-        .parse::<yaml_edit::YamlFile>()
-        .map_err(|err| format!("Failed to parse editable kernel configuration: {err}"))?;
-    let document = file
-        .document()
-        .ok_or_else(|| "Kernel configuration has no YAML document".to_string())?;
-    let root = document
-        .as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    let (file, root) = parse_yaml_edit_root(&editable_content)?;
     for change in remaining_changes {
         set_yaml_edit_mapping_path(&root, &change.path, &change.value)?;
     }
@@ -1023,46 +1132,46 @@ pub fn first_yaml_mismatch_path(
 
 pub fn normalize_nested_yaml_comment_indentation(content: &str) -> String {
     let lines = content.split_inclusive('\n').collect::<Vec<_>>();
+    // Precompute next non-blank/non-comment line indent in O(N) backward pass.
+    let mut next_indents = vec![None; lines.len()];
+    let mut next_indent = None;
+    for (index, line) in lines.iter().enumerate().rev() {
+        next_indents[index] = next_indent;
+        let body = line.trim_end_matches(['\r', '\n']);
+        let trimmed = body.trim_start_matches([' ', '\t']);
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            next_indent = Some(body.len().saturating_sub(trimmed.len()));
+        }
+    }
     let mut normalized = String::with_capacity(content.len());
+    let mut min_mapping_key_indent: Option<usize> = None;
     for (index, line) in lines.iter().enumerate() {
         let body = line.trim_end_matches(['\r', '\n']);
         let ending = &line[body.len()..];
         let trimmed = body.trim_start_matches([' ', '\t']);
         let current_indent = body.len().saturating_sub(trimmed.len());
         if !trimmed.starts_with('#') {
-            normalized.push_str(line);
-            continue;
-        }
-        let next = lines.iter().skip(index + 1).find_map(|candidate| {
-            let candidate = candidate.trim_end_matches(['\r', '\n']);
-            let trimmed = candidate.trim_start_matches([' ', '\t']);
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                None
-            } else {
-                Some((candidate.len().saturating_sub(trimmed.len()), trimmed))
+            if !trimmed.is_empty() && trimmed.ends_with(':') {
+                min_mapping_key_indent = Some(
+                    min_mapping_key_indent.map_or(current_indent, |min| min.min(current_indent)),
+                );
             }
-        });
-        let Some((next_indent, _)) = next else {
             normalized.push_str(line);
             continue;
-        };
-        let belongs_to_nested_mapping = current_indent < next_indent
-            && lines[..index].iter().rev().any(|candidate| {
-                let candidate = candidate.trim_end_matches(['\r', '\n']);
-                let trimmed = candidate.trim_start_matches([' ', '\t']);
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    return false;
-                }
-                let indent = candidate.len().saturating_sub(trimmed.len());
-                indent < next_indent && trimmed.ends_with(':')
-            });
-        if belongs_to_nested_mapping {
-            normalized.push_str(&" ".repeat(next_indent));
-            normalized.push_str(trimmed);
-            normalized.push_str(ending);
-        } else {
-            normalized.push_str(line);
         }
+        if let Some(target_indent) = next_indents[index] {
+            if current_indent < target_indent
+                && min_mapping_key_indent.is_some_and(|min| min < target_indent)
+            {
+                for _ in 0..target_indent {
+                    normalized.push(' ');
+                }
+                normalized.push_str(trimmed);
+                normalized.push_str(ending);
+                continue;
+            }
+        }
+        normalized.push_str(line);
     }
     normalized
 }
@@ -1100,7 +1209,7 @@ pub fn collect_yaml_value_changes(
                     .as_str()
                     .ok_or_else(|| "Kernel configuration mapping keys must be strings".to_string())?;
                 path.push(key.to_string());
-                if let Some(original_value) = original_mapping.get(yaml_key(key)) {
+                if let Some(original_value) = original_mapping.get(key) {
                     collect_yaml_value_changes(original_value, updated_value, path, changes)?;
                 } else {
                     changes.push(YamlValueChange {
@@ -1128,7 +1237,7 @@ pub fn yaml_value_at_path<'a>(
     path: &[String],
 ) -> Option<&'a serde_norway::Value> {
     path.iter().try_fold(root, |current, key| {
-        current.as_mapping()?.get(yaml_key(key))
+        current.as_mapping()?.get(key.as_str())
     })
 }
 
@@ -1137,12 +1246,7 @@ pub fn insert_yaml_mapping_values_at_path(
     parent_path: &[String],
     entries: &[(String, serde_norway::Value)],
 ) -> Result<Option<String>, String> {
-    let file = content.parse::<yaml_edit::YamlFile>()
-        .map_err(|error| format!("Failed to parse editable kernel configuration: {error}"))?;
-    let document = file.document()
-        .ok_or_else(|| "Kernel configuration has no YAML document".to_string())?;
-    let root = document.as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    let (_file, root) = parse_yaml_edit_root(content)?;
     let node = yaml_edit_node_at_path(&root, parent_path);
     if let Some(mapping) = node.as_ref().and_then(|node| node.as_mapping())
         .filter(|mapping| mapping.is_flow_style())
@@ -1262,15 +1366,7 @@ pub fn replace_yaml_sequence_value(
     path: &[String],
     value: &serde_norway::Value,
 ) -> Result<String, String> {
-    let file = content
-        .parse::<yaml_edit::YamlFile>()
-        .map_err(|err| format!("Failed to parse editable kernel configuration: {err}"))?;
-    let document = file
-        .document()
-        .ok_or_else(|| "Kernel configuration has no YAML document".to_string())?;
-    let root = document
-        .as_mapping()
-        .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    let (_file, root) = parse_yaml_edit_root(content)?;
     let node = yaml_edit_node_at_path(&root, path)
         .ok_or_else(|| format!("Kernel configuration sequence {} not found", path.join(".")))?;
     let sequence = node
@@ -1493,7 +1589,7 @@ pub fn remove_core_yaml_section(content: &str, section: &str) -> Result<Option<S
         .map_err(|err| format!("Failed to parse kernel configuration: {err}"))?;
     let mut expected = original.clone();
     if let Some(mapping) = expected.as_mapping_mut() {
-        mapping.remove(serde_norway::Value::String(section.to_string()));
+        mapping.remove(section);
     }
     let actual = serde_norway::from_str::<serde_norway::Value>(&updated)
         .map_err(|err| format!("Failed to validate updated kernel configuration: {err}"))?;
@@ -1722,7 +1818,7 @@ fn remove_core_yaml_path_value(document: &mut serde_norway::Value, path: &[&str]
         return false;
     };
     for section in parents {
-        let Some(parent) = mapping.get_mut(yaml_key(section)) else {
+        let Some(parent) = mapping.get_mut(*section) else {
             return false;
         };
         let Some(parent) = parent.as_mapping_mut() else {
@@ -1730,7 +1826,7 @@ fn remove_core_yaml_path_value(document: &mut serde_norway::Value, path: &[&str]
         };
         mapping = parent;
     }
-    mapping.remove(yaml_key(key)).is_some()
+    mapping.remove(*key).is_some()
 }
 
 pub fn set_core_yaml_schema_value(
@@ -1961,218 +2057,99 @@ pub fn core_config_settings_from_value(
     let v8_or_legacy = |v8: &[&str], legacy: &[&str]| {
         nested_yaml_value(root, v8).or_else(|| nested_yaml_value(root, legacy))
     };
-    let host = v8_or_legacy(&["server", "host"], &["host"])
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "host must be a string".to_string())
+    let parse_str = |val: Option<&serde_norway::Value>, name: &str, default: &str| {
+        val.map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{name} must be a string")))
+            .transpose()
+            .map(|o| o.unwrap_or_else(|| default.to_string()))
+    };
+    let parse_bool = |val: Option<&serde_norway::Value>, name: &str, default: bool| {
+        val.map(|v| v.as_bool().ok_or_else(|| format!("{name} must be a boolean")))
+            .transpose()
+            .map(|o| o.unwrap_or(default))
+    };
+    let parse_u32 = |val: Option<&serde_norway::Value>, name: &str, default: u32| {
+        val.map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| format!("{name} must be a non-negative integer"))
         })
-        .transpose()?
-        .unwrap_or_default();
+        .transpose()
+        .map(|o| o.unwrap_or(default))
+    };
+    let parse_i64 = |val: Option<&serde_norway::Value>, name: &str, default: i64| {
+        val.map(|v| v.as_i64().ok_or_else(|| format!("{name} must be an integer")))
+            .transpose()
+            .map(|o| o.unwrap_or(default))
+    };
+
+    let host = parse_str(v8_or_legacy(&["server", "host"], &["host"]), "host", "")?;
     let port = v8_or_legacy(&["server", "port"], &["port"])
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| u16::try_from(value).ok())
-                .filter(|value| *value != 0)
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|&n| n != 0)
                 .ok_or_else(|| "port must be an integer between 1 and 65535".to_string())
         })
         .transpose()?
         .unwrap_or(8317);
-    let auth_dir_configured = v8_or_legacy(&["oauth", "auth-dir"], &["auth-dir"]).is_some();
-    let auth_dir = v8_or_legacy(&["oauth", "auth-dir"], &["auth-dir"])
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "auth-dir must be a string".to_string())
-        })
-        .transpose()?
-        .unwrap_or_else(|| "~/.cli-proxy-api".to_string());
-    let debug = v8_or_legacy(&["observability", "logs", "debug"], &["debug"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "debug must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let commercial_mode = v8_or_legacy(&["server", "commercial-mode"], &["commercial-mode"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "commercial-mode must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let logging_to_file = v8_or_legacy(&["observability", "logs", "logging-to-file"], &["logging-to-file"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "logging-to-file must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let logs_max_total_size_mb = v8_or_legacy(&["observability", "logs", "logs-max-total-size-mb"], &["logs-max-total-size-mb"])
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "logs-max-total-size-mb must be a non-negative integer".to_string())
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_LOGS_MAX_TOTAL_SIZE_MB);
-    let error_logs_max_files = v8_or_legacy(&["observability", "logs", "error-logs-max-files"], &["error-logs-max-files"])
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "error-logs-max-files must be a non-negative integer".to_string())
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_ERROR_LOGS_MAX_FILES);
-    let usage_statistics_enabled = v8_or_legacy(&["observability", "usage", "usage-statistics-enabled"], &["usage-statistics-enabled"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "usage-statistics-enabled must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let redis_usage_queue_retention_seconds =
-        v8_or_legacy(&["observability", "usage", "redis-usage-queue-retention-seconds"], &["redis-usage-queue-retention-seconds"])
-            .map(|value| {
-                value
-                    .as_u64()
-                    .and_then(|value| u32::try_from(value).ok())
-                    .ok_or_else(|| "redis-usage-queue-retention-seconds must be a non-negative integer".to_string())
-            })
-            .transpose()?
-            .unwrap_or(DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS);
-    let redis_usage_queue_retention_seconds = if redis_usage_queue_retention_seconds == 0 {
+    let auth_dir_val = v8_or_legacy(&["oauth", "auth-dir"], &["auth-dir"]);
+    let auth_dir_configured = auth_dir_val.is_some();
+    let auth_dir = parse_str(auth_dir_val, "auth-dir", "~/.cli-proxy-api")?;
+    let debug = parse_bool(v8_or_legacy(&["observability", "logs", "debug"], &["debug"]), "debug", false)?;
+    let commercial_mode = parse_bool(v8_or_legacy(&["server", "commercial-mode"], &["commercial-mode"]), "commercial-mode", false)?;
+    let logging_to_file = parse_bool(v8_or_legacy(&["observability", "logs", "logging-to-file"], &["logging-to-file"]), "logging-to-file", false)?;
+    let logs_max_total_size_mb = parse_u32(v8_or_legacy(&["observability", "logs", "logs-max-total-size-mb"], &["logs-max-total-size-mb"]), "logs-max-total-size-mb", DEFAULT_LOGS_MAX_TOTAL_SIZE_MB)?;
+    let error_logs_max_files = parse_u32(v8_or_legacy(&["observability", "logs", "error-logs-max-files"], &["error-logs-max-files"]), "error-logs-max-files", DEFAULT_ERROR_LOGS_MAX_FILES)?;
+    let usage_statistics_enabled = parse_bool(v8_or_legacy(&["observability", "usage", "usage-statistics-enabled"], &["usage-statistics-enabled"]), "usage-statistics-enabled", false)?;
+    let redis_retention = parse_u32(
+        v8_or_legacy(&["observability", "usage", "redis-usage-queue-retention-seconds"], &["redis-usage-queue-retention-seconds"]),
+        "redis-usage-queue-retention-seconds",
+        DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS,
+    )?;
+    let redis_usage_queue_retention_seconds = if redis_retention == 0 {
         DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS
     } else {
-        redis_usage_queue_retention_seconds.min(3600)
+        redis_retention.min(3600)
     };
-    let request_log = v8_or_legacy(&["observability", "logs", "request-log"], &["request-log"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "request-log must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(false);
+    let request_log = parse_bool(v8_or_legacy(&["observability", "logs", "request-log"], &["request-log"]), "request-log", false)?;
     let declared_api_keys = extract_core_api_keys(root)?;
     let api_keys: Vec<String> = declared_api_keys
         .iter()
         .filter(|api_key| !is_example_core_api_key(api_key))
         .cloned()
         .collect();
-    // A list that holds only the example placeholders counts as not configured.
-    let api_keys_configured = !api_keys.is_empty()
-        || (declared_api_keys.is_empty() && core_api_keys_declared(root));
+    let api_keys_configured =
+        !api_keys.is_empty() || (declared_api_keys.is_empty() && core_api_keys_declared(root));
     let management_secret_key = extract_core_management_secret_key(root)?;
-    let plugins_enabled = nested_yaml_value(root, &["plugins", "enabled"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "plugins.enabled must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(true);
-    let routing_strategy = nested_yaml_value(root, &["routing", "strategy"])
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "routing.strategy must be a string".to_string())
-        })
-        .transpose()?
-        .unwrap_or_else(|| "round-robin".to_string());
-    let proxy_url = v8_or_legacy(&["requests", "proxy-url"], &["proxy-url"])
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "proxy-url must be a string".to_string())
-        })
-        .transpose()?
-        .unwrap_or_default();
-    let routing_session_affinity = nested_yaml_value(root, &["routing", "session-affinity"])
-        .or_else(|| nested_yaml_value(root, &["routing", "sessionAffinity"]))
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "routing.session-affinity must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let routing_session_affinity_ttl =
+    let plugins_enabled = parse_bool(nested_yaml_value(root, &["plugins", "enabled"]), "plugins.enabled", true)?;
+    let routing_strategy = parse_str(nested_yaml_value(root, &["routing", "strategy"]), "routing.strategy", "round-robin")?;
+    let proxy_url = parse_str(v8_or_legacy(&["requests", "proxy-url"], &["proxy-url"]), "proxy-url", "")?;
+    let routing_session_affinity = parse_bool(
+        nested_yaml_value(root, &["routing", "session-affinity"])
+            .or_else(|| nested_yaml_value(root, &["routing", "sessionAffinity"])),
+        "routing.session-affinity",
+        false,
+    )?;
+    let routing_session_affinity_ttl = parse_str(
         nested_yaml_value(root, &["routing", "session-affinity-ttl"])
-            .or_else(|| nested_yaml_value(root, &["routing", "sessionAffinityTTL"]))
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| "routing.session-affinity-ttl must be a string".to_string())
-            })
-            .transpose()?
-            .unwrap_or_default();
-    let disable_cooling = v8_or_legacy(&["routing", "cooldown", "disable-cooling"], &["disable-cooling"])
-        .map(|value| {
-            value
-                .as_bool()
-                .ok_or_else(|| "disable-cooling must be a boolean".to_string())
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_DISABLE_COOLING);
-    let request_retry = v8_or_legacy(&["routing", "retry", "request-retry"], &["request-retry"])
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "request-retry must be a non-negative integer".to_string())
-        })
-        .transpose()?
-        .unwrap_or(0);
-    let max_retry_credentials = v8_or_legacy(&["routing", "retry", "max-retry-credentials"], &["max-retry-credentials"])
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "max-retry-credentials must be a non-negative integer".to_string())
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_MAX_RETRY_CREDENTIALS);
-    let max_retry_interval = v8_or_legacy(&["routing", "retry", "max-retry-interval"], &["max-retry-interval"])
-        .map(|value| {
-            value
-                .as_i64()
-                .ok_or_else(|| "max-retry-interval must be an integer".to_string())
-        })
-        .transpose()?
-        .unwrap_or(0);
-    let transient_error_cooldown_seconds = v8_or_legacy(
-        &["routing", "cooldown", "transient-error-cooldown-seconds"],
-        &["transient-error-cooldown-seconds"],
-    )
-    .map(|value| {
-        value
-            .as_i64()
-            .ok_or_else(|| "transient-error-cooldown-seconds must be an integer".to_string())
-    })
-    .transpose()?
-    .unwrap_or(DEFAULT_TRANSIENT_ERROR_COOLDOWN_SECONDS);
-    let streaming_bootstrap_retries = v8_or_legacy(&["requests", "streaming", "bootstrap-retries"], &["streaming", "bootstrap-retries"])
-        .map(|value| {
-            value
-                .as_u64()
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "streaming.bootstrap-retries must be a non-negative integer".to_string())
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_STREAMING_BOOTSTRAP_RETRIES);
+            .or_else(|| nested_yaml_value(root, &["routing", "sessionAffinityTTL"])),
+        "routing.session-affinity-ttl",
+        "",
+    )?;
+    let disable_cooling = parse_bool(v8_or_legacy(&["routing", "cooldown", "disable-cooling"], &["disable-cooling"]), "disable-cooling", DEFAULT_DISABLE_COOLING)?;
+    let request_retry = parse_u32(v8_or_legacy(&["routing", "retry", "request-retry"], &["request-retry"]), "request-retry", 0)?;
+    let max_retry_credentials = parse_u32(v8_or_legacy(&["routing", "retry", "max-retry-credentials"], &["max-retry-credentials"]), "max-retry-credentials", DEFAULT_MAX_RETRY_CREDENTIALS)?;
+    let max_retry_interval = parse_i64(v8_or_legacy(&["routing", "retry", "max-retry-interval"], &["max-retry-interval"]), "max-retry-interval", 0)?;
+    let transient_error_cooldown_seconds = parse_i64(
+        v8_or_legacy(&["routing", "cooldown", "transient-error-cooldown-seconds"], &["transient-error-cooldown-seconds"]),
+        "transient-error-cooldown-seconds",
+        DEFAULT_TRANSIENT_ERROR_COOLDOWN_SECONDS,
+    )?;
+    let streaming_bootstrap_retries = parse_u32(
+        v8_or_legacy(&["requests", "streaming", "bootstrap-retries"], &["streaming", "bootstrap-retries"]),
+        "streaming.bootstrap-retries",
+        DEFAULT_STREAMING_BOOTSTRAP_RETRIES,
+    )?;
 
     Ok(CoreConfigSettings {
         host,
@@ -2181,9 +2158,7 @@ pub fn core_config_settings_from_value(
         api_keys,
         auth_dir_configured,
         api_keys_configured,
-        management_secret_configured: management_secret_key
-            .as_deref()
-            .is_some_and(|value| !value.is_empty()),
+        management_secret_configured: management_secret_key.as_deref().is_some_and(|v| !v.is_empty()),
         debug,
         commercial_mode,
         logging_to_file,
@@ -2338,8 +2313,8 @@ pub fn remove_legacy_api_keys(root: &mut serde_norway::Mapping) {
     else {
         return;
     };
-    provider.remove(yaml_key("api-key-entries"));
-    provider.remove(yaml_key("api-keys"));
+    provider.remove("api-key-entries");
+    provider.remove("api-keys");
 }
 
 #[cfg(test)]
@@ -2384,14 +2359,14 @@ pub fn yaml_mapping_value<'a>(
     mapping: &'a serde_norway::Mapping,
     key: &str,
 ) -> Option<&'a serde_norway::Value> {
-    mapping.get(yaml_key(key))
+    mapping.get(key)
 }
 
 pub fn yaml_mapping_value_mut<'a>(
     mapping: &'a mut serde_norway::Mapping,
     key: &str,
 ) -> Option<&'a mut serde_norway::Value> {
-    mapping.get_mut(yaml_key(key))
+    mapping.get_mut(key)
 }
 
 pub fn yaml_key(key: &str) -> serde_norway::Value {
@@ -2433,5 +2408,48 @@ upstream:
         );
         let parsed = serde_norway::from_str::<serde_norway::Value>(&rendered).unwrap();
         assert_eq!(parsed, updated);
+    }
+
+    #[test]
+    fn bench_core_config_meta_cache_speedup() {
+        let dir = unique_test_temp_path("bench-core-config-meta");
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.yaml");
+        let mut yaml = String::from(
+            "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\n  tls:\n    enable: true\n    cert: /tmp/cert.pem\n    key: /tmp/key.pem\nmanagement:\n  secret-key: test-secret\naccess:\n  api-keys:\n    - sk-test-key-1\n    - sk-test-key-2\noauth:\n  auth-dir: ../oauth\n  providers:\n    antigravity:\n      sensitive-words:\n        - secret-alpha\n        - secret-beta\n      sensitive-words-replace:\n        foo: bar\n        baz: qux\n      sensitive-patterns-replace:\n        - pattern: 'token-[0-9]+'\n          replacement: '[REDACTED]'\nrouting:\n  strategy: round-robin\n  session-affinity: true\n  session-affinity-ttl: 30m\n  retry:\n    request-retry: 3\n    max-retry-credentials: 2\n    max-retry-interval: 30\n  cooldown:\n    disable-cooling: false\n    transient-error-cooldown-seconds: 10\napi-keys:\n  openai-compatibility:\n",
+        );
+        for i in 0..30 {
+            yaml.push_str(&format!(
+                "    - name: provider-{i}\n      base-url: https://api{i}.example.com/v1\n      keys:\n        - api-key: sk-key-{i}\n      models:\n        - name: model-{i}-a\n          alias: alias-{i}-a\n        - name: model-{i}-b\n"
+            ));
+        }
+        fs::write(&config_path, &yaml).unwrap();
+
+        const ITERS: usize = 300;
+        let uncached_start = Instant::now();
+        for _ in 0..ITERS {
+            let (_, doc) = read_core_config_document_at(&config_path).unwrap();
+            let tls = core_tls_settings_from_value(&doc).unwrap();
+            assert!(tls.enabled);
+        }
+        let uncached = uncached_start.elapsed();
+
+        // Warm cache once, then benchmark cache hits.
+        let _ = read_core_config_meta_at(&config_path).unwrap();
+        let cached_start = Instant::now();
+        for _ in 0..ITERS {
+            let meta = read_core_config_meta_at(&config_path).unwrap();
+            assert!(meta.tls.enabled);
+        }
+        let cached = cached_start.elapsed();
+        let speedup = uncached.as_secs_f64() / cached.as_secs_f64().max(1e-9);
+        eprintln!(
+            "[bench] CoreConfigMeta ({ITERS} lookups): uncached={uncached:?}, cached={cached:?}, speedup={speedup:.1}x"
+        );
+        assert!(
+            speedup > 10.0,
+            "Expected CoreConfigMeta cache >10x speedup, got {speedup:.1}x (uncached={uncached:?}, cached={cached:?})"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
