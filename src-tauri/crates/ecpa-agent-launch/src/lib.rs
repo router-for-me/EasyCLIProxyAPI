@@ -19,8 +19,8 @@ use ecpa_core::agent_shared::{
 use ecpa_core::agent_shared::linux_terminal_definitions;
 use ecpa_core::{
     agent_shared::{
-        normalize_agent_terminal, program_on_path,
-        validate_agent_config_directories, AgentConfigDirectories, AGENT_CONFIG_DIRECTORIES,
+        normalize_agent_terminal, program_on_path, validate_agent_config_directories,
+        AgentConfigDirectories, AGENT_CONFIG_DIRECTORIES,
     },
     core_config::effective_agent_api_key,
     core_runtime::configure_background_command,
@@ -30,10 +30,6 @@ use ecpa_core::{
 #[cfg(test)]
 use ecpa_core::{unique_test_temp_path, DEFAULT_AGENT_TERMINAL};
 use serde::{Deserialize, Serialize};
-#[cfg(all(test, unix))]
-use std::time::Instant;
-#[cfg(test)]
-use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(any(unix, test))]
 use std::thread;
 use std::{
@@ -41,7 +37,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const DEEPSEEK_HARNESS_DEFAULT_WEB_PORT: u16 = 3080;
@@ -90,8 +86,8 @@ struct DeepSeekHarnessProcessStatus {
 }
 
 pub fn shutdown(app: &AppHandle) {
-    if let Some(deepseek_process_state) = app.try_state::<DeepSeekHarnessProcessState>() {
-        if let Err(error) = launch::stop_managed_deepseek_harness(deepseek_process_state.inner()) {
+    if let Some(state) = app.try_state::<DeepSeekHarnessProcessState>() {
+        if let Err(error) = launch::stop_managed_deepseek_harness(state.inner()) {
             eprintln!("Failed to stop DeepSeek Harness: {error}");
         }
     }

@@ -1,73 +1,75 @@
 use super::*;
-use flate2::write::GzEncoder;
-use flate2::Compression;
-use std::io::Write;
-use std::sync::Arc;
+use crate::core_config::{
+    core_tls_settings_from_value, lock_core_config_file, read_core_config_document_at,
+    read_core_config_meta_at,
+};
+use flate2::{write::GzEncoder, Compression};
+use std::{io::Write, time::Instant};
 
 fn sample_cfg(
     default_prompt: Option<(&str, PromptRewriteMode, bool)>,
     model_rules: &[(&str, &str, PromptRewriteMode, bool)],
 ) -> SavedClientPromptConfig {
-    let mut models = BTreeMap::new();
-    for &(id, prompt, mode, preserve) in model_rules {
-        models.insert(
-            id.to_string(),
-            AgentSystemPromptRule {
-                prompt: prompt.to_string(),
-                mode,
-                preserve_dynamic_context: preserve,
-            },
-        );
-    }
+    let models = model_rules
+        .iter()
+        .map(|&(id, p, mode, preserve)| (id.to_string(), AgentSystemPromptRule { prompt: p.to_string(), mode, preserve_dynamic_context: preserve }))
+        .collect();
     SavedClientPromptConfig {
         port: None,
-        default_rule: default_prompt.map(|(p, mode, preserve)| AgentSystemPromptRule {
-            prompt: p.to_string(),
-            mode,
-            preserve_dynamic_context: preserve,
-        }),
+        default_rule: default_prompt.map(|(p, mode, preserve)| AgentSystemPromptRule { prompt: p.to_string(), mode, preserve_dynamic_context: preserve }),
         models,
         observed_default_prompt: None,
         overrides_enabled: None,
     }
 }
 
+fn rewrite_json(
+    client: &str, kind: InferenceWireKind, path: &str, cfg: &SavedClientPromptConfig, body: Value,
+) -> Option<(Value, Option<String>)> {
+    let raw = serde_json::to_vec(&body).unwrap();
+    let (rewritten, observed) = rewrite_inference_body_with_config(client, kind, path, cfg, &raw)?;
+    Some((serde_json::from_slice(&rewritten).unwrap(), observed))
+}
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("ecpa-prompts-{label}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+async fn spawn_echo_upstream() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { break; };
+            let _ = stream.set_nodelay(true);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                    let bytes = req.into_body().collect().await.unwrap().to_bytes();
+                    Ok::<_, Infallible>(Response::new(Full::new(bytes)))
+                });
+                let _ = hyper::server::conn::http1::Builder::new().keep_alive(true).serve_connection(TokioIo::new(stream), svc).await;
+            });
+        }
+    });
+    (port, task)
+}
+
 #[test]
 fn rewrites_zcode_three_block_anthropic_system_and_preserves_dynamic_context() {
-    let cfg = sample_cfg(
-        Some((
-            "Custom ZCode System Prompt",
-            PromptRewriteMode::Replace,
-            true,
-        )),
-        &[],
-    );
-    let body = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "max_tokens": 16384,
-        "tools": [{"name": "Bash"}, {"name": "Read"}],
+    let cfg = sample_cfg(Some(("Custom ZCode System Prompt", PromptRewriteMode::Replace, true)), &[]);
+    let (parsed, observed) = rewrite_json("zcode", InferenceWireKind::AnthropicMessages, "/v1/messages", &cfg, json!({
+        "model": "glm-5.3", "max_tokens": 16384, "tools": [{"name": "Bash"}, {"name": "Read"}],
         "system": [
             { "type": "text", "text": "You are ZCode, an interactive agent" },
             { "type": "text", "text": "You are an agent working with the user.\n# Harness", "cache_control": { "type": "ephemeral" } },
             { "type": "text", "text": "# Memory\nPersistent memory at ~/.zcode\n\n# Environment\ncwd: /repo", "cache_control": { "type": "ephemeral" } }
         ],
         "messages": [{ "role": "user", "content": "hello" }]
-    }))
-    .unwrap();
-
-    let (rewritten, observed) = rewrite_inference_body_with_config(
-        "zcode",
-        InferenceWireKind::AnthropicMessages,
-        "/v1/messages",
-        &cfg,
-        &body,
-    )
-    .unwrap();
-
-    assert!(observed
-        .unwrap()
-        .contains("You are ZCode, an interactive agent"));
-    let parsed: Value = serde_json::from_slice(&rewritten).unwrap();
+    })).unwrap();
+    assert!(observed.unwrap().contains("You are ZCode, an interactive agent"));
     let sys = parsed["system"].as_array().unwrap();
     assert_eq!(sys.len(), 2);
     assert_eq!(sys[0]["text"], "Custom ZCode System Prompt");
@@ -77,113 +79,45 @@ fn rewrites_zcode_three_block_anthropic_system_and_preserves_dynamic_context() {
 
 #[test]
 fn skips_internal_utility_and_title_requests() {
-    let cfg = sample_cfg(
-        Some(("Custom Prompt", PromptRewriteMode::Replace, true)),
-        &[],
-    );
-    let web_helper = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "max_tokens": 4096,
-        "tools": [{"name": "web_search"}],
+    let cfg = sample_cfg(Some(("Custom Prompt", PromptRewriteMode::Replace, true)), &[]);
+    assert!(rewrite_json("zcode", InferenceWireKind::AnthropicMessages, "/v1/messages", &cfg, json!({
+        "model": "glm-5.3", "max_tokens": 4096, "tools": [{"name": "web_search"}],
         "system": "You are an assistant for performing a web search tool use.",
         "messages": [{ "role": "user", "content": "query" }]
-    }))
-    .unwrap();
-    assert!(rewrite_inference_body_with_config(
-        "zcode",
-        InferenceWireKind::AnthropicMessages,
-        "/v1/messages",
-        &cfg,
-        &web_helper,
-    )
-    .is_none());
-
-    let title_call = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "max_tokens": 64,
-        "system": "Name this chat",
+    })).is_none());
+    assert!(rewrite_json("zcode", InferenceWireKind::AnthropicMessages, "/v1/messages", &cfg, json!({
+        "model": "glm-5.3", "max_tokens": 64, "system": "Name this chat",
         "messages": [{ "role": "user", "content": "hi" }]
-    }))
-    .unwrap();
-    assert!(rewrite_inference_body_with_config(
-        "zcode",
-        InferenceWireKind::AnthropicMessages,
-        "/v1/messages",
-        &cfg,
-        &title_call,
-    )
-    .is_none());
+    })).is_none());
 }
 
 #[test]
 fn short_user_conversation_keeps_custom_prompt() {
-    let cfg = sample_cfg(
-        Some(("Custom Prompt", PromptRewriteMode::Replace, true)),
-        &[],
-    );
-    let body = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "max_tokens": 64,
+    let cfg = sample_cfg(Some(("Custom Prompt", PromptRewriteMode::Replace, true)), &[]);
+    let (parsed, _) = rewrite_json("zcode", InferenceWireKind::AnthropicMessages, "/v1/messages", &cfg, json!({
+        "model": "glm-5.3", "max_tokens": 64,
         "system": [{ "type": "text", "text": "You are ZCode, an interactive agent" }],
         "messages": [{ "role": "user", "content": "hi" }]
-    }))
-    .unwrap();
-    let (rewritten, _) = rewrite_inference_body_with_config(
-        "zcode",
-        InferenceWireKind::AnthropicMessages,
-        "/v1/messages",
-        &cfg,
-        &body,
-    )
-    .expect("a short chat turn must still be rewritten");
-    let parsed: Value = serde_json::from_slice(&rewritten).unwrap();
+    })).expect("a short chat turn must still be rewritten");
     assert_eq!(parsed["system"][0]["text"], "Custom Prompt");
 }
 
 #[test]
 fn skips_responses_instruction_helpers() {
-    let cfg = sample_cfg(
-        Some(("Custom Prompt", PromptRewriteMode::Replace, true)),
-        &[],
-    );
-    let helper = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "max_output_tokens": 64,
-        "instructions": "Name this chat",
+    let cfg = sample_cfg(Some(("Custom Prompt", PromptRewriteMode::Replace, true)), &[]);
+    assert!(rewrite_json("opencode", InferenceWireKind::OpenAiResponses, "/v1/responses", &cfg, json!({
+        "model": "glm-5.3", "max_output_tokens": 64, "instructions": "Name this chat",
         "input": [{ "role": "user", "content": "hi" }]
-    }))
-    .unwrap();
-    assert!(rewrite_inference_body_with_config(
-        "opencode",
-        InferenceWireKind::OpenAiResponses,
-        "/v1/responses",
-        &cfg,
-        &helper,
-    )
-    .is_none());
+    })).is_none());
 }
 
 #[test]
 fn anthropic_array_system_without_cache_control_stays_unmarked() {
-    let cfg = sample_cfg(
-        Some(("Custom Prompt", PromptRewriteMode::Replace, false)),
-        &[],
-    );
-    let body = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "system": [{ "type": "text", "text": "You are ZCode, an interactive agent" }],
+    let cfg = sample_cfg(Some(("Custom Prompt", PromptRewriteMode::Replace, false)), &[]);
+    let (parsed, _) = rewrite_json("zcode", InferenceWireKind::AnthropicMessages, "/v1/messages", &cfg, json!({
+        "model": "glm-5.3", "system": [{ "type": "text", "text": "You are ZCode, an interactive agent" }],
         "messages": [{ "role": "user", "content": "hello there" }]
-    }))
-    .unwrap();
-    let (rewritten, _) = rewrite_inference_body_with_config(
-        "zcode",
-        InferenceWireKind::AnthropicMessages,
-        "/v1/messages",
-        &cfg,
-        &body,
-    )
-    .unwrap();
-    let parsed: Value = serde_json::from_slice(&rewritten).unwrap();
+    })).unwrap();
     assert!(parsed["system"][0].get("cache_control").is_none());
 }
 
@@ -191,88 +125,39 @@ fn anthropic_array_system_without_cache_control_stays_unmarked() {
 fn model_specific_rule_overrides_default_and_strips_cpa_prefixes() {
     let cfg = sample_cfg(
         Some(("Agent Default Prompt", PromptRewriteMode::Replace, true)),
-        &[(
-            "deepseek-v4",
-            "DeepSeek V4 Custom Prompt",
-            PromptRewriteMode::Append,
-            true,
-        )],
+        &[("deepseek-v4", "DeepSeek V4 Custom Prompt", PromptRewriteMode::Append, true)],
     );
-    let body = serde_json::to_vec(&json!({
-        "model": "cpa-gui/deepseek-v4",
-        "tools": [{"name": "read"}, {"name": "edit"}],
+    let (parsed, observed) = rewrite_json("opencode", InferenceWireKind::OpenAiChatCompletions, "/v1/chat/completions", &cfg, json!({
+        "model": "cpa-gui/deepseek-v4", "tools": [{"name": "read"}, {"name": "edit"}],
         "messages": [
             { "role": "system", "content": "Original OpenCode Prompt\n\n<env>\ncwd=/tmp\n</env>" },
             { "role": "user", "content": "test" }
         ]
-    }))
-    .unwrap();
-
-    let (rewritten, observed) = rewrite_inference_body_with_config(
-        "opencode",
-        InferenceWireKind::OpenAiChatCompletions,
-        "/v1/chat/completions",
-        &cfg,
-        &body,
-    )
-    .unwrap();
-
+    })).unwrap();
     assert_eq!(observed.as_deref(), Some("Original OpenCode Prompt"));
-    let parsed: Value = serde_json::from_slice(&rewritten).unwrap();
-    let content = parsed["messages"][0]["content"].as_str().unwrap();
-    assert_eq!(
-        content,
-        "Original OpenCode Prompt\n\nDeepSeek V4 Custom Prompt\n\n<env>\ncwd=/tmp\n</env>"
-    );
+    assert_eq!(parsed["messages"][0]["content"], "Original OpenCode Prompt\n\nDeepSeek V4 Custom Prompt\n\n<env>\ncwd=/tmp\n</env>");
 }
 
 #[test]
 fn rewrites_responses_and_gemini_system_instructions() {
-    let cfg = sample_cfg(
-        Some(("Replaced Prompt", PromptRewriteMode::Replace, false)),
-        &[],
-    );
-
-    let responses_body = serde_json::to_vec(&json!({
-        "model": "gpt-5.4",
-        "tools": [{"name": "bash"}],
-        "instructions": "Original Pi Prompt",
+    let cfg = sample_cfg(Some(("Replaced Prompt", PromptRewriteMode::Replace, false)), &[]);
+    let (resp_json, obs_resp) = rewrite_json("pi", InferenceWireKind::OpenAiResponses, "/v1/responses", &cfg, json!({
+        "model": "gpt-5.4", "tools": [{"name": "bash"}], "instructions": "Original Pi Prompt",
         "input": [{"role": "user", "content": "hi"}]
-    }))
-    .unwrap();
-    let (rewritten_resp, obs_resp) = rewrite_inference_body_with_config(
-        "pi",
-        InferenceWireKind::OpenAiResponses,
-        "/v1/responses",
-        &cfg,
-        &responses_body,
-    )
-    .unwrap();
+    })).unwrap();
     assert_eq!(obs_resp.as_deref(), Some("Original Pi Prompt"));
-    let resp_json: Value = serde_json::from_slice(&rewritten_resp).unwrap();
     assert_eq!(resp_json["instructions"], "Replaced Prompt");
 
-    let gemini_body = serde_json::to_vec(&json!({
-        "systemInstruction": {
-            "parts": [{ "text": "Original Antigravity Prompt\n\n<env>\ncwd=/app\n</env>" }]
-        },
-        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
-    }))
-    .unwrap();
-    let (rewritten_gem, obs_gem) = rewrite_inference_body_with_config(
-        "antigravity-cli",
-        InferenceWireKind::GeminiGenerateContent,
-        "/v1beta/models/gemini-3.1-pro:streamGenerateContent",
-        &cfg,
-        &gemini_body,
-    )
-    .unwrap();
+    let (gem_json, obs_gem) = rewrite_json(
+        "antigravity-cli", InferenceWireKind::GeminiGenerateContent,
+        "/v1beta/models/gemini-3.1-pro:streamGenerateContent", &cfg,
+        json!({
+            "systemInstruction": { "parts": [{ "text": "Original Antigravity Prompt\n\n<env>\ncwd=/app\n</env>" }] },
+            "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+        }),
+    ).unwrap();
     assert_eq!(obs_gem.as_deref(), Some("Original Antigravity Prompt"));
-    let gem_json: Value = serde_json::from_slice(&rewritten_gem).unwrap();
-    assert_eq!(
-        gem_json["systemInstruction"]["parts"][0]["text"],
-        "Replaced Prompt"
-    );
+    assert_eq!(gem_json["systemInstruction"]["parts"][0]["text"], "Replaced Prompt");
 }
 
 #[test]
@@ -284,25 +169,15 @@ fn claude_switch_preserves_legacy_rules_and_round_trips_explicit_pause() {
         assert!(!SavedClientPromptConfig::default().has_active_rules());
         let original = cfg.clone();
         cfg.overrides_enabled = Some(false);
-        let mut restored: SavedClientPromptConfig =
-            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let mut restored: SavedClientPromptConfig = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         restored.normalize_for_client(client);
-        assert!(restored.has_saved_rules());
-        assert!(!restored.has_active_rules());
-        assert!(restored.resolve_rule(Some("one")).is_none());
-        assert!(restored.resolve_rule(Some("other")).is_none());
-        assert_eq!(restored.default_rule, original.default_rule);
-        assert_eq!(restored.models, original.models);
+        assert!(restored.has_saved_rules() && !restored.has_active_rules());
+        assert!(restored.resolve_rule(Some("one")).is_none() && restored.resolve_rule(Some("other")).is_none());
+        assert_eq!((&restored.default_rule, &restored.models), (&original.default_rule, &original.models));
         restored.overrides_enabled = Some(true);
         assert!(restored.has_active_rules());
-        assert_eq!(
-            restored.resolve_rule(Some("one")),
-            original.resolve_rule(Some("one"))
-        );
-        assert_eq!(
-            restored.resolve_rule(Some("other")),
-            original.resolve_rule(Some("other"))
-        );
+        assert_eq!(restored.resolve_rule(Some("one")), original.resolve_rule(Some("one")));
+        assert_eq!(restored.resolve_rule(Some("other")), original.resolve_rule(Some("other")));
     }
     let mut other: SavedClientPromptConfig = serde_json::from_str(legacy).unwrap();
     other.overrides_enabled = Some(false);
@@ -312,176 +187,276 @@ fn claude_switch_preserves_legacy_rules_and_round_trips_explicit_pause() {
 
 #[tokio::test]
 async fn paused_claude_proxy_forwards_original_bytes_and_resumes_each_mode() {
+    let (upstream_port, echo) = spawn_echo_upstream().await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let payload = "{ \"model\": \"one\", \"system\": \"Original\", \"messages\": [] }";
     for client in ["claude-code", "claude-desktop"] {
-        let upstream = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let port = upstream.local_addr().unwrap().port();
-        let echo = tokio::spawn(async move {
-            loop {
-                let (stream, _) = upstream.accept().await.unwrap();
-                tokio::spawn(async move {
-                    let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
-                        let bytes = req.into_body().collect().await.unwrap().to_bytes();
-                        Ok::<_, Infallible>(Response::new(Full::new(bytes)))
-                    });
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await;
-                });
-            }
-        });
-        let (port, listener) = spawn_listener_for_client(client, 0, Some(port), None)
-            .await
-            .unwrap();
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let payload = "{ \"model\": \"one\", \"system\": \"Original\", \"messages\": [] }";
-        let request = || {
-            http.post(format!("http://127.0.0.1:{port}/v1/messages"))
-                .header("content-type", "application/json")
-                .body(payload)
-        };
+        let (port, listener) = spawn_listener_for_client(client, 0, Some(upstream_port), None).await.unwrap();
+        let req = || http.post(format!("http://127.0.0.1:{port}/v1/messages")).header("content-type", "application/json").body(payload);
         for (mode, expected) in [
             (PromptRewriteMode::Replace, "Model"),
             (PromptRewriteMode::Prepend, "Model\n\nOriginal"),
             (PromptRewriteMode::Append, "Original\n\nModel"),
         ] {
-            let mut cfg = sample_cfg(
-                Some(("Default", mode, false)),
-                &[("one", "Model", mode, false)],
-            );
+            let mut cfg = sample_cfg(Some(("Default", mode, false)), &[("one", "Model", mode, false)]);
             cfg.overrides_enabled = Some(false);
-            PROMPT_STATE
-                .lock()
-                .unwrap()
-                .clients
-                .insert(client.to_string(), cfg);
-            let original = request()
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap();
+            PROMPT_STATE.lock().unwrap().clients.insert(client.to_string(), Arc::new(cfg));
+            let original = req().send().await.unwrap().error_for_status().unwrap().bytes().await.unwrap();
             assert_eq!(original.as_ref(), payload.as_bytes());
-            PROMPT_STATE
-                .lock()
-                .unwrap()
-                .clients
-                .get_mut(client)
-                .unwrap()
-                .overrides_enabled = Some(true);
-            let rewritten: Value = request()
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
+            Arc::make_mut(PROMPT_STATE.lock().unwrap().clients.get_mut(client).unwrap()).overrides_enabled = Some(true);
+            let rewritten: Value = req().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
             assert_eq!(rewritten["system"], expected);
         }
         listener.stop();
-        echo.abort();
         PROMPT_STATE.lock().unwrap().clients.remove(client);
     }
+    echo.abort();
 }
 
 #[tokio::test]
 async fn loopback_proxy_decompresses_gzip_rewrites_prompt_and_streams_sse() {
-    let upstream_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
+    let upstream_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let upstream_port = upstream_listener.local_addr().unwrap().port();
     let (captured_tx, captured_rx) = oneshot::channel::<Value>();
     let captured_tx = Arc::new(Mutex::new(Some(captured_tx)));
-
     tokio::spawn(async move {
         let (stream, _) = upstream_listener.accept().await.unwrap();
-        let io = TokioIo::new(stream);
-        let tx = captured_tx.clone();
         let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
-            let tx = tx.clone();
+            let tx = captured_tx.clone();
             async move {
                 let bytes = req.into_body().collect().await.unwrap().to_bytes();
-                let json_val: Value = serde_json::from_slice(&bytes).unwrap();
-                if let Some(sender) = tx.lock().unwrap().take() {
-                    let _ = sender.send(json_val);
-                }
+                if let Some(sender) = tx.lock().unwrap().take() { let _ = sender.send(serde_json::from_slice(&bytes).unwrap()); }
                 let sse = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n";
-                let response: Response<BoxBody<Bytes, Infallible>> = Response::builder()
-                    .status(StatusCode::OK)
-                    .header(CONTENT_TYPE, "text/event-stream")
-                    .body(Full::new(Bytes::from(sse)).map_err(|e| match e {}).boxed())
-                    .unwrap();
-                Ok::<_, Infallible>(response)
+                Ok::<_, Infallible>(Response::builder().status(StatusCode::OK).header(CONTENT_TYPE, "text/event-stream")
+                    .body(Full::new(Bytes::from(sse))).unwrap())
             }
         });
-        let _ = hyper::server::conn::http1::Builder::new()
-            .serve_connection(io, svc)
-            .await;
+        let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await;
     });
 
-    {
-        let mut guard = PROMPT_STATE.lock().unwrap();
-        guard.clients.insert(
-            "zcode-test-isolated".to_string(),
-            sample_cfg(
-                Some((
-                    "Proxy Injected System Prompt",
-                    PromptRewriteMode::Replace,
-                    true,
-                )),
-                &[],
-            ),
-        );
-    }
-
-    let (proxy_port, running) =
-        spawn_listener_for_client("zcode-test-isolated", 0, Some(upstream_port), None)
-            .await
-            .unwrap();
-
+    PROMPT_STATE.lock().unwrap().clients.insert(
+        "zcode-test-isolated".to_string(),
+        Arc::new(sample_cfg(Some(("Proxy Injected System Prompt", PromptRewriteMode::Replace, true)), &[])),
+    );
+    let (proxy_port, running) = spawn_listener_for_client("zcode-test-isolated", 0, Some(upstream_port), None).await.unwrap();
     let payload = serde_json::to_vec(&json!({
-        "model": "glm-5.3",
-        "max_tokens": 4096,
-        "tools": [{"name": "Bash"}, {"name": "Read"}],
-        "system": "Original ZCode System",
-        "messages": [{"role": "user", "content": "ping"}]
-    }))
-    .unwrap();
+        "model": "glm-5.3", "max_tokens": 4096, "tools": [{"name": "Bash"}, {"name": "Read"}],
+        "system": "Original ZCode System", "messages": [{"role": "user", "content": "ping"}]
+    })).unwrap();
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     gz.write_all(&payload).unwrap();
-    let compressed = gz.finish().unwrap();
-
-    let resp = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
+    let resp = reqwest::Client::builder().no_proxy().build().unwrap()
         .post(format!("http://127.0.0.1:{proxy_port}/v1/messages"))
-        .header("content-type", "application/json")
-        .header("content-encoding", "gzip")
-        .body(compressed)
-        .send()
-        .await
-        .unwrap();
-
+        .header("content-type", "application/json").header("content-encoding", "gzip")
+        .body(gz.finish().unwrap()).send().await.unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
-    let text = resp.text().await.unwrap();
-    assert!(text.contains("message_start"));
-
-    let captured = captured_rx.await.unwrap();
-    assert_eq!(captured["system"], "Proxy Injected System Prompt");
-
+    assert!(resp.text().await.unwrap().contains("message_start"));
+    assert_eq!(captured_rx.await.unwrap()["system"], "Proxy Injected System Prompt");
     running.stop();
-    {
-        let mut guard = PROMPT_STATE.lock().unwrap();
-        guard.clients.remove("zcode-test-isolated");
-        guard.active_ports.remove("zcode-test-isolated");
+    let mut guard = PROMPT_STATE.lock().unwrap();
+    guard.clients.remove("zcode-test-isolated");
+    guard.active_ports.remove("zcode-test-isolated");
+}
+
+#[test]
+fn maybe_gunzip_is_zero_copy_for_plain_and_decompresses_gzip() {
+    let raw = b"{\"system\":\"plain\"}";
+    let plain = maybe_gunzip(raw, &hyper::HeaderMap::new()).unwrap();
+    assert!(matches!(plain, Cow::Borrowed(slice) if std::ptr::eq(slice.as_ptr(), raw.as_ptr())));
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(raw).unwrap();
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert(CONTENT_ENCODING, hyper::header::HeaderValue::from_static("gzip"));
+    let compressed = gz.finish().unwrap();
+    let decoded = maybe_gunzip(&compressed, &headers).unwrap();
+    assert!(matches!(decoded, Cow::Owned(_)));
+    assert_eq!(decoded.as_ref(), raw);
+}
+
+#[test]
+fn caches_upstream_target_and_zcode_prompt_and_invalidates_on_change() {
+    let dir = unique_temp_dir("caches");
+    let cfg_path = dir.join("config.yaml");
+    let cert_path = dir.join("cert.pem");
+    fs::write(&cert_path, b"cert-v1").unwrap();
+    fs::write(&cfg_path, "config-version: 8\nserver:\n  port: 8317\n  tls:\n    enable: true\n    cert: cert.pem\n    key: key.pem\n").unwrap();
+
+    let meta1 = read_core_config_meta_at(&cfg_path).unwrap();
+    let t1 = resolve_upstream_core_target_with_meta(None, Some(&dir), Some(meta1.clone())).unwrap();
+    let t2 = resolve_upstream_core_target_with_meta(None, Some(&dir), Some(meta1)).unwrap();
+    assert!(Arc::ptr_eq(&t1, &t2) && t1.tls_enabled && t1.port == 8317);
+
+    // Updating the TLS cert file invalidates the cached UpstreamTarget automatically.
+    fs::write(&cert_path, b"cert-v2-updated").unwrap();
+    let meta2 = read_core_config_meta_at(&cfg_path).unwrap();
+    let t3 = resolve_upstream_core_target_with_meta(None, Some(&dir), Some(meta2)).unwrap();
+    assert!(!Arc::ptr_eq(&t1, &t3));
+
+    // Updating config.yaml port invalidates both CoreConfigMeta and UpstreamTarget.
+    fs::write(&cfg_path, "config-version: 8\nserver:\n  port: 9317\n  tls:\n    enable: false\n").unwrap();
+    let meta3 = read_core_config_meta_at(&cfg_path).unwrap();
+    let t4 = resolve_upstream_core_target_with_meta(None, Some(&dir), Some(meta3)).unwrap();
+    assert!(!Arc::ptr_eq(&t3, &t4) && !t4.tls_enabled && t4.port == 9317);
+
+    // ZCode installed prompt extraction caches by (exe, file_stamp) and invalidates on write.
+    let exe = dir.join("zcode");
+    let bundle = dir.join("zcode.cjs");
+    fs::write(&bundle, r#"var sJa="You are ZCode, an interactive agent",aJa="Identity V1",eWo="Sec";"#).unwrap();
+    let p1 = try_extract_zcode_installed_prompt_at(&exe, &bundle).unwrap();
+    assert!(p1.contains("Identity V1") && try_extract_zcode_installed_prompt_at(&exe, &bundle).as_deref() == Some(p1.as_str()));
+    fs::write(&bundle, r#"var sJa="You are ZCode, an interactive agent",aJa="Identity V2 updated",eWo="Sec";"#).unwrap();
+    assert!(try_extract_zcode_installed_prompt_at(&exe, &bundle).unwrap().contains("Identity V2 updated"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn table_driven_origin_sync_rewrites_json_and_text_formats() {
+    let (old, new) = ("http://127.0.0.1:8317", "http://127.0.0.1:18320");
+    let mut claude = vec![(PathBuf::from("settings.json"), Some(br#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8317"}}"#.to_vec()))];
+    assert!(apply_origin_sync_strategy(origin_sync_strategy(AgentClient::ClaudeCode).unwrap(), &mut claude, old, new).unwrap());
+    assert!(String::from_utf8(claude[0].1.clone().unwrap()).unwrap().contains(new));
+
+    let mut hermes = vec![(PathBuf::from("config.yaml"), Some(b"base_url: http://127.0.0.1:8317\n".to_vec()))];
+    assert!(apply_origin_sync_strategy(origin_sync_strategy(AgentClient::Hermes).unwrap(), &mut hermes, old, new).unwrap());
+    assert_eq!(String::from_utf8(hermes[0].1.clone().unwrap()).unwrap(), format!("base_url: {new}\n"));
+
+    let mut kimi = vec![(PathBuf::from("config.toml"), Some(b"base_url = \"http://127.0.0.1:8317\"\n".to_vec()))];
+    assert!(!apply_origin_sync_strategy(origin_sync_strategy(AgentClient::KimiCode).unwrap(), &mut kimi, old, new).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bench_prompt_proxy_cached_pooled_speedup() {
+    let dir = unique_temp_dir("bench-proxy");
+    let config_path = dir.join("config.yaml");
+    let (upstream_port, echo) = spawn_echo_upstream().await;
+    let mut yaml = format!("config-version: 8\nserver:\n  host: 127.0.0.1\n  port: {upstream_port}\n  tls:\n    enable: false\nrouting:\n  strategy: round-robin\napi-keys:\n  openai-compatibility:\n");
+    for i in 0..30 {
+        yaml.push_str(&format!("    - name: p-{i}\n      base-url: https://api{i}.example.com/v1\n      keys:\n        - api-key: sk-{i}\n      models:\n        - name: m-{i}\n"));
     }
+    fs::write(&config_path, &yaml).unwrap();
+
+    let big_prompt = "P".repeat(16 * 1024);
+    let cfg = SavedClientPromptConfig {
+        default_rule: Some(AgentSystemPromptRule { prompt: "Bench Prompt".into(), mode: PromptRewriteMode::Replace, preserve_dynamic_context: false }),
+        models: (0..10).map(|i| (format!("model-{i}"), AgentSystemPromptRule { prompt: big_prompt.clone(), mode: PromptRewriteMode::Replace, preserve_dynamic_context: false })).collect(),
+        observed_default_prompt: Some("Original".into()),
+        ..Default::default()
+    };
+    PROMPT_STATE.lock().unwrap().clients.insert("bench-proxy".to_string(), Arc::new(cfg));
+
+    // Exact pre-P1 uncached/unpooled resolver: global lock + YAML disk parse + fresh TLS/Hyper client.
+    let resolve_uncached = |path: &Path| -> UpstreamTarget {
+        let _guard = lock_core_config_file().unwrap();
+        let (_, doc) = read_core_config_document_at(path).unwrap();
+        let tls = core_tls_settings_from_value(&doc).unwrap();
+        let port = doc.get("server").and_then(|s| s.get("port")).and_then(|v| v.as_u64()).unwrap_or(8317) as u16;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let tls_cfg = rustls::ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth();
+        let connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls_cfg).https_or_http().enable_http1().build();
+        UpstreamTarget { client: Client::builder(TokioExecutor::new()).build(connector), tls_enabled: tls.enabled, port }
+    };
+
+    const WORKERS: usize = 16;
+    const ROUNDS: usize = 5;
+    const TOTAL: usize = WORKERS * ROUNDS;
+
+    let res_uncached = {
+        let start = Instant::now();
+        let tasks: Vec<_> = (0..TOTAL).map(|_| {
+            let p = config_path.clone();
+            tokio::spawn(async move { assert_eq!(resolve_uncached(&p).port, upstream_port); })
+        }).collect();
+        for t in tasks { t.await.unwrap(); }
+        start.elapsed()
+    };
+    let _ = resolve_upstream_core_target_with_meta(None, Some(&dir), read_core_config_meta_at(&config_path).ok()).unwrap();
+    let res_cached = {
+        let start = Instant::now();
+        let tasks: Vec<_> = (0..TOTAL).map(|_| {
+            let (p, d) = (config_path.clone(), dir.clone());
+            tokio::spawn(async move {
+                assert_eq!(resolve_upstream_core_target_with_meta(None, Some(&d), read_core_config_meta_at(&p).ok()).unwrap().port, upstream_port);
+            })
+        }).collect();
+        for t in tasks { t.await.unwrap(); }
+        start.elapsed()
+    };
+    let res_speedup = res_uncached.as_secs_f64() / res_cached.as_secs_f64().max(1e-9);
+
+    let spawn_bench_proxy = |use_cache: bool| {
+        let (cfg_path, install_dir) = (config_path.clone(), dir.clone());
+        async move {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else { break; };
+                    let _ = stream.set_nodelay(true);
+                    let (cp, idir) = (cfg_path.clone(), install_dir.clone());
+                    tokio::spawn(async move {
+                        let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                            let (cp, idir) = (cp.clone(), idir.clone());
+                            async move {
+                                let target = if use_cache {
+                                    resolve_upstream_core_target_with_meta(None, Some(&idir), read_core_config_meta_at(&cp).ok()).unwrap()
+                                } else {
+                                    let _cloned = (*PROMPT_STATE.lock().unwrap().clients["bench-proxy"]).clone();
+                                    Arc::new(resolve_uncached(&cp))
+                                };
+                                forward_prompt_proxy_request("bench-proxy", req, None, &target).await
+                            }
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new().keep_alive(true).serve_connection(TokioIo::new(stream), svc).await;
+                    });
+                }
+            });
+            (port, task)
+        }
+    };
+
+    let (uncached_port, uncached_srv) = spawn_bench_proxy(false).await;
+    let (cached_port, cached_srv) = spawn_bench_proxy(true).await;
+    let payload = Bytes::from(serde_json::to_vec(&json!({
+        "model": "gpt-5", "system": "Original", "messages": [{"role": "user", "content": "hello world"}]
+    })).unwrap());
+    let http = reqwest::Client::builder().no_proxy().pool_max_idle_per_host(WORKERS).build().unwrap();
+
+    let run_load = |port: u16, rounds: usize| {
+        let (http, payload) = (http.clone(), payload.clone());
+        async move {
+            let start = Instant::now();
+            let tasks: Vec<_> = (0..WORKERS).map(|_| {
+                let (h, p) = (http.clone(), payload.clone());
+                tokio::spawn(async move {
+                    for _ in 0..rounds {
+                        let resp: Value = h.post(format!("http://127.0.0.1:{port}/v1/messages"))
+                            .header("content-type", "application/json").body(p.clone()).send().await.unwrap().json().await.unwrap();
+                        assert_eq!(resp["system"], "Bench Prompt");
+                    }
+                })
+            }).collect();
+            for t in tasks { t.await.unwrap(); }
+            start.elapsed()
+        }
+    };
+
+    // Warm pooled connections once before timing steady-state concurrent proxy traffic.
+    let _ = run_load(cached_port, 1).await;
+    let proxy_uncached = run_load(uncached_port, ROUNDS).await;
+    let proxy_cached = run_load(cached_port, ROUNDS).await;
+    let proxy_speedup = proxy_uncached.as_secs_f64() / proxy_cached.as_secs_f64().max(1e-9);
+    eprintln!(
+        "[bench] Prompt proxy resolve ({TOTAL} concurrent): uncached={res_uncached:?}, cached={res_cached:?}, speedup={res_speedup:.1}x\n\
+         [bench] Prompt proxy loopback roundtrip ({TOTAL} reqs, {WORKERS} concurrent): uncached={proxy_uncached:?}, cached={proxy_cached:?}, speedup={proxy_speedup:.1}x"
+    );
+
+    uncached_srv.abort();
+    cached_srv.abort();
+    echo.abort();
+    PROMPT_STATE.lock().unwrap().clients.remove("bench-proxy");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(res_speedup > 20.0, "Expected >20x resolve speedup, got {res_speedup:.1}x");
+    assert!(proxy_speedup > 5.0, "Expected >5x loopback proxy speedup, got {proxy_speedup:.1}x");
 }
 
 #[test]

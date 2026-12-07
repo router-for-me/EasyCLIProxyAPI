@@ -4,6 +4,7 @@ mod configuration;
 pub mod deepseek_harness;
 mod deepseek_desktop;
 mod discovery;
+mod discovery_context;
 mod linux_discovery;
 pub mod native_oauth;
 pub(crate) mod state;
@@ -29,6 +30,7 @@ pub use discovery::{
 };
 pub(crate) use discovery::{agent_configuration_environment, is_managed_agent_base_url};
 pub(crate) use discovery::*;
+pub(crate) use discovery_context::*;
 pub use ecpa_core::agent_shared::{
     ensure_json_object_entry, validate_agent_config_directories, write_codex_private_file,
     AgentConfigDirectories, AGENT_CONFIG_DIRECTORIES,
@@ -126,18 +128,6 @@ const CLAUDE_AUTOCOMPACT_PCT_OVERRIDE_ENV: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRI
 const DISABLE_AUTO_COMPACT_ENV: &str = "DISABLE_AUTO_COMPACT";
 const CLAUDE_CODE_MANAGED_MODEL_SETTINGS_ENV: &str = "EASYCLIPROXY_CLAUDE_CODE_MODEL_SETTINGS";
 const CLAUDE_CODE_MANAGED_STARTUP_MODEL_ENV: &str = "EASYCLIPROXY_CLAUDE_CODE_STARTUP_MODEL";
-#[cfg(test)]
-const LEGACY_AGENT_MODIFICATION_STATE_VERSION: u8 = 1;
-#[cfg(test)]
-const AGENT_MODIFICATION_STATE_VERSION: u8 = 2;
-#[cfg(test)]
-const AGENT_APPLIED_STATE_VERSION: u8 = 4;
-#[cfg(test)]
-const AGENT_CONFIGURATION_REVISION: u8 = 1;
-#[cfg(test)]
-mod test_state;
-#[cfg(test)]
-use test_state::*;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -243,8 +233,6 @@ pub(crate) async fn sync_zcode_catalog_model_prompts(
 }
 
 type FileSnapshot = (PathBuf, Option<Vec<u8>>);
-#[cfg(test)]
-type AgentRecordExtension = (AgentModificationRecord, Vec<FileSnapshot>);
 
 /// Executes agent-owned CLI helper subcommands (`--cpa-copilot-cli` and the
 /// Antigravity helper).

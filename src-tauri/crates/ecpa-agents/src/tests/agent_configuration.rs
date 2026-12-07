@@ -1,79 +1,254 @@
 use super::support::*;
 use super::*;
 use crate::zcode::{save_zcode_editor, ZCodeCatalogEditorSaveRequest};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+
+const BASE: &str = "http://127.0.0.1:8317";
+const BASE_V1: &str = "http://127.0.0.1:8317/v1";
+const ZCODE_FIXTURE: &str = include_str!("fixtures/zcode-provider-config-3.14.4.json");
+
+fn claude_cfg(
+    existing: Option<&str>,
+    base: &str,
+    key: &str,
+    model: &str,
+    models: &[AgentModelOption],
+    mappings: Option<&ClaudeDesktopModelMappings>,
+) -> (String, Value) {
+    let raw = build_claude_agent_config(existing, base, key, model, models, mappings).unwrap();
+    let val = parse_json(&raw);
+    (raw, val)
+}
+
+fn desktop_profile(
+    existing: Option<&str>,
+    key: &str,
+    model: &str,
+    models: &[AgentModelOption],
+    mappings: Option<&ClaudeDesktopModelMappings>,
+) -> (String, Value) {
+    let raw = build_claude_desktop_profile(existing, BASE, key, model, models, mappings).unwrap();
+    let val = parse_json(&raw);
+    (raw, val)
+}
+
+fn opencode_cfg(existing: Option<&str>, key: &str, model: &str, models: &[AgentModelOption]) -> Value {
+    parse_json(&build_opencode_agent_config(existing, BASE_V1, key, model, models).unwrap())
+}
+
+fn zcode_cfg(existing: Option<&str>, base: &str, model: &str, models: &[AgentModelOption]) -> (String, Value) {
+    let raw = build_zcode_agent_config(existing, base, DEFAULT_API_KEY, model, models).unwrap();
+    let val = parse_json(&raw);
+    (raw, val)
+}
+
+fn zcode_manual_fixture(personal: &[&str], order: &[&str], manual_rules: Value) -> String {
+    json!({
+        "schemaVersion": 1,
+        "config": {
+            "providerConfigRules": {
+                "providerRules": [{
+                    "providerId": "cpa-gui",
+                    "providerName": "EasyCLIProxyAPI",
+                    "enabled": true,
+                    "config": {
+                        "group": "standard-personal",
+                        "access": { "type": "api-key", "apiKey": "old" },
+                        "api": { "type": "anthropic-messages", "baseUrl": BASE_V1 },
+                        "personalModelIds": personal,
+                        "modelOrder": order
+                    }
+                }]
+            },
+            "modelConfigRules": {
+                "providerModelRules": [],
+                "manualProviderModelRules": manual_rules
+            }
+        }
+    })
+    .to_string()
+}
+
+fn zcode_rule<'a>(val: &'a Value, section: &str, id: &str) -> &'a Value {
+    val["config"]["modelConfigRules"][section]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["modelId"] == id)
+        .unwrap()
+}
+
+fn zcode_provider_cfg(val: &Value) -> &Value {
+    &val["config"]["providerConfigRules"]["providerRules"][0]["config"]
+}
+
+fn zcode_provider_cfg_mut(val: &mut Value) -> &mut Value {
+    &mut val["config"]["providerConfigRules"]["providerRules"][0]["config"]
+}
+
+fn role_mappings(opus: &str, sonnet: &str, haiku: &str, flags: (bool, bool, bool)) -> ClaudeDesktopModelMappings {
+    ClaudeDesktopModelMappings {
+        opus: opus.into(),
+        sonnet: sonnet.into(),
+        haiku: haiku.into(),
+        opus_1m: flags.0,
+        sonnet_1m: flags.1,
+        haiku_1m: flags.2,
+        ..ClaudeDesktopModelMappings::all("")
+    }
+}
+
+fn codex_updates(
+    home: &Path,
+    model: &str,
+    models: &[AgentModelOption],
+    catalog: &str,
+    oauth_configuration: bool,
+) -> Vec<AgentFileUpdate> {
+    build_agent_updates_with_oauth(
+        AgentClient::Codex,
+        home,
+        8317,
+        DEFAULT_API_KEY,
+        model,
+        AgentConfigurationOptions {
+            models,
+            codex_catalog: Some(catalog),
+            oauth_configuration,
+            claude_code_model_mappings: None,
+            claude_desktop_model_mappings: None,
+        },
+    )
+    .unwrap()
+}
+
+fn codex_def(id: &str, ctx: u64) -> CodexModelDefinition {
+    CodexModelDefinition {
+        id: id.into(),
+        display_name: None,
+        description: None,
+        context_window: Some(ctx),
+        reasoning_levels: vec!["high".into()],
+        supports_tools: Some(true),
+    }
+}
+
+fn yaml_val(raw: &str) -> serde_norway::Value {
+    serde_norway::from_str(raw).unwrap()
+}
+
+fn toml_val(raw: &str) -> toml::Value {
+    toml::from_str(raw).unwrap()
+}
+
+fn yaml_provider_models(rendered: &str, section: &str) -> Vec<serde_norway::Value> {
+    let val = yaml_val(rendered);
+    let root = val.as_mapping().unwrap();
+    let providers = yaml_mapping_value(root, section).and_then(serde_norway::Value::as_sequence).unwrap();
+    yaml_mapping_value(providers[0].as_mapping().unwrap(), "models")
+        .and_then(serde_norway::Value::as_sequence)
+        .unwrap()
+        .clone()
+}
+
+fn test_gui_config(port: u16, api_key: &str) -> GuiConfigFile {
+    GuiConfigFile {
+        port,
+        management_secret_key: "management-test-key".into(),
+        api_keys: vec![GuiApiKeyEntry { key: api_key.into(), remark: String::new() }],
+        ..GuiConfigFile::default()
+    }
+}
+
+fn spawn_mock_http<F>(count: usize, handler: F) -> (u16, std::thread::JoinHandle<Vec<String>>)
+where
+    F: Fn(&str, &str) -> (&'static str, &'static str) + Send + 'static,
+{
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let mut paths = Vec::new();
+        for _ in 0..count {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let (mut req, mut buf) = (Vec::new(), [0; 2048]);
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0);
+                req.extend_from_slice(&buf[..n]);
+            }
+            let req_str = String::from_utf8(req).unwrap();
+            let path = req_str.split_whitespace().nth(1).unwrap().to_string();
+            let (status, body) = handler(&path, &req_str);
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            paths.push(path);
+        }
+        paths
+    });
+    (port, handle)
+}
 
 #[test]
-fn claude_response_language_round_trip_preserves_custom_and_unrelated_settings() {
-    let directory = agent_test_home("response-language");
-    let path = directory.join("settings.json");
+fn claude_response_language_round_trip_and_reset() {
+    let dir = TestHome::new("response-language");
+    let path = dir.join("settings.json");
     let models = test_agent_models(&["route-model"]);
     let existing = r#"{"language":"  日本語（関西弁）  ","permissions":{"allow":["Read"]},"env":{"KEEP":"yes"}}"#;
     let mut mappings = ClaudeDesktopModelMappings::all("route-model");
     for language in [None, Some("Japanese"), Some("  日本語（関西弁）  ")] {
         mappings.response_language = language.map(str::to_string);
-        let rendered = build_claude_agent_config(Some(existing), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&mappings)).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        let (rendered, value) = claude_cfg(Some(existing), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&mappings));
         assert_eq!(value["language"], language.unwrap_or("  日本語（関西弁）  "));
         assert_eq!(value["permissions"]["allow"][0], "Read");
         assert_eq!(value["env"]["KEEP"], "yes");
         assert!(value["env"].get("language").is_none());
-        fs::write(&path, &rendered).unwrap();
+        write_file(&path, &rendered);
         let inspected = inspect_claude_code_model_mappings(&path).unwrap().unwrap();
         assert_eq!(inspected.response_language.as_deref(), value["language"].as_str());
-        let serialized = serde_json::to_string(&inspected).unwrap();
-        let mut reloaded: ClaudeDesktopModelMappings = serde_json::from_str(&serialized).unwrap();
+        let mut reloaded: ClaudeDesktopModelMappings = serde_json::from_str(&serde_json::to_string(&inspected).unwrap()).unwrap();
         reloaded.sonnet = "another-model".into();
-        let updated = build_claude_agent_config(Some(&rendered), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&reloaded)).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&updated).unwrap()["language"], value["language"]);
+        let (_, updated) = claude_cfg(Some(&rendered), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&reloaded));
+        assert_eq!(updated["language"], value["language"]);
     }
-    fs::write(&path, r#"{"language":"Cymraeg"}"#).unwrap();
+    write_file(&path, r#"{"language":"Cymraeg"}"#);
     assert_eq!(inspect_claude_code_model_mappings(&path).unwrap().unwrap().response_language.as_deref(), Some("Cymraeg"));
-    fs::remove_dir_all(directory).unwrap();
-}
 
-#[test]
-fn claude_response_language_reset_unmanaged_and_old_state() {
-    let models = test_agent_models(&["route-model"]);
-    let mut mappings: ClaudeDesktopModelMappings = serde_json::from_str(r#"{"opus":"route-model","sonnet":"route-model","haiku":"route-model"}"#).unwrap();
-    assert_eq!(mappings.response_language, None);
+    let mut legacy: ClaudeDesktopModelMappings = serde_json::from_str(r#"{"opus":"route-model","sonnet":"route-model","haiku":"route-model"}"#).unwrap();
+    assert_eq!(legacy.response_language, None);
     for existing in [r#"{"language":"custom dialect"}"#, r#"{"language":{"future":"format"}}"#, "{}"] {
-        let rendered = build_claude_agent_config(Some(existing), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&mappings)).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-        assert_eq!(value.get("language"), serde_json::from_str::<serde_json::Value>(existing).unwrap().get("language"));
+        let (_, value) = claude_cfg(Some(existing), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&legacy));
+        assert_eq!(value.get("language"), parse_json(existing).get("language"));
     }
     for reset in ["", "  "] {
-        mappings.response_language = Some(reset.into());
-        let rendered = build_claude_agent_config(Some(r#"{"language":"custom dialect","unrelated":true}"#), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&mappings)).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        legacy.response_language = Some(reset.into());
+        let (_, value) = claude_cfg(Some(r#"{"language":"custom dialect","unrelated":true}"#), "http://localhost:8317", "fixture-key", "route-model", &models, Some(&legacy));
         assert!(value.get("language").is_none());
         assert_eq!(value["unrelated"], true);
     }
-    mappings.response_language = Some("Gaeilge".into());
-    assert!(resolve_claude_code_model_mappings(AgentClient::ClaudeDesktop, &models, "route-model", Some(mappings.clone())).unwrap().is_none());
-    let desktop = resolve_claude_desktop_model_mappings(AgentClient::ClaudeDesktop, &models, "route-model", Some(mappings.clone())).unwrap().unwrap();
+    legacy.response_language = Some("Gaeilge".into());
+    assert!(resolve_claude_code_model_mappings(AgentClient::ClaudeDesktop, &models, "route-model", Some(legacy.clone())).unwrap().is_none());
+    let desktop = resolve_claude_desktop_model_mappings(AgentClient::ClaudeDesktop, &models, "route-model", Some(legacy.clone())).unwrap().unwrap();
     assert_eq!(desktop.response_language, None);
-    let profile = build_claude_desktop_profile(None, "http://localhost:8317", "fixture-key", "route-model", &models, Some(&mappings)).unwrap();
-    assert!(serde_json::from_str::<serde_json::Value>(&profile).unwrap().get("language").is_none());
-    let code = resolve_claude_code_model_mappings(AgentClient::ClaudeCode, &models, "route-model", Some(mappings)).unwrap().unwrap();
+    let profile = build_claude_desktop_profile(None, "http://localhost:8317", "fixture-key", "route-model", &models, Some(&legacy)).unwrap();
+    assert!(parse_json(&profile).get("language").is_none());
+    let code = resolve_claude_code_model_mappings(AgentClient::ClaudeCode, &models, "route-model", Some(legacy)).unwrap().unwrap();
     assert_eq!(code.response_language.as_deref(), Some("Gaeilge"));
 }
 
 #[test]
-fn claude_code_explicit_model_inputs_replace_clear_and_round_trip() {
-    let directory = agent_test_home("claude-code-explicit-models");
-    let path = directory.join("settings.json");
+fn claude_code_explicit_models_and_role_selection() {
+    let dir = TestHome::new("claude-code-explicit-models");
+    let path = dir.join("settings.json");
     let models = test_agent_models(&["route-model"]);
     let mut mappings = ClaudeDesktopModelMappings::all("route-model");
     mappings.startup_model = Some(" custom-startup[1m] ".into());
     mappings.subagent_model = Some("custom-worker".into());
-    let resolved = resolve_claude_code_model_mappings(
-        AgentClient::ClaudeCode, &models, "route-model", Some(mappings),
-    ).unwrap().unwrap();
-    let rendered = build_claude_agent_config(
+    let resolved = resolve_claude_code_model_mappings(AgentClient::ClaudeCode, &models, "route-model", Some(mappings)).unwrap().unwrap();
+    let (rendered, value) = claude_cfg(
         Some(r#"{"model":"user-choice","env":{"KEEP":"yes","ANTHROPIC_MODEL":"old-startup","CLAUDE_CODE_SUBAGENT_MODEL":"old-worker"}}"#),
-        "http://127.0.0.1:8317", "test-key", "route-model", &models, Some(&resolved),
-    ).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        BASE, "test-key", "route-model", &models, Some(&resolved),
+    );
     assert_eq!(value["model"], "custom-startup[1m]");
     assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "custom-worker");
     assert_eq!(value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "route-model");
@@ -82,461 +257,184 @@ fn claude_code_explicit_model_inputs_replace_clear_and_round_trip() {
     assert_eq!(value["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "200000");
     assert_eq!(value["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200000");
     assert_eq!(value["autoCompactWindow"], 200_000);
-    assert_eq!(value["model"], "custom-startup[1m]");
-    fs::write(&path, &rendered).unwrap();
+    write_file(&path, &rendered);
     let mut inspected = inspect_claude_code_model_mappings(&path).unwrap().unwrap();
     assert_eq!(inspected.startup_model.as_deref(), Some("custom-startup[1m]"));
     assert_eq!(inspected.subagent_model.as_deref(), Some("custom-worker"));
     inspected.startup_model = Some(String::new());
     inspected.subagent_model = Some(String::new());
-    let cleared = build_claude_agent_config(
-        Some(&rendered), "http://127.0.0.1:8317", "test-key", "route-model", &models, Some(&inspected),
-    ).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&cleared).unwrap();
-    assert!(value["env"].get("ANTHROPIC_MODEL").is_none());
-    assert!(value["env"].get("CLAUDE_CODE_SUBAGENT_MODEL").is_none());
-    assert!(value.get("model").is_none());
-    assert_eq!(value["env"]["KEEP"], "yes");
-}
+    let (_, cleared) = claude_cfg(Some(&rendered), BASE, "test-key", "route-model", &models, Some(&inspected));
+    assert!(cleared["env"].get("ANTHROPIC_MODEL").is_none());
+    assert!(cleared["env"].get("CLAUDE_CODE_SUBAGENT_MODEL").is_none());
+    assert!(cleared.get("model").is_none());
+    assert_eq!(cleared["env"]["KEEP"], "yes");
 
-#[test]
-fn claude_code_role_selection_survives_mapping_changes_without_global_effort_override() {
-    let models = test_agent_models(&["route-a", "route-b"]);
-    let mut mappings = ClaudeDesktopModelMappings::all("route-a");
-    mappings.startup_model = Some("sonnet".into());
-    mappings.subagent_model = Some("haiku".into());
+    let ab = test_agent_models(&["route-a", "route-b"]);
+    let mut m = ClaudeDesktopModelMappings::all("route-a");
+    m.startup_model = Some("sonnet".into());
+    m.subagent_model = Some("haiku".into());
     for route in ["route-a", "route-b"] {
-        mappings.sonnet = route.into();
-        mappings.sonnet_1m = true;
-        let rendered = build_claude_agent_config(
-            Some(r#"{"model":"user-choice","env":{"CLAUDE_CODE_EFFORT_LEVEL":"max"}}"#),
-            "http://127.0.0.1:8317", "test-key", route, &models, Some(&mappings),
-        ).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-        assert_eq!(value["model"], "sonnet");
-        assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "haiku");
-        assert_eq!(value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], format!("{route}[1m]"));
-        assert_eq!(value["modelSettings"][route]["autoCompactWindow"], 200_000);
-        assert_eq!(value["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "200000");
-        assert_eq!(value["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200000");
-        assert!(value["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
-        assert_eq!(value["model"], "sonnet");
+        m.sonnet = route.into();
+        m.sonnet_1m = true;
+        let (_, v) = claude_cfg(Some(r#"{"model":"user-choice","env":{"CLAUDE_CODE_EFFORT_LEVEL":"max"}}"#), BASE, "test-key", route, &ab, Some(&m));
+        assert_eq!(v["model"], "sonnet");
+        assert_eq!(v["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "haiku");
+        assert_eq!(v["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], format!("{route}[1m]"));
+        assert_eq!(v["modelSettings"][route]["autoCompactWindow"], 200_000);
+        assert_eq!(v["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "200000");
+        assert_eq!(v["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200000");
+        assert!(v["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
     }
-    mappings.sonnet_1m = false;
-    mappings.startup_model = Some("route-a[1m]".into());
-    let resolved = resolve_claude_code_model_mappings(
-        AgentClient::ClaudeCode, &models, "route-a", Some(mappings),
-    ).unwrap().unwrap();
+    m.sonnet_1m = false;
+    m.startup_model = Some("route-a[1m]".into());
+    let resolved = resolve_claude_code_model_mappings(AgentClient::ClaudeCode, &ab, "route-a", Some(m)).unwrap().unwrap();
     assert_eq!(resolved.max_context_tokens, 200_000);
     assert_eq!(resolved.startup_model.as_deref(), Some("route-a[1m]"));
     assert_eq!(resolved.fable_1m, resolved.sonnet_1m);
 }
 
 #[test]
-fn claude_agent_config_preserves_existing_fields() {
-    let rendered = build_claude_agent_config(
-            Some(
-                r#"{"theme":"dark","env":{"KEEP":"yes","ANTHROPIC_API_KEY":"legacy-key","CLAUDE_CODE_EFFORT_LEVEL":"max","CLAUDE_CODE_AUTO_MODE_SERVER":"1"}}"#,
-            ),
-            "http://127.0.0.1:8317",
-            DEFAULT_API_KEY,
-            "claude-test",
-            &test_agent_models(&["claude-test"]),
-            None,
-        )
-        .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-
+fn claude_agent_config_preserves_fields_and_inspects_flags() {
+    let (_, value) = claude_cfg(
+        Some(r#"{"theme":"dark","env":{"KEEP":"yes","ANTHROPIC_API_KEY":"legacy-key","CLAUDE_CODE_EFFORT_LEVEL":"max","CLAUDE_CODE_AUTO_MODE_SERVER":"1"}}"#),
+        BASE, DEFAULT_API_KEY, "claude-test", &test_agent_models(&["claude-test"]), None,
+    );
     assert_eq!(value["theme"], "dark");
     assert_eq!(value["env"]["KEEP"], "yes");
     assert!(value["env"].get("ANTHROPIC_API_KEY").is_none());
-    assert_eq!(value["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:8317");
+    assert_eq!(value["env"]["ANTHROPIC_BASE_URL"], BASE);
     assert_eq!(value["env"]["ANTHROPIC_AUTH_TOKEN"], DEFAULT_API_KEY);
     assert_eq!(value["env"]["ANTHROPIC_MODEL"], "claude-test");
-    assert_eq!(
-        value["env"][CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV],
-        "1"
-    );
+    assert_eq!(value["env"][CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV], "1");
     assert_eq!(value["env"][CLAUDE_CODE_AUTO_MODE_SERVER_ENV], "0");
     assert_eq!(value["autoCompactWindow"], 200_000);
     assert_eq!(value["autoCompactEnabled"], true);
     assert!(value["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
     assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "claude-test");
-    assert_eq!(
-        value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"],
-        "claude-test"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"],
-        "Auto-compact window: 200K"
-    );
+    assert_eq!(value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"], "claude-test");
+    assert_eq!(value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"], "Auto-compact window: 200K");
     assert_eq!(value["model"], "claude-test");
-}
 
-#[test]
-fn claude_code_inspection_normalizes_legacy_1m_suffix() {
-    let directory = agent_test_home("claude-code-1m-inspection");
-    let path = directory.join("settings.json");
-    fs::write(
-        &path,
-        r#"{
-                "env": {
-                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8317",
-                    "ANTHROPIC_AUTH_TOKEN": "test-key",
-                    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-                    "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
-                    "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]",
-                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4-pro[1m]",
-                    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4-pro[1m]",
-                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4-flash"
-                },
-                "model": "deepseek-v4-pro[1m]"
-            }"#,
-    )
-    .unwrap();
-
+    let dir = TestHome::new("claude-code-inspection");
+    let path = dir.write("settings.json", json!({
+        "env": {
+            "ANTHROPIC_BASE_URL": BASE, "ANTHROPIC_AUTH_TOKEN": "test-key",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "CLAUDE_CODE_AUTO_MODE_SERVER": "0",
+            "ANTHROPIC_MODEL": "deepseek-v4-pro[1m]", "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4-pro[1m]",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4-pro[1m]", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4-flash"
+        },
+        "model": "deepseek-v4-pro[1m]"
+    }).to_string());
     let (configured, model) = inspect_claude_agent_config(&path, 8317, "test-key").unwrap();
     let mappings = inspect_claude_code_model_mappings(&path).unwrap().unwrap();
-
     assert!(configured);
     assert_eq!(model.as_deref(), Some("deepseek-v4-pro"));
-    assert_eq!(mappings.opus, "deepseek-v4-pro");
-    assert_eq!(mappings.sonnet, "deepseek-v4-pro");
-    assert_eq!(mappings.haiku, "deepseek-v4-flash");
-    assert!(mappings.opus_1m);
-    assert!(mappings.sonnet_1m);
-    assert!(!mappings.haiku_1m);
-    assert_eq!(mappings.max_context_tokens, 1_000_000);
-    assert_eq!(mappings.auto_compact_pct, 90);
-    assert!(!mappings.disable_auto_compact);
-    fs::remove_dir_all(directory).unwrap();
+    assert_eq!((mappings.opus.as_str(), mappings.sonnet.as_str(), mappings.haiku.as_str()), ("deepseek-v4-pro", "deepseek-v4-pro", "deepseek-v4-flash"));
+    assert_eq!((mappings.opus_1m, mappings.sonnet_1m, mappings.haiku_1m), (true, true, false));
+    assert_eq!((mappings.max_context_tokens, mappings.auto_compact_pct, mappings.disable_auto_compact), (1_000_000, 90, false));
+
+    for (discovery, auto_server) in [("0", "0"), ("1", "1")] {
+        dir.write_json("settings.json", &json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": BASE, "ANTHROPIC_AUTH_TOKEN": "test-key",
+                "ANTHROPIC_MODEL": "gpt-test",
+                "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": discovery,
+                "CLAUDE_CODE_AUTO_MODE_SERVER": auto_server
+            }
+        }));
+        assert_eq!(inspect_claude_agent_config(&path, 8317, "test-key").unwrap(), (false, Some("gpt-test".into())));
+    }
+
+    let legacy: ClaudeDesktopModelMappings = serde_json::from_str(r#"{"opus":"model-a","sonnet":"model-b","haiku":"model-c"}"#).unwrap();
+    assert_eq!((legacy.opus_1m, legacy.sonnet_1m, legacy.haiku_1m, legacy.max_context_tokens, legacy.auto_compact_pct, legacy.disable_auto_compact), (false, false, false, 200_000, 90, false));
 }
 
 #[test]
-fn claude_code_requires_gateway_model_discovery_to_be_enabled() {
-    let directory = agent_test_home("claude-code-gateway-model-discovery");
-    let path = directory.join("settings.json");
-    fs::write(
-        &path,
-        r#"{
-                "env": {
-                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8317",
-                    "ANTHROPIC_AUTH_TOKEN": "test-key",
-                    "ANTHROPIC_MODEL": "gpt-test",
-                    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "0",
-                    "CLAUDE_CODE_AUTO_MODE_SERVER": "0"
-                }
-            }"#,
-    )
-    .unwrap();
-
-    let (configured, model) = inspect_claude_agent_config(&path, 8317, "test-key").unwrap();
-
-    assert!(!configured);
-    assert_eq!(model.as_deref(), Some("gpt-test"));
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn claude_code_requires_server_classifier_to_be_disabled_for_gateway() {
-    let directory = agent_test_home("claude-code-auto-mode-server");
-    let path = directory.join("settings.json");
-    fs::write(
-        &path,
-        r#"{
-                "env": {
-                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:8317",
-                    "ANTHROPIC_AUTH_TOKEN": "test-key",
-                    "ANTHROPIC_MODEL": "gpt-test",
-                    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-                    "CLAUDE_CODE_AUTO_MODE_SERVER": "1"
-                }
-            }"#,
-    )
-    .unwrap();
-
-    let (configured, model) = inspect_claude_agent_config(&path, 8317, "test-key").unwrap();
-
-    assert!(!configured);
-    assert_eq!(model.as_deref(), Some("gpt-test"));
-    fs::remove_dir_all(directory).unwrap();
-}
-
-#[test]
-fn claude_mapping_legacy_json_defaults_1m_preferences_off() {
-    let mappings: ClaudeDesktopModelMappings =
-        serde_json::from_str(r#"{"opus":"model-a","sonnet":"model-b","haiku":"model-c"}"#).unwrap();
-
-    assert!(!mappings.opus_1m);
-    assert!(!mappings.sonnet_1m);
-    assert!(!mappings.haiku_1m);
-    assert_eq!(mappings.max_context_tokens, 200_000);
-    assert_eq!(mappings.auto_compact_pct, 90);
-    assert!(!mappings.disable_auto_compact);
-}
-
-#[test]
-fn claude_code_role_mappings_drive_settings() {
-    let mappings = ClaudeDesktopModelMappings {
-        desktop_models: None,
-        opus: "gpt-opus".to_string(),
-        sonnet: "gpt-sonnet".to_string(),
-        haiku: "gpt-haiku".to_string(),
-        opus_1m: false,
-        sonnet_1m: false,
-        haiku_1m: false,
-        max_context_tokens: 272_000,
-        auto_compact_pct: 80,
-        disable_auto_compact: false,
-        manage_default_model: true,
-        manage_subagent_model: true,
-        fable: String::new(),
-        fable_1m: false,
-        startup_model: None,
-        subagent_model: None,
-        response_language: None,
-    };
+fn claude_code_role_mappings_unmanaged_mode_and_1m_suffixes() {
+    let mut mappings = role_mappings("gpt-opus", "gpt-sonnet", "gpt-haiku", (false, false, false));
+    mappings.max_context_tokens = 272_000;
+    mappings.auto_compact_pct = 80;
     let models = vec![
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "gpt-opus-base".to_string(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(1_000_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: mappings.opus.clone(),
-            alias: Some("gpt-opus-base".to_string()),
-            is_alias: true,
-            context_window: Some(128_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: mappings.sonnet.clone(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(272_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: mappings.haiku.clone(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(128_000),
-        },
+        model_opt("gpt-opus-base").ctx(Some(1_000_000)),
+        model_opt("gpt-opus").alias("gpt-opus-base", true).ctx(Some(128_000)),
+        model_opt("gpt-sonnet").ctx(Some(272_000)),
+        model_opt("gpt-haiku").ctx(Some(128_000)),
     ];
-    let rendered = build_claude_agent_config(
-        None,
-        "http://127.0.0.1:8317",
-        "test-key",
-        "gpt-sonnet",
-        &models,
-        Some(&mappings),
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    let (_, value) = claude_cfg(None, BASE, "test-key", "gpt-sonnet", &models, Some(&mappings));
     assert_eq!(value["env"]["ANTHROPIC_MODEL"], "gpt-sonnet");
     assert_eq!(value["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "gpt-opus");
     assert_eq!(value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-sonnet");
     assert_eq!(value["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "gpt-haiku");
     assert_eq!(value["autoCompactWindow"], 272_000);
-    assert_eq!(
-        value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"],
-        "gpt-sonnet"
-    );
-}
+    assert_eq!(value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"], "gpt-sonnet");
 
-#[test]
-fn claude_code_can_leave_session_model_and_subagents_to_claude_code() {
-    let mappings = ClaudeDesktopModelMappings {
+    let unmanaged = ClaudeDesktopModelMappings {
         manage_default_model: false,
         manage_subagent_model: false,
         ..ClaudeDesktopModelMappings::all("gpt-sonnet")
     };
-    let rendered = build_claude_agent_config(
+    let (_, kept) = claude_cfg(
         Some(r#"{"model":"user-selected","env":{"ANTHROPIC_MODEL":"user-selected","CLAUDE_CODE_SUBAGENT_MODEL":"user-subagent"}}"#),
-        "http://127.0.0.1:8317",
-        "test-key",
-        "gpt-sonnet",
-        &test_agent_models(&["gpt-sonnet"]),
-        Some(&mappings),
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    assert_eq!(value["model"], "user-selected");
-    assert_eq!(value["env"]["ANTHROPIC_MODEL"], "user-selected");
-    assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "user-subagent");
-    assert_eq!(value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-sonnet");
-    assert_eq!(value["env"]["EASYCLIPROXY_MANAGE_CLAUDE_CODE_DEFAULT_MODEL"], "0");
-    assert_eq!(value["env"]["EASYCLIPROXY_MANAGE_CLAUDE_CODE_SUBAGENT_MODEL"], "0");
-}
+        BASE, "test-key", "gpt-sonnet", &test_agent_models(&["gpt-sonnet"]), Some(&unmanaged),
+    );
+    assert_eq!(kept["model"], "user-selected");
+    assert_eq!(kept["env"]["ANTHROPIC_MODEL"], "user-selected");
+    assert_eq!(kept["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "user-subagent");
+    assert_eq!(kept["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-sonnet");
+    assert_eq!(kept["env"]["EASYCLIPROXY_MANAGE_CLAUDE_CODE_DEFAULT_MODEL"], "0");
+    assert_eq!(kept["env"]["EASYCLIPROXY_MANAGE_CLAUDE_CODE_SUBAGENT_MODEL"], "0");
 
-#[test]
-fn claude_code_unmanaged_mode_removes_previous_cpa_overrides() {
-    let mappings = ClaudeDesktopModelMappings {
-        manage_default_model: false,
-        manage_subagent_model: false,
-        ..ClaudeDesktopModelMappings::all("gpt-sonnet")
-    };
-    let rendered = build_claude_agent_config(
+    let (_, removed) = claude_cfg(
         Some(r#"{"model":"gpt-sonnet","env":{"ANTHROPIC_MODEL":"gpt-sonnet","CLAUDE_CODE_SUBAGENT_MODEL":"gpt-sonnet"}}"#),
-        "http://127.0.0.1:8317",
-        "test-key",
-        "gpt-sonnet",
-        &test_agent_models(&["gpt-sonnet"]),
-        Some(&mappings),
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    assert!(value.get("model").is_none());
-    assert!(value["env"].get("ANTHROPIC_MODEL").is_none());
-    assert!(value["env"].get("CLAUDE_CODE_SUBAGENT_MODEL").is_none());
-}
+        BASE, "test-key", "gpt-sonnet", &test_agent_models(&["gpt-sonnet"]), Some(&unmanaged),
+    );
+    assert!(removed.get("model").is_none());
+    assert!(removed["env"].get("ANTHROPIC_MODEL").is_none());
+    assert!(removed["env"].get("CLAUDE_CODE_SUBAGENT_MODEL").is_none());
 
-#[test]
-fn claude_code_runtime_settings_keep_per_role_1m_suffixes() {
-    let mappings = ClaudeDesktopModelMappings {
-        desktop_models: None,
-        opus: "custom-pro".to_string(),
-        sonnet: "custom-pro".to_string(),
-        haiku: "custom-flash".to_string(),
-        opus_1m: true,
-        sonnet_1m: true,
-        haiku_1m: false,
-        max_context_tokens: 1_000_000,
-        auto_compact_pct: 75,
-        disable_auto_compact: true,
-        manage_default_model: true,
-        manage_subagent_model: true,
-        fable: String::new(),
-        fable_1m: false,
-        startup_model: None,
-        subagent_model: None,
-        response_language: None,
-    };
-    let models = vec![
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "custom-pro".to_string(),
-            alias: Some("Custom Pro".to_string()),
-            is_alias: false,
-            context_window: Some(200_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "custom-flash".to_string(),
-            alias: Some("Custom Flash".to_string()),
-            is_alias: false,
-            context_window: Some(200_000),
-        },
+    let mut m1m = role_mappings("custom-pro", "custom-pro", "custom-flash", (true, true, false));
+    m1m.max_context_tokens = 1_000_000;
+    m1m.auto_compact_pct = 75;
+    m1m.disable_auto_compact = true;
+    let m1m_models = vec![
+        model_opt("custom-pro").alias("Custom Pro", false),
+        model_opt("custom-flash").alias("Custom Flash", false),
     ];
-    let rendered = build_claude_agent_config(
-        None,
-        "http://127.0.0.1:8317",
-        "test-key",
-        "custom-pro",
-        &models,
-        Some(&mappings),
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-
-    assert_eq!(value["autoCompactWindow"], 1_000_000);
-    assert_eq!(value["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000");
-    assert_eq!(value["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000");
-    assert_eq!(value["autoCompactEnabled"], false);
-    assert_eq!(value["env"]["ANTHROPIC_MODEL"], "custom-pro[1m]");
-    assert_eq!(
-        value["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"],
-        "custom-pro[1m]"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
-        "custom-pro[1m]"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"],
-        "custom-flash"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_DEFAULT_FABLE_MODEL"],
-        "custom-pro[1m]"
-    );
-    assert_eq!(value["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "custom-flash");
-    assert!(value["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
-    assert_eq!(
-        value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION"],
-        "custom-pro[1m]"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"],
-        "Custom Pro[1m]"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_DEFAULT_FABLE_MODEL_NAME"],
-        "Fable · Custom Pro[1m]"
-    );
-    assert_eq!(
-        value["env"]["ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION"],
-        "1M enabled · Auto-compact window: 1M"
-    );
-    assert_eq!(value["env"]["ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION"], "1M enabled · Auto-compact window: 1M");
-    assert_eq!(value["modelSettings"]["custom-flash"]["autoCompactWindow"], 1_000_000);
-    assert_eq!(value["modelSettings"]["custom-pro"]["autoCompactWindow"], 1_000_000);
-    assert_eq!(value["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1000000");
-    assert_eq!(value["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "1000000");
-    assert_eq!(value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION"], "1M enabled · Auto-compact window: 1M");
-    assert_eq!(value["model"], "custom-pro[1m]");
+    let (_, v) = claude_cfg(None, BASE, "test-key", "custom-pro", &m1m_models, Some(&m1m));
+    assert_eq!(v["autoCompactWindow"], 1_000_000);
+    assert_eq!(v["autoCompactEnabled"], false);
+    assert_eq!(v["model"], "custom-pro[1m]");
+    assert_eq!(v["modelSettings"]["custom-flash"]["autoCompactWindow"], 1_000_000);
+    assert_eq!(v["modelSettings"]["custom-pro"]["autoCompactWindow"], 1_000_000);
+    assert!(v["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
+    for (k, expected) in [
+        ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "1000000"),
+        ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "1000000"),
+        ("ANTHROPIC_MODEL", "custom-pro[1m]"),
+        ("ANTHROPIC_DEFAULT_OPUS_MODEL", "custom-pro[1m]"),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL", "custom-pro[1m]"),
+        ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "custom-flash"),
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL", "custom-pro[1m]"),
+        ("CLAUDE_CODE_SUBAGENT_MODEL", "custom-flash"),
+        ("ANTHROPIC_CUSTOM_MODEL_OPTION", "custom-pro[1m]"),
+        ("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME", "Custom Pro[1m]"),
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL_NAME", "Fable · Custom Pro[1m]"),
+        ("ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION", "1M enabled · Auto-compact window: 1M"),
+        ("ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION", "1M enabled · Auto-compact window: 1M"),
+        ("ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION", "1M enabled · Auto-compact window: 1M"),
+    ] {
+        assert_eq!(v["env"][k], expected, "{k}");
+    }
 }
 
 #[test]
-fn claude_desktop_omits_unsupported_context_window_when_1m_is_off() {
-    let models = vec![AgentModelOption {
-        input_modalities: None,
-        reasoning_levels: Vec::new(),
-        harness_metadata: None,
-        name: "runtime-model".to_string(),
-        alias: None,
-        is_alias: false,
-        context_window: Some(1_000_000),
-    }];
-    let entry = claude_desktop_inference_model(
-        CLAUDE_DESKTOP_SONNET_MODEL_ID,
-        "runtime-model",
-        false,
-        &models,
-    );
+fn claude_desktop_inference_entries_tiers_and_behaves_as() {
+    let models = vec![model_opt("runtime-model").ctx(Some(1_000_000))];
+    let entry = claude_desktop_inference_model(CLAUDE_DESKTOP_SONNET_MODEL_ID, "runtime-model", false, &models);
+    assert!(entry.get("contextWindow").is_none() && entry.get("supports1m").is_none() && entry.get("prefer1m").is_none());
 
-    assert!(entry.get("contextWindow").is_none());
-    assert!(entry.get("supports1m").is_none());
-    assert!(entry.get("prefer1m").is_none());
-}
-
-#[test]
-fn claude_desktop_inference_entries_use_recognized_route_ids_without_behaves_as() {
-    let mappings = ClaudeDesktopModelMappings {
-        opus: "upstream-large".into(),
-        sonnet: "upstream-medium".into(),
-        haiku: "upstream-small".into(),
-        ..ClaudeDesktopModelMappings::all("")
-    };
-    let profile = build_claude_desktop_profile(
-        None, "http://127.0.0.1:8317", DEFAULT_API_KEY, "upstream-large", &[], Some(&mappings),
-    ).unwrap();
-    let profile: serde_json::Value = serde_json::from_str(&profile).unwrap();
+    let mappings = role_mappings("upstream-large", "upstream-medium", "upstream-small", (false, false, false));
+    let (_, profile) = desktop_profile(None, DEFAULT_API_KEY, "upstream-large", &[], Some(&mappings));
     let entries = profile["inferenceModels"].as_array().unwrap();
     assert_eq!(entries.len(), 3);
     for (entry, (name, tier, source)) in entries.iter().zip([
@@ -544,16 +442,10 @@ fn claude_desktop_inference_entries_use_recognized_route_ids_without_behaves_as(
         ("claude-sonnet-5", "sonnet", "upstream-medium"),
         ("claude-haiku-4-5", "haiku", "upstream-small"),
     ]) {
-        assert_eq!(entry["name"], name);
-        assert_eq!(entry["labelOverride"], source);
-        assert_eq!(entry["anthropicFamilyTier"], tier);
-        assert_eq!(entry["isFamilyDefault"], true);
+        assert_eq!((&entry["name"], &entry["labelOverride"], &entry["anthropicFamilyTier"], &entry["isFamilyDefault"]), (&json!(name), &json!(source), &json!(tier), &json!(true)));
         assert!(entry.get("behavesAs").is_none());
     }
-}
 
-#[test]
-fn claude_desktop_inference_entries_preserve_native_and_untiered_ids() {
     for (route, source, name) in [
         (CLAUDE_DESKTOP_OPUS_MODEL_ID, "claude-opus-4-6", "claude-opus-4-6"),
         ("custom-route", "upstream-model", "custom-route"),
@@ -562,1421 +454,513 @@ fn claude_desktop_inference_entries_preserve_native_and_untiered_ids() {
         assert_eq!(entry["name"], name);
         assert!(entry.get("behavesAs").is_none());
     }
-}
 
-#[test]
-fn claude_desktop_config_update_does_not_restore_behaves_as() {
-    let home = agent_test_home("desktop-removed-model-fields");
+    for (id, tier) in [
+        ("claude-fable-5-1", "fable"), ("claude-mythos-5", "mythos"),
+        ("claude-sonnet-5-cc", "sonnet"), ("claude-opus-5", "opus"), ("claude-haiku-4-5", "haiku"),
+    ] {
+        assert_eq!(claude_desktop_family_tier(id), Some(tier));
+        assert_eq!(claude_desktop_inference_model(id, "source-model", false, &[])["anthropicFamilyTier"], tier);
+    }
+
+    let home = TestHome::new("desktop-removed-model-fields");
     let paths = config_paths("claude-desktop", &home).unwrap();
     let path = paths[2].clone();
-    let before = serde_json::json!({"inferenceModels": [{
-        "name": "claude-opus-5",
-        "labelOverride": "old-source",
-        "anthropicFamilyTier": "sonnet",
-        "isFamilyDefault": false,
-        "behavesAs": "claude-opus-5",
-        "customExtension": {"keep": true}
+    let before = json!({"inferenceModels": [{
+        "name": "claude-opus-5", "labelOverride": "old-source", "anthropicFamilyTier": "sonnet",
+        "isFamilyDefault": false, "behavesAs": "claude-opus-5", "customExtension": {"keep": true}
     }]});
-    let entry = claude_desktop_inference_model(CLAUDE_DESKTOP_OPUS_MODEL_ID, "new-source", false, &[]);
-    let generated = serde_json::json!({"inferenceModels": [entry]});
+    let generated = json!({"inferenceModels": [claude_desktop_inference_model(CLAUDE_DESKTOP_OPUS_MODEL_ID, "new-source", false, &[])]});
     let after = prepare_config_updates(
-        "claude-desktop",
-        &paths,
-        &vec![(path.clone(), Some(serde_json::to_vec(&before).unwrap()))],
-        &[AgentFileUpdate { path, after: generated.to_string() }],
-        false,
+        "claude-desktop", &paths, &vec![(path.clone(), Some(serde_json::to_vec(&before).unwrap()))],
+        &[AgentFileUpdate { path, after: generated.to_string() }], false,
     ).unwrap();
-    let actual: serde_json::Value = serde_json::from_slice(after[0].1.as_ref().unwrap()).unwrap();
+    let actual: Value = serde_json::from_slice(after[0].1.as_ref().unwrap()).unwrap();
     let mut expected = generated;
     expected["inferenceModels"][0]["customExtension"] = before["inferenceModels"][0]["customExtension"].clone();
     assert_eq!(actual, expected);
-    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
-fn codex_agent_config_uses_managed_provider_without_losing_comments() {
-    let rendered = build_codex_agent_config(
-        Some("# keep this comment\napproval_policy = \"on-request\"\n"),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-    )
-    .unwrap();
-    let value: toml::Value = toml::from_str(&rendered).unwrap();
-
+fn codex_config_oauth_catalog_and_transactions() {
+    let rendered = build_codex_agent_config(Some("# keep this comment\napproval_policy = \"on-request\"\n"), BASE_V1, DEFAULT_API_KEY, "gpt-test").unwrap();
+    let val = toml_val(&rendered);
     assert!(rendered.contains("# keep this comment"));
-    assert_eq!(value["approval_policy"].as_str(), Some("on-request"));
-    assert_eq!(
-        value["model_provider"].as_str(),
-        Some(MANAGED_AGENT_PROVIDER_ID)
-    );
-    assert_eq!(value["model"].as_str(), Some("gpt-test"));
-    assert_eq!(
-        value["model_catalog_json"].as_str(),
-        Some(CODEX_MODEL_CATALOG_FILE)
-    );
-    assert_eq!(
-        value["model_providers"][MANAGED_AGENT_PROVIDER_ID]["base_url"].as_str(),
-        Some("http://127.0.0.1:8317/v1")
-    );
-    assert_eq!(
-        value["model_providers"][MANAGED_AGENT_PROVIDER_ID]["experimental_bearer_token"].as_str(),
-        Some(DEFAULT_API_KEY)
-    );
-}
+    assert_eq!(val["approval_policy"].as_str(), Some("on-request"));
+    assert_eq!(val["model_provider"].as_str(), Some(MANAGED_AGENT_PROVIDER_ID));
+    assert_eq!(val["model"].as_str(), Some("gpt-test"));
+    assert_eq!(val["model_catalog_json"].as_str(), Some(CODEX_MODEL_CATALOG_FILE));
+    assert_eq!(val["model_providers"][MANAGED_AGENT_PROVIDER_ID]["base_url"].as_str(), Some(BASE_V1));
+    assert_eq!(val["model_providers"][MANAGED_AGENT_PROVIDER_ID]["experimental_bearer_token"].as_str(), Some(DEFAULT_API_KEY));
 
-#[test]
-fn codex_oauth_configuration_uses_openai_auth_with_bearer_token() {
-    let home = agent_test_home("codex-oauth-configuration");
-    let path = home.join(".codex/config.toml");
-    let rendered = build_codex_agent_config_with_oauth(
-        Some("[model_providers.cpa-gui]\nexperimental_bearer_token = \"old-key\"\n"),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        true,
-    )
-    .unwrap();
-    let value = toml::from_str::<toml::Value>(&rendered).unwrap();
-    let provider = value["model_providers"][MANAGED_AGENT_PROVIDER_ID]
-        .as_table()
-        .unwrap();
+    let oauth_home = TestHome::new("codex-oauth-configuration");
+    let oauth_rendered = build_codex_agent_config_with_oauth(
+        Some("[model_providers.cpa-gui]\nexperimental_bearer_token = \"old-key\"\n"), BASE_V1, DEFAULT_API_KEY, "gpt-test", true,
+    ).unwrap();
+    let oauth_val = toml_val(&oauth_rendered);
+    let provider = oauth_val["model_providers"][MANAGED_AGENT_PROVIDER_ID].as_table().unwrap();
+    assert_eq!(provider.get("requires_openai_auth").and_then(toml::Value::as_bool), Some(true));
+    assert_eq!(provider.get("experimental_bearer_token").and_then(toml::Value::as_str), Some(DEFAULT_API_KEY));
+    let path = oauth_home.write(".codex/config.toml", oauth_rendered);
+    oauth_home.write(".codex/auth.json", r#"{"tokens":{"access_token":"oauth-access-token"}}"#);
+    assert_eq!(inspect_codex_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into()), true));
 
-    assert_eq!(
-        provider
-            .get("requires_openai_auth")
-            .and_then(toml::Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        provider
-            .get("experimental_bearer_token")
-            .and_then(toml::Value::as_str),
-        Some(DEFAULT_API_KEY)
-    );
-
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, rendered).unwrap();
-    fs::write(
-        path.with_file_name("auth.json"),
-        r#"{"tokens":{"access_token":"oauth-access-token"}}"#,
-    )
-    .unwrap();
-    let (configured, model, oauth_configuration) =
-        inspect_codex_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap();
-    assert!(configured);
-    assert_eq!(model.as_deref(), Some("gpt-test"));
+    let legacy_home = TestHome::new("codex-oauth-preserved-update");
+    legacy_home.write(".codex/config.toml", "[model_providers.cpa-gui]\nrequires_openai_auth = true\n");
+    legacy_home.write(".codex/auth.json", r#"{"tokens":{"access_token":"oauth-access-token"}}"#);
+    let oauth_configuration = current_codex_oauth_configuration(&legacy_home).unwrap();
     assert!(oauth_configuration);
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn codex_oauth_configuration_is_preserved_for_legacy_updates() {
-    let home = agent_test_home("codex-oauth-preserved-update");
-    let codex_dir = home.join(".codex");
-    fs::create_dir_all(&codex_dir).unwrap();
-    fs::write(
-        codex_dir.join("config.toml"),
-        "[model_providers.cpa-gui]\nrequires_openai_auth = true\n",
-    )
-    .unwrap();
-    fs::write(
-        codex_dir.join("auth.json"),
-        r#"{"tokens":{"access_token":"oauth-access-token"}}"#,
-    )
-    .unwrap();
-
-    let oauth_configuration = current_codex_oauth_configuration(&home).unwrap();
-    assert!(oauth_configuration);
-
-    let models = test_agent_models(&["gpt-test"]);
-    let catalog = test_codex_models(&["gpt-test"]);
-    let updates = build_agent_updates_with_oauth(
-        AgentClient::Codex,
-        &home,
-        8317,
-        DEFAULT_API_KEY,
-        "gpt-test",
-        AgentConfigurationOptions {
-            models: &models,
-            codex_catalog: Some(&catalog),
-            oauth_configuration,
-            claude_code_model_mappings: None,
-            claude_desktop_model_mappings: None,
-        },
-    )
-    .unwrap();
-
+    let updates = codex_updates(&legacy_home, "gpt-test", &test_agent_models(&["gpt-test"]), &test_codex_models(&["gpt-test"]), oauth_configuration);
     assert!(updates[0].after.contains("requires_openai_auth = true"));
-    assert!(
-        serde_json::from_str::<serde_json::Value>(&updates[2].after).unwrap()["tokens"]
-            ["access_token"]
-            .is_string()
-    );
-    fs::remove_dir_all(home).unwrap();
-}
+    assert!(parse_json(&updates[2].after)["tokens"]["access_token"].is_string());
 
-#[test]
-fn codex_api_and_oauth_modes_write_the_same_catalog() {
-    let home = agent_test_home("codex-auth-mode-catalog");
-    fs::create_dir_all(home.join(".codex")).unwrap();
-    fs::write(
-        home.join(".codex/auth.json"),
-        r#"{"tokens":{"access_token":"oauth-access-token"}}"#,
-    )
-    .unwrap();
+    let mode_home = TestHome::new("codex-auth-mode-catalog");
+    mode_home.write(".codex/auth.json", r#"{"tokens":{"access_token":"oauth-access-token"}}"#);
     let models = test_agent_models(&["gpt-5.5", "third-party-model"]);
     let catalog = test_codex_models(&["gpt-5.5", "third-party-model"]);
-    let build = |oauth_configuration| {
-        build_agent_updates_with_oauth(
-            AgentClient::Codex,
-            &home,
-            8317,
-            DEFAULT_API_KEY,
-            "gpt-5.5",
-            AgentConfigurationOptions {
-                models: &models,
-                codex_catalog: Some(&catalog),
-                oauth_configuration,
-                claude_code_model_mappings: None,
-                claude_desktop_model_mappings: None,
-            },
-        )
-        .unwrap()
-    };
-    let api_updates = build(false);
-    let oauth_updates = build(true);
+    let (api_u, oauth_u) = (codex_updates(&mode_home, "gpt-5.5", &models, &catalog, false), codex_updates(&mode_home, "gpt-5.5", &models, &catalog, true));
+    assert_eq!(api_u[1].after, oauth_u[1].after);
+    assert_eq!(parse_json(&api_u[2].after)["OPENAI_API_KEY"], DEFAULT_API_KEY);
+    assert_eq!(parse_json(&api_u[2].after)["auth_mode"], "apikey");
+    assert!(parse_json(&oauth_u[2].after)["tokens"]["access_token"].is_string());
+    for u in [&api_u, &oauth_u] {
+        assert!(u[0].after.contains("model_catalog_json"));
+        assert!(!u[0].after.contains("service_tier"));
+    }
+    assert!(!api_u[0].after.contains("requires_openai_auth"));
+    assert!(oauth_u[0].after.contains("requires_openai_auth = true"));
 
-    assert_eq!(api_updates[1].after, oauth_updates[1].after);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&api_updates[2].after).unwrap()["OPENAI_API_KEY"],
-        DEFAULT_API_KEY
-    );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&api_updates[2].after).unwrap()["auth_mode"],
-        "apikey"
-    );
-    assert!(
-        serde_json::from_str::<serde_json::Value>(&oauth_updates[2].after).unwrap()["tokens"]
-            ["access_token"]
-            .is_string()
-    );
-    assert!(api_updates[0].after.contains("model_catalog_json"));
-    assert!(oauth_updates[0].after.contains("model_catalog_json"));
-    assert!(!api_updates[0].after.contains("service_tier"));
-    assert!(!oauth_updates[0].after.contains("service_tier"));
-    assert!(!api_updates[0].after.contains("requires_openai_auth"));
-    assert!(oauth_updates[0]
-        .after
-        .contains("requires_openai_auth = true"));
-    fs::remove_dir_all(home).unwrap();
+    let status_home = TestHome::new("codex-catalog-status");
+    let catalog_path = codex_model_catalog_path(&status_home);
+    status_home.write(".codex/config.toml", build_codex_agent_config(None, BASE_V1, DEFAULT_API_KEY, "gpt-test").unwrap());
+    status_home.write(".codex/auth.json", build_codex_api_auth(DEFAULT_API_KEY).unwrap());
+    for (content, expected) in [
+        (None, false),
+        (Some("not json".to_string()), false),
+        (Some(test_codex_models(&["other-model"])), false),
+        (Some(test_codex_models(&["gpt-test"])), true),
+    ] {
+        if let Some(raw) = content { write_file(&catalog_path, raw); }
+        let st = inspect_agent_config_with_executables(AgentClient::Codex, &status_home, 8317, DEFAULT_API_KEY, None, None);
+        assert_eq!((st.configured, st.config_valid), (expected, expected));
+    }
+
+    let txn_home = TestHome::new("invalid-codex-catalog-transaction");
+    let (orig_cfg, orig_cat) = ("model = \"user-model\"\n", "{\"models\":[{\"slug\":\"user-model\"}]}\n");
+    let cfg_path = txn_home.write(".codex/config.toml", orig_cfg);
+    let cat_path = codex_model_catalog_path(&txn_home);
+    write_file(&cat_path, orig_cat);
+    assert!(apply_agent_configuration(AgentClient::Codex, &txn_home, 8317, DEFAULT_API_KEY, "gpt-test", &test_agent_models(&["gpt-test"]), Some("{invalid")).is_err());
+    assert_eq!(read_text(&cfg_path), orig_cfg);
+    assert_eq!(read_text(&cat_path), orig_cat);
+    assert!(!agent_state_path(&[cfg_path]).unwrap().exists());
 }
 
 #[test]
-fn codex_status_requires_a_valid_catalog_containing_the_default_model() {
-    let home = agent_test_home("codex-catalog-status");
-    let config_path = home.join(".codex/config.toml");
-    let catalog_path = codex_model_catalog_path(&home);
-    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-    fs::write(
-        &config_path,
-        build_codex_agent_config(
-            None,
-            "http://127.0.0.1:8317/v1",
-            DEFAULT_API_KEY,
-            "gpt-test",
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        config_path.with_file_name("auth.json"),
-        build_codex_api_auth(DEFAULT_API_KEY).unwrap(),
-    )
-    .unwrap();
-
-    let missing = inspect_agent_config_with_executables(AgentClient::Codex, &home, 8317, DEFAULT_API_KEY, None, None);
-    assert!(!missing.configured);
-    assert!(!missing.config_valid);
-
-    fs::write(&catalog_path, "not json").unwrap();
-    let damaged = inspect_agent_config_with_executables(AgentClient::Codex, &home, 8317, DEFAULT_API_KEY, None, None);
-    assert!(!damaged.configured);
-    assert!(!damaged.config_valid);
-
-    fs::write(&catalog_path, test_codex_models(&["other-model"])).unwrap();
-    let wrong_model = inspect_agent_config_with_executables(AgentClient::Codex, &home, 8317, DEFAULT_API_KEY, None, None);
-    assert!(!wrong_model.configured);
-    assert!(!wrong_model.config_valid);
-
-    fs::write(&catalog_path, test_codex_models(&["gpt-test"])).unwrap();
-    let valid = inspect_agent_config_with_executables(AgentClient::Codex, &home, 8317, DEFAULT_API_KEY, None, None);
-    assert!(valid.configured);
-    assert!(valid.config_valid);
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn invalid_codex_catalog_does_not_partially_update_existing_files() {
-    let home = agent_test_home("invalid-codex-catalog-transaction");
-    let config_path = home.join(".codex/config.toml");
-    let catalog_path = codex_model_catalog_path(&home);
-    fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-    let original_config = "model = \"user-model\"\n";
-    let original_catalog = "{\"models\":[{\"slug\":\"user-model\"}]}\n";
-    fs::write(&config_path, original_config).unwrap();
-    fs::write(&catalog_path, original_catalog).unwrap();
-
-    let result = apply_agent_configuration(
-        AgentClient::Codex,
-        &home,
-        8317,
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &test_agent_models(&["gpt-test"]),
-        Some("{invalid"),
-    );
-    assert!(result.is_err());
-    assert_eq!(fs::read_to_string(&config_path).unwrap(), original_config);
-    assert_eq!(fs::read_to_string(&catalog_path).unwrap(), original_catalog);
-    assert!(!agent_state_path(&[config_path]).unwrap().exists());
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn claude_desktop_config_builds_gateway_profile_and_index() {
-    let profile = build_claude_desktop_profile(
-        Some(r#"{"keep":true,"coworkEgressAllowedHosts":["*"]}"#),
-        "http://127.0.0.1:8317",
-        DEFAULT_API_KEY,
-        "claude-sonnet-test",
-        &[],
-        None,
-    )
-    .unwrap();
-    let meta = build_claude_desktop_meta(Some(
-            &format!(
-                r#"{{"entries":[{{"id":"other","name":"Other"}},{{"id":"{CLAUDE_DESKTOP_PROFILE_ID}","name":"Old","custom":true}},{{"id":"{CLAUDE_DESKTOP_PROFILE_ID}","name":"Duplicate"}},{{"name":"broken"}}]}}"#,
-            ),
-        ))
-        .unwrap();
-    let profile: serde_json::Value = serde_json::from_str(&profile).unwrap();
-    let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
-
+fn claude_desktop_gateway_profiles_and_validation() {
+    let (_, profile) = desktop_profile(Some(r#"{"keep":true,"coworkEgressAllowedHosts":["*"]}"#), DEFAULT_API_KEY, "claude-sonnet-test", &[], None);
+    let meta = parse_json(&build_claude_desktop_meta(Some(&format!(
+        r#"{{"entries":[{{"id":"other","name":"Other"}},{{"id":"{CLAUDE_DESKTOP_PROFILE_ID}","name":"Old","custom":true}},{{"id":"{CLAUDE_DESKTOP_PROFILE_ID}","name":"Duplicate"}},{{"name":"broken"}}]}}"#,
+    ))).unwrap());
     assert_eq!(profile["keep"], true);
-    assert_eq!(
-        profile["coworkEgressAllowedHosts"],
-        serde_json::json!(["*"])
-    );
+    assert_eq!(profile["coworkEgressAllowedHosts"], json!(["*"]));
     assert_eq!(profile["inferenceGatewayApiKey"], DEFAULT_API_KEY);
     assert_eq!(profile["inferenceCredentialKind"], "static");
     assert_eq!(profile["modelDiscoveryEnabled"], false);
     assert_eq!(profile["bootstrapEnabled"], false);
-    assert_eq!(profile["inferenceGatewayBaseUrl"], "http://127.0.0.1:8317");
-    assert_eq!(
-        profile["inferenceModels"],
-        serde_json::json!([
-            {
-                "name": "claude-sonnet-test",
-                "anthropicFamilyTier": "opus",
-                "isFamilyDefault": true
-            }
-        ])
-    );
+    assert_eq!(profile["inferenceGatewayBaseUrl"], BASE);
+    assert_eq!(profile["inferenceModels"], json!([{"name": "claude-sonnet-test", "anthropicFamilyTier": "opus", "isFamilyDefault": true}]));
     assert_eq!(meta["appliedId"], CLAUDE_DESKTOP_PROFILE_ID);
-    assert_eq!(meta["entries"].as_array().unwrap().len(), 2);
-    let managed_entry = meta["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == CLAUDE_DESKTOP_PROFILE_ID)
-        .unwrap();
-    assert_eq!(managed_entry["custom"], true);
-}
+    let entries = meta["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.iter().find(|e| e["id"] == CLAUDE_DESKTOP_PROFILE_ID).unwrap()["custom"], true);
 
-#[test]
-fn claude_desktop_gateway_update_and_restore_handle_competing_sources() {
-    let original = serde_json::json!({
+    let original = json!({
         "inferenceProvider": "gateway", "inferenceCredentialKind": "helper-script",
         "inferenceCredentialHelper": "/user/helper", "inferenceGatewayAuthScheme": "sso",
         "bootstrapUrl": "https://config.example.test/settings", "bootstrapEnabled": true,
         "selfHostedUrl": "https://sessions.example.test", "modelDiscoveryEnabled": true,
         "defaultModelEffort": "high", "coworkEgressAllowedHosts": ["example.test"]
     }).to_string();
-    let profile = build_claude_desktop_profile(Some(&original), "http://127.0.0.1:8317",
-        "test-key", "claude-sonnet-5", &[], None).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&profile).unwrap();
-    assert!(claude_desktop_profile_uses_local_gateway(&value));
-    assert!(value.get("selfHostedUrl").is_none());
-    assert_eq!(value["inferenceCredentialHelper"], "/user/helper");
-    assert_eq!(value["defaultModelEffort"], "high");
-    let restored = build_restored_claude_desktop_config(2, &profile, Some(&original)).unwrap().unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&restored).unwrap(),
-        serde_json::from_str::<serde_json::Value>(&original).unwrap());
-}
+    let (raw_competing, competing) = desktop_profile(Some(&original), "test-key", "claude-sonnet-5", &[], None);
+    assert!(claude_desktop_profile_uses_local_gateway(&competing));
+    assert!(competing.get("selfHostedUrl").is_none());
+    assert_eq!(competing["inferenceCredentialHelper"], "/user/helper");
+    assert_eq!(competing["defaultModelEffort"], "high");
+    let restored = build_restored_claude_desktop_config(2, &raw_competing, Some(&original)).unwrap().unwrap();
+    assert_eq!(parse_json(&restored), parse_json(&original));
 
-#[test]
-fn claude_desktop_status_rejects_overridden_and_incomplete_profiles() {
-    let profile: serde_json::Value = serde_json::from_str(&build_claude_desktop_profile(
-        None, "http://127.0.0.1:8317", "key", "claude-sonnet-5", &[], None).unwrap()).unwrap();
+    let (_, base_profile) = desktop_profile(None, "key", "claude-sonnet-5", &[], None);
     for (key, value) in [
-        ("inferenceProvider", serde_json::json!("anthropic")),
-        ("inferenceCredentialKind", serde_json::json!("interactive")),
-        ("inferenceGatewayAuthScheme", serde_json::json!("sso")),
-        ("selfHostedUrl", serde_json::json!("https://host.example.test")),
-        ("inferenceModels", serde_json::json!([])),
-        ("inferenceModels", serde_json::json!([{"labelOverride":"only a label"}])),
+        ("inferenceProvider", json!("anthropic")),
+        ("inferenceCredentialKind", json!("interactive")),
+        ("inferenceGatewayAuthScheme", json!("sso")),
+        ("selfHostedUrl", json!("https://host.example.test")),
+        ("inferenceModels", json!([])),
+        ("inferenceModels", json!([{"labelOverride":"only a label"}])),
     ] {
-        let mut changed = profile.clone();
+        let mut changed = base_profile.clone();
         changed[key] = value;
         assert!(!claude_desktop_profile_uses_local_gateway(&changed), "{key}");
     }
-    let mut bootstrap = profile.clone();
-    bootstrap["bootstrapUrl"] = serde_json::json!("https://config.example.test");
+    let mut bootstrap = base_profile.clone();
+    bootstrap["bootstrapUrl"] = json!("https://config.example.test");
     assert!(claude_desktop_profile_uses_local_gateway(&bootstrap));
-    bootstrap["bootstrapEnabled"] = serde_json::json!(true);
+    bootstrap["bootstrapEnabled"] = json!(true);
     assert!(!claude_desktop_profile_uses_local_gateway(&bootstrap));
-    let mut legacy = profile;
+    let mut legacy = base_profile;
     legacy.as_object_mut().unwrap().remove("inferenceCredentialKind");
     assert!(claude_desktop_profile_uses_local_gateway(&legacy));
-}
 
-#[test]
-fn claude_desktop_current_family_tiers_include_fable_and_mythos() {
-    for (id, tier) in [("claude-fable-5-1", "fable"), ("claude-mythos-5", "mythos"),
-        ("claude-sonnet-5-cc", "sonnet"), ("claude-opus-5", "opus"), ("claude-haiku-4-5", "haiku")] {
-        assert_eq!(claude_desktop_family_tier(id), Some(tier));
-        let model = claude_desktop_inference_model(id, "source-model", false, &[]);
-        assert_eq!(model["anthropicFamilyTier"], tier);
-    }
-}
-
-#[test]
-fn claude_desktop_profile_keeps_non_claude_models_internal() {
-    let mappings = ClaudeDesktopModelMappings {
-        opus: "gpt-5.6-sol".to_string(),
-        sonnet: "gpt-5.6".to_string(),
-        haiku: "gpt-5.6-mini".to_string(),
-        opus_1m: true,
-        sonnet_1m: false,
-        haiku_1m: true,
-        ..ClaudeDesktopModelMappings::all("")
-    };
+    let mappings = role_mappings("gpt-5.6-sol", "gpt-5.6", "gpt-5.6-mini", (true, false, true));
     let models = vec![
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: mappings.opus.clone(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(1_000_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: mappings.sonnet.clone(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(272_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: mappings.haiku.clone(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(1_000_000),
-        },
+        model_opt("gpt-5.6-sol").ctx(Some(1_000_000)),
+        model_opt("gpt-5.6").ctx(Some(272_000)),
+        model_opt("gpt-5.6-mini").ctx(Some(1_000_000)),
     ];
-    let profile = build_claude_desktop_profile(
-        None,
-        "http://127.0.0.1:8317",
-        DEFAULT_API_KEY,
-        "gpt-5.6-sol",
-        &models,
-        Some(&mappings),
-    )
-    .unwrap();
-    let profile: serde_json::Value = serde_json::from_str(&profile).unwrap();
-
-    assert_eq!(
-        profile["inferenceModels"],
-        serde_json::json!([
-            {
-                "name": CLAUDE_DESKTOP_OPUS_MODEL_ID,
-                "labelOverride": "gpt-5.6-sol",
-                "anthropicFamilyTier": "opus",
-                "isFamilyDefault": true,
-                "supports1m": true,
-                "prefer1m": true
-            },
-            {
-                "name": CLAUDE_DESKTOP_SONNET_MODEL_ID,
-                "labelOverride": "gpt-5.6",
-                "anthropicFamilyTier": "sonnet",
-                "isFamilyDefault": true
-            },
-            {
-                "name": CLAUDE_DESKTOP_HAIKU_MODEL_ID,
-                "labelOverride": "gpt-5.6-mini",
-                "anthropicFamilyTier": "haiku",
-                "isFamilyDefault": true,
-                "supports1m": true,
-                "prefer1m": true
-            }
-        ])
-    );
-    assert_eq!(profile["inferenceModels"][0]["labelOverride"], "gpt-5.6-sol");
+    let (_, non_claude) = desktop_profile(None, DEFAULT_API_KEY, "gpt-5.6-sol", &models, Some(&mappings));
+    assert_eq!(non_claude["inferenceModels"], json!([
+        {"name": CLAUDE_DESKTOP_OPUS_MODEL_ID, "labelOverride": "gpt-5.6-sol", "anthropicFamilyTier": "opus", "isFamilyDefault": true, "supports1m": true, "prefer1m": true},
+        {"name": CLAUDE_DESKTOP_SONNET_MODEL_ID, "labelOverride": "gpt-5.6", "anthropicFamilyTier": "sonnet", "isFamilyDefault": true},
+        {"name": CLAUDE_DESKTOP_HAIKU_MODEL_ID, "labelOverride": "gpt-5.6-mini", "anthropicFamilyTier": "haiku", "isFamilyDefault": true, "supports1m": true, "prefer1m": true}
+    ]));
 }
 
 #[cfg(target_os = "windows")]
 #[test]
 fn claude_desktop_detects_windows_variant_config_directories() {
-    let home = agent_test_home("claude-desktop-windows-variant-paths");
+    let home = TestHome::new("claude-desktop-windows-variant-paths");
     let local_app_data = home.join("AppData/Local");
-    let normal = local_app_data.join("Claude-Canary");
-    let threep = local_app_data.join("Claude-3p-Canary");
-    fs::create_dir_all(&normal).unwrap();
-    fs::create_dir_all(&threep).unwrap();
-
+    let normal = home.mkdir("AppData/Local/Claude-Canary");
+    let threep = home.mkdir("AppData/Local/Claude-3p-Canary");
     let paths = claude_desktop_config_paths_from_local_app_data(&local_app_data);
-
-    assert_eq!(paths.len(), 4);
-    assert_eq!(paths[0], normal.join("claude_desktop_config.json"));
-    assert_eq!(paths[1], threep.join("claude_desktop_config.json"));
-    assert_eq!(
-        paths[2],
-        threep
-            .join("configLibrary")
-            .join(format!("{CLAUDE_DESKTOP_PROFILE_ID}.json"))
-    );
-    assert_eq!(paths[3], threep.join("configLibrary/_meta.json"));
-    fs::remove_dir_all(home).unwrap();
+    assert_eq!(paths, vec![
+        normal.join("claude_desktop_config.json"),
+        threep.join("claude_desktop_config.json"),
+        threep.join("configLibrary").join(format!("{CLAUDE_DESKTOP_PROFILE_ID}.json")),
+        threep.join("configLibrary/_meta.json"),
+    ]);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_desktop_uses_linux_beta_config_paths() {
-    let home = agent_test_home("claude-desktop-linux-paths");
+    let home = TestHome::new("claude-desktop-linux-paths");
     let config_home = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    let paths = claude_desktop_config_paths(&home);
-
     assert!(AgentClient::ClaudeDesktop.supported_platform());
-    assert_eq!(paths.len(), 4);
-    assert_eq!(
-        paths[0],
-        config_home.join("Claude/claude_desktop_config.json")
-    );
-    assert_eq!(
-        paths[1],
-        config_home.join("Claude-3p/claude_desktop_config.json")
-    );
-    assert_eq!(
-        paths[2],
-        config_home
-            .join("Claude-3p/configLibrary")
-            .join(format!("{CLAUDE_DESKTOP_PROFILE_ID}.json"))
-    );
-    assert_eq!(
-        paths[3],
-        config_home.join("Claude-3p/configLibrary/_meta.json")
-    );
-    fs::remove_dir_all(home).unwrap();
+    assert_eq!(claude_desktop_config_paths(&home), vec![
+        config_home.join("Claude/claude_desktop_config.json"),
+        config_home.join("Claude-3p/claude_desktop_config.json"),
+        config_home.join("Claude-3p/configLibrary").join(format!("{CLAUDE_DESKTOP_PROFILE_ID}.json")),
+        config_home.join("Claude-3p/configLibrary/_meta.json"),
+    ]);
 }
 
 #[test]
-fn opencode_agent_config_preserves_other_providers() {
-    let models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    let rendered = build_opencode_agent_config(
-            Some(
-                r#"{"theme":"dark","provider":{"other":{"npm":"other"},"cpa-gui":{"custom":"keep","options":{"timeout":30},"models":{"gpt-test":{"custom_field":"preserve_me","name":"old-name"}}}}}"#,
-            ),
-            "http://127.0.0.1:8317/v1",
-            DEFAULT_API_KEY,
-            "gpt-test",
-            &models,
-        )
-        .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-
-    assert_eq!(value["theme"], "dark");
-    assert_eq!(value["provider"]["other"]["npm"], "other");
-    assert_eq!(
-        value["provider"][MANAGED_AGENT_PROVIDER_ID]["custom"],
-        "keep"
+fn opencode_config_modalities_heuristics_and_user_fields() {
+    let val = opencode_cfg(
+        Some(r#"{"theme":"dark","provider":{"other":{"npm":"other"},"cpa-gui":{"custom":"keep","options":{"timeout":30},"models":{"gpt-test":{"custom_field":"preserve_me","name":"old-name"}}}}}"#),
+        DEFAULT_API_KEY, "gpt-test", &test_agent_models(&["gpt-test", "deepseek-test"]),
     );
-    assert_eq!(
-        value["provider"][MANAGED_AGENT_PROVIDER_ID]["options"]["timeout"],
-        30
-    );
-    assert_eq!(
-        value["provider"][MANAGED_AGENT_PROVIDER_ID]["options"]["baseURL"],
-        "http://127.0.0.1:8317/v1"
-    );
-    assert_eq!(value["model"], "cpa-gui/gpt-test");
-    let gpt_entry = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"]["gpt-test"];
-    assert!(gpt_entry.is_object());
-    assert_eq!(gpt_entry["name"], "gpt-test");
-    assert_eq!(gpt_entry["custom_field"], "preserve_me");
-    assert!(gpt_entry.get("attachment").is_none());
-    assert_eq!(
-        gpt_entry["modalities"],
-        serde_json::json!({
-            "input": ["text"],
-            "output": ["text"]
-        })
-    );
-    assert!(value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"]["deepseek-test"].is_object());
-}
-
-#[test]
-fn opencode_agent_config_declares_attachment_and_modalities_for_models() {
-    let mut multimodal_model = test_agent_models(&["custom-vision"])[0].clone();
-    multimodal_model.input_modalities = Some(vec!["text".to_string(), "image".to_string()]);
+    let prov = &val["provider"][MANAGED_AGENT_PROVIDER_ID];
+    assert_eq!((&val["theme"], &val["provider"]["other"]["npm"], &val["model"]), (&json!("dark"), &json!("other"), &json!("cpa-gui/gpt-test")));
+    assert_eq!((&prov["custom"], &prov["options"]["timeout"], &prov["options"]["baseURL"]), (&json!("keep"), &json!(30), &json!(BASE_V1)));
+    assert_eq!((&prov["models"]["gpt-test"]["name"], &prov["models"]["gpt-test"]["custom_field"]), (&json!("gpt-test"), &json!("preserve_me")));
+    assert!(prov["models"]["gpt-test"].get("attachment").is_none());
+    assert_eq!(prov["models"]["gpt-test"]["modalities"], json!({"input": ["text"], "output": ["text"]}));
+    assert!(prov["models"]["deepseek-test"].is_object());
 
     let models = vec![
-        multimodal_model,
-        test_agent_models(&["gemini-3.1-flash-image"])[0].clone(),
-        test_agent_models(&["deepseek-chat"])[0].clone(),
+        model_opt("custom-vision").modalities(&["text", "image"]),
+        model_opt("gemini-3.1-flash-image"),
+        model_opt("deepseek-chat"),
     ];
-
-    let rendered = build_opencode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "custom-vision",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let provider_models = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
-
-    // a model with input_modalities Some(["text","image"]) gets attachment true and modalities input ["text","image","pdf"], output ["text"]
-    let custom_entry = &provider_models["custom-vision"];
-    assert_eq!(custom_entry["name"], "custom-vision");
-    assert_eq!(custom_entry["attachment"], true);
-    assert_eq!(
-        custom_entry["modalities"],
-        serde_json::json!({
-            "input": ["text", "image", "pdf"],
-            "output": ["text"]
-        })
-    );
-
-    // name "gemini-3.1-flash-image" gets output ["text","image"]
-    let gemini_entry = &provider_models["gemini-3.1-flash-image"];
-    assert_eq!(gemini_entry["name"], "gemini-3.1-flash-image");
-    assert_eq!(gemini_entry["attachment"], true);
-    assert_eq!(
-        gemini_entry["modalities"],
-        serde_json::json!({
-            "input": ["text", "image", "pdf"],
-            "output": ["text", "image"]
-        })
-    );
-
-    // name "deepseek-chat" (no modalities) gets modalities input ["text"] and no attachment key
-    let deepseek_entry = &provider_models["deepseek-chat"];
-    assert_eq!(deepseek_entry["name"], "deepseek-chat");
-    assert!(deepseek_entry.get("attachment").is_none());
-    assert_eq!(
-        deepseek_entry["modalities"],
-        serde_json::json!({
-            "input": ["text"],
-            "output": ["text"]
-        })
-    );
-}
-
-#[test]
-fn opencode_agent_config_preserves_existing_user_fields_under_model_entries() {
-    let models = test_agent_models(&["gpt-test", "deepseek-chat"]);
-    let existing = serde_json::json!({
-        "provider": {
-            MANAGED_AGENT_PROVIDER_ID: {
-                "models": {
-                    "gpt-test": {
-                        "name": "Outdated Display",
-                        "customField": "preserved-value",
-                        "temperature": 0.3
-                    },
-                    "deepseek-chat": {
-                        "name": "Old deepseek",
-                        "customField": "preserved",
-                        "attachment": true
-                    }
-                }
-            }
-        }
-    })
-    .to_string();
-
-    let rendered = build_opencode_agent_config(
-        Some(&existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let gpt_entry = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"]["gpt-test"];
-
-    assert_eq!(gpt_entry["name"], "gpt-test");
-    assert_eq!(gpt_entry["customField"], "preserved-value");
-    assert_eq!(gpt_entry["temperature"], 0.3);
-    assert!(gpt_entry.get("attachment").is_none());
-    assert_eq!(
-        gpt_entry["modalities"],
-        serde_json::json!({
-            "input": ["text"],
-            "output": ["text"]
-        })
-    );
-
-    let deepseek_entry = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"]["deepseek-chat"];
-    assert_eq!(deepseek_entry["name"], "deepseek-chat");
-    assert_eq!(deepseek_entry["customField"], "preserved");
-    // Pure text model omits attachment even if previously present in existing config
-    assert!(deepseek_entry.get("attachment").is_none());
-    assert_eq!(
-        deepseek_entry["modalities"],
-        serde_json::json!({
-            "input": ["text"],
-            "output": ["text"]
-        })
-    );
-}
-
-#[test]
-fn opencode_model_entry_heuristics_and_modality_resolution() {
-    // claude heuristic image
-    let claude = test_agent_models(&["claude-3-7-sonnet"])[0].clone();
-    let entry = opencode_model_entry(&claude, None);
-    assert_eq!(entry["attachment"], true);
-    assert_eq!(
-        entry["modalities"],
-        serde_json::json!({
-            "input": ["text", "image", "pdf"],
-            "output": ["text"]
-        })
-    );
-
-    // gpt-4o heuristic image
-    let gpt4o = test_agent_models(&["gpt-4o-mini"])[0].clone();
-    let entry = opencode_model_entry(&gpt4o, None);
-    assert_eq!(entry["attachment"], true);
-    assert_eq!(
-        entry["modalities"],
-        serde_json::json!({
-            "input": ["text", "image", "pdf"],
-            "output": ["text"]
-        })
-    );
-
-    // declared input_modalities overrides heuristic (e.g. declared text-only for gpt-4o)
-    let mut gpt4o_text_only = test_agent_models(&["gpt-4o"])[0].clone();
-    gpt4o_text_only.input_modalities = Some(vec!["text".to_string()]);
-    let entry = opencode_model_entry(&gpt4o_text_only, None);
-    assert!(entry.get("attachment").is_none());
-    assert_eq!(
-        entry["modalities"],
-        serde_json::json!({
-            "input": ["text"],
-            "output": ["text"]
-        })
-    );
-
-    // image output families: dall-e, flux, imagen, seedream, gpt-image
-    for model_name in [
-        "dall-e-3",
-        "flux-1-schnell",
-        "imagen-3.0-generate-002",
-        "seedream-v1",
-        "gpt-image-1",
+    let pm = &opencode_cfg(None, DEFAULT_API_KEY, "custom-vision", &models)["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
+    for (id, attach, input, output) in [
+        ("custom-vision", Some(true), json!(["text", "image", "pdf"]), json!(["text"])),
+        ("gemini-3.1-flash-image", Some(true), json!(["text", "image", "pdf"]), json!(["text", "image"])),
+        ("deepseek-chat", None, json!(["text"]), json!(["text"])),
     ] {
-        let model = test_agent_models(&[model_name])[0].clone();
+        assert_eq!(pm[id]["name"], id);
+        assert_eq!(pm[id].get("attachment").and_then(Value::as_bool), attach);
+        assert_eq!(pm[id]["modalities"], json!({"input": input, "output": output}));
+    }
+
+    let existing = json!({"provider": {MANAGED_AGENT_PROVIDER_ID: {"models": {
+        "gpt-test": {"name": "Outdated Display", "customField": "preserved-value", "temperature": 0.3},
+        "deepseek-chat": {"name": "Old deepseek", "customField": "preserved", "attachment": true}
+    }}}}).to_string();
+    let pm2 = &opencode_cfg(Some(&existing), DEFAULT_API_KEY, "gpt-test", &test_agent_models(&["gpt-test", "deepseek-chat"]))["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
+    assert_eq!((&pm2["gpt-test"]["name"], &pm2["gpt-test"]["customField"], &pm2["gpt-test"]["temperature"]), (&json!("gpt-test"), &json!("preserved-value"), &json!(0.3)));
+    assert_eq!((&pm2["deepseek-chat"]["name"], &pm2["deepseek-chat"]["customField"]), (&json!("deepseek-chat"), &json!("preserved")));
+    for id in ["gpt-test", "deepseek-chat"] {
+        assert!(pm2[id].get("attachment").is_none());
+        assert_eq!(pm2[id]["modalities"], json!({"input": ["text"], "output": ["text"]}));
+    }
+
+    for (model, attach, expected_mods) in [
+        (model_opt("claude-3-7-sonnet"), Some(true), json!({"input": ["text", "image", "pdf"], "output": ["text"]})),
+        (model_opt("gpt-4o-mini"), Some(true), json!({"input": ["text", "image", "pdf"], "output": ["text"]})),
+        (model_opt("gpt-4o").modalities(&["text"]), None, json!({"input": ["text"], "output": ["text"]})),
+    ] {
         let entry = opencode_model_entry(&model, None);
-        assert_eq!(entry["attachment"], true, "Failed for {model_name}");
-        assert_eq!(
-            entry["modalities"]["output"],
-            serde_json::json!(["text", "image"]),
-            "Failed output for {model_name}"
-        );
+        assert_eq!(entry.get("attachment").and_then(Value::as_bool), attach, "{}", model.name);
+        assert_eq!(entry["modalities"], expected_mods, "{}", model.name);
+    }
+    for name in ["dall-e-3", "flux-1-schnell", "imagen-3.0-generate-002", "seedream-v1", "gpt-image-1"] {
+        let entry = opencode_model_entry(&model_opt(name), None);
+        assert_eq!(entry["attachment"], true, "{name}");
+        assert_eq!(entry["modalities"]["output"], json!(["text", "image"]), "{name}");
     }
 }
 
 #[test]
-fn opencode_agent_config_populates_model_limits_and_preserves_user_overrides() {
-    let mut models = test_agent_models(&[
-        "gpt-test",
-        "large-context",
-        "missing-context",
-        "small-context",
-    ]);
-    models[1].context_window = Some(1_000_000);
-    models[2].context_window = None;
-    models[3].context_window = Some(32_000);
+fn opencode_limits_paths_jsonc_and_desktop_detection() {
+    let models = vec![
+        model_opt("gpt-test"),
+        model_opt("large-context").ctx(Some(1_000_000)),
+        model_opt("missing-context").ctx(None),
+        model_opt("small-context").ctx(Some(32_000)),
+    ];
+    let pm = &opencode_cfg(None, DEFAULT_API_KEY, "gpt-test", &models)["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
+    for (id, ctx, out) in [
+        ("gpt-test", 200_000, 128_000),
+        ("large-context", 1_000_000, 128_000),
+        ("missing-context", 500_000, 128_000),
+        ("small-context", 32_000, 32_000),
+    ] {
+        assert_eq!((&pm[id]["limit"]["context"], &pm[id]["limit"]["output"]), (&json!(ctx), &json!(out)), "{id}");
+    }
+    let existing = json!({"provider": {MANAGED_AGENT_PROVIDER_ID: {"models": {
+        "gpt-test": {"limit": {"context": 512_000, "output": 32_768}},
+        "large-context": {"limit": {"context": 0, "output": 65_536}},
+        "missing-context": {"limit": {"context": 128_000}},
+        "small-context": {"limit": {"context": 64_000}}
+    }}}}).to_string();
+    let pm2 = &opencode_cfg(Some(&existing), DEFAULT_API_KEY, "gpt-test", &models)["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
+    for (id, ctx, out) in [
+        ("gpt-test", 512_000, 32_768),
+        ("large-context", 1_000_000, 65_536),
+        ("missing-context", 128_000, 128_000),
+        ("small-context", 64_000, 64_000),
+    ] {
+        assert_eq!((&pm2[id]["limit"]["context"], &pm2[id]["limit"]["output"]), (&json!(ctx), &json!(out)), "{id}");
+    }
 
-    let rendered = build_opencode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let provider_models = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
-
-    assert_eq!(provider_models["gpt-test"]["limit"]["context"], 200_000);
-    assert_eq!(provider_models["gpt-test"]["limit"]["output"], 128_000);
-    assert_eq!(
-        provider_models["large-context"]["limit"]["context"],
-        1_000_000
-    );
-    assert_eq!(provider_models["large-context"]["limit"]["output"], 128_000);
-    assert_eq!(
-        provider_models["missing-context"]["limit"]["context"],
-        500_000
-    );
-    assert_eq!(
-        provider_models["missing-context"]["limit"]["output"],
-        128_000
-    );
-    assert_eq!(provider_models["small-context"]["limit"]["context"], 32_000);
-    assert_eq!(provider_models["small-context"]["limit"]["output"], 32_000);
-
-    let existing = serde_json::json!({
-        "provider": {
-            MANAGED_AGENT_PROVIDER_ID: {
-                "models": {
-                    "gpt-test": {
-                        "limit": {
-                            "context": 512_000,
-                            "output": 32_768
-                        }
-                    },
-                    "large-context": {
-                        "limit": {
-                            "context": 0,
-                            "output": 65_536
-                        }
-                    },
-                    "missing-context": {
-                        "limit": {
-                            "context": 128_000
-                        }
-                    },
-                    "small-context": {
-                        "limit": {
-                            "context": 64_000
-                        }
-                    }
-                }
-            }
-        }
-    })
-    .to_string();
-
-    let preserved = build_opencode_agent_config(
-        Some(&existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&preserved).unwrap();
-    let provider_models = &value["provider"][MANAGED_AGENT_PROVIDER_ID]["models"];
-
-    assert_eq!(provider_models["gpt-test"]["limit"]["context"], 512_000);
-    assert_eq!(provider_models["gpt-test"]["limit"]["output"], 32_768);
-    assert_eq!(
-        provider_models["large-context"]["limit"]["context"],
-        1_000_000
-    );
-    assert_eq!(provider_models["large-context"]["limit"]["output"], 65_536);
-    assert_eq!(
-        provider_models["missing-context"]["limit"]["context"],
-        128_000
-    );
-    assert_eq!(
-        provider_models["missing-context"]["limit"]["output"],
-        128_000
-    );
-    assert_eq!(provider_models["small-context"]["limit"]["context"], 64_000);
-    assert_eq!(provider_models["small-context"]["limit"]["output"], 64_000);
-}
-
-#[test]
-fn opencode_config_path_supports_jsonc_and_custom_config() {
-    let home = agent_test_home("opencode-config-paths");
+    let home = TestHome::new("opencode-paths-jsonc");
     let default_path = home.join(".config/opencode/opencode.json");
     let jsonc_path = home.join(".config/opencode/opencode.jsonc");
-
-    assert_eq!(
-        opencode_config_path_from_environment(&home, None, None),
-        default_path
-    );
-
-    fs::create_dir_all(jsonc_path.parent().unwrap()).unwrap();
-    fs::write(&jsonc_path, "{}\n").unwrap();
-    assert_eq!(
-        opencode_config_path_from_environment(&home, None, None),
-        jsonc_path
-    );
-
+    assert_eq!(opencode_config_path_from_environment(&home, None, None), default_path);
+    write_file(&jsonc_path, "{}\n");
+    assert_eq!(opencode_config_path_from_environment(&home, None, None), jsonc_path);
     let custom_path = home.join("custom/opencode.jsonc");
-    assert_eq!(
-        opencode_config_path_from_environment(&home, Some(&custom_path), None),
-        custom_path
-    );
-    fs::remove_dir_all(home).unwrap();
-}
+    assert_eq!(opencode_config_path_from_environment(&home, Some(&custom_path), None), custom_path);
 
-#[test]
-fn opencode_cli_or_desktop_is_detected_as_installed() {
-    assert!(agent_installation_detected(
-        AgentClient::OpenCode,
-        None,
-        true,
-        false,
-    ));
-    assert!(agent_installation_detected(
-        AgentClient::OpenCode,
-        None,
-        false,
-        true,
-    ));
-    assert!(!agent_installation_detected(
-        AgentClient::OpenCode,
-        None,
-        false,
-        false,
-    ));
+    for (cli, desktop, expected) in [(true, false, true), (false, true, true), (false, false, false)] {
+        assert_eq!(agent_installation_detected(AgentClient::OpenCode, None, cli, desktop), expected);
+    }
+
+    let existing_jsonc = "{\n  // Keep this comment when CPA updates the file.\n  \"provider\": { \"cpa-gui\": { \"options\": { \"timeout\": 30, }, }, },\n}";
+    write_file(&jsonc_path, existing_jsonc);
+    let rendered = build_opencode_agent_config(Some(existing_jsonc), BASE_V1, DEFAULT_API_KEY, "gpt-test", &test_agent_models(&["gpt-test"])).unwrap();
+    assert!(rendered.contains("// Keep this comment"));
+    assert_eq!(json5::from_str::<Value>(&rendered).unwrap()["provider"][MANAGED_AGENT_PROVIDER_ID]["options"]["timeout"], 30);
+    write_file(&jsonc_path, &rendered);
+    assert_eq!(inspect_opencode_agent_config(&jsonc_path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into())));
+
+    let pkg_home = TestHome::new("opencode-linux-desktop");
+    let pkg_bin = pkg_home.write("opt/OpenCode/ai.opencode.desktop", []);
+    assert_eq!(find_linux_opencode_desktop_application_in_roots(&pkg_home, &[pkg_home.join("opt/OpenCode")], &[], &[]), Some(pkg_bin));
+    let appimage = PathBuf::from(path_to_string(&pkg_home.write("Applications/opencode-desktop-linux-amd64.AppImage", [])).replace('\\', "/"));
+    pkg_home.write("share/applications/ai.opencode.desktop.desktop", format!("[Desktop Entry]\nName=OpenCode\nExec=\"{}\" %U\nType=Application\n", path_to_string(&appimage)));
+    assert_eq!(find_linux_opencode_desktop_application_in_roots(&pkg_home, &[], &[pkg_home.join("share")], &[]), Some(appimage));
+    let unreg_home = TestHome::new("opencode-linux-appimage-dir");
+    let unreg = unreg_home.write("Applications/opencode-desktop-linux-aarch64.AppImage", []);
+    assert_eq!(find_linux_opencode_desktop_application_in_roots(&unreg_home, &[], &[], &[unreg_home.join("Applications")]), Some(unreg));
+
+    for (p, expected) in [
+        ("/home/tester/Applications/opencode-desktop-1.18.16-linux-amd64.AppImage", Some("1.18.16")),
+        ("/nix/store/hash-opencode-desktop-1.18.16/bin/opencode-desktop", Some("1.18.16")),
+        ("/home/tester.2026/Downloads/opencode-desktop-linux-amd64.AppImage", None),
+    ] {
+        assert_eq!(linux_opencode_desktop_version_from_path(Path::new(p)).as_deref(), expected);
+    }
 }
 
 #[cfg(target_os = "windows")]
 #[test]
 fn opencode_windows_desktop_is_found_in_the_electron_installer_directory() {
-    let home = agent_test_home("opencode-windows-desktop");
-    let local_app_data = home.join("AppData/Local");
-    let application = local_app_data.join("Programs/@opencode-aidesktop/OpenCode.exe");
-    fs::create_dir_all(application.parent().unwrap()).unwrap();
-    fs::write(&application, []).unwrap();
-
-    assert_eq!(
-        find_windows_opencode_desktop_application_in_roots(&local_app_data, &[]),
-        Some(application)
-    );
-    fs::remove_dir_all(home).unwrap();
+    let home = TestHome::new("opencode-windows-desktop");
+    let application = home.write("AppData/Local/Programs/@opencode-aidesktop/OpenCode.exe", []);
+    assert_eq!(find_windows_opencode_desktop_application_in_roots(&home.join("AppData/Local"), &[]), Some(application));
 }
 
 #[test]
-fn opencode_linux_desktop_finds_the_current_package_binary() {
-    let home = agent_test_home("opencode-linux-package");
-    let executable_directory = home.join("opt/OpenCode");
-    let application = executable_directory.join("ai.opencode.desktop");
-    fs::create_dir_all(&executable_directory).unwrap();
-    fs::write(&application, []).unwrap();
-
-    assert_eq!(
-        find_linux_opencode_desktop_application_in_roots(&home, &[executable_directory], &[], &[],),
-        Some(application)
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn opencode_linux_desktop_resolves_an_appimage_desktop_entry() {
-    let home = agent_test_home("opencode-linux-appimage-entry");
-    let data_directory = home.join("share");
-    let applications = data_directory.join("applications");
-    let application = home.join("Applications/opencode-desktop-linux-amd64.AppImage");
-    fs::create_dir_all(&applications).unwrap();
-    fs::create_dir_all(application.parent().unwrap()).unwrap();
-    fs::write(&application, []).unwrap();
-    let application = PathBuf::from(path_to_string(&application).replace('\\', "/"));
-    fs::write(
-        applications.join("ai.opencode.desktop.desktop"),
-        format!(
-            "[Desktop Entry]\nName=OpenCode\nExec=\"{}\" %U\nType=Application\n",
-            path_to_string(&application)
-        ),
-    )
-    .unwrap();
-
-    assert_eq!(
-        find_linux_opencode_desktop_application_in_roots(&home, &[], &[data_directory], &[],),
-        Some(application)
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn opencode_linux_desktop_finds_an_unregistered_appimage() {
-    let home = agent_test_home("opencode-linux-appimage-directory");
-    let applications = home.join("Applications");
-    let application = applications.join("opencode-desktop-linux-aarch64.AppImage");
-    fs::create_dir_all(&applications).unwrap();
-    fs::write(&application, []).unwrap();
-
-    assert_eq!(
-        find_linux_opencode_desktop_application_in_roots(&home, &[], &[], &[applications],),
-        Some(application)
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn opencode_linux_desktop_reads_versions_from_appimage_and_nix_paths() {
-    assert_eq!(
-        linux_opencode_desktop_version_from_path(Path::new(
-            "/home/tester/Applications/opencode-desktop-1.18.16-linux-amd64.AppImage"
-        ))
-        .as_deref(),
-        Some("1.18.16")
-    );
-    assert_eq!(
-        linux_opencode_desktop_version_from_path(Path::new(
-            "/nix/store/hash-opencode-desktop-1.18.16/bin/opencode-desktop"
-        ))
-        .as_deref(),
-        Some("1.18.16")
-    );
-    assert_eq!(
-        linux_opencode_desktop_version_from_path(Path::new(
-            "/home/tester.2026/Downloads/opencode-desktop-linux-amd64.AppImage"
-        )),
-        None
-    );
-}
-
-#[test]
-fn opencode_agent_config_accepts_jsonc_and_preserves_comments() {
-    let home = agent_test_home("opencode-jsonc");
-    let path = home.join(".config/opencode/opencode.jsonc");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let existing = r#"{
-        // Keep this comment when CPA updates the file.
-        "provider": {
-            "cpa-gui": {
-                "options": {
-                    "timeout": 30,
-                },
-            },
-        },
-    }"#;
-    fs::write(&path, existing).unwrap();
-
-    let rendered = build_opencode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &test_agent_models(&["gpt-test"]),
-    )
-    .unwrap();
-    assert!(rendered.contains("// Keep this comment"));
-    let value: serde_json::Value = json5::from_str(&rendered).unwrap();
-    assert_eq!(
-        value["provider"][MANAGED_AGENT_PROVIDER_ID]["options"]["timeout"],
-        30
-    );
-
-    fs::write(&path, &rendered).unwrap();
-    assert_eq!(
-        inspect_opencode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("gpt-test".to_string()))
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn zcode_agent_config_preserves_other_providers_and_uses_anthropic_messages() {
-    let home = agent_test_home("zcode-agent-config");
-    let path = home.join(".zcode/v2/provider_config.json");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    models[0].context_window = Some(372_000);
-    models[1].context_window = Some(272_000);
-    let rendered = build_zcode_agent_config(
-        Some(
-            r#"{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"other","providerName":"Other","config":{"group":"standard-personal","personalModelIds":["other-model"]}},{"providerId":"cpa-gui","config":{"access":{"type":"api-key","apiKeyManagementUrl":"https://example.com/keys"}}}]},"modelConfigRules":{"providerModelRules":[{"providerId":"other","modelId":"other-model","config":{"enabled":true}},{"providerId":"cpa-gui","modelId":"gpt-test","config":{"properties":{"supportsToolCall":true}}}],"manualProviderModelRules":[]},"providerOrder":["other","cpa-gui"]}}"#,
-        ),
-        "http://127.0.0.1:8317",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    fs::write(&path, &rendered).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-
+fn zcode_config_preserves_providers_rules_and_limits() {
+    let home = TestHome::new("zcode-agent-config");
+    let models = vec![model_opt("gpt-test").ctx(Some(372_000)), model_opt("deepseek-test").ctx(Some(272_000))];
+    let existing = r#"{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"other","providerName":"Other","config":{"group":"standard-personal","personalModelIds":["other-model"]}},{"providerId":"cpa-gui","config":{"access":{"type":"api-key","apiKeyManagementUrl":"https://example.com/keys"}}}]},"modelConfigRules":{"providerModelRules":[{"providerId":"other","modelId":"other-model","config":{"enabled":true}},{"providerId":"cpa-gui","modelId":"gpt-test","config":{"properties":{"supportsToolCall":true}}}],"manualProviderModelRules":[]},"providerOrder":["other","cpa-gui"]}}"#;
+    let (rendered, mut value) = zcode_cfg(Some(existing), BASE, "gpt-test", &models);
+    let path = home.write(".zcode/v2/provider_config.json", &rendered);
     assert_eq!(value["schemaVersion"], 1);
     let rules = value["config"]["providerConfigRules"]["providerRules"].as_array().unwrap();
     assert_eq!(rules[0]["providerId"], "other");
-    let managed = rules.iter().find(|rule| rule["providerId"] == MANAGED_AGENT_PROVIDER_ID).unwrap();
+    let managed = rules.iter().find(|r| r["providerId"] == MANAGED_AGENT_PROVIDER_ID).unwrap();
     assert_eq!(managed["config"]["access"]["apiKeyManagementUrl"], "https://example.com/keys");
     assert_eq!(managed["config"]["access"]["apiKey"], DEFAULT_API_KEY);
     assert_eq!(managed["config"]["api"]["type"], "anthropic-messages");
-    assert_eq!(managed["config"]["api"]["baseUrl"], "http://127.0.0.1:8317");
-    assert_eq!(managed["config"]["personalModelIds"], serde_json::json!(["gpt-test", "deepseek-test"]));
-    assert_eq!(value["config"]["defaultModelSelection"], serde_json::json!({
-        "providerId": MANAGED_AGENT_PROVIDER_ID, "modelId": "gpt-test"
-    }));
-    let model_rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    assert_eq!(model_rules[0]["providerId"], "other");
-    assert_eq!(model_rules[1]["config"]["properties"]["supportsToolCall"], true);
-    assert_eq!(model_rules[1]["config"]["properties"]["contextWindow"], 372_000);
-    assert_eq!(model_rules[2]["config"]["properties"]["contextWindow"], 272_000);
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("gpt-test".to_string()))
+    assert_eq!(managed["config"]["api"]["baseUrl"], BASE);
+    assert_eq!(managed["config"]["personalModelIds"], json!(["gpt-test", "deepseek-test"]));
+    assert_eq!(value["config"]["defaultModelSelection"], json!({"providerId": MANAGED_AGENT_PROVIDER_ID, "modelId": "gpt-test"}));
+    let mrules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
+    assert_eq!((&mrules[0]["providerId"], &mrules[1]["config"]["properties"]["supportsToolCall"], &mrules[1]["config"]["properties"]["contextWindow"], &mrules[2]["config"]["properties"]["contextWindow"]), (&json!("other"), &json!(true), &json!(372_000), &json!(272_000)));
+    assert_eq!(inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into())));
+    value["config"]["defaultModelSelection"]["providerId"] = json!("other");
+    write_json(&path, &value);
+    assert_eq!(inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (false, None));
+
+    // Backfill missing maxOutputTokens on manual rules while preserving explicit values.
+    let manual_existing = zcode_manual_fixture(
+        &["custom-unknown-model", "custom-unknown-other"],
+        &["custom-unknown-model", "custom-unknown-other"],
+        json!([
+            {"providerId":"cpa-gui","modelId":"custom-unknown-model","config":{"enabled":true,"optionSpecs":{"reasoningLevel":{"values":["low","high"],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":128000}}},
+            {"providerId":"cpa-gui","modelId":"custom-unknown-other","config":{"enabled":true,"optionSpecs":{"maxOutputTokens":{"max":96000},"reasoningLevel":{"values":["low"],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":128000}}}
+        ]),
     );
+    let (_, backfilled) = zcode_cfg(Some(&manual_existing), BASE_V1, "custom-unknown-model", &test_agent_models(&["custom-unknown-model", "custom-unknown-other"]));
+    assert_eq!(zcode_rule(&backfilled, "manualProviderModelRules", "custom-unknown-model")["config"]["optionSpecs"]["maxOutputTokens"], json!({"max": 128_000}));
+    assert_eq!(zcode_rule(&backfilled, "manualProviderModelRules", "custom-unknown-other")["config"]["optionSpecs"]["maxOutputTokens"], json!({"max": 96_000}));
+    assert!(backfilled["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap().is_empty());
 
-    let mut normalized = value;
-    normalized["config"]["defaultModelSelection"]["providerId"] = serde_json::json!("other");
-    fs::write(&path, serde_json::to_string_pretty(&normalized).unwrap()).unwrap();
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (false, None)
+    // Omit non-positive contextWindow/maxOutputTokens for smart provider rules.
+    let (_, non_pos) = zcode_cfg(None, BASE_V1, "gpt-image-test", &[model_opt("gpt-image-test").ctx(Some(0))]);
+    let img_rule = zcode_rule(&non_pos, "providerModelRules", "gpt-image-test");
+    assert!(img_rule["config"]["properties"].get("contextWindow").is_none());
+    assert!(img_rule["config"].get("optionSpecs").and_then(|s| s.get("maxOutputTokens")).is_none());
+
+    // Repair zero token limits in manual rules.
+    let zero_existing = zcode_manual_fixture(
+        &["custom-image-model"], &["custom-image-model"],
+        json!([{"providerId":"cpa-gui","modelId":"custom-image-model","config":{"enabled":true,"optionSpecs":{"maxOutputTokens":{"max":0},"reasoningLevel":{"values":["low"],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":0}}}]),
     );
-    fs::remove_dir_all(home).unwrap();
-}
+    let (_, repaired_zero) = zcode_cfg(Some(&zero_existing), BASE_V1, "custom-image-model", &test_agent_models(&["custom-image-model"]));
+    let zrule = zcode_rule(&repaired_zero, "manualProviderModelRules", "custom-image-model");
+    assert!(zrule["config"]["optionSpecs"]["maxOutputTokens"]["max"].as_u64().unwrap() > 0);
+    assert!(zrule["config"]["properties"]["contextWindow"].as_u64().unwrap() > 0);
 
-#[test]
-fn zcode_agent_config_backfills_manual_rule_max_output_tokens() {
-    // ZCode rejects the whole provider config when a manual model rule omits
-    // optionSpecs.maxOutputTokens, so the writer must backfill the fallback
-    // while preserving values the user already configured.
-    let models = test_agent_models(&["custom-unknown-model", "custom-unknown-other"]);
-    let existing = r#"{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"cpa-gui","providerName":"EasyCLIProxyAPI","enabled":true,"config":{"group":"standard-personal","access":{"type":"api-key","apiKey":"old"},"api":{"type":"anthropic-messages","baseUrl":"http://127.0.0.1:8317/v1"},"personalModelIds":["custom-unknown-model","custom-unknown-other"],"modelOrder":["custom-unknown-model","custom-unknown-other"]}}]},"modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[{"providerId":"cpa-gui","modelId":"custom-unknown-model","config":{"enabled":true,"optionSpecs":{"reasoningLevel":{"values":["low","high"],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":128000}}},{"providerId":"cpa-gui","modelId":"custom-unknown-other","config":{"enabled":true,"optionSpecs":{"maxOutputTokens":{"max":96000},"reasoningLevel":{"values":["low"],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":128000}}}]}}}"#;
-    let rendered = build_zcode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "custom-unknown-model",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let manual_rules = value["config"]["modelConfigRules"]["manualProviderModelRules"].as_array().unwrap();
-    let backfilled = manual_rules.iter().find(|rule| rule["modelId"] == "custom-unknown-model").unwrap();
-    assert_eq!(backfilled["config"]["optionSpecs"]["maxOutputTokens"], serde_json::json!({ "max": 128_000 }));
-    let preserved = manual_rules.iter().find(|rule| rule["modelId"] == "custom-unknown-other").unwrap();
-    assert_eq!(preserved["config"]["optionSpecs"]["maxOutputTokens"], serde_json::json!({ "max": 96000 }));
-    // Provider (smart) rules keep maxOutputTokens optional in ZCode's schema.
-    let provider_rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    assert!(provider_rules.is_empty());
-}
-
-#[test]
-fn zcode_agent_config_omits_non_positive_context_and_max_output_tokens() {
-    // ZCode validates contextWindow and optionSpecs.maxOutputTokens.max as positive
-    // integers. A single non-positive value makes ZCode reject the whole personal
-    // provider config and fall back to an empty in-memory config, so every custom
-    // provider disappears from the model picker. Models such as image generators
-    // report no limits, which must be omitted instead of written as 0.
-    let home = agent_test_home("zcode-non-positive-limits");
-    let path = home.join(".zcode/v2/provider_config.json");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut models = test_agent_models(&["gpt-image-test"]);
-    models[0].context_window = Some(0);
-    let rendered = build_zcode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-image-test",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    let rule = rules.iter().find(|rule| rule["modelId"] == "gpt-image-test").unwrap();
-    assert!(
-        rule["config"]["properties"].get("contextWindow").is_none(),
-        "non-positive contextWindow must be omitted: {:?}",
-        rule
-    );
-    assert!(
-        rule["config"]
-            .get("optionSpecs")
-            .and_then(|specs| specs.get("maxOutputTokens"))
-            .is_none(),
-        "unknown maxOutputTokens must be omitted for provider rules: {:?}",
-        rule
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn zcode_agent_config_repairs_zero_manual_token_limits() {
-    // A manual rule that already carries max: 0 / contextWindow: 0 (for example,
-    // persisted by an earlier sync) must be repaired to positive values; otherwise
-    // ZCode discards the whole provider config on the next load.
-    let models = test_agent_models(&["custom-image-model"]);
-    let existing = r#"{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"cpa-gui","providerName":"EasyCLIProxyAPI","enabled":true,"config":{"group":"standard-personal","access":{"type":"api-key","apiKey":"old"},"api":{"type":"anthropic-messages","baseUrl":"http://127.0.0.1:8317/v1"},"personalModelIds":["custom-image-model"],"modelOrder":["custom-image-model"]}}]},"modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[{"providerId":"cpa-gui","modelId":"custom-image-model","config":{"enabled":true,"optionSpecs":{"maxOutputTokens":{"max":0},"reasoningLevel":{"values":["low"],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":0}}}]}}}"#;
-    let rendered = build_zcode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "custom-image-model",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let rules = value["config"]["modelConfigRules"]["manualProviderModelRules"].as_array().unwrap();
-    let rule = rules.iter().find(|rule| rule["modelId"] == "custom-image-model").unwrap();
-    let max = rule["config"]["optionSpecs"]["maxOutputTokens"]["max"].as_u64().unwrap();
-    assert!(max > 0, "manual maxOutputTokens.max must be positive, got {max}");
-    let context_window = rule["config"]["properties"]["contextWindow"].as_u64().unwrap();
-    assert!(context_window > 0, "manual contextWindow must be positive, got {context_window}");
-}
-
-#[test]
-fn zcode_reasoning_levels_are_deduplicated_and_trimmed() {
-    let levels = vec![
-        "low".to_string(),
-        " low ".to_string(),
-        String::new(),
-        "high".to_string(),
-        "low".to_string(),
-    ];
-    assert_eq!(
-        crate::zcode::sanitize_reasoning_levels(&levels),
-        vec!["low".to_string(), "high".to_string()]
-    );
-}
-
-#[test]
-fn zcode_agent_config_prunes_removed_models_without_reordering() {
-    // Disabled or deleted gateway models vanish from /v1/models but used to
-    // stay in personalModelIds/modelOrder forever, so ZCode kept listing them.
-    let models = test_agent_models(&["live-a", "live-b"]);
-    let existing = r#"{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"cpa-gui","providerName":"EasyCLIProxyAPI","enabled":true,"config":{"group":"standard-personal","access":{"type":"api-key","apiKey":"old"},"api":{"type":"anthropic-messages","baseUrl":"http://127.0.0.1:8317/v1"},"personalModelIds":["live-a","gone-b","live-a"],"modelOrder":["gone-b","live-a"]}}]},"modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[]}}}"#;
-    let rendered = build_zcode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "live-a",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let provider = value["config"]["providerConfigRules"]["providerRules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|rule| rule["providerId"] == "cpa-gui")
-        .unwrap();
-    assert_eq!(provider["config"]["modelOrder"], serde_json::json!(["live-a"]));
-    assert_eq!(provider["config"]["personalModelIds"], serde_json::json!(["live-a"]));
-}
-
-#[test]
-fn zcode_agent_config_falls_back_to_an_available_default_model() {
-    let models = test_agent_models(&["live-a", "live-b"]);
-    let rendered = build_zcode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gone-c",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    assert_eq!(value["config"]["defaultModelSelection"]["modelId"], "live-a");
+    // Sanitize reasoning levels, prune removed models without reordering, and fall back to available default.
+    assert_eq!(crate::zcode::sanitize_reasoning_levels(&strs(&["low", " low ", "", "high", "low"])), strs(&["low", "high"]));
+    let live = test_agent_models(&["live-a", "live-b"]);
+    let prune_existing = zcode_manual_fixture(&["live-a", "gone-b", "live-a"], &["gone-b", "live-a"], json!([]));
+    let (_, pruned) = zcode_cfg(Some(&prune_existing), BASE_V1, "live-a", &live);
+    assert_eq!(zcode_provider_cfg(&pruned)["modelOrder"], json!(["live-a"]));
+    assert_eq!(zcode_provider_cfg(&pruned)["personalModelIds"], json!(["live-a"]));
+    let (_, fallback) = zcode_cfg(None, BASE_V1, "gone-c", &live);
+    assert_eq!(fallback["config"]["defaultModelSelection"]["modelId"], "live-a");
 }
 
 #[test]
 fn zcode_agent_config_backfills_empty_manual_reasoning_levels() {
-    // Manual rules must keep a non-empty reasoningLevel.values list; an empty
-    // list makes ZCode reject the whole provider config.
-    let models = test_agent_models(&["manual-empty-reasoning"]);
-    let existing = r#"{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"cpa-gui","providerName":"EasyCLIProxyAPI","enabled":true,"config":{"group":"standard-personal","access":{"type":"api-key","apiKey":"old"},"api":{"type":"anthropic-messages","baseUrl":"http://127.0.0.1:8317/v1"},"personalModelIds":["manual-empty-reasoning"],"modelOrder":["manual-empty-reasoning"]}}]},"modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[{"providerId":"cpa-gui","modelId":"manual-empty-reasoning","config":{"enabled":true,"optionSpecs":{"maxOutputTokens":{"max":128000},"reasoningLevel":{"values":[],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":128000}}}]}}}"#;
-    let rendered = build_zcode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "manual-empty-reasoning",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let rules = value["config"]["modelConfigRules"]["manualProviderModelRules"].as_array().unwrap();
-    let rule = rules.iter().find(|rule| rule["modelId"] == "manual-empty-reasoning").unwrap();
-    let levels = rule["config"]["optionSpecs"]["reasoningLevel"]["values"].as_array().unwrap();
+    let existing = zcode_manual_fixture(
+        &["manual-empty-reasoning"], &["manual-empty-reasoning"],
+        json!([{"providerId":"cpa-gui","modelId":"manual-empty-reasoning","config":{"enabled":true,"optionSpecs":{"maxOutputTokens":{"max":128000},"reasoningLevel":{"values":[],"map":"reasoningLevel == \"none\" ? {} : {}"}},"properties":{"contextWindow":128000}}}]),
+    );
+    let (_, value) = zcode_cfg(Some(&existing), BASE_V1, "manual-empty-reasoning", &test_agent_models(&["manual-empty-reasoning"]));
+    let levels = zcode_rule(&value, "manualProviderModelRules", "manual-empty-reasoning")["config"]["optionSpecs"]["reasoningLevel"]["values"].as_array().unwrap();
     assert!(!levels.is_empty(), "manual reasoningLevel.values must not be empty");
 }
 
 #[test]
-fn zcode_desktop_and_cli_share_the_provider_configuration() {
-    let home = agent_test_home("zcode-shared-provider-config");
+fn zcode_paths_inspection_and_input_defaults() {
+    let home = TestHome::new("zcode-shared-and-paths");
     let paths = agent_config_paths(AgentClient::ZCode, &home);
-    assert_eq!(paths.len(), 1);
-    assert_eq!(paths[0], home.join(".zcode/v2/provider_config.json"));
-    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
-    let models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    let config = build_zcode_agent_config(
-        None,
-        "http://127.0.0.1:8317",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    fs::write(&paths[0], &config).unwrap();
-    assert_eq!(
-        inspect_agent_managed_config(AgentClient::ZCode, &paths, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("gpt-test".to_string()), false)
-    );
+    assert_eq!(paths, vec![home.join(".zcode/v2/provider_config.json")]);
+    let (config, mut changed) = zcode_cfg(None, BASE, "gpt-test", &test_agent_models(&["gpt-test", "deepseek-test"]));
+    write_file(&paths[0], &config);
+    assert_eq!(inspect_agent_managed_config(AgentClient::ZCode, &paths, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into()), false));
+    changed["config"]["defaultModelSelection"]["modelId"] = json!("deepseek-test");
+    write_json(&paths[0], &changed);
+    assert_eq!(inspect_agent_managed_config(AgentClient::ZCode, &paths, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("deepseek-test".into()), false));
+    changed["config"]["defaultModelSelection"]["providerId"] = json!("other");
+    write_json(&paths[0], &changed);
+    assert_eq!(inspect_zcode_agent_config(&paths[0], 8317, DEFAULT_API_KEY).unwrap(), (false, None));
 
-    let mut changed: serde_json::Value = serde_json::from_str(&config).unwrap();
-    changed["config"]["defaultModelSelection"]["modelId"] = serde_json::json!("deepseek-test");
-    fs::write(&paths[0], serde_json::to_string_pretty(&changed).unwrap()).unwrap();
-    assert_eq!(
-        inspect_agent_managed_config(AgentClient::ZCode, &paths, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("deepseek-test".to_string()), false)
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn zcode_config_paths_follow_custom_data_base_dir() {
-    let home = agent_test_home("zcode-custom-data-dir");
-    let settings_dir = home.join(".zcode/v2");
-    fs::create_dir_all(&settings_dir).unwrap();
+    // Custom dataBaseDir and fallback on missing/relative/blank values.
     let custom_root = home.join("custom-zcode-data");
-    fs::write(
-        settings_dir.join("setting.json"),
-        serde_json::json!({ "dataBaseDir": custom_root.to_string_lossy() }).to_string(),
-    )
-    .unwrap();
-    let paths = agent_config_paths(AgentClient::ZCode, &home);
-    assert_eq!(paths.len(), 1);
-    assert_eq!(
-        paths[0],
-        custom_root.join(".zcode/v2/provider_config.json")
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn zcode_config_paths_fall_back_when_custom_dir_is_missing_or_invalid() {
-    let home = agent_test_home("zcode-custom-data-dir-fallback");
-    // No setting.json at all.
-    let paths = agent_config_paths(AgentClient::ZCode, &home);
-    assert_eq!(paths[0], home.join(".zcode/v2/provider_config.json"));
-
-    let settings_dir = home.join(".zcode/v2");
-    fs::create_dir_all(&settings_dir).unwrap();
-    // Relative or empty dataBaseDir values are ignored.
-    fs::write(
-        settings_dir.join("setting.json"),
-        serde_json::json!({ "dataBaseDir": "relative/path" }).to_string(),
-    )
-    .unwrap();
-    let paths = agent_config_paths(AgentClient::ZCode, &home);
-    assert_eq!(paths[0], home.join(".zcode/v2/provider_config.json"));
-
-    fs::write(
-        settings_dir.join("setting.json"),
-        serde_json::json!({ "dataBaseDir": "   " }).to_string(),
-    )
-    .unwrap();
-    let paths = agent_config_paths(AgentClient::ZCode, &home);
-    assert_eq!(paths[0], home.join(".zcode/v2/provider_config.json"));
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn zcode_defaults_to_image_input_and_preserves_explicit_input_settings() {
-    let mut models = test_agent_models(&["custom-alias", "text-only"]);
-    for model in &mut models {
-        model.context_window = None;
-        model.input_modalities = Some(vec!["text".into()]);
+    home.write_json(".zcode/v2/setting.json", &json!({"dataBaseDir": custom_root.to_string_lossy()}));
+    assert_eq!(agent_config_paths(AgentClient::ZCode, &home), vec![custom_root.join(".zcode/v2/provider_config.json")]);
+    for invalid in ["relative/path", "   "] {
+        home.write_json(".zcode/v2/setting.json", &json!({"dataBaseDir": invalid}));
+        assert_eq!(agent_config_paths(AgentClient::ZCode, &home), vec![home.join(".zcode/v2/provider_config.json")]);
     }
-    let render = |existing: Option<&str>| build_zcode_agent_config(
-        existing, "http://127.0.0.1:8317/v1", DEFAULT_API_KEY, "custom-alias", &models,
-    ).unwrap();
-    let rendered = render(None);
-    let mut value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+
+    // Defaults to image input and preserves explicit inputFormat settings.
+    let input_models = vec![
+        model_opt("custom-alias").ctx(None).modalities(&["text"]),
+        model_opt("text-only").ctx(None).modalities(&["text"]),
+    ];
+    let (_, mut value) = zcode_cfg(None, BASE_V1, "custom-alias", &input_models);
     let rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array_mut().unwrap();
     assert_eq!(rules.len(), 2);
-    for rule in rules.iter() {
-        assert_eq!(rule["config"]["properties"]["inputFormat"]["supportsImage"], true);
+    assert!(rules.iter().all(|r| r["config"]["properties"]["inputFormat"]["supportsImage"] == true));
+    rules[1]["config"]["properties"]["inputFormat"] = json!({"supportsImage": false, "supportsVideo": true});
+    let (updated, updated_val) = zcode_cfg(Some(&value.to_string()), BASE_V1, "custom-alias", &input_models);
+    assert_eq!(updated_val["config"]["modelConfigRules"]["providerModelRules"][1]["config"]["properties"]["inputFormat"], json!({"supportsImage": false, "supportsVideo": true}));
+    assert_eq!(zcode_cfg(Some(&updated), BASE_V1, "custom-alias", &input_models).0, updated);
+
+    // Versioned API base URLs and legacy address detection.
+    let vhome = TestHome::new("zcode-versioned-api");
+    let vpaths = agent_config_paths(AgentClient::ZCode, &vhome);
+    let updates = build_agent_updates(AgentClient::ZCode, &vhome, 8317, DEFAULT_API_KEY, "gpt-test", &test_agent_models(&["gpt-test"]), None).unwrap();
+    let mut vval = parse_json(&updates[0].after);
+    assert_eq!(zcode_provider_cfg(&vval)["api"]["baseUrl"], BASE_V1);
+    let fresh = parse_json(&fresh_agent_contents(AgentClient::ZCode, 8317, DEFAULT_API_KEY, "gpt-test").unwrap()[0]);
+    assert_eq!(zcode_provider_cfg(&fresh)["api"]["baseUrl"], BASE_V1);
+    for base_url in [BASE_V1, "http://127.0.0.1:8317/v1/", BASE, "http://127.0.0.1:8317/", "http://127.0.0.1:8318/v1", "http://127.0.0.1:8317/other/v1"] {
+        zcode_provider_cfg_mut(&mut vval)["api"]["baseUrl"] = json!(base_url);
+        write_file(&vpaths[0], vval.to_string());
+        let ok = matches!(base_url.trim_end_matches('/'), "http://127.0.0.1:8317" | "http://127.0.0.1:8317/v1");
+        assert_eq!(inspect_zcode_agent_config(&vpaths[0], 8317, DEFAULT_API_KEY).unwrap(), (ok, Some("gpt-test".into())), "{base_url}");
     }
-    rules[1]["config"]["properties"]["inputFormat"] = serde_json::json!({
-        "supportsImage": false, "supportsVideo": true
-    });
-    let updated = render(Some(&value.to_string()));
-    let value: serde_json::Value = serde_json::from_str(&updated).unwrap();
-    let rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    assert_eq!(rules[1]["config"]["properties"]["inputFormat"], serde_json::json!({
-        "supportsImage": false, "supportsVideo": true
-    }));
-    assert_eq!(render(Some(&updated)), updated);
 }
 
 #[test]
 fn zcode_catalog_editor_preserves_native_rule_fields_and_empty_visibility() {
-    let home = agent_test_home("zcode-catalog-native-fields");
-    let config_dir = zcode_config_directory(&home);
-    fs::create_dir_all(&config_dir).unwrap();
-    let path = config_dir.join(ZCODE_PROVIDER_CONFIG_FILE);
+    let home = TestHome::new("zcode-catalog-native-fields");
+    let path = zcode_config_directory(&home).join(ZCODE_PROVIDER_CONFIG_FILE);
     let models = test_agent_models(&["custom-model"]);
     for section in ["providerModelRules", "manualProviderModelRules"] {
-        let rule = serde_json::json!({
-            "providerId": "cpa-gui",
-            "modelId": "custom-model",
-            "nativeRuleField": "keep",
+        let rule = json!({
+            "providerId": "cpa-gui", "modelId": "custom-model", "nativeRuleField": "keep",
             "config": {
                 "nativeSetting": true,
-                "properties": {
-                    "supportsToolCall": false,
-                    "inputFormat": {"nativeFormat": true},
-                },
-                "optionSpecs": {
-                    "nativeOption": {"values": ["keep"]},
-                    "maxOutputTokens": {"min": 1, "max": 32000},
-                },
-            },
+                "properties": {"supportsToolCall": false, "inputFormat": {"nativeFormat": true}},
+                "optionSpecs": {"nativeOption": {"values": ["keep"]}, "maxOutputTokens": {"min": 1, "max": 32000}}
+            }
         });
-        let mut root = serde_json::json!({
+        let mut root = json!({
             "schemaVersion": 1,
             "config": {
-                "providerConfigRules": {"providerRules": [{
-                    "providerId": "cpa-gui", "config": {},
-                }]},
-                "modelConfigRules": {
-                    "providerModelRules": [], "manualProviderModelRules": [],
-                },
-            },
+                "providerConfigRules": {"providerRules": [{"providerId": "cpa-gui", "config": {}}]},
+                "modelConfigRules": {"providerModelRules": [], "manualProviderModelRules": []}
+            }
         });
-        root["config"]["modelConfigRules"][section] = serde_json::json!([rule]);
-        fs::write(&path, root.to_string()).unwrap();
-        let snapshot = zcode_editor_snapshot(&home, &models).unwrap();
-        assert!(snapshot.models[0].enabled);
-        root["config"]["providerConfigRules"]["providerRules"][0]["config"]["personalModelIds"] = serde_json::json!([]);
-        fs::write(&path, root.to_string()).unwrap();
+        root["config"]["modelConfigRules"][section] = json!([rule]);
+        write_file(&path, root.to_string());
+        assert!(zcode_editor_snapshot(&home, &models).unwrap().models[0].enabled);
+        zcode_provider_cfg_mut(&mut root)["personalModelIds"] = json!([]);
+        write_file(&path, root.to_string());
         let mut snapshot = zcode_editor_snapshot(&home, &models).unwrap();
         assert!(!snapshot.models[0].enabled);
         snapshot.models[0].configuration.supports_image = false;
         snapshot.models[0].configuration.context_window = Some(300_000);
-        let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest {
-            models: snapshot.models,
-            model_order: snapshot.model_order,
-        }).unwrap();
+        let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest { models: snapshot.models, model_order: snapshot.model_order }).unwrap();
         assert!(!saved.models[0].enabled);
-        let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let mut value = read_json(&path);
         let saved_rule = &value["config"]["modelConfigRules"][section][0];
         assert_eq!(saved_rule["nativeRuleField"], rule["nativeRuleField"]);
         assert_eq!(saved_rule["config"]["nativeSetting"], true);
@@ -1987,2035 +971,796 @@ fn zcode_catalog_editor_preserves_native_rule_fields_and_empty_visibility() {
         assert_eq!(saved_rule["config"]["optionSpecs"]["nativeOption"], rule["config"]["optionSpecs"]["nativeOption"]);
         assert_eq!(saved_rule["config"]["optionSpecs"]["maxOutputTokens"]["min"], 1);
         let mut absent_rule = rule.clone();
-        absent_rule["modelId"] = serde_json::json!("temporarily-unavailable");
-        let mut value = value;
+        absent_rule["modelId"] = json!("temporarily-unavailable");
         value["config"]["modelConfigRules"][section].as_array_mut().unwrap().push(absent_rule.clone());
-        value["config"]["providerConfigRules"]["providerRules"][0]["config"]["personalModelIds"] =
-            serde_json::json!(["temporarily-unavailable"]);
-        fs::write(&path, value.to_string()).unwrap();
+        zcode_provider_cfg_mut(&mut value)["personalModelIds"] = json!(["temporarily-unavailable"]);
+        write_file(&path, value.to_string());
         let mut models = saved.models;
         models[0].configuration.max_output_tokens = None;
-        save_zcode_editor(&home, &[], ZCodeCatalogEditorSaveRequest {
-            models,
-            model_order: saved.model_order,
-        }).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        save_zcode_editor(&home, &[], ZCodeCatalogEditorSaveRequest { models, model_order: saved.model_order }).unwrap();
+        let value = read_json(&path);
         let rules = value["config"]["modelConfigRules"][section].as_array().unwrap();
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules.iter().find(|rule| rule["modelId"] == "temporarily-unavailable"), Some(&absent_rule));
-        let saved_rule = rules.iter().find(|rule| rule["modelId"] == "custom-model").unwrap();
+        assert_eq!(rules.iter().find(|r| r["modelId"] == "temporarily-unavailable"), Some(&absent_rule));
+        let saved_rule = zcode_rule(&value, section, "custom-model");
         if section == "manualProviderModelRules" {
-            // ZCode requires maxOutputTokens on manual rules; the writer must
-            // backfill the fallback instead of dropping the field.
-            assert_eq!(saved_rule["config"]["optionSpecs"]["maxOutputTokens"], serde_json::json!({ "max": 128_000 }));
+            assert_eq!(saved_rule["config"]["optionSpecs"]["maxOutputTokens"], json!({"max": 128_000}));
         } else {
             assert!(saved_rule["config"]["optionSpecs"].get("maxOutputTokens").is_none());
         }
-        assert_eq!(value["config"]["providerConfigRules"]["providerRules"][0]["config"]["personalModelIds"],
-            serde_json::json!(["temporarily-unavailable"]));
+        assert_eq!(zcode_provider_cfg(&value)["personalModelIds"], json!(["temporarily-unavailable"]));
     }
-    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
-fn zcode_preserves_catalog_visibility_and_model_order() {
-    let home = agent_test_home("zcode-catalog-visibility-and-order");
+fn zcode_visibility_order_repair_and_disable_default() {
+    let home = TestHome::new("zcode-catalog-visibility");
     let path = home.join(".zcode/v2/provider_config.json");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
     let models = test_agent_models(&["first", "second", "third"]);
-    let render = |existing: Option<&str>, model: &str| build_zcode_agent_config(
-        existing, "http://127.0.0.1:8317/v1", DEFAULT_API_KEY, model, &models,
-    ).unwrap();
-    let initial = render(None, "first");
-    let mut root: serde_json::Value = serde_json::from_str(&initial).unwrap();
-    let provider = &root["config"]["providerConfigRules"]["providerRules"][0]["config"];
-    assert_eq!(provider["personalModelIds"], serde_json::json!(["first", "second", "third"]));
-    assert_eq!(provider["modelOrder"], serde_json::json!(["first", "second", "third"]));
+    let (_, mut root) = zcode_cfg(None, BASE_V1, "first", &models);
+    assert_eq!(zcode_provider_cfg(&root)["personalModelIds"], json!(["first", "second", "third"]));
+    assert_eq!(zcode_provider_cfg(&root)["modelOrder"], json!(["first", "second", "third"]));
 
-    // Updating while keeping an already-enabled default model must keep hidden
-    // models hidden and preserve the user's custom model order.
-    {
-        let provider = &mut root["config"]["providerConfigRules"]["providerRules"][0]["config"];
-        provider["personalModelIds"] = serde_json::json!(["second"]);
-        provider["modelOrder"] = serde_json::json!(["second", "first"]);
+    zcode_provider_cfg_mut(&mut root)["personalModelIds"] = json!(["second"]);
+    zcode_provider_cfg_mut(&mut root)["modelOrder"] = json!(["second", "first"]);
+    let (preserved_text, preserved) = zcode_cfg(Some(&root.to_string()), BASE_V1, "second", &models);
+    assert_eq!(zcode_provider_cfg(&preserved)["personalModelIds"], json!(["second"]));
+    assert_eq!(zcode_provider_cfg(&preserved)["modelOrder"], json!(["second", "first"]));
+    write_file(&path, &preserved_text);
+    assert_eq!(inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("second".into())));
+
+    for (visible, expected_visible) in [(json!(["second"]), json!(["second", "first"])), (json!([]), json!(["first"]))] {
+        zcode_provider_cfg_mut(&mut root)["personalModelIds"] = visible;
+        zcode_provider_cfg_mut(&mut root)["modelOrder"] = json!(["second", "first"]);
+        let (updated_text, updated) = zcode_cfg(Some(&root.to_string()), BASE_V1, "first", &models);
+        assert_eq!(zcode_provider_cfg(&updated)["personalModelIds"], expected_visible);
+        assert_eq!(zcode_provider_cfg(&updated)["modelOrder"], json!(["second", "first"]));
+        write_file(&path, &updated_text);
+        assert_eq!(inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("first".into())));
     }
-    let preserved_text = render(Some(&root.to_string()), "second");
-    let preserved: serde_json::Value = serde_json::from_str(&preserved_text).unwrap();
-    let provider = &preserved["config"]["providerConfigRules"]["providerRules"][0]["config"];
-    assert_eq!(provider["personalModelIds"], serde_json::json!(["second"]));
-    assert_eq!(provider["modelOrder"], serde_json::json!(["second", "first"]));
-    fs::write(&path, &preserved_text).unwrap();
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("second".to_string()))
-    );
 
-    // Applying or repairing with a default model that is missing from
-    // personalModelIds must include only that selected model (not re-enable
-    // other hidden models) so ZCode can load it and status becomes configured.
-    for (visible, expected_visible) in [
-        (serde_json::json!(["second"]), serde_json::json!(["second", "first"])),
-        (serde_json::json!([]), serde_json::json!(["first"])),
-    ] {
-        let provider = &mut root["config"]["providerConfigRules"]["providerRules"][0]["config"];
-        provider["personalModelIds"] = visible;
-        provider["modelOrder"] = serde_json::json!(["second", "first"]);
-        let updated_text = render(Some(&root.to_string()), "first");
-        let updated: serde_json::Value = serde_json::from_str(&updated_text).unwrap();
-        let provider = &updated["config"]["providerConfigRules"]["providerRules"][0]["config"];
-        assert_eq!(provider["personalModelIds"], expected_visible);
-        assert_eq!(provider["modelOrder"], serde_json::json!(["second", "first"]));
-        fs::write(&path, &updated_text).unwrap();
-        assert_eq!(
-            inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-            (true, Some("first".to_string()))
-        );
-    }
-    fs::remove_dir_all(home).unwrap();
-}
+    // Repair missing selected default model into personalModelIds.
+    let broken_models = test_agent_models(&["qwenwork/flash", "glm-5.3-flash", "hidden-model"]);
+    let mut broken = parse_json(&zcode_manual_fixture(&["glm-5.3-flash"], &["glm-5.3-flash", "gone-model"], json!([])));
+    zcode_provider_cfg_mut(&mut broken)["access"]["apiKey"] = json!(DEFAULT_API_KEY);
+    broken["config"]["providerOrder"] = json!(["cpa-gui"]);
+    broken["config"]["defaultModelSelection"] = json!({"providerId": "cpa-gui", "modelId": "qwenwork/flash"});
+    let broken_str = broken.to_string();
+    write_file(&path, &broken_str);
+    assert_eq!(inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (false, Some("qwenwork/flash".into())));
+    let (repaired_str, repaired) = zcode_cfg(Some(&broken_str), BASE_V1, "qwenwork/flash", &broken_models);
+    write_file(&path, &repaired_str);
+    assert_eq!(zcode_provider_cfg(&repaired)["personalModelIds"], json!(["glm-5.3-flash", "qwenwork/flash"]));
+    assert_eq!(zcode_provider_cfg(&repaired)["modelOrder"], json!(["glm-5.3-flash", "qwenwork/flash"]));
+    assert_eq!(inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("qwenwork/flash".into())));
 
-#[test]
-fn zcode_repair_includes_selected_default_model_in_personal_model_ids() {
-    let home = agent_test_home("zcode-repair-selected-default-model");
-    let path = home.join(".zcode/v2/provider_config.json");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let models = test_agent_models(&["qwenwork/flash", "glm-5.3-flash", "hidden-model"]);
-    let broken = serde_json::json!({
-        "schemaVersion": 1,
-        "config": {
-            "providerOrder": ["cpa-gui"],
-            "providerConfigRules": {
-                "providerRules": [{
-                    "providerId": "cpa-gui",
-                    "providerName": "EasyCLIProxyAPI",
-                    "enabled": true,
-                    "config": {
-                        "group": "standard-personal",
-                        "access": { "type": "api-key", "apiKey": DEFAULT_API_KEY },
-                        "api": { "type": "anthropic-messages", "baseUrl": "http://127.0.0.1:8317/v1" },
-                        "personalModelIds": ["glm-5.3-flash"],
-                        "modelOrder": ["glm-5.3-flash", "gone-model"]
-                    }
-                }]
-            },
-            "modelConfigRules": { "providerModelRules": [], "manualProviderModelRules": [] },
-            "defaultModelSelection": {
-                "providerId": "cpa-gui",
-                "modelId": "qwenwork/flash"
-            }
-        }
-    })
-    .to_string();
-    fs::write(&path, &broken).unwrap();
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (false, Some("qwenwork/flash".to_string()))
-    );
-
-    let repaired = build_zcode_agent_config(
-        Some(&broken),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "qwenwork/flash",
-        &models,
-    )
-    .unwrap();
-    fs::write(&path, &repaired).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&repaired).unwrap();
-    let provider = &value["config"]["providerConfigRules"]["providerRules"][0]["config"];
-    assert_eq!(
-        provider["personalModelIds"],
-        serde_json::json!(["glm-5.3-flash", "qwenwork/flash"])
-    );
-    assert_eq!(
-        provider["modelOrder"],
-        serde_json::json!(["glm-5.3-flash", "qwenwork/flash"])
-    );
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("qwenwork/flash".to_string()))
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn zcode_catalog_editor_updates_default_model_when_disabling_active_model() {
-    let home = agent_test_home("zcode-catalog-disable-default");
-    let config_dir = zcode_config_directory(&home);
-    fs::create_dir_all(&config_dir).unwrap();
-    let path = config_dir.join(ZCODE_PROVIDER_CONFIG_FILE);
-    let models = test_agent_models(&["first", "second"]);
-    let initial = build_zcode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "first",
-        &models,
-    )
-    .unwrap();
-    fs::write(&path, &initial).unwrap();
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("first".to_string()))
-    );
-
-    let mut snapshot = zcode_editor_snapshot(&home, &models).unwrap();
-    snapshot.models.iter_mut().find(|m| m.id == "first").unwrap().enabled = false;
-    let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest {
-        models: snapshot.models,
-        model_order: snapshot.model_order,
-    })
-    .unwrap();
+    // Disabling active default model via catalog editor promotes remaining enabled model.
+    let editor_home = TestHome::new("zcode-catalog-disable-default");
+    let epath = zcode_config_directory(&editor_home).join(ZCODE_PROVIDER_CONFIG_FILE);
+    let emodels = test_agent_models(&["first", "second"]);
+    write_file(&epath, zcode_cfg(None, BASE_V1, "first", &emodels).0);
+    assert_eq!(inspect_zcode_agent_config(&epath, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("first".into())));
+    let mut snap = zcode_editor_snapshot(&editor_home, &emodels).unwrap();
+    snap.models.iter_mut().find(|m| m.id == "first").unwrap().enabled = false;
+    let saved = save_zcode_editor(&editor_home, &emodels, ZCodeCatalogEditorSaveRequest { models: snap.models, model_order: snap.model_order }).unwrap();
     assert_eq!(saved.default_model.as_deref(), Some("second"));
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("second".to_string()))
-    );
-    fs::remove_dir_all(home).unwrap();
+    assert_eq!(inspect_zcode_agent_config(&epath, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("second".into())));
 }
 
 #[test]
 fn zcode_catalog_preserves_explicit_context_and_reasoning_settings() {
-    let home = agent_test_home("zcode-explicit-model-settings");
-    let config_dir = zcode_config_directory(&home);
-    fs::create_dir_all(&config_dir).unwrap();
-    let path = config_dir.join(ZCODE_PROVIDER_CONFIG_FILE);
-    let mut models = test_agent_models(&["custom-model"]);
-    models[0].context_window = Some(1_000_000);
-    models[0].reasoning_levels = vec!["low".into(), "high".into()];
+    let home = TestHome::new("zcode-explicit-model-settings");
+    let path = zcode_config_directory(&home).join(ZCODE_PROVIDER_CONFIG_FILE);
+    let models = vec![model_opt("custom-model").ctx(Some(1_000_000)).reasoning(&["low", "high"])];
     for section in ["providerModelRules", "manualProviderModelRules"] {
         for reasoning in [
-            None,
-            Some(serde_json::Value::Null),
-            Some(serde_json::json!({})),
-            Some(serde_json::json!("")),
-            Some(serde_json::json!(false)),
-            Some(serde_json::json!({"values": []})),
-            Some(serde_json::json!({"values": ["disabled"], "map": "native-map"})),
+            None, Some(Value::Null), Some(json!({})), Some(json!("")), Some(json!(false)),
+            Some(json!({"values": []})), Some(json!({"values": ["disabled"], "map": "native-map"})),
         ] {
-            let mut rule = serde_json::json!({
-                "providerId": "cpa-gui", "modelId": "custom-model",
-                "config": {"properties": {"contextWindow": 500000}, "optionSpecs": {}},
-            });
-            if let Some(ref value) = reasoning {
-                rule["config"]["optionSpecs"]["reasoningLevel"] = value.clone();
+            let mut rule = json!({"providerId": "cpa-gui", "modelId": "custom-model", "config": {"properties": {"contextWindow": 500000}, "optionSpecs": {}}});
+            if let Some(ref val) = reasoning {
+                rule["config"]["optionSpecs"]["reasoningLevel"] = val.clone();
             }
-            let mut root = serde_json::json!({
-                "schemaVersion": 1,
-                "config": {"modelConfigRules": {
-                    "providerModelRules": [], "manualProviderModelRules": [],
-                }},
-            });
-            root["config"]["modelConfigRules"][section] = serde_json::json!([rule]);
-            fs::write(&path, root.to_string()).unwrap();
+            let mut root = json!({"schemaVersion": 1, "config": {"modelConfigRules": {"providerModelRules": [], "manualProviderModelRules": []}}});
+            root["config"]["modelConfigRules"][section] = json!([rule]);
+            write_file(&path, root.to_string());
             let snapshot = zcode_editor_snapshot(&home, &models).unwrap();
-            let configuration = &snapshot.models[0].configuration;
-            assert_eq!(configuration.context_window, Some(500_000));
+            let cfg = &snapshot.models[0].configuration;
+            assert_eq!(cfg.context_window, Some(500_000));
             let expected_levels = match reasoning.as_ref() {
                 None => models[0].reasoning_levels.clone(),
-                Some(value) => value.get("values").and_then(serde_json::Value::as_array)
-                    .map(|values| values.iter().filter_map(serde_json::Value::as_str).map(String::from).collect())
+                Some(v) => v.get("values").and_then(Value::as_array)
+                    .map(|vs| vs.iter().filter_map(Value::as_str).map(String::from).collect())
                     .unwrap_or_default(),
             };
-            assert_eq!(configuration.reasoning_levels, expected_levels);
+            assert_eq!(cfg.reasoning_levels, expected_levels);
             if expected_levels.is_empty() {
-                assert_eq!(configuration.reasoning_map, None);
+                assert_eq!(cfg.reasoning_map, None);
             } else if reasoning.is_some() {
-                assert_eq!(configuration.reasoning_map.as_deref(), Some("native-map"));
+                assert_eq!(cfg.reasoning_map.as_deref(), Some("native-map"));
             }
-            let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest {
-                models: snapshot.models, model_order: snapshot.model_order,
-            }).unwrap();
+            let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest { models: snapshot.models, model_order: snapshot.model_order }).unwrap();
             assert_eq!(saved.models[0].configuration.reasoning_levels, expected_levels);
             assert_eq!(saved.models[0].configuration.context_window, Some(500_000));
         }
     }
-    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
-fn zcode_runtime_reasoning_options_upgrade_aliases_and_preserve_native_settings() {
-    let mut models = test_agent_models(&["custom-alias", "unknown-model", "gpt-manual"]);
-    for model in &mut models { model.context_window = None; }
-    let runtime = codex_catalog::parse_runtime_models(&serde_json::json!({"models": [
-        {"slug": "custom-alias", "supported_reasoning_levels": [
-            {"effort": "low"}, "medium", {"effort": " HIGH "}, "high", "xhigh", "invalid"
-        ]},
+fn zcode_fixture_manual_rules_reasoning_and_restore() {
+    let original_val = parse_json(ZCODE_FIXTURE);
+
+    // Runtime reasoning merge, legacy map upgrade, update & restore.
+    let mut models = vec![model_opt("custom-alias").ctx(None), model_opt("unknown-model").ctx(None), model_opt("gpt-manual").ctx(None)];
+    let runtime = codex_catalog::parse_runtime_models(&json!({"models": [
+        {"slug": "custom-alias", "supported_reasoning_levels": [{"effort": "low"}, "medium", {"effort": " HIGH "}, "high", "xhigh", "invalid"]},
         {"slug": "gpt-manual", "supported_reasoning_levels": ["low", "high", "xhigh"]}
     ]})).unwrap();
     codex_catalog::merge_zcode_reasoning_levels(&mut models, &runtime);
-    let original = include_str!("fixtures/zcode-provider-config-3.14.4.json");
-    let render = |existing: &str, models: &[AgentModelOption]| build_zcode_agent_config(
-        Some(existing), "http://127.0.0.1:8317/v1", DEFAULT_API_KEY, "custom-alias", models,
-    ).unwrap();
-    let rendered = render(original, &models);
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    let rule = rules.iter().find(|rule| rule["modelId"] == "custom-alias").unwrap();
-    assert_eq!(rule["config"]["optionSpecs"]["reasoningLevel"]["values"],
-        serde_json::json!(["low", "medium", "high", "xhigh"]));
-    assert_eq!(rule["config"]["optionSpecs"]["reasoningLevel"]["map"], "reasoningLevel == \"none\" || reasoningLevel == \"disabled\" ? {\"thinking\": {\"type\": \"disabled\"}} : {\"thinking\": {\"type\": \"adaptive\"}, \"output_config\": {\"effort\": reasoningLevel}}");
-    let unknown = rules.iter().find(|rule| rule["modelId"] == "unknown-model").unwrap();
+    let (rendered, value) = zcode_cfg(Some(ZCODE_FIXTURE), BASE_V1, "custom-alias", &models);
+    let alias_rule = zcode_rule(&value, "providerModelRules", "custom-alias");
+    assert_eq!(alias_rule["config"]["optionSpecs"]["reasoningLevel"]["values"], json!(["low", "medium", "high", "xhigh"]));
+    assert_eq!(alias_rule["config"]["optionSpecs"]["reasoningLevel"]["map"], "reasoningLevel == \"none\" || reasoningLevel == \"disabled\" ? {\"thinking\": {\"type\": \"disabled\"}} : {\"thinking\": {\"type\": \"adaptive\"}, \"output_config\": {\"effort\": reasoningLevel}}");
+    let unknown = zcode_rule(&value, "providerModelRules", "unknown-model");
     assert_eq!(unknown["config"]["properties"]["inputFormat"]["supportsImage"], true);
     assert!(unknown["config"].get("optionSpecs").is_none());
-    let original_value: serde_json::Value = serde_json::from_str(original).unwrap();
-    assert_eq!(value["config"]["modelConfigRules"]["manualProviderModelRules"],
-        original_value["config"]["modelConfigRules"]["manualProviderModelRules"]);
-    assert_eq!(render(&rendered, &models), rendered);
+    assert_eq!(value["config"]["modelConfigRules"]["manualProviderModelRules"], original_val["config"]["modelConfigRules"]["manualProviderModelRules"]);
+    assert_eq!(zcode_cfg(Some(&rendered), BASE_V1, "custom-alias", &models).0, rendered);
 
     let mut legacy = value.clone();
-    let rules = legacy["config"]["modelConfigRules"]["providerModelRules"].as_array_mut().unwrap();
-    let rule = rules.iter_mut().find(|rule| rule["modelId"] == "custom-alias").unwrap();
-    rule["config"]["optionSpecs"]["reasoningLevel"]["map"] = serde_json::json!(
-        "reasoningLevel == \"none\" ? {\"thinking\": {\"type\": \"disabled\"}} : {\"thinking\": {\"type\": \"adaptive\"}, \"output_config\": {\"effort\": reasoningLevel}}"
-    );
-    assert_eq!(render(&legacy.to_string(), &models), rendered);
+    legacy["config"]["modelConfigRules"]["providerModelRules"].as_array_mut().unwrap()
+        .iter_mut().find(|r| r["modelId"] == "custom-alias").unwrap()["config"]["optionSpecs"]["reasoningLevel"]["map"] =
+        json!("reasoningLevel == \"none\" ? {\"thinking\": {\"type\": \"disabled\"}} : {\"thinking\": {\"type\": \"adaptive\"}, \"output_config\": {\"effort\": reasoningLevel}}");
+    assert_eq!(zcode_cfg(Some(&legacy.to_string()), BASE_V1, "custom-alias", &models).0, rendered);
+    models[0].reasoning_levels = strs(&["low", "high"]);
+    let (_, updated) = zcode_cfg(Some(&rendered), BASE_V1, "custom-alias", &models);
+    assert_eq!(zcode_rule(&updated, "providerModelRules", "custom-alias")["config"]["optionSpecs"]["reasoningLevel"]["values"], json!(["low", "high"]));
+    let restored = build_restored_zcode_provider_config(&rendered, Some(ZCODE_FIXTURE)).unwrap().unwrap();
+    assert_eq!(parse_json(&restored), original_val);
 
-    models[0].reasoning_levels = vec!["low".into(), "high".into()];
-    let updated: serde_json::Value = serde_json::from_str(&render(&rendered, &models)).unwrap();
-    let rules = updated["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    let rule = rules.iter().find(|rule| rule["modelId"] == "custom-alias").unwrap();
-    assert_eq!(rule["config"]["optionSpecs"]["reasoningLevel"]["values"], serde_json::json!(["low", "high"]));
+    // Manual rules preserved + reject unknown schemaVersion.
+    let manual_only = json!({"schemaVersion": 1, "config": {
+        "providerConfigRules": {"providerRules": []},
+        "modelConfigRules": {"providerModelRules": [], "manualProviderModelRules": original_val["config"]["modelConfigRules"]["manualProviderModelRules"]}
+    }}).to_string();
+    let (_, mval) = zcode_cfg(Some(&manual_only), BASE_V1, "gpt-manual", &[model_opt("gpt-manual"), model_opt("without-context").ctx(None)]);
+    let prules = mval["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
+    assert_eq!(prules.len(), 1);
+    assert_eq!(prules[0]["modelId"], "without-context");
+    assert_eq!(prules[0]["config"]["properties"]["inputFormat"]["supportsImage"], true);
+    assert_eq!(mval["config"]["modelConfigRules"]["manualProviderModelRules"][0]["config"]["properties"]["inputFormat"]["supportsImage"], true);
+    assert_eq!(mval["config"]["modelConfigRules"]["manualProviderModelRules"][0]["config"]["properties"]["contextWindow"], 200_000);
+    assert!(build_zcode_agent_config(Some(r#"{"schemaVersion":2,"config":{}}"#), BASE_V1, DEFAULT_API_KEY, "gpt-manual", &test_agent_models(&["gpt-manual"])).is_err());
 
-    let restored = build_restored_zcode_provider_config(&rendered, Some(original)).unwrap().unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&restored).unwrap(), original_value);
-}
-
-#[test]
-fn zcode_preserves_manual_model_rules_and_rejects_unknown_schema_versions() {
-    let fixture: serde_json::Value = serde_json::from_str(
-        include_str!("fixtures/zcode-provider-config-3.14.4.json"),
-    ).unwrap();
-    let existing = serde_json::json!({
-        "schemaVersion": 1,
-        "config": {
-            "providerConfigRules": {"providerRules": []},
-            "modelConfigRules": {
-                "providerModelRules": [],
-                "manualProviderModelRules": fixture["config"]["modelConfigRules"]["manualProviderModelRules"],
-            },
-        },
-    });
-    let mut models = test_agent_models(&["gpt-manual", "without-context"]);
-    models[1].context_window = None;
-    let rendered = build_zcode_agent_config(
-        Some(&existing.to_string()),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-manual",
-        &models,
-    ).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let rules = value["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
-    assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0]["modelId"], "without-context");
-    assert_eq!(rules[0]["config"]["properties"]["inputFormat"]["supportsImage"], true);
-    let manual = &value["config"]["modelConfigRules"]["manualProviderModelRules"][0];
-    assert_eq!(manual["config"]["properties"]["inputFormat"]["supportsImage"], true);
-    assert_eq!(manual["config"]["properties"]["contextWindow"], 200_000);
-    assert!(build_zcode_agent_config(
-        Some(r#"{"schemaVersion":2,"config":{}}"#),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-manual",
-        &test_agent_models(&["gpt-manual"]),
-    ).is_err());
-}
-
-#[test]
-fn zcode_latest_manual_rules_preserve_required_fields_without_runtime_context() {
-    let existing = include_str!("fixtures/zcode-provider-config-3.14.4.json");
-    let original: serde_json::Value = serde_json::from_str(existing).unwrap();
-    let mut models = test_agent_models(&["gpt-manual", "gpt-test"]);
-    for option in &mut models {
-        option.context_window = None;
-    }
-    let rendered = build_zcode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-manual",
-        &models,
-    ).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    assert_eq!(
-        value["config"]["modelConfigRules"]["manualProviderModelRules"],
-        original["config"]["modelConfigRules"]["manualProviderModelRules"],
-    );
-    assert_eq!(value["config"]["defaultModelSelection"], original["config"]["defaultModelSelection"]);
-    let smart = &value["config"]["modelConfigRules"]["providerModelRules"][1];
+    // Without runtime context, required manual fields stay intact and idempotent.
+    let no_ctx = vec![model_opt("gpt-manual").ctx(None), model_opt("gpt-test").ctx(None)];
+    let (no_ctx_raw, no_ctx_val) = zcode_cfg(Some(ZCODE_FIXTURE), BASE_V1, "gpt-manual", &no_ctx);
+    assert_eq!(no_ctx_val["config"]["modelConfigRules"]["manualProviderModelRules"], original_val["config"]["modelConfigRules"]["manualProviderModelRules"]);
+    assert_eq!(no_ctx_val["config"]["defaultModelSelection"], original_val["config"]["defaultModelSelection"]);
+    let smart = &no_ctx_val["config"]["modelConfigRules"]["providerModelRules"][1];
     assert!(smart["config"]["properties"].get("contextWindow").is_none());
     assert_eq!(smart["config"]["properties"]["supportsToolCall"], true);
-    assert_eq!(
-        build_zcode_agent_config(
-            Some(&rendered), "http://127.0.0.1:8317/v1", DEFAULT_API_KEY, "gpt-manual", &models,
-        ).unwrap(),
-        rendered,
-    );
+    assert_eq!(zcode_cfg(Some(&no_ctx_raw), BASE_V1, "gpt-manual", &no_ctx).0, no_ctx_raw);
+
+    // Updating manual context preserves native options and restore keeps user edits to other providers.
+    let (_, mut ctx_val) = zcode_cfg(Some(ZCODE_FIXTURE), BASE_V1, "gpt-manual", &[model_opt("gpt-manual").ctx(Some(372_000)), model_opt("gpt-test")]);
+    let mut expected_manual = original_val["config"]["modelConfigRules"]["manualProviderModelRules"].clone();
+    expected_manual[0]["config"]["properties"]["contextWindow"] = json!(372_000);
+    assert_eq!(ctx_val["config"]["modelConfigRules"]["manualProviderModelRules"], expected_manual);
+    assert_eq!(ctx_val["config"]["defaultModelSelection"], original_val["config"]["defaultModelSelection"]);
+    assert_eq!(ctx_val["config"]["providerConfigRules"]["providerRules"][0], original_val["config"]["providerConfigRules"]["providerRules"][0]);
+    assert_eq!(ctx_val["config"]["providerConfigRules"]["providerRules"][1]["config"]["api"]["headers"], original_val["config"]["providerConfigRules"]["providerRules"][1]["config"]["api"]["headers"]);
+    ctx_val["config"]["providerConfigRules"]["providerRules"][0]["providerName"] = json!("Renamed in ZCode");
+    let restored2 = parse_json(&build_restored_zcode_provider_config(&ctx_val.to_string(), Some(ZCODE_FIXTURE)).unwrap().unwrap());
+    let mut expected_restored = original_val;
+    expected_restored["config"]["providerConfigRules"]["providerRules"][0]["providerName"] = json!("Renamed in ZCode");
+    assert_eq!(restored2, expected_restored);
 }
 
 #[test]
-fn zcode_latest_manual_rules_update_context_and_restore_without_losing_native_options() {
-    let existing = include_str!("fixtures/zcode-provider-config-3.14.4.json");
-    let original: serde_json::Value = serde_json::from_str(existing).unwrap();
-    let mut models = test_agent_models(&["gpt-manual", "gpt-test"]);
-    models[0].context_window = Some(372_000);
-    let rendered = build_zcode_agent_config(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-manual",
-        &models,
+fn kimi_grok_openclaw_and_hermes_configs_and_restore() {
+    use toml_edit::{value as tv, DocumentMut as Doc};
+
+    let home = TestHome::new("kimi-grok-configs");
+    let models = vec![model_opt("gpt-test").ctx(Some(1_048_576)), model_opt("deepseek-test").ctx(Some(131_072))];
+
+    let kimi_raw = build_kimi_code_agent_config(
+        Some("theme = \"dark\"\n\n[providers.other]\ntype = \"openai\"\nbase_url = \"https://example.com/v1\"\n\n[models.\"other/model\"]\nprovider = \"other\"\nmodel = \"model\"\n"),
+        BASE_V1, DEFAULT_API_KEY, "gpt-test", &models,
     ).unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    let mut expected_manual = original["config"]["modelConfigRules"]["manualProviderModelRules"].clone();
-    expected_manual[0]["config"]["properties"]["contextWindow"] = serde_json::json!(372_000);
-    assert_eq!(value["config"]["modelConfigRules"]["manualProviderModelRules"], expected_manual);
-    assert_eq!(value["config"]["defaultModelSelection"], original["config"]["defaultModelSelection"]);
-    assert_eq!(
-        value["config"]["providerConfigRules"]["providerRules"][0],
-        original["config"]["providerConfigRules"]["providerRules"][0],
-    );
-    assert_eq!(
-        value["config"]["providerConfigRules"]["providerRules"][1]["config"]["api"]["headers"],
-        original["config"]["providerConfigRules"]["providerRules"][1]["config"]["api"]["headers"],
-    );
-    // Restoring CPA must not undo later edits made in ZCode to another provider.
-    value["config"]["providerConfigRules"]["providerRules"][0]["providerName"] = serde_json::json!("Renamed in ZCode");
-    let restored = build_restored_zcode_provider_config(
-        &value.to_string(), Some(existing),
-    ).unwrap().unwrap();
-    let restored: serde_json::Value = serde_json::from_str(&restored).unwrap();
-    let mut expected = original;
-    expected["config"]["providerConfigRules"]["providerRules"][0]["providerName"] = serde_json::json!("Renamed in ZCode");
-    assert_eq!(restored, expected);
-}
+    let kimi_path = home.write(".kimi-code/config.toml", &kimi_raw);
+    let kv = toml_val(&kimi_raw);
+    assert_eq!(kv["theme"].as_str(), Some("dark"));
+    assert_eq!(kv["providers"]["other"]["base_url"].as_str(), Some("https://example.com/v1"));
+    assert_eq!(kv["default_model"].as_str(), Some("cpa-gui/gpt-test"));
+    assert_eq!(kv["providers"][MANAGED_AGENT_PROVIDER_ID]["type"].as_str(), Some("openai"));
+    assert_eq!(kv["providers"][MANAGED_AGENT_PROVIDER_ID]["base_url"].as_str(), Some(BASE_V1));
+    assert_eq!(kv["models"]["cpa-gui/gpt-test"]["capabilities"].as_array().unwrap()[0].as_str(), Some("tool_use"));
+    assert_eq!(kv["models"]["cpa-gui/gpt-test"]["max_context_size"].as_integer(), Some(1_048_576));
+    assert_eq!(kv["models"]["cpa-gui/deepseek-test"]["max_context_size"].as_integer(), Some(131_072));
+    assert_eq!(inspect_kimi_code_agent_config(&kimi_path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into())));
 
-#[test]
-fn zcode_versioned_api_configuration_and_legacy_addresses_are_detected() {
-    let home = agent_test_home("zcode-versioned-api");
-    let paths = agent_config_paths(AgentClient::ZCode, &home);
-    let updates = build_agent_updates(
-        AgentClient::ZCode, &home, 8317, DEFAULT_API_KEY, "gpt-test",
-        &test_agent_models(&["gpt-test"]), None,
+    let grok_raw = build_grok_build_agent_config(
+        Some("theme = \"dark\"\n\n[models]\ndefault = \"other\"\n\n[model.other]\nmodel = \"other-model\"\nbase_url = \"https://example.com/v1\"\napi_key = \"other-key\"\n"),
+        BASE_V1, DEFAULT_API_KEY, "gpt-test", &models,
     ).unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&updates[0].after).unwrap();
-    assert_eq!(
-        value["config"]["providerConfigRules"]["providerRules"][0]["config"]["api"]["baseUrl"],
-        "http://127.0.0.1:8317/v1",
-    );
-    let fresh = fresh_agent_contents(AgentClient::ZCode, 8317, DEFAULT_API_KEY, "gpt-test").unwrap();
-    let fresh: serde_json::Value = serde_json::from_str(&fresh[0]).unwrap();
-    assert_eq!(
-        fresh["config"]["providerConfigRules"]["providerRules"][0]["config"]["api"]["baseUrl"],
-        "http://127.0.0.1:8317/v1",
-    );
-    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
-    for base_url in [
-        "http://127.0.0.1:8317/v1",
-        "http://127.0.0.1:8317/v1/",
-        "http://127.0.0.1:8317",
-        "http://127.0.0.1:8317/",
-        "http://127.0.0.1:8318/v1",
-        "http://127.0.0.1:8317/other/v1",
-    ] {
-        value["config"]["providerConfigRules"]["providerRules"][0]["config"]["api"]["baseUrl"] = serde_json::json!(base_url);
-        fs::write(&paths[0], value.to_string()).unwrap();
-        assert_eq!(
-            inspect_zcode_agent_config(&paths[0], 8317, DEFAULT_API_KEY).unwrap(),
-            (matches!(base_url.trim_end_matches('/'), "http://127.0.0.1:8317" | "http://127.0.0.1:8317/v1"), Some("gpt-test".to_string())),
-            "{base_url}",
-        );
-    }
-    fs::remove_dir_all(home).unwrap();
-}
+    let grok_path = home.write(".grok/config.toml", &grok_raw);
+    let gv = toml_val(&grok_raw);
+    assert_eq!(gv["theme"].as_str(), Some("dark"));
+    assert_eq!(gv["model"]["other"]["model"].as_str(), Some("other-model"));
+    assert_eq!(gv["models"]["default"].as_str(), Some("cpa-gui/gpt-test"));
+    assert_eq!(gv["model"]["cpa-gui/gpt-test"]["base_url"].as_str(), Some(BASE_V1));
+    assert_eq!(gv["model"]["cpa-gui/gpt-test"]["api_backend"].as_str(), Some("chat_completions"));
+    assert_eq!(gv["model"]["cpa-gui/gpt-test"]["context_window"].as_integer(), Some(1_048_576));
+    assert_eq!(gv["model"]["cpa-gui/deepseek-test"]["context_window"].as_integer(), Some(131_072));
+    assert_eq!(inspect_grok_build_agent_config(&grok_path, 8317, DEFAULT_API_KEY).unwrap(), (true, Some("gpt-test".into())));
 
-#[test]
-fn zcode_inspection_requires_the_default_model_to_belong_to_the_managed_provider() {
-    let home = agent_test_home("zcode-default-model-inspection");
-    let path = home.join(".zcode/v2/provider_config.json");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let rendered = build_zcode_agent_config(
-        None,
-        "http://127.0.0.1:8317",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &test_agent_models(&["gpt-test"]),
-    )
-    .unwrap();
-    let mut value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    value["config"]["defaultModelSelection"]["providerId"] = serde_json::json!("other");
-    fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    let restore_models = test_agent_models(&["gpt-test", "deepseek-test"]);
+    let kimi_orig = "default_model = \"cpa-gui/original\"\n\n[providers.cpa-gui]\ntype = \"openai_responses\"\nbase_url = \"https://original.example/v1\"\napi_key = \"original-key\"\n\n[models.\"cpa-gui/original\"]\nprovider = \"cpa-gui\"\nmodel = \"original\"\n";
+    let mut kimi_rt = build_kimi_code_agent_config(Some(kimi_orig), BASE_V1, DEFAULT_API_KEY, "gpt-test", &restore_models).unwrap().parse::<Doc>().unwrap();
+    kimi_rt.as_table_mut().insert("runtime_added", tv(true));
+    kimi_rt["providers"][MANAGED_AGENT_PROVIDER_ID].as_table_mut().unwrap().insert("runtime_custom", tv("keep"));
+    let kr = toml_val(&build_restored_kimi_code_config(&kimi_rt.to_string(), Some(kimi_orig)).unwrap().unwrap());
+    assert_eq!(kr["default_model"].as_str(), Some("cpa-gui/original"));
+    assert_eq!(kr["runtime_added"].as_bool(), Some(true));
+    assert_eq!(kr["providers"][MANAGED_AGENT_PROVIDER_ID]["type"].as_str(), Some("openai_responses"));
+    assert_eq!(kr["providers"][MANAGED_AGENT_PROVIDER_ID]["runtime_custom"].as_str(), Some("keep"));
+    assert!(kr["models"].get("cpa-gui/gpt-test").is_none());
+    assert_eq!(kr["models"]["cpa-gui/original"]["model"].as_str(), Some("original"));
 
-    assert_eq!(
-        inspect_zcode_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (false, None)
-    );
-    fs::remove_dir_all(home).unwrap();
-}
+    let grok_orig = "[models]\ndefault = \"cpa-gui/original\"\n\n[model.\"cpa-gui/original\"]\nmodel = \"original\"\nbase_url = \"https://original.example/v1\"\napi_key = \"original-key\"\n";
+    let mut grok_rt = build_grok_build_agent_config(Some(grok_orig), BASE_V1, DEFAULT_API_KEY, "gpt-test", &restore_models).unwrap().parse::<Doc>().unwrap();
+    grok_rt.as_table_mut().insert("runtime_added", tv(true));
+    let gr = toml_val(&build_restored_grok_build_config(&grok_rt.to_string(), Some(grok_orig)).unwrap().unwrap());
+    assert_eq!(gr["models"]["default"].as_str(), Some("cpa-gui/original"));
+    assert_eq!(gr["runtime_added"].as_bool(), Some(true));
+    assert!(gr["model"].get("cpa-gui/gpt-test").is_none());
+    assert_eq!(gr["model"]["cpa-gui/original"]["base_url"].as_str(), Some("https://original.example/v1"));
 
-#[test]
-fn kimi_code_config_preserves_existing_tables_and_uses_openai_provider() {
-    let home = agent_test_home("kimi-code-agent-config");
-    let path = home.join(".kimi-code/config.toml");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    models[0].context_window = Some(1_048_576);
-    models[1].context_window = Some(131_072);
-    let rendered = build_kimi_code_agent_config(
-        Some(
-            r#"theme = "dark"
+    // OpenClaw JSON5 + comments + maxTokens preservation.
+    let mut oc_models = test_agent_models(&["gpt-test", "deepseek-test"]);
+    oc_models[0].input_modalities = Some(strs(&["text", "image"]));
+    oc_models[0].harness_metadata = Some(json!({"maxTokens": 65536}));
+    oc_models[1].harness_metadata = Some(json!({"maxTokens": 32768}));
+    let oc_raw = build_openclaw_agent_config(
+        Some("// keep this comment\n{ theme: 'dark', models: { mode: 'merge', providers: { 'cpa-gui': { custom: 'keep', models: [{ id: 'deepseek-test', maxTokens: 16384 }] } } } }"),
+        BASE_V1, DEFAULT_API_KEY, "gpt-test", &oc_models,
+    ).unwrap();
+    let ocv: Value = json5::from_str(&oc_raw).unwrap();
+    assert!(oc_raw.contains("// keep this comment"));
+    assert_eq!(ocv["theme"], "dark");
+    assert_eq!(ocv["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["custom"], "keep");
+    assert_eq!(ocv["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["api"], "openai-completions");
+    assert_eq!(ocv["agents"]["defaults"]["model"]["primary"], "cpa-gui/gpt-test");
+    let oc_list = ocv["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["models"].as_array().unwrap();
+    assert_eq!(oc_list.len(), 2);
+    assert_eq!(oc_list[0]["input"], json!(["text", "image"]));
+    assert_eq!(oc_list[0]["maxTokens"], 65536);
+    assert!(oc_list[1].get("input").is_none());
+    assert_eq!(oc_list[1]["maxTokens"], 16384);
+    assert!(ocv["agents"]["defaults"]["models"]["cpa-gui/gpt-test"].is_object());
+    assert!(ocv["agents"]["defaults"]["models"]["cpa-gui/deepseek-test"].is_object());
 
-[providers.other]
-type = "openai"
-base_url = "https://example.com/v1"
-
-[models."other/model"]
-provider = "other"
-model = "model"
-"#,
-        ),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    fs::write(&path, &rendered).unwrap();
-    let value: toml::Value = toml::from_str(&rendered).unwrap();
-
-    assert_eq!(value["theme"].as_str(), Some("dark"));
-    assert_eq!(
-        value["providers"]["other"]["base_url"].as_str(),
-        Some("https://example.com/v1")
-    );
-    assert_eq!(value["default_model"].as_str(), Some("cpa-gui/gpt-test"));
-    assert_eq!(
-        value["providers"][MANAGED_AGENT_PROVIDER_ID]["type"].as_str(),
-        Some("openai")
-    );
-    assert_eq!(
-        value["providers"][MANAGED_AGENT_PROVIDER_ID]["base_url"].as_str(),
-        Some("http://127.0.0.1:8317/v1")
-    );
-    assert_eq!(
-        value["models"]["cpa-gui/gpt-test"]["capabilities"]
-            .as_array()
-            .unwrap()[0]
-            .as_str(),
-        Some("tool_use")
-    );
-    assert_eq!(
-        value["models"]["cpa-gui/gpt-test"]["max_context_size"].as_integer(),
-        Some(1_048_576)
-    );
-    assert_eq!(
-        value["models"]["cpa-gui/deepseek-test"]["max_context_size"].as_integer(),
-        Some(131_072)
-    );
-    assert_eq!(
-        inspect_kimi_code_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("gpt-test".to_string()))
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn grok_build_config_preserves_existing_models_and_uses_chat_completions() {
-    let home = agent_test_home("grok-build-agent-config");
-    let path = home.join(".grok/config.toml");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    models[0].context_window = Some(1_048_576);
-    models[1].context_window = Some(131_072);
-    let rendered = build_grok_build_agent_config(
-        Some(
-            r#"theme = "dark"
-
-[models]
-default = "other"
-
-[model.other]
-model = "other-model"
-base_url = "https://example.com/v1"
-api_key = "other-key"
-"#,
-        ),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    fs::write(&path, &rendered).unwrap();
-    let value: toml::Value = toml::from_str(&rendered).unwrap();
-
-    assert_eq!(value["theme"].as_str(), Some("dark"));
-    assert_eq!(
-        value["model"]["other"]["model"].as_str(),
-        Some("other-model")
-    );
-    assert_eq!(
-        value["models"]["default"].as_str(),
-        Some("cpa-gui/gpt-test")
-    );
-    assert_eq!(
-        value["model"]["cpa-gui/gpt-test"]["base_url"].as_str(),
-        Some("http://127.0.0.1:8317/v1")
-    );
-    assert_eq!(
-        value["model"]["cpa-gui/gpt-test"]["api_backend"].as_str(),
-        Some("chat_completions")
-    );
-    assert_eq!(
-        value["model"]["cpa-gui/gpt-test"]["context_window"].as_integer(),
-        Some(1_048_576)
-    );
-    assert_eq!(
-        value["model"]["cpa-gui/deepseek-test"]["context_window"].as_integer(),
-        Some(131_072)
-    );
-    assert_eq!(
-        inspect_grok_build_agent_config(&path, 8317, DEFAULT_API_KEY).unwrap(),
-        (true, Some("gpt-test".to_string()))
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn kimi_and_grok_toml_restore_preserves_runtime_fields_and_original_selection() {
-    use toml_edit::{value, DocumentMut as Document};
-
-    let models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    let kimi_original = r#"default_model = "cpa-gui/original"
-
-[providers.cpa-gui]
-type = "openai_responses"
-base_url = "https://original.example/v1"
-api_key = "original-key"
-
-[models."cpa-gui/original"]
-provider = "cpa-gui"
-model = "original"
-"#;
-    let kimi_managed = build_kimi_code_agent_config(
-        Some(kimi_original),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    let mut kimi_runtime = kimi_managed.parse::<Document>().unwrap();
-    kimi_runtime
-        .as_table_mut()
-        .insert("runtime_added", value(true));
-    kimi_runtime["providers"][MANAGED_AGENT_PROVIDER_ID]
-        .as_table_mut()
-        .unwrap()
-        .insert("runtime_custom", value("keep"));
-    let kimi_restored =
-        build_restored_kimi_code_config(&kimi_runtime.to_string(), Some(kimi_original))
-            .unwrap()
-            .unwrap();
-    let kimi: toml::Value = toml::from_str(&kimi_restored).unwrap();
-    assert_eq!(kimi["default_model"].as_str(), Some("cpa-gui/original"));
-    assert_eq!(kimi["runtime_added"].as_bool(), Some(true));
-    assert_eq!(
-        kimi["providers"][MANAGED_AGENT_PROVIDER_ID]["type"].as_str(),
-        Some("openai_responses")
-    );
-    assert_eq!(
-        kimi["providers"][MANAGED_AGENT_PROVIDER_ID]["runtime_custom"].as_str(),
-        Some("keep")
-    );
-    assert!(kimi["models"].get("cpa-gui/gpt-test").is_none());
-    assert_eq!(
-        kimi["models"]["cpa-gui/original"]["model"].as_str(),
-        Some("original")
-    );
-
-    let grok_original = r#"[models]
-default = "cpa-gui/original"
-
-[model."cpa-gui/original"]
-model = "original"
-base_url = "https://original.example/v1"
-api_key = "original-key"
-"#;
-    let grok_managed = build_grok_build_agent_config(
-        Some(grok_original),
-        "http://127.0.0.1:8317/v1",
-        DEFAULT_API_KEY,
-        "gpt-test",
-        &models,
-    )
-    .unwrap();
-    let mut grok_runtime = grok_managed.parse::<Document>().unwrap();
-    grok_runtime
-        .as_table_mut()
-        .insert("runtime_added", value(true));
-    let grok_restored =
-        build_restored_grok_build_config(&grok_runtime.to_string(), Some(grok_original))
-            .unwrap()
-            .unwrap();
-    let grok: toml::Value = toml::from_str(&grok_restored).unwrap();
-    assert_eq!(grok["models"]["default"].as_str(), Some("cpa-gui/original"));
-    assert_eq!(grok["runtime_added"].as_bool(), Some(true));
-    assert!(grok["model"].get("cpa-gui/gpt-test").is_none());
-    assert_eq!(
-        grok["model"]["cpa-gui/original"]["base_url"].as_str(),
-        Some("https://original.example/v1")
-    );
-}
-
-#[test]
-fn openclaw_agent_config_accepts_json5_and_preserves_unknown_fields() {
-    let mut models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    models[0].input_modalities = Some(vec!["text".to_string(), "image".to_string()]);
-    models[0].harness_metadata = Some(serde_json::json!({"maxTokens": 65536}));
-    models[1].harness_metadata = Some(serde_json::json!({"maxTokens": 32768}));
-    let rendered = build_openclaw_agent_config(
-            Some(
-                "// keep this comment\n{ theme: 'dark', models: { mode: 'merge', providers: { 'cpa-gui': { custom: 'keep', models: [{ id: 'deepseek-test', maxTokens: 16384 }] } } } }",
-            ),
-            "http://127.0.0.1:8317/v1",
-            DEFAULT_API_KEY,
-            "gpt-test",
-            &models,
-        )
-        .unwrap();
-    let value: serde_json::Value = json5::from_str(&rendered).unwrap();
-
-    assert!(rendered.contains("// keep this comment"));
-    assert_eq!(value["theme"], "dark");
-    assert_eq!(
-        value["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["custom"],
-        "keep"
-    );
-    assert_eq!(
-        value["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["api"],
-        "openai-completions"
-    );
-    assert_eq!(
-        value["agents"]["defaults"]["model"]["primary"],
-        "cpa-gui/gpt-test"
-    );
-    let provider_models = value["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["models"]
-        .as_array()
-        .unwrap();
-    assert_eq!(provider_models.len(), 2);
-    assert_eq!(
-        provider_models[0]["input"],
-        serde_json::json!(["text", "image"])
-    );
-    assert_eq!(provider_models[0]["maxTokens"], 65536);
-    assert!(provider_models[1].get("input").is_none());
-    assert_eq!(provider_models[1]["maxTokens"], 16384);
-    assert!(value["agents"]["defaults"]["models"]["cpa-gui/gpt-test"].is_object());
-    assert!(value["agents"]["defaults"]["models"]["cpa-gui/deepseek-test"].is_object());
-}
-
-#[test]
-fn hermes_agent_config_preserves_unknown_fields_and_uses_current_schema() {
-    let models = test_agent_models(&["gpt-test", "deepseek-test"]);
-    let rendered = build_hermes_agent_config(
-            Some("# keep this comment\ntheme: dark\ncustom_providers:\n  - name: other\n    base_url: https://example.com\n  - name: cpa-gui\n    custom: keep\n  - name: cpa-gui\n    duplicate: true\n  - broken: true\n"),
-            "http://127.0.0.1:8317/v1",
-            DEFAULT_API_KEY,
-            "gpt-test",
-            &models,
-        )
-        .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let providers = value["custom_providers"].as_sequence().unwrap();
-    let managed = providers
-        .iter()
-        .find(|provider| provider["name"].as_str() == Some(MANAGED_AGENT_PROVIDER_ID))
-        .unwrap();
-
-    assert_eq!(value["theme"].as_str(), Some("dark"));
-    assert!(rendered.contains("# keep this comment"));
+    // Hermes YAML + comments + dedupe.
+    let hermes_raw = build_hermes_agent_config(
+        Some("# keep this comment\ntheme: dark\ncustom_providers:\n  - name: other\n    base_url: https://example.com\n  - name: cpa-gui\n    custom: keep\n  - name: cpa-gui\n    duplicate: true\n  - broken: true\n"),
+        BASE_V1, DEFAULT_API_KEY, "gpt-test", &restore_models,
+    ).unwrap();
+    let hv = yaml_val(&hermes_raw);
+    let providers = hv["custom_providers"].as_sequence().unwrap();
+    let hmanaged = providers.iter().find(|p| p["name"].as_str() == Some(MANAGED_AGENT_PROVIDER_ID)).unwrap();
+    assert_eq!(hv["theme"].as_str(), Some("dark"));
+    assert!(hermes_raw.contains("# keep this comment"));
     assert_eq!(providers.len(), 2);
-    assert_eq!(managed["custom"].as_str(), Some("keep"));
-    assert!(managed.get("duplicate").is_none());
-    assert_eq!(managed["api_mode"].as_str(), Some("chat_completions"));
-    assert_eq!(managed["model"].as_str(), Some("gpt-test"));
-    assert!(managed["models"]["gpt-test"].is_mapping());
-    assert!(managed["models"]["deepseek-test"].is_mapping());
-    assert_eq!(
-        value["model"]["provider"].as_str(),
-        Some(MANAGED_AGENT_PROVIDER_ID)
-    );
+    assert_eq!(hmanaged["custom"].as_str(), Some("keep"));
+    assert!(hmanaged.get("duplicate").is_none());
+    assert_eq!(hmanaged["api_mode"].as_str(), Some("chat_completions"));
+    assert_eq!(hmanaged["model"].as_str(), Some("gpt-test"));
+    assert!(hmanaged["models"]["gpt-test"].is_mapping() && hmanaged["models"]["deepseek-test"].is_mapping());
+    assert_eq!(hv["model"]["provider"].as_str(), Some(MANAGED_AGENT_PROVIDER_ID));
 }
 
 #[test]
-fn agent_model_list_parser_exposes_aliases_as_selectable_model_ids() {
-    let models = parse_agent_model_options(&serde_json::json!({
-            "object": "list",
-            "data": [
-                {"id": "gpt-5", "display_name": "GPT 5", "context_length": 272000},
-                {"name": "claude-sonnet", "alias": "claude-sonnet-xhigh", "fork": true, "contextLength": "1000000"},
-                {"name": "hidden-original", "alias": "visible-alias", "ContextLength": 128000},
-                "deepseek-chat",
-                {"id": "GPT-5"},
-                {"id": ""}
-            ]
-        }))
-        .unwrap();
-
-    assert_eq!(
-        models,
-        vec![
-            AgentModelOption {
-                input_modalities: None,
-                reasoning_levels: Vec::new(),
-                harness_metadata: None,
-                name: "gpt-5".to_string(),
-                alias: Some("GPT 5".to_string()),
-                is_alias: false,
-                context_window: Some(272_000),
-            },
-            AgentModelOption {
-                input_modalities: None,
-                reasoning_levels: Vec::new(),
-                harness_metadata: None,
-                name: "claude-sonnet".to_string(),
-                alias: None,
-                is_alias: false,
-                context_window: Some(1_000_000),
-            },
-            AgentModelOption {
-                input_modalities: None,
-                reasoning_levels: Vec::new(),
-                harness_metadata: None,
-                name: "claude-sonnet-xhigh".to_string(),
-                alias: Some("claude-sonnet".to_string()),
-                is_alias: true,
-                context_window: Some(1_000_000),
-            },
-            AgentModelOption {
-                input_modalities: None,
-                reasoning_levels: Vec::new(),
-                harness_metadata: None,
-                name: "visible-alias".to_string(),
-                alias: Some("hidden-original".to_string()),
-                is_alias: true,
-                context_window: Some(128_000),
-            },
-            AgentModelOption {
-                input_modalities: None,
-                reasoning_levels: Vec::new(),
-                harness_metadata: None,
-                name: "deepseek-chat".to_string(),
-                alias: None,
-                is_alias: false,
-                context_window: None,
-            },
+fn agent_model_list_parser_exposes_aliases_and_rejects_bad_shape() {
+    let models = parse_agent_model_options(&json!({
+        "object": "list",
+        "data": [
+            {"id": "gpt-5", "display_name": "GPT 5", "context_length": 272000},
+            {"name": "claude-sonnet", "alias": "claude-sonnet-xhigh", "fork": true, "contextLength": "1000000"},
+            {"name": "hidden-original", "alias": "visible-alias", "ContextLength": 128000},
+            "deepseek-chat",
+            {"id": "GPT-5"},
+            {"id": ""}
         ]
-    );
+    })).unwrap();
+    assert_eq!(models, vec![
+        model_opt("gpt-5").alias("GPT 5", false).ctx(Some(272_000)),
+        model_opt("claude-sonnet").ctx(Some(1_000_000)),
+        model_opt("claude-sonnet-xhigh").alias("claude-sonnet", true).ctx(Some(1_000_000)),
+        model_opt("visible-alias").alias("hidden-original", true).ctx(Some(128_000)),
+        model_opt("deepseek-chat").ctx(None),
+    ]);
+    assert!(parse_agent_model_options(&json!({"data": null})).is_err());
+
+    let mut yaml_models = test_agent_models(&["gpt-original", "gpt-high", "claude-opus-5", "oauth-original", "oauth-fast"]);
+    mark_configured_agent_model_aliases(&mut yaml_models, "codex-api-key:\n  - api-key: test\n    models:\n      - name: gpt-original\n      - name: gpt-original\n        alias: gpt-high\n      - name: gpt-original\n        alias: claude-opus-5\noauth-model-alias:\n  codex:\n    - name: oauth-original\n      alias: oauth-fast\n      fork: true\n").unwrap();
+    let find = |n: &str| yaml_models.iter().find(|m| m.name == n).unwrap();
+    assert!(!find("gpt-original").is_alias);
+    for (name, target) in [("gpt-high", "gpt-original"), ("claude-opus-5", "gpt-original"), ("oauth-fast", "oauth-original")] {
+        assert_eq!((find(name).is_alias, find(name).alias.as_deref()), (true, Some(target)));
+    }
 }
 
 #[tokio::test]
 async fn codex_configuration_uses_public_v1_model_ids_for_selection_and_files() {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
-        let mut paths = Vec::new();
-        for _ in 0..3 {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0; 2048];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let count = socket.read(&mut buffer).unwrap();
-                assert!(count > 0);
-                request.extend_from_slice(&buffer[..count]);
-            }
-            let request = String::from_utf8(request).unwrap();
-            let path = request.split_whitespace().nth(1).unwrap().to_string();
-            let body = if path == "/v1/models" {
-                assert!(request.to_lowercase().contains("authorization: bearer public-test-key\r\n"));
-                r#"{"data":[{"id":"public-model","alias":"not-an-id","slug":"not-public"},{"id":"another-model"}]}"#
-            } else if path.starts_with("/v1/models?client_version=") {
-                assert!(request.to_lowercase().contains("authorization: bearer public-test-key\r\n"));
-                r#"{"models":[{"id":"public-model","context_window":1048576,"supported_reasoning_levels":["low","medium","high"],"default_reasoning_level":"medium"},{"id":"client-only-model","context_window":1048576}]}"#
-            } else {
-                assert_eq!(path, "/v8/management/config.yaml");
-                "config-version: 8\napi-keys:\n  codex:\n    - name: test-provider\n      models:\n        - name: another-model\n          max-context-length: 64000\n      keys: [{api-key: upstream-test-key}]\n"
-            };
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
-            paths.push(path);
+    let (port, server) = spawn_mock_http(3, |path, req| match path {
+        "/v1/models" => {
+            assert!(req.to_lowercase().contains("authorization: bearer public-test-key\r\n"));
+            ("200 OK", r#"{"data":[{"id":"public-model","alias":"not-an-id","slug":"not-public"},{"id":"another-model"}]}"#)
         }
-        assert!(paths.iter().any(|path| path == "/v1/models"));
-        assert!(paths.iter().any(|path| path.starts_with("/v1/models?client_version=")));
-        assert!(paths.iter().any(|path| path == "/v8/management/config.yaml"));
+        p if p.starts_with("/v1/models?client_version=") => {
+            assert!(req.to_lowercase().contains("authorization: bearer public-test-key\r\n"));
+            ("200 OK", r#"{"models":[{"id":"public-model","context_window":1048576,"supported_reasoning_levels":["low","medium","high"],"default_reasoning_level":"medium"},{"id":"client-only-model","context_window":1048576}]}"#)
+        }
+        "/v8/management/config.yaml" => (
+            "200 OK",
+            "config-version: 8\napi-keys:\n  codex:\n    - name: test-provider\n      models:\n        - name: another-model\n          max-context-length: 64000\n      keys: [{api-key: upstream-test-key}]\n",
+        ),
+        other => panic!("unexpected path: {other}"),
     });
-    let config = GuiConfigFile {
-        port,
-        management_secret_key: "management-test-key".into(),
-        api_keys: vec![GuiApiKeyEntry { key: "public-test-key".into(), remark: String::new() }],
-        ..GuiConfigFile::default()
-    };
-    let prepared = fetch_prepared_agent_models(AgentClient::Codex, &config).await.unwrap();
-    server.join().unwrap();
-    let mut ids: Vec<_> = prepared.models.iter().map(|model| model.name.as_str()).collect();
+    let prepared = fetch_prepared_agent_models(AgentClient::Codex, &test_gui_config(port, "public-test-key")).await.unwrap();
+    let paths = server.join().unwrap();
+    assert!(paths.iter().any(|p| p == "/v1/models"));
+    assert!(paths.iter().any(|p| p.starts_with("/v1/models?client_version=")));
+    assert!(paths.iter().any(|p| p == "/v8/management/config.yaml"));
+
+    let mut ids: Vec<_> = prepared.models.iter().map(|m| m.name.as_str()).collect();
     ids.sort();
     assert_eq!(ids, ["another-model", "public-model"]);
-    let catalog: serde_json::Value = serde_json::from_str(prepared.codex_catalog.as_deref().unwrap()).unwrap();
-    let mut written: Vec<_> = catalog["models"].as_array().unwrap().iter().map(|model| model["slug"].as_str().unwrap()).collect();
+    let catalog = parse_json(prepared.codex_catalog.as_deref().unwrap());
+    let mut written: Vec<_> = catalog["models"].as_array().unwrap().iter().map(|m| m["slug"].as_str().unwrap()).collect();
     written.sort();
     assert_eq!(ids, written);
-    let public_model = catalog["models"].as_array().unwrap().iter().find(|model| model["slug"] == "public-model").unwrap();
-    assert_eq!(public_model["context_window"], 1_048_576);
-    assert_eq!(public_model["max_context_window"], 1_048_576);
-    assert_eq!(public_model["default_reasoning_level"], "medium");
-    assert_eq!(public_model["supported_reasoning_levels"].as_array().unwrap().len(), 3);
-    let configured_model = catalog["models"].as_array().unwrap().iter().find(|model| model["slug"] == "another-model").unwrap();
-    assert_eq!(configured_model["context_window"], 64_000);
-    assert_eq!(configured_model["max_context_window"], 64_000);
+    let find_slug = |s: &str| catalog["models"].as_array().unwrap().iter().find(|m| m["slug"] == s).unwrap();
+    let pm = find_slug("public-model");
+    assert_eq!((&pm["context_window"], &pm["max_context_window"], &pm["default_reasoning_level"]), (&json!(1_048_576), &json!(1_048_576), &json!("medium")));
+    assert_eq!(pm["supported_reasoning_levels"].as_array().unwrap().len(), 3);
+    let cm = find_slug("another-model");
+    assert_eq!((&cm["context_window"], &cm["max_context_window"]), (&json!(64_000), &json!(64_000)));
 
-    // The manual homepage refresh writes both enriched metadata and configured
-    // context limits to the existing managed catalog, removing stale entries.
-    let home = agent_test_home("codex-manual-catalog-refresh");
+    let home = TestHome::new("codex-manual-catalog-refresh");
     apply_agent_configuration(
         AgentClient::Codex, &home, port, "public-test-key", "public-model",
         &test_agent_models(&["public-model", "stale-model"]),
         Some(&test_codex_models(&["public-model", "stale-model"])),
     ).unwrap();
-    assert!(sync_codex_model_catalog_if_configured(
-        &home, port, "public-test-key", &prepared.models, prepared.codex_catalog.as_deref().unwrap(),
-    ).unwrap());
-    let written: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(codex_model_catalog_path(&home)).unwrap(),
-    ).unwrap();
-    assert_eq!(written, catalog);
-    assert!(!sync_codex_model_catalog_if_configured(
-        &home, port, "public-test-key", &prepared.models, prepared.codex_catalog.as_deref().unwrap(),
-    ).unwrap());
-    fs::remove_dir_all(home).unwrap();
+    assert!(sync_codex_model_catalog_if_configured(&home, port, "public-test-key", &prepared.models, prepared.codex_catalog.as_deref().unwrap()).unwrap());
+    assert_eq!(read_json(codex_model_catalog_path(&home)), catalog);
+    assert!(!sync_codex_model_catalog_if_configured(&home, port, "public-test-key", &prepared.models, prepared.codex_catalog.as_deref().unwrap()).unwrap());
 }
 
 #[test]
-fn omp_configuration_stores_credentials_and_preserves_unmanaged_settings() {
-    let home = agent_test_home("omp-provider");
-    let existing_models = "providers:\n  other:\n    baseUrl: https://example.test/v1\n    apiKey: KEEP_OTHER\n";
-    let existing_settings = "shellPath: E:/software/toolchain/w64devkit/bin/bash.exe\nmodelRoles:\n  tiny: local/lfm2.5-230m\n";
-    let models = build_omp_models_config(Some(existing_models), "http://127.0.0.1:8317/v1", "secret-value").unwrap();
-    let settings = build_omp_settings_config(Some(existing_settings), "gpt-test").unwrap();
-    let models_value: serde_norway::Value = serde_norway::from_str(&models).unwrap();
-    let settings_value: serde_norway::Value = serde_norway::from_str(&settings).unwrap();
-    let provider = &models_value["providers"]["easy-cliproxyapi"];
-    assert_eq!(provider["baseUrl"].as_str(), Some("http://127.0.0.1:8317/v1"));
-    assert_eq!(provider["apiKey"].as_str(), Some("secret-value"));
-    assert_eq!(provider["api"].as_str(), Some("openai-responses"));
-    assert_eq!(provider["discovery"]["type"].as_str(), Some("openai-models-list"));
-    assert!(provider.get("models").is_none());
-    assert_eq!(models_value["providers"]["other"]["apiKey"].as_str(), Some("KEEP_OTHER"));
-    assert_eq!(settings_value["shellPath"].as_str(), Some("E:/software/toolchain/w64devkit/bin/bash.exe"));
-    assert_eq!(settings_value["modelRoles"]["tiny"].as_str(), Some("local/lfm2.5-230m"));
-    assert_eq!(settings_value["modelRoles"]["default"].as_str(), Some("easy-cliproxyapi/gpt-test"));
+fn omp_configuration_migration_rotation_and_removal() {
+    let home = TestHome::new("omp-provider");
+    let models = build_omp_models_config(Some("providers:\n  other:\n    baseUrl: https://example.test/v1\n    apiKey: KEEP_OTHER\n"), BASE_V1, "secret-value").unwrap();
+    let settings = build_omp_settings_config(Some("shellPath: E:/software/toolchain/w64devkit/bin/bash.exe\nmodelRoles:\n  tiny: local/lfm2.5-230m\n"), "gpt-test").unwrap();
+    let (mv, sv) = (yaml_val(&models), yaml_val(&settings));
+    let prov = &mv["providers"]["easy-cliproxyapi"];
+    assert_eq!(prov["baseUrl"].as_str(), Some(BASE_V1));
+    assert_eq!(prov["apiKey"].as_str(), Some("secret-value"));
+    assert_eq!(prov["api"].as_str(), Some("openai-responses"));
+    assert_eq!(prov["discovery"]["type"].as_str(), Some("openai-models-list"));
+    assert!(prov.get("models").is_none());
+    assert_eq!(mv["providers"]["other"]["apiKey"].as_str(), Some("KEEP_OTHER"));
+    assert_eq!(sv["shellPath"].as_str(), Some("E:/software/toolchain/w64devkit/bin/bash.exe"));
+    assert_eq!(sv["modelRoles"]["tiny"].as_str(), Some("local/lfm2.5-230m"));
+    assert_eq!(sv["modelRoles"]["default"].as_str(), Some("easy-cliproxyapi/gpt-test"));
 
     let paths = agent_config_paths(AgentClient::Omp, &home);
-    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
-    fs::write(&paths[0], models).unwrap();
-    fs::write(&paths[1], settings).unwrap();
-    let (configured, model) = inspect_omp_agent_config(&paths, 8317, "secret-value").unwrap();
-    assert!(configured);
-    assert_eq!(model.as_deref(), Some("gpt-test"));
+    write_file(&paths[0], &models);
+    write_file(&paths[1], &settings);
+    assert_eq!(inspect_omp_agent_config(&paths, 8317, "secret-value").unwrap(), (true, Some("gpt-test".into())));
     assert!(omp_has_managed_marker(&paths).unwrap());
-
-    let removed = prepare_omp_managed_removal(&paths).unwrap();
-    for (path, bytes) in removed {
-        match bytes {
-            Some(bytes) => fs::write(&path, bytes).unwrap(),
-            None => fs::write(&path, "").unwrap(),
-        }
+    for (p, bytes) in prepare_omp_managed_removal(&paths).unwrap() {
+        write_file(&p, bytes.unwrap_or_default());
     }
-    let restored_models = fs::read_to_string(&paths[0]).unwrap();
-    let restored_settings = fs::read_to_string(&paths[1]).unwrap();
-    assert!(!restored_models.contains("easy-cliproxyapi"));
-    assert!(restored_models.contains("KEEP_OTHER"));
-    assert!(!restored_settings.contains("easy-cliproxyapi"));
-    assert!(restored_settings.contains("shellPath"));
-    assert!(restored_settings.contains("local/lfm2.5-230m"));
-    fs::remove_dir_all(home).unwrap();
-}
+    let (rm, rs) = (read_text(&paths[0]), read_text(&paths[1]));
+    assert!(!rm.contains("easy-cliproxyapi") && rm.contains("KEEP_OTHER"));
+    assert!(!rs.contains("easy-cliproxyapi") && rs.contains("shellPath") && rs.contains("local/lfm2.5-230m"));
 
-#[test]
-fn omp_legacy_environment_configuration_requires_update_and_migrates() {
-    let home = agent_test_home("omp-legacy-credentials");
-    let paths = agent_config_paths(AgentClient::Omp, &home);
-    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+    // Legacy env credential migration & restore.
     let original = "providers:\n  other:\n    apiKey: KEEP_OTHER\n  easy-cliproxyapi:\n    baseUrl: http://127.0.0.1:8317/v1\n    apiKey: EASYCLIPROXYAPI_API_KEY\n    api: openai-responses\n    discovery:\n      type: openai-models-list\n";
-    fs::write(&paths[0], original).unwrap();
-    fs::write(&paths[1], build_omp_settings_config(None, "gpt-test").unwrap()).unwrap();
-
+    write_file(&paths[0], original);
+    write_file(&paths[1], build_omp_settings_config(None, "gpt-test").unwrap());
     let (configured, model) = inspect_omp_agent_config(&paths, 8317, "test-cpa-key").unwrap();
-    assert!(!configured);
-    assert_eq!(model.as_deref(), Some("gpt-test"));
+    assert_eq!((configured, model.as_deref()), (false, Some("gpt-test")));
     assert_eq!(agent_connection_state(configured, true, omp_has_managed_marker(&paths)), "needs-update");
-
-    let updated = build_omp_models_config(Some(original), "http://127.0.0.1:8317/v1", "test-cpa-key").unwrap();
-    fs::write(&paths[0], &updated).unwrap();
+    let updated = build_omp_models_config(Some(original), BASE_V1, "test-cpa-key").unwrap();
+    write_file(&paths[0], &updated);
     assert!(inspect_omp_agent_config(&paths, 8317, "test-cpa-key").unwrap().0);
-    assert!(!updated.contains("EASYCLIPROXYAPI_API_KEY"));
-    assert!(updated.contains("KEEP_OTHER"));
-    assert_eq!(build_omp_models_config(Some(&updated), "http://127.0.0.1:8317/v1", "test-cpa-key").unwrap(), updated);
+    assert!(!updated.contains("EASYCLIPROXYAPI_API_KEY") && updated.contains("KEEP_OTHER"));
+    assert_eq!(build_omp_models_config(Some(&updated), BASE_V1, "test-cpa-key").unwrap(), updated);
+    assert_eq!(yaml_val(&build_restored_omp_models(&updated, Some(original)).unwrap().unwrap()), yaml_val(original));
 
-    let restored = build_restored_omp_models(&updated, Some(original)).unwrap().unwrap();
-    let restored: serde_norway::Value = serde_norway::from_str(&restored).unwrap();
-    let original: serde_norway::Value = serde_norway::from_str(original).unwrap();
-    assert_eq!(restored, original);
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn omp_detects_rotated_credentials_and_round_trips_yaml_sensitive_keys() {
-    let home = agent_test_home("omp-rotated-credentials");
-    let paths = agent_config_paths(AgentClient::Omp, &home);
-    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
-    fs::write(&paths[1], build_omp_settings_config(None, "gpt-test").unwrap()).unwrap();
-    let mut models = build_omp_models_config(None, "http://127.0.0.1:8317/v1", "old-test-key").unwrap();
-    fs::write(&paths[0], &models).unwrap();
+    // Credential rotation and YAML-sensitive keys.
+    let mut rot = build_omp_models_config(None, BASE_V1, "old-test-key").unwrap();
+    write_file(&paths[0], &rot);
     assert!(!inspect_omp_agent_config(&paths, 8317, "new-test-key").unwrap().0);
-
     for key in ["new-test-key", "test: key # with 'quotes' and \"double quotes\"", "true", "0123"] {
-        models = build_omp_models_config(Some(&models), "http://127.0.0.1:8317/v1", key).unwrap();
-        fs::write(&paths[0], &models).unwrap();
+        rot = build_omp_models_config(Some(&rot), BASE_V1, key).unwrap();
+        write_file(&paths[0], &rot);
         assert!(inspect_omp_agent_config(&paths, 8317, key).unwrap().0);
         assert!(!inspect_omp_agent_config(&paths, 8318, key).unwrap().0);
     }
-    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
 #[ignore = "requires an isolated live-test directory containing cpa-core/config.yaml"]
 fn export_omp_live_configuration() {
     let root = PathBuf::from(env::var("EZCPA_OMP_LIVE_ROOT").expect("isolated test directory"));
-    let config: serde_norway::Value = serde_norway::from_str(
-        &fs::read_to_string(root.join("cpa-core/config.yaml")).unwrap(),
-    ).expect("valid copied core configuration");
+    let config = yaml_val(&read_text(root.join("cpa-core/config.yaml")));
     let port = config["server"]["port"].as_u64().expect("test port") as u16;
     assert_eq!(port, 8320);
     let key = config["access"]["api-keys"][0].as_str().expect("configured test key");
-    let directory = root.join("omp-agent");
-    fs::create_dir_all(&directory).unwrap();
     let rendered = build_omp_models_config(None, &format!("http://127.0.0.1:{port}/v1"), key).unwrap();
-    fs::write(directory.join("models.yml"), rendered).unwrap();
+    write_file(root.join("omp-agent/models.yml"), rendered);
 }
 
 #[test]
-fn kimi_grok_and_zcode_use_cpa_runtime_context_windows() {
-    for client in [
-        AgentClient::OpenCode,
-        AgentClient::KimiCode,
-        AgentClient::GrokBuild,
-        AgentClient::ZCode,
-    ] {
+fn agent_client_capabilities_context_windows_and_probes() {
+    for client in [AgentClient::OpenCode, AgentClient::KimiCode, AgentClient::GrokBuild, AgentClient::ZCode] {
         assert!(agent_uses_cpa_runtime_context_windows(client));
     }
-    for client in [
-        AgentClient::ClaudeCode,
-        AgentClient::ClaudeDesktop,
-        AgentClient::Codex,
-        AgentClient::OpenClaw,
-        AgentClient::Hermes,
-        AgentClient::DeepSeekHarness,
-        AgentClient::Omp,
-    ] {
+    for client in [AgentClient::ClaudeCode, AgentClient::ClaudeDesktop, AgentClient::Codex, AgentClient::OpenClaw, AgentClient::Hermes, AgentClient::DeepSeekHarness, AgentClient::Omp] {
         assert!(!agent_uses_cpa_runtime_context_windows(client));
+    }
+    for (client, expected) in [
+        (AgentClient::ClaudeDesktop, false), (AgentClient::ZCode, false),
+        (AgentClient::ClaudeCode, true), (AgentClient::Codex, true),
+    ] {
+        assert_eq!(should_probe_primary_agent_executable_version(client), expected);
     }
 }
 
 #[test]
-fn desktop_application_binaries_are_not_used_for_cli_version_probes() {
-    assert!(!should_probe_primary_agent_executable_version(
-        AgentClient::ClaudeDesktop
-    ));
-    assert!(!should_probe_primary_agent_executable_version(
-        AgentClient::ZCode
-    ));
-    assert!(should_probe_primary_agent_executable_version(
-        AgentClient::ClaudeCode
-    ));
-    assert!(should_probe_primary_agent_executable_version(
-        AgentClient::Codex
-    ));
-}
-
-#[test]
-fn claude_model_lists_mark_yaml_aliases_when_api_returns_only_model_ids() {
-    let mut models = test_agent_models(&[
-        "gpt-original",
-        "gpt-high",
-        "claude-opus-5",
-        "oauth-original",
-        "oauth-fast",
-    ]);
-    let yaml = r#"
-codex-api-key:
-  - api-key: test
-    models:
-      - name: gpt-original
-      - name: gpt-original
-        alias: gpt-high
-      - name: gpt-original
-        alias: claude-opus-5
-oauth-model-alias:
-  codex:
-    - name: oauth-original
-      alias: oauth-fast
-      fork: true
-"#;
-
-    mark_configured_agent_model_aliases(&mut models, yaml).unwrap();
-
-    let find = |name: &str| models.iter().find(|model| model.name == name).unwrap();
-    assert!(!find("gpt-original").is_alias);
-    assert_eq!(find("gpt-high").alias.as_deref(), Some("gpt-original"));
-    assert!(find("gpt-high").is_alias);
-    assert_eq!(find("claude-opus-5").alias.as_deref(), Some("gpt-original"));
-    assert!(find("claude-opus-5").is_alias);
-    assert_eq!(find("oauth-fast").alias.as_deref(), Some("oauth-original"));
-    assert!(find("oauth-fast").is_alias);
-}
-
-#[test]
-fn deepseek_harness_settings_preserve_unrelated_sections_and_publish_models() {
-    let existing = r#"# keep this comment
-ui-onboarding:
-  welcomeNoticeVersion: 3
-llm-pi-ai:
-  providers:
-    existing:
-      api: openai-completions
-      baseURL: https://example.invalid/v1
-agent-default-model:
-  provider: existing
-  model: old-model
-  reasoningEffort: high
-"#;
+fn deepseek_harness_settings_credentials_removal_and_inspection() {
+    let existing = "# keep this comment\nui-onboarding:\n  welcomeNoticeVersion: 3\nllm-pi-ai:\n  providers:\n    existing:\n      api: openai-completions\n      baseURL: https://example.invalid/v1\nagent-default-model:\n  provider: existing\n  model: old-model\n  reasoningEffort: high\n";
     let models = vec![
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "gpt-selected".to_string(),
-            alias: Some("Selected Model".to_string()),
-            is_alias: false,
-            context_window: Some(272_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "gpt-other".to_string(),
-            alias: None,
-            is_alias: false,
-            context_window: None,
-        },
+        model_opt("gpt-selected").alias("Selected Model", false).ctx(Some(272_000)),
+        model_opt("gpt-other").ctx(None),
     ];
-    let rendered = build_deepseek_harness_settings(
-        Some(existing),
-        "http://127.0.0.1:8317/v1",
-        "gpt-selected",
-        &models,
-    )
-    .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-
+    let rendered = build_deepseek_harness_settings(Some(existing), BASE_V1, "gpt-selected", &models).unwrap();
+    let v = yaml_val(&rendered);
     assert!(rendered.contains("# keep this comment"));
-    assert_eq!(
-        value["ui-onboarding"]["welcomeNoticeVersion"].as_u64(),
-        Some(3)
-    );
-    assert_eq!(
-        value["llm-pi-ai"]["providers"]["existing"]["baseURL"].as_str(),
-        Some("https://example.invalid/v1")
-    );
-    let provider = &value["llm-pi-ai"]["providers"][DEEPSEEK_HARNESS_PROVIDER_ID];
-    assert_eq!(
-        provider["apiKeyEnv"].as_str(),
-        Some(DEEPSEEK_HARNESS_CREDENTIAL)
-    );
-    assert_eq!(provider["api"].as_str(), Some("openai-completions"));
-    assert_eq!(
-        provider["baseURL"].as_str(),
-        Some("http://127.0.0.1:8317/v1")
-    );
-    assert_eq!(provider["models"][0]["id"].as_str(), Some("gpt-selected"));
-    assert_eq!(
-        provider["models"][0]["name"].as_str(),
-        Some("Selected Model")
-    );
-    assert_eq!(
-        provider["models"][0]["contextWindow"].as_u64(),
-        Some(272_000)
-    );
-    assert_eq!(provider["models"][1]["id"].as_str(), Some("gpt-other"));
-    assert_eq!(
-        value["agent-default-model"]["provider"].as_str(),
-        Some(DEEPSEEK_HARNESS_PROVIDER_ID)
-    );
-    assert_eq!(
-        value["agent-default-model"]["model"].as_str(),
-        Some("gpt-selected")
-    );
-    assert!(value["agent-default-model"]
-        .get("reasoningEffort")
-        .is_none());
-}
+    assert_eq!(v["ui-onboarding"]["welcomeNoticeVersion"].as_u64(), Some(3));
+    assert_eq!(v["llm-pi-ai"]["providers"]["existing"]["baseURL"].as_str(), Some("https://example.invalid/v1"));
+    let prov = &v["llm-pi-ai"]["providers"][DEEPSEEK_HARNESS_PROVIDER_ID];
+    assert_eq!(prov["apiKeyEnv"].as_str(), Some(DEEPSEEK_HARNESS_CREDENTIAL));
+    assert_eq!(prov["api"].as_str(), Some("openai-completions"));
+    assert_eq!(prov["baseURL"].as_str(), Some(BASE_V1));
+    assert_eq!(prov["models"][0]["id"].as_str(), Some("gpt-selected"));
+    assert_eq!(prov["models"][0]["name"].as_str(), Some("Selected Model"));
+    assert_eq!(prov["models"][0]["contextWindow"].as_u64(), Some(272_000));
+    assert_eq!(prov["models"][1]["id"].as_str(), Some("gpt-other"));
+    assert_eq!(v["agent-default-model"]["provider"].as_str(), Some(DEEPSEEK_HARNESS_PROVIDER_ID));
+    assert_eq!(v["agent-default-model"]["model"].as_str(), Some("gpt-selected"));
+    assert!(v["agent-default-model"].get("reasoningEffort").is_none());
 
-#[test]
-fn deepseek_harness_credentials_preserve_other_entries() {
-    let rendered = build_deepseek_harness_credentials(
-        Some(
-            "# existing key\nversion: 1\nrefs:\n  OTHER_API_KEY: other-secret\nrecords:\n  plugin/account:\n    kind: api-key\n    key: record-secret\n",
-        ),
+    // Credentials preserve entries, reject flat layout, repair misplaced managed key.
+    let creds = build_deepseek_harness_credentials(
+        Some("# existing key\nversion: 1\nrefs:\n  OTHER_API_KEY: other-secret\nrecords:\n  plugin/account:\n    kind: api-key\n    key: record-secret\n"),
         "cpa-secret",
-    )
-    .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
+    ).unwrap();
+    let cv = yaml_val(&creds);
+    assert!(creds.contains("# existing key"));
+    assert_eq!(cv["version"].as_u64(), Some(1));
+    assert_eq!(cv["refs"]["OTHER_API_KEY"].as_str(), Some("other-secret"));
+    assert_eq!(cv["refs"][DEEPSEEK_HARNESS_CREDENTIAL].as_str(), Some("cpa-secret"));
+    assert_eq!(cv["records"]["plugin/account"]["key"].as_str(), Some("record-secret"));
+    assert!(cv.get(DEEPSEEK_HARNESS_CREDENTIAL).is_none());
 
-    assert!(rendered.contains("# existing key"));
-    assert_eq!(value["version"].as_u64(), Some(1));
-    assert_eq!(
-        value["refs"]["OTHER_API_KEY"].as_str(),
-        Some("other-secret")
-    );
-    assert_eq!(
-        value["refs"][DEEPSEEK_HARNESS_CREDENTIAL].as_str(),
-        Some("cpa-secret")
-    );
-    assert_eq!(
-        value["records"]["plugin/account"]["key"].as_str(),
-        Some("record-secret")
-    );
-    assert!(value.get(DEEPSEEK_HARNESS_CREDENTIAL).is_none());
-}
+    let flat_err = build_deepseek_harness_credentials(Some("# legacy flat layout\nOTHER_API_KEY: other-secret\n"), "cpa-secret").unwrap_err();
+    assert!(flat_err.contains("missing the version field"), "{flat_err}");
 
-#[test]
-fn deepseek_harness_credentials_reject_legacy_flat_layout() {
-    let error = build_deepseek_harness_credentials(
-        Some("# legacy flat layout\nOTHER_API_KEY: other-secret\n"),
+    let repaired = yaml_val(&build_deepseek_harness_credentials(
+        Some("version: 1\nrefs:\n  OTHER_API_KEY: other-secret\nrecords: {}\nEASYCLIPROXYAPI_API_KEY: misplaced-secret\n"),
         "cpa-secret",
-    )
-    .unwrap_err();
+    ).unwrap());
+    assert_eq!(repaired["refs"][DEEPSEEK_HARNESS_CREDENTIAL].as_str(), Some("cpa-secret"));
+    assert!(repaired.get(DEEPSEEK_HARNESS_CREDENTIAL).is_none());
 
-    assert!(error.contains("missing the version field"), "{error}");
-}
-
-#[test]
-fn deepseek_harness_credentials_repair_misplaced_managed_key() {
-    let rendered = build_deepseek_harness_credentials(
-        Some(
-            "version: 1\nrefs:\n  OTHER_API_KEY: other-secret\nrecords: {}\nEASYCLIPROXYAPI_API_KEY: misplaced-secret\n",
-        ),
-        "cpa-secret",
-    )
-    .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-
-    assert_eq!(
-        value["refs"][DEEPSEEK_HARNESS_CREDENTIAL].as_str(),
-        Some("cpa-secret")
-    );
-    assert!(value.get(DEEPSEEK_HARNESS_CREDENTIAL).is_none());
-}
-
-#[test]
-fn deepseek_harness_removal_preserves_other_versioned_credentials() {
-    let home = agent_test_home("deepseek-harness-remove-versioned-credentials");
+    // Removal preserves other versioned credentials and deletes semantically empty credentials file.
+    let home = TestHome::new("deepseek-harness");
     let paths = vec![home.join("settings.yaml"), home.join(".credentials.yaml")];
-    fs::create_dir_all(&home).unwrap();
-    fs::write(
-        &paths[1],
-        "version: 1\nrefs:\n  OTHER_API_KEY: other-secret\n  EASYCLIPROXYAPI_API_KEY: cpa-secret\nrecords:\n  plugin/account:\n    kind: api-key\n    key: record-secret\n",
-    )
-    .unwrap();
+    write_file(&paths[1], "version: 1\nrefs:\n  OTHER_API_KEY: other-secret\n  EASYCLIPROXYAPI_API_KEY: cpa-secret\nrecords:\n  plugin/account:\n    kind: api-key\n    key: record-secret\n");
+    assert_eq!(remove_agent_managed_configuration(AgentClient::DeepSeekHarness, &paths).unwrap(), vec![path_to_string(&paths[1])]);
+    let rem = yaml_val(&read_text(&paths[1]));
+    assert_eq!(rem["version"].as_u64(), Some(1));
+    assert_eq!(rem["refs"]["OTHER_API_KEY"].as_str(), Some("other-secret"));
+    assert!(rem["refs"].get(DEEPSEEK_HARNESS_CREDENTIAL).is_none());
+    assert_eq!(rem["records"]["plugin/account"]["key"].as_str(), Some("record-secret"));
 
-    let changed = remove_agent_managed_configuration(AgentClient::DeepSeekHarness, &paths).unwrap();
-    let value: serde_norway::Value =
-        serde_norway::from_str(&fs::read_to_string(&paths[1]).unwrap()).unwrap();
-
-    assert_eq!(changed, vec![path_to_string(&paths[1])]);
-    assert_eq!(value["version"].as_u64(), Some(1));
-    assert_eq!(
-        value["refs"]["OTHER_API_KEY"].as_str(),
-        Some("other-secret")
-    );
-    assert!(value["refs"].get(DEEPSEEK_HARNESS_CREDENTIAL).is_none());
-    assert_eq!(
-        value["records"]["plugin/account"]["key"].as_str(),
-        Some("record-secret")
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn deepseek_harness_removal_deletes_semantically_empty_credentials_file() {
-    let home = agent_test_home("deepseek-harness-remove-empty-credentials");
-    let paths = vec![home.join("settings.yaml"), home.join(".credentials.yaml")];
-    fs::create_dir_all(&home).unwrap();
-    fs::write(
-        &paths[1],
-        build_deepseek_harness_credentials(None, "cpa-secret").unwrap(),
-    )
-    .unwrap();
-
-    let changed = remove_agent_managed_configuration(AgentClient::DeepSeekHarness, &paths).unwrap();
-
-    assert_eq!(changed, vec![path_to_string(&paths[1])]);
+    write_file(&paths[1], build_deepseek_harness_credentials(None, "cpa-secret").unwrap());
+    assert_eq!(remove_agent_managed_configuration(AgentClient::DeepSeekHarness, &paths).unwrap(), vec![path_to_string(&paths[1])]);
     assert!(!paths[1].exists());
-    fs::remove_dir_all(home).unwrap();
-}
 
-#[test]
-fn deepseek_harness_inspection_requires_managed_route_selection_and_credential() {
-    let home = agent_test_home("deepseek-harness-inspection");
-    let paths = vec![home.join("settings.yaml"), home.join(".credentials.yaml")];
-    let models = test_agent_models(&["gpt-test"]);
-    fs::write(
-        &paths[0],
-        build_deepseek_harness_settings(None, "http://127.0.0.1:8317/v1", "gpt-test", &models)
-            .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        &paths[1],
-        build_deepseek_harness_credentials(None, "agent-key").unwrap(),
-    )
-    .unwrap();
-
-    let (configured, model) = inspect_deepseek_harness_config(&paths, 8317, "agent-key").unwrap();
-    assert!(configured);
-    assert_eq!(model.as_deref(), Some("gpt-test"));
+    // Inspection requires managed route selection, matching credential, and valid layout.
+    write_file(&paths[0], build_deepseek_harness_settings(None, BASE_V1, "gpt-test", &test_agent_models(&["gpt-test"])).unwrap());
+    write_file(&paths[1], build_deepseek_harness_credentials(None, "agent-key").unwrap());
+    assert_eq!(inspect_deepseek_harness_config(&paths, 8317, "agent-key").unwrap(), (true, Some("gpt-test".into())));
+    assert!(deepseek_harness_has_managed_marker(&paths).unwrap());
+    assert!(!inspect_deepseek_harness_config(&paths, 8317, "different-key").unwrap().0);
+    let invalid_creds = render_agent_yaml_mapping_update(Some(&read_text(&paths[1])), "test invalid Harness credentials", |root| {
+        root.insert(yaml_key(DEEPSEEK_HARNESS_CREDENTIAL), serde_norway::Value::String("misplaced-key".into()));
+        Ok(())
+    }).unwrap();
+    write_file(&paths[1], invalid_creds);
+    assert!(!inspect_deepseek_harness_config(&paths, 8317, "agent-key").unwrap().0);
     assert!(deepseek_harness_has_managed_marker(&paths).unwrap());
 
-    let (wrong_key, _) = inspect_deepseek_harness_config(&paths, 8317, "different-key").unwrap();
-    assert!(!wrong_key);
-
-    let credentials = fs::read_to_string(&paths[1]).unwrap();
-    let credentials = render_agent_yaml_mapping_update(
-        Some(&credentials),
-        "test invalid Harness credentials",
-        |root| {
-            root.insert(
-                yaml_key(DEEPSEEK_HARNESS_CREDENTIAL),
-                serde_norway::Value::String("misplaced-key".to_string()),
-            );
-            Ok(())
-        },
-    )
-    .unwrap();
-    fs::write(&paths[1], credentials).unwrap();
-    let (invalid_layout, _) = inspect_deepseek_harness_config(&paths, 8317, "agent-key").unwrap();
-    assert!(!invalid_layout);
-    assert!(deepseek_harness_has_managed_marker(&paths).unwrap());
-    fs::remove_dir_all(home).unwrap();
+    // Profile version comes from installed profile package.json.
+    home.write(".dsh/profiles/node_modules/@deepseek-ai/dsh/package.json", r#"{"version":"0.1.0-rc.5"}"#);
+    assert_eq!(read_deepseek_harness_profile_version(&home).as_deref(), Some("0.1.0-rc.5"));
 }
 
 #[test]
-fn deepseek_harness_profile_version_comes_from_installed_profile() {
-    let home = agent_test_home("deepseek-harness-version");
-    let package = home.join(".dsh/profiles/node_modules/@deepseek-ai/dsh/package.json");
-    fs::create_dir_all(package.parent().unwrap()).unwrap();
-    fs::write(&package, r#"{"version":"0.1.0-rc.5"}"#).unwrap();
-
-    assert_eq!(
-        read_deepseek_harness_profile_version(&home).as_deref(),
-        Some("0.1.0-rc.5")
-    );
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn claude_desktop_aliases_expose_role_routes_only() {
+fn claude_desktop_aliases_routes_oauth_and_cleanup() {
+    // Role routes only, formatting & idempotency.
     let input = "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1\n    models:\n      - name: gpt-5.6-sol\n";
-    let mappings = ClaudeDesktopModelMappings {
-        opus: "gpt-5.6-sol".to_string(),
-        sonnet: "gpt-5.6-sol".to_string(),
-        haiku: "gpt-5.6-sol".to_string(),
-        opus_1m: false,
-        sonnet_1m: false,
-        haiku_1m: false,
-        ..ClaudeDesktopModelMappings::all("")
-    };
-    let available_models = test_agent_models(&["gpt-5.6-sol"]);
-    let rendered =
-        ensure_claude_desktop_model_aliases_in_yaml(input, &mappings, &available_models).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
-    let providers = yaml_mapping_value(root, "openai-compatibility")
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-    let models = yaml_mapping_value(providers[0].as_mapping().unwrap(), "models")
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-
+    let mappings = role_mappings("gpt-5.6-sol", "gpt-5.6-sol", "gpt-5.6-sol", (false, false, false));
+    let avail = test_agent_models(&["gpt-5.6-sol"]);
+    let rendered = ensure_claude_desktop_model_aliases_in_yaml(input, &mappings, &avail).unwrap();
+    let models = yaml_provider_models(&rendered, "openai-compatibility");
     assert_eq!(models.len(), 4);
-    assert_eq!(
-        configured_model_identity(&models[1]).unwrap().1,
-        CLAUDE_DESKTOP_OPUS_MODEL_ID
-    );
-    assert_eq!(
-        configured_model_identity(&models[2]).unwrap().1,
-        CLAUDE_DESKTOP_SONNET_MODEL_ID
-    );
-    assert_eq!(
-        configured_model_identity(&models[3]).unwrap().1,
-        CLAUDE_DESKTOP_HAIKU_MODEL_ID
-    );
-    assert_eq!(
-        configured_model_identity(&models[1]).unwrap().2.as_deref(),
-        Some(MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME)
-    );
-    assert_eq!(
-        configured_model_identity(&models[2]).unwrap().2.as_deref(),
-        Some(MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME)
-    );
-    assert_eq!(
-        configured_model_identity(&models[3]).unwrap().2.as_deref(),
-        Some(MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME)
-    );
+    for (idx, (id, display)) in [
+        (CLAUDE_DESKTOP_OPUS_MODEL_ID, MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME),
+        (CLAUDE_DESKTOP_SONNET_MODEL_ID, MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME),
+        (CLAUDE_DESKTOP_HAIKU_MODEL_ID, MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME),
+    ].into_iter().enumerate() {
+        let ident = configured_model_identity(&models[idx + 1]).unwrap();
+        assert_eq!((ident.1.as_str(), ident.2.as_deref()), (id, Some(display)));
+    }
     assert!(!rendered.contains("models: [{"));
-    assert!(models.iter().any(|model| {
-        let identity = configured_model_identity(model).unwrap();
-        identity.1 == "gpt-5.6-sol" && identity.2.is_none()
-    }));
+    assert!(models.iter().any(|m| { let i = configured_model_identity(m).unwrap(); i.1 == "gpt-5.6-sol" && i.2.is_none() }));
     assert!(rendered.contains(&format!("\"alias\":\"{CLAUDE_DESKTOP_OPUS_MODEL_ID}\"")));
     assert!(rendered.contains("\"display-name\":\"EasyCLIProxyAPI managed Claude Opus mapping\""));
-    assert_eq!(
-        ensure_claude_desktop_model_aliases_in_yaml(&rendered, &mappings, &available_models,)
-            .unwrap(),
-        rendered
-    );
-}
+    assert_eq!(ensure_claude_desktop_model_aliases_in_yaml(&rendered, &mappings, &avail).unwrap(), rendered);
 
-#[test]
-fn claude_desktop_aliases_replace_legacy_suffixed_routes() {
-    let mut input = "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1\n    models:\n      - name: upstream-model\n".to_string();
-    for (alias, display_name) in [
+    // Replace legacy -cpa suffixed routes.
+    let mut legacy_in = "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1\n    models:\n      - name: upstream-model\n".to_string();
+    for (alias, display) in [
         ("claude-opus-5-cpa", MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME),
         ("claude-sonnet-5-cpa", MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME),
         ("claude-haiku-4-5-cpa", MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME),
     ] {
-        input.push_str(&format!("      - name: upstream-model\n        alias: {alias}\n        display-name: {display_name}\n"));
+        legacy_in.push_str(&format!("      - name: upstream-model\n        alias: {alias}\n        display-name: {display}\n"));
     }
-    let mappings = ClaudeDesktopModelMappings::all("upstream-model");
-    let models = test_agent_models(&["upstream-model"]);
-    let rendered = ensure_claude_desktop_model_aliases_in_yaml(&input, &mappings, &models).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
+    let up_map = ClaudeDesktopModelMappings::all("upstream-model");
+    let up_models = test_agent_models(&["upstream-model"]);
+    let up_rendered = ensure_claude_desktop_model_aliases_in_yaml(&legacy_in, &up_map, &up_models).unwrap();
+    let up_val = yaml_val(&up_rendered);
+    let up_root = up_val.as_mapping().unwrap();
     for name in ["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5"] {
-        assert_eq!(configured_model_client_identity(root, name), Some(("upstream-model".into(), name.into())));
-        assert!(configured_model_client_identity(root, &format!("{name}-cpa")).is_none());
+        assert_eq!(configured_model_client_identity(up_root, name), Some(("upstream-model".into(), name.into())));
+        assert!(configured_model_client_identity(up_root, &format!("{name}-cpa")).is_none());
     }
-    assert_eq!(ensure_claude_desktop_model_aliases_in_yaml(&rendered, &mappings, &models).unwrap(), rendered);
-}
+    assert_eq!(ensure_claude_desktop_model_aliases_in_yaml(&up_rendered, &up_map, &up_models).unwrap(), up_rendered);
 
-#[test]
-fn claude_desktop_aliases_support_codex_oauth_models() {
-    let input = "port: 8317\n";
-    let mappings = ClaudeDesktopModelMappings::all("gpt-5.6-sol");
-    let available_models = test_agent_models(&["gpt-5.6-sol"]);
-    let definitions = vec![CodexModelDefinition {
-        id: "gpt-5.6-sol".to_string(),
-        display_name: None,
-        description: None,
-        context_window: Some(372_000),
-        reasoning_levels: vec!["high".to_string()],
-        supports_tools: Some(true),
-    }];
-
-    let rendered = ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(
-        input,
-        &mappings,
-        &available_models,
-        &definitions,
-    )
-    .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
-    let aliases = yaml_mapping_value(root, "oauth-model-alias")
+    // OAuth channels: codex (including cleanup), claude (no oauth-model-alias), xai.
+    let codex_defs = vec![codex_def("gpt-5.6-sol", 372_000)];
+    let codex_out = ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml("port: 8317\n", &mappings, &avail, &codex_defs).unwrap();
+    let cv = yaml_val(&codex_out);
+    let caliases = yaml_mapping_value(cv.as_mapping().unwrap(), "oauth-model-alias")
         .and_then(serde_norway::Value::as_mapping)
-        .and_then(|channels| yaml_mapping_value(channels, "codex"))
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-
-    assert_eq!(aliases.len(), 3);
-    assert!(aliases.iter().all(|entry| {
-        configured_model_identity(entry).is_some_and(|(source, _, _)| source == "gpt-5.6-sol")
-    }));
-    assert!(aliases.iter().all(|entry| {
-        entry
-            .as_mapping()
-            .and_then(|entry| yaml_mapping_value(entry, "fork"))
-            == Some(&serde_norway::Value::Bool(true))
-    }));
-    assert_eq!(
-        ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(
-            &rendered,
-            &mappings,
-            &available_models,
-            &definitions,
-        )
-        .unwrap(),
-        rendered
-    );
-
-    let cleaned = remove_managed_claude_model_aliases_in_yaml(&rendered).unwrap();
-    let cleaned: serde_norway::Value = serde_norway::from_str(&cleaned).unwrap();
-    let cleaned = cleaned.as_mapping().unwrap();
+        .and_then(|c| yaml_mapping_value(c, "codex"))
+        .and_then(serde_norway::Value::as_sequence).unwrap();
+    assert_eq!(caliases.len(), 3);
+    assert!(caliases.iter().all(|e| configured_model_identity(e).is_some_and(|(s, _, _)| s == "gpt-5.6-sol")));
+    assert!(caliases.iter().all(|e| e.as_mapping().and_then(|m| yaml_mapping_value(m, "fork")) == Some(&serde_norway::Value::Bool(true))));
+    assert_eq!(ensure_claude_desktop_model_aliases_with_codex_oauth_in_yaml(&codex_out, &mappings, &avail, &codex_defs).unwrap(), codex_out);
+    let cleaned_val = yaml_val(&remove_managed_claude_model_aliases_in_yaml(&codex_out).unwrap());
+    let cleaned = cleaned_val.as_mapping().unwrap();
     assert!(yaml_mapping_value(cleaned, "oauth-model-alias").is_none());
-    assert_eq!(
-        yaml_mapping_value(cleaned, "port").and_then(serde_norway::Value::as_i64),
-        Some(8317)
-    );
-}
+    assert_eq!(yaml_mapping_value(cleaned, "port").and_then(serde_norway::Value::as_i64), Some(8317));
 
-#[test]
-fn claude_desktop_aliases_support_claude_oauth_models() {
-    let input = "port: 8317\n";
-    let mappings = ClaudeDesktopModelMappings::all("claude-sonnet-4-6");
-    let available_models = test_agent_models(&["claude-sonnet-4-6"]);
-    let definitions = vec![OAuthModelDefinitions {
-        channel: "claude".to_string(),
-        models: vec![CodexModelDefinition {
-            id: "claude-sonnet-4-6".to_string(),
-            display_name: None,
-            description: None,
-            context_window: Some(200_000),
-            reasoning_levels: vec!["high".to_string()],
-            supports_tools: Some(true),
-        }],
-    }];
-
-    let rendered = ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
-        input,
-        &mappings,
-        &available_models,
-        &definitions,
-    )
-    .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
-    assert!(yaml_mapping_value(root, "oauth-model-alias").is_none());
-    assert_eq!(
-        ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
-            &rendered,
-            &mappings,
-            &available_models,
-            &definitions,
-        )
-        .unwrap(),
-        rendered
-    );
-}
-
-#[test]
-fn claude_desktop_aliases_support_xai_oauth_models() {
-    let input = "port: 8317\n";
-    let mappings = ClaudeDesktopModelMappings::all("grok-4");
-    let available_models = test_agent_models(&["grok-4"]);
-    let definitions = vec![OAuthModelDefinitions {
-        channel: "xai".to_string(),
-        models: vec![CodexModelDefinition {
-            id: "grok-4".to_string(),
-            display_name: None,
-            description: None,
-            context_window: Some(131_072),
-            reasoning_levels: vec!["high".to_string()],
-            supports_tools: Some(true),
-        }],
-    }];
-
-    let rendered = ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(
-        input,
-        &mappings,
-        &available_models,
-        &definitions,
-    )
-    .unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
-    let aliases = yaml_mapping_value(root, "oauth-model-alias")
-        .and_then(serde_norway::Value::as_mapping)
-        .and_then(|channels| yaml_mapping_value(channels, "xai"))
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-
-    assert_eq!(aliases.len(), 3);
-    assert!(aliases.iter().all(|entry| {
-        configured_model_identity(entry).is_some_and(|(source, _, _)| source == "grok-4")
-    }));
-    assert!(aliases.iter().all(|entry| {
-        entry
-            .as_mapping()
-            .and_then(|entry| yaml_mapping_value(entry, "fork"))
-            == Some(&serde_norway::Value::Bool(true))
-    }));
-}
-
-#[test]
-fn claude_oauth_alias_changes_use_the_runtime_refresh_endpoint() {
-    let current = "port: 8317\nopenai-compatibility: []\n";
-    let oauth_only = "port: 8317\nopenai-compatibility: []\noauth-model-alias:\n  codex:\n    - name: gpt-5.6-sol\n      alias: claude-opus-5\n      fork: true\n";
-    let changes = management_alias_config_changes(current, oauth_only).unwrap();
-
-    assert!(!changes.update_config_yaml);
-    assert_eq!(
-        changes.oauth_model_aliases,
-        Some(serde_json::json!({
-            "codex": [{
-                "name": "gpt-5.6-sol",
-                "alias": "claude-opus-5",
-                "fork": true,
-            }]
-        }))
-    );
-
-    let mixed = oauth_only.replace(
-        "openai-compatibility: []",
-        "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1",
-    );
-    let changes = management_alias_config_changes(current, &mixed).unwrap();
-    assert!(changes.update_config_yaml);
-    assert!(changes.oauth_model_aliases.is_some());
-
-    let changes = management_alias_config_changes(oauth_only, current).unwrap();
-    assert!(!changes.update_config_yaml);
-    assert_eq!(changes.oauth_model_aliases, Some(serde_json::json!({})));
-}
-
-#[test]
-fn claude_managed_aliases_expand_flow_yaml_and_are_removed_selectively() {
-    let compact = "# keep this comment\ncodex-api-key: [{api-key: test, models: [{name: gpt-5.6-sol, alias: ''}]}]\ncredential-concurrency: {max-limit: 1000000, cleanup-interval: 5s}\n";
-    let mappings = ClaudeDesktopModelMappings::all("gpt-5.6-sol");
-    let available_models = test_agent_models(&["gpt-5.6-sol"]);
-    let rendered =
-        ensure_claude_desktop_model_aliases_in_yaml(compact, &mappings, &available_models).unwrap();
-
-    assert!(rendered.starts_with("# keep this comment\n"));
-    assert!(!rendered.contains("codex-api-key: ["));
-    assert!(!rendered.contains("credential-concurrency: {"));
-    assert!(rendered.contains("codex-api-key:\n  - api-key: test\n"));
-    assert!(rendered.contains("    models:\n      - name: gpt-5.6-sol\n"));
-
-    let cleaned = remove_managed_claude_model_aliases_in_yaml(&rendered).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&cleaned).unwrap();
-    let root = value.as_mapping().unwrap();
-    let providers = yaml_mapping_value(root, "codex-api-key")
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-    let models = yaml_mapping_value(providers[0].as_mapping().unwrap(), "models")
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(
-        configured_model_identity(&models[0]).unwrap().0,
-        "gpt-5.6-sol"
-    );
-}
-
-#[test]
-fn claude_alias_cleanup_does_not_delete_user_owned_routes() {
-    let input = format!(
-            "codex-api-key:\n  - api-key: test\n    models:\n      - name: user-opus\n        alias: {opus}\n        display-name: User managed route\n      - name: app-sonnet\n        alias: {sonnet}\n        display-name: {managed_sonnet}\n",
-            opus = CLAUDE_DESKTOP_OPUS_MODEL_ID,
-            sonnet = CLAUDE_DESKTOP_SONNET_MODEL_ID,
-            managed_sonnet = MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME,
-        );
-
-    let cleaned = remove_managed_claude_model_aliases_in_yaml(&input).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&cleaned).unwrap();
-    let root = value.as_mapping().unwrap();
-    assert_eq!(
-        configured_model_client_identity(root, CLAUDE_DESKTOP_OPUS_MODEL_ID)
-            .unwrap()
-            .0,
-        "user-opus"
-    );
-    assert!(configured_model_client_identity(root, CLAUDE_DESKTOP_SONNET_MODEL_ID).is_none());
-}
-
-#[test]
-fn claude_alias_cleanup_preserves_user_owned_oauth_routes() {
-    let input = format!(
-        "oauth-model-alias:\n  codex:\n    - name: user-opus\n      alias: {opus}\n      fork: true\n    - name: app-sonnet\n      alias: {sonnet}\n      fork: true\n      display-name: {managed_sonnet}\n",
-        opus = CLAUDE_DESKTOP_OPUS_MODEL_ID,
-        sonnet = CLAUDE_DESKTOP_SONNET_MODEL_ID,
-        managed_sonnet = MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME,
-    );
-
-    let cleaned = remove_managed_claude_model_aliases_in_yaml(&input).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&cleaned).unwrap();
-    let root = value.as_mapping().unwrap();
-    assert_eq!(
-        configured_model_client_identity(root, CLAUDE_DESKTOP_OPUS_MODEL_ID)
-            .unwrap()
-            .0,
-        "user-opus"
-    );
-    assert!(configured_model_client_identity(root, CLAUDE_DESKTOP_SONNET_MODEL_ID).is_none());
-}
-
-#[test]
-fn claude_legacy_aliases_are_adopted_and_moved_to_the_selected_model() {
-    let input = format!(
-            "codex-api-key:\n  - api-key: test\n    models:\n      - name: old-model\n      - name: new-model\n      - name: old-model\n        alias: {opus}\n",
-            opus = CLAUDE_DESKTOP_OPUS_MODEL_ID,
-        );
-    let mappings = ClaudeDesktopModelMappings::all("new-model");
-    let models = test_agent_models(&["old-model", "new-model"]);
-
-    let rendered = ensure_claude_desktop_model_aliases_in_yaml(&input, &mappings, &models).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
-    assert_eq!(
-        configured_model_client_identity(root, CLAUDE_DESKTOP_OPUS_MODEL_ID)
-            .unwrap()
-            .0,
-        "new-model"
-    );
-    assert!(rendered.contains(MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME));
-}
-
-#[test]
-fn claude_desktop_uses_selected_alias_directly_with_original_context() {
-    let input = "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1\n    models:\n      - name: gpt-original\n      - name: gpt-original\n        alias: gpt-high\n      - name: gpt-original\n        alias: claude-opus-5\n        display-name: EasyCLIProxyAPI managed Claude Opus mapping\n";
-    let mappings = ClaudeDesktopModelMappings {
-        opus: "gpt-high".to_string(),
-        sonnet: "gpt-high".to_string(),
-        haiku: "gpt-high".to_string(),
-        opus_1m: false,
-        sonnet_1m: true,
-        haiku_1m: false,
-        ..ClaudeDesktopModelMappings::all("")
-    };
-    let models = vec![
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "gpt-original".to_string(),
-            alias: None,
-            is_alias: false,
-            context_window: Some(1_000_000),
-        },
-        AgentModelOption {
-            input_modalities: None,
-            reasoning_levels: Vec::new(),
-            harness_metadata: None,
-            name: "gpt-high".to_string(),
-            alias: Some("gpt-original".to_string()),
-            is_alias: true,
-            context_window: Some(128_000),
-        },
-    ];
-
-    let rendered = ensure_claude_desktop_model_aliases_in_yaml(input, &mappings, &models).unwrap();
-    let value: serde_norway::Value = serde_norway::from_str(&rendered).unwrap();
-    let root = value.as_mapping().unwrap();
-    let providers = yaml_mapping_value(root, "openai-compatibility")
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-    let configured_models = yaml_mapping_value(providers[0].as_mapping().unwrap(), "models")
-        .and_then(serde_norway::Value::as_sequence)
-        .unwrap();
-    let client_models = configured_models
-        .iter()
-        .filter_map(configured_model_identity)
-        .map(|(_, client_model, _)| client_model)
-        .collect::<Vec<_>>();
-    assert_eq!(client_models, vec!["gpt-original", "gpt-high"]);
-
-    let profile = build_claude_desktop_profile(
-        None,
-        "http://127.0.0.1:8317",
-        DEFAULT_API_KEY,
-        "gpt-high",
-        &models,
-        Some(&mappings),
-    )
-    .unwrap();
-    let profile: serde_json::Value = serde_json::from_str(&profile).unwrap();
-    assert_eq!(
-        profile["inferenceModels"],
-        serde_json::json!([{
-            "name": "gpt-high",
-            "anthropicFamilyTier": "sonnet",
-            "isFamilyDefault": true,
-            "supports1m": true,
-            "prefer1m": true
-        }])
-    );
-}
-
-#[test]
-fn claude_desktop_role_mappings_can_use_different_available_models() {
-    let models = test_agent_models(&["gpt-5.6-sol", "deepseek-chat", "gemini-3-pro"]);
-    let mappings = resolve_claude_desktop_model_mappings(
-        AgentClient::ClaudeDesktop,
-        &models,
-        "gpt-5.6-sol",
-        Some(ClaudeDesktopModelMappings {
-            opus: "gpt-5.6-sol".to_string(),
-            sonnet: "deepseek-chat".to_string(),
-            haiku: "gemini-3-pro".to_string(),
-            opus_1m: true,
-            sonnet_1m: false,
-            haiku_1m: true,
-            ..ClaudeDesktopModelMappings::all("")
-        }),
-    )
-    .unwrap()
-    .unwrap();
-
-    assert_eq!(mappings.opus, "gpt-5.6-sol");
-    assert_eq!(mappings.sonnet, "deepseek-chat");
-    assert_eq!(mappings.haiku, "gemini-3-pro");
-    assert!(mappings.opus_1m);
-    assert!(!mappings.sonnet_1m);
-    assert!(mappings.haiku_1m);
-    assert!(resolve_claude_desktop_model_mappings(
-        AgentClient::ClaudeCode,
-        &models,
-        "gpt-5.6-sol",
-        None,
-    )
-    .unwrap()
-    .is_none());
-}
-
-#[test]
-fn agent_model_list_parser_rejects_unexpected_response_shape() {
-    assert!(parse_agent_model_options(&serde_json::json!({"data": null})).is_err());
-}
-
-#[test]
-fn detected_agent_version_requires_a_real_version_value() {
-    assert_eq!(
-        normalize_detected_agent_version("  opencode 1.2.3  ").as_deref(),
-        Some("opencode 1.2.3")
-    );
-    assert_eq!(
-        normalize_detected_agent_version("Claude Code v4").as_deref(),
-        Some("Claude Code v4")
-    );
-    assert!(normalize_detected_agent_version("").is_none());
-    assert!(normalize_detected_agent_version("version unknown").is_none());
-    assert!(normalize_detected_agent_version("1.2.3\0invalid").is_none());
-    assert!(normalize_detected_agent_version(&"1".repeat(257)).is_none());
-}
-
-#[test]
-fn agent_command_path_prioritizes_the_executable_and_preserves_discovered_paths() {
-    let home = agent_test_home("command-path");
-    let executable_directory = home.join("node-runtime/bin");
-    let executable = executable_directory.join("pi");
-    fs::create_dir_all(&executable_directory).unwrap();
-
-    let path = agent_command_path(&home, &executable).unwrap();
-    let directories = env::split_paths(&path).collect::<Vec<_>>();
-
-    assert_eq!(directories.first(), Some(&executable_directory));
-    assert!(directories.contains(&home.join(".local/bin")));
-    if let Some(inherited_path) = env::var_os("PATH") {
-        for inherited_directory in env::split_paths(&inherited_path) {
-            assert!(directories.contains(&inherited_directory));
+    for (channel, model, ctx, expect_aliases) in [
+        ("claude", "claude-sonnet-4-6", 200_000, false),
+        ("xai", "grok-4", 131_072, true),
+    ] {
+        let defs = vec![OAuthModelDefinitions { channel: channel.into(), models: vec![codex_def(model, ctx)] }];
+        let map = ClaudeDesktopModelMappings::all(model);
+        let av = test_agent_models(&[model]);
+        let out = ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml("port: 8317\n", &map, &av, &defs).unwrap();
+        let val = yaml_val(&out);
+        let root = val.as_mapping().unwrap();
+        if !expect_aliases {
+            assert!(yaml_mapping_value(root, "oauth-model-alias").is_none());
+            assert_eq!(ensure_claude_desktop_model_aliases_with_oauth_definitions_in_yaml(&out, &map, &av, &defs).unwrap(), out);
+        } else {
+            let aliases = yaml_mapping_value(root, "oauth-model-alias")
+                .and_then(serde_norway::Value::as_mapping)
+                .and_then(|c| yaml_mapping_value(c, channel))
+                .and_then(serde_norway::Value::as_sequence).unwrap();
+            assert_eq!(aliases.len(), 3);
+            assert!(aliases.iter().all(|e| configured_model_identity(e).is_some_and(|(s, _, _)| s == model)));
+            assert!(aliases.iter().all(|e| e.as_mapping().and_then(|m| yaml_mapping_value(m, "fork")) == Some(&serde_norway::Value::Bool(true))));
         }
     }
 
-    fs::remove_dir_all(home).unwrap();
-}
+    // Management alias config changes (oauth-only, mixed, removal).
+    let current = "port: 8317\nopenai-compatibility: []\n";
+    let oauth_only = "port: 8317\nopenai-compatibility: []\noauth-model-alias:\n  codex:\n    - name: gpt-5.6-sol\n      alias: claude-opus-5\n      fork: true\n";
+    let ch = management_alias_config_changes(current, oauth_only).unwrap();
+    assert!(!ch.update_config_yaml);
+    assert_eq!(ch.oauth_model_aliases, Some(json!({"codex": [{"name": "gpt-5.6-sol", "alias": "claude-opus-5", "fork": true}]})));
+    let mixed = oauth_only.replace("openai-compatibility: []", "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1");
+    let ch2 = management_alias_config_changes(current, &mixed).unwrap();
+    assert!(ch2.update_config_yaml && ch2.oauth_model_aliases.is_some());
+    let ch3 = management_alias_config_changes(oauth_only, current).unwrap();
+    assert!(!ch3.update_config_yaml && ch3.oauth_model_aliases == Some(json!({})));
 
-#[test]
-fn agent_version_probe_exposes_the_executable_directory_to_child_commands() {
-    let home = agent_test_home("version-path");
-    let executable_directory = home.join("node-runtime/bin");
-    fs::create_dir_all(&executable_directory).unwrap();
+    // Flow YAML expansion + selective removal.
+    let compact = "# keep this comment\ncodex-api-key: [{api-key: test, models: [{name: gpt-5.6-sol, alias: ''}]}]\ncredential-concurrency: {max-limit: 1000000, cleanup-interval: 5s}\n";
+    let expanded = ensure_claude_desktop_model_aliases_in_yaml(compact, &mappings, &avail).unwrap();
+    assert!(expanded.starts_with("# keep this comment\n"));
+    assert!(!expanded.contains("codex-api-key: [") && !expanded.contains("credential-concurrency: {"));
+    assert!(expanded.contains("codex-api-key:\n  - api-key: test\n") && expanded.contains("    models:\n      - name: gpt-5.6-sol\n"));
+    let remaining = yaml_provider_models(&remove_managed_claude_model_aliases_in_yaml(&expanded).unwrap(), "codex-api-key");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(configured_model_identity(&remaining[0]).unwrap().0, "gpt-5.6-sol");
 
-    #[cfg(target_os = "windows")]
-    let (executable, helper) = (
-        executable_directory.join("pi.cmd"),
-        executable_directory.join("agent-version-helper.cmd"),
-    );
-    #[cfg(not(target_os = "windows"))]
-    let (executable, helper) = (
-        executable_directory.join("pi"),
-        executable_directory.join("agent-version-helper"),
-    );
-
-    #[cfg(target_os = "windows")]
-    {
-        fs::write(&executable, "@echo off\r\nagent-version-helper.cmd\r\n").unwrap();
-        fs::write(&helper, "@echo off\r\necho pi 1.2.3\r\n").unwrap();
+    // Cleanup preserves user-owned routes (API & OAuth) and adopts legacy aliases.
+    for input in [
+        format!("codex-api-key:\n  - api-key: test\n    models:\n      - name: user-opus\n        alias: {CLAUDE_DESKTOP_OPUS_MODEL_ID}\n        display-name: User managed route\n      - name: app-sonnet\n        alias: {CLAUDE_DESKTOP_SONNET_MODEL_ID}\n        display-name: {MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME}\n"),
+        format!("oauth-model-alias:\n  codex:\n    - name: user-opus\n      alias: {CLAUDE_DESKTOP_OPUS_MODEL_ID}\n      fork: true\n    - name: app-sonnet\n      alias: {CLAUDE_DESKTOP_SONNET_MODEL_ID}\n      fork: true\n      display-name: {MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME}\n"),
+    ] {
+        let val = yaml_val(&remove_managed_claude_model_aliases_in_yaml(&input).unwrap());
+        let root = val.as_mapping().unwrap();
+        assert_eq!(configured_model_client_identity(root, CLAUDE_DESKTOP_OPUS_MODEL_ID).unwrap().0, "user-opus");
+        assert!(configured_model_client_identity(root, CLAUDE_DESKTOP_SONNET_MODEL_ID).is_none());
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        use std::os::unix::fs::PermissionsExt;
+    let adopt_in = format!("codex-api-key:\n  - api-key: test\n    models:\n      - name: old-model\n      - name: new-model\n      - name: old-model\n        alias: {CLAUDE_DESKTOP_OPUS_MODEL_ID}\n");
+    let adopted = ensure_claude_desktop_model_aliases_in_yaml(&adopt_in, &ClaudeDesktopModelMappings::all("new-model"), &test_agent_models(&["old-model", "new-model"])).unwrap();
+    assert_eq!(configured_model_client_identity(yaml_val(&adopted).as_mapping().unwrap(), CLAUDE_DESKTOP_OPUS_MODEL_ID).unwrap().0, "new-model");
+    assert!(adopted.contains(MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME));
 
-        fs::write(&executable, "#!/usr/bin/env sh\nagent-version-helper\n").unwrap();
-        fs::write(&helper, "#!/usr/bin/env sh\nprintf 'pi 1.2.3\\n'\n").unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    // Selected alias directly with original context & different available models per role.
+    let direct_in = "openai-compatibility:\n  - name: CPA\n    base-url: https://example.com/v1\n    models:\n      - name: gpt-original\n      - name: gpt-original\n        alias: gpt-high\n      - name: gpt-original\n        alias: claude-opus-5\n        display-name: EasyCLIProxyAPI managed Claude Opus mapping\n";
+    let direct_map = role_mappings("gpt-high", "gpt-high", "gpt-high", (false, true, false));
+    let direct_models = vec![model_opt("gpt-original").ctx(Some(1_000_000)), model_opt("gpt-high").alias("gpt-original", true).ctx(Some(128_000))];
+    let direct_out = ensure_claude_desktop_model_aliases_in_yaml(direct_in, &direct_map, &direct_models).unwrap();
+    let client_models: Vec<_> = yaml_provider_models(&direct_out, "openai-compatibility").iter().filter_map(configured_model_identity).map(|(_, c, _)| c).collect();
+    assert_eq!(client_models, vec!["gpt-original", "gpt-high"]);
+    let (_, direct_prof) = desktop_profile(None, DEFAULT_API_KEY, "gpt-high", &direct_models, Some(&direct_map));
+    assert_eq!(direct_prof["inferenceModels"], json!([{"name": "gpt-high", "anthropicFamilyTier": "sonnet", "isFamilyDefault": true, "supports1m": true, "prefer1m": true}]));
+
+    let multi = test_agent_models(&["gpt-5.6-sol", "deepseek-chat", "gemini-3-pro"]);
+    let resolved = resolve_claude_desktop_model_mappings(AgentClient::ClaudeDesktop, &multi, "gpt-5.6-sol", Some(role_mappings("gpt-5.6-sol", "deepseek-chat", "gemini-3-pro", (true, false, true)))).unwrap().unwrap();
+    assert_eq!((resolved.opus.as_str(), resolved.sonnet.as_str(), resolved.haiku.as_str(), resolved.opus_1m, resolved.sonnet_1m, resolved.haiku_1m), ("gpt-5.6-sol", "deepseek-chat", "gemini-3-pro", true, false, true));
+    assert!(resolve_claude_desktop_model_mappings(AgentClient::ClaudeCode, &multi, "gpt-5.6-sol", None).unwrap().is_none());
+}
+
+#[test]
+fn version_normalization_command_path_and_probes() {
+    assert_eq!(normalize_detected_agent_version("  opencode 1.2.3  ").as_deref(), Some("opencode 1.2.3"));
+    assert_eq!(normalize_detected_agent_version("Claude Code v4").as_deref(), Some("Claude Code v4"));
+    for bad in ["", "version unknown", "1.2.3\0invalid", &"1".repeat(257)] {
+        assert!(normalize_detected_agent_version(bad).is_none());
     }
 
-    assert_eq!(
-        read_agent_version(&executable, &home).as_deref(),
-        Some("pi 1.2.3")
-    );
+    let home = TestHome::new("command-path");
+    let exe_dir = home.mkdir("node-runtime/bin");
+    let path = agent_command_path(&home, &exe_dir.join("pi")).unwrap();
+    let dirs: Vec<_> = env::split_paths(&path).collect();
+    assert_eq!(dirs.first(), Some(&exe_dir));
+    assert!(dirs.contains(&home.join(".local/bin")));
+    if let Some(inherited) = env::var_os("PATH") {
+        for d in env::split_paths(&inherited) {
+            assert!(dirs.contains(&d));
+        }
+    }
 
-    fs::remove_dir_all(home).unwrap();
-}
-
-#[test]
-fn agent_probe_command_captures_output_before_timeout() {
+    let vhome = TestHome::new("version-path");
     #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new(windows_command_processor());
-        command.args(["/D", "/C", "echo agent 1.2.3"]);
-        configure_background_command(&mut command);
-        command
+    let executable = {
+        let exe = vhome.write("node-runtime/bin/pi.cmd", "@echo off\r\nagent-version-helper.cmd\r\n");
+        vhome.write("node-runtime/bin/agent-version-helper.cmd", "@echo off\r\necho pi 1.2.3\r\n");
+        exe
     };
     #[cfg(not(target_os = "windows"))]
-    let mut command = {
-        let mut command = Command::new("sh");
-        command.args(["-c", "printf 'agent 1.2.3\\n'"]);
-        command
+    let executable = {
+        let exe = vhome.write_exec("node-runtime/bin/pi", "#!/usr/bin/env sh\nagent-version-helper\n");
+        vhome.write_exec("node-runtime/bin/agent-version-helper", "#!/usr/bin/env sh\nprintf 'pi 1.2.3\\n'\n");
+        exe
     };
+    assert_eq!(read_agent_version(&executable, &vhome).as_deref(), Some("pi 1.2.3"));
 
-    let output = command_output_with_timeout(&mut command, Duration::from_secs(2))
-        .unwrap()
-        .unwrap();
-
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "agent 1.2.3"
-    );
-}
-
-#[test]
-fn agent_probe_command_stops_at_timeout() {
     #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new(windows_powershell_executable());
-        command.args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Start-Sleep -Seconds 5",
-        ]);
-        configure_background_command(&mut command);
-        command
+    let mut fast_cmd = {
+        let mut c = Command::new(windows_command_processor());
+        c.args(["/D", "/C", "echo agent 1.2.3"]);
+        configure_background_command(&mut c);
+        c
     };
     #[cfg(not(target_os = "windows"))]
-    let mut command = {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 5"]);
-        command
+    let mut fast_cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "printf 'agent 1.2.3\\n'"]);
+        c
     };
+    let out = command_output_with_timeout(&mut fast_cmd, Duration::from_secs(2)).unwrap().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "agent 1.2.3");
 
+    #[cfg(target_os = "windows")]
+    let mut slow_cmd = {
+        let mut c = Command::new(windows_powershell_executable());
+        c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 5"]);
+        configure_background_command(&mut c);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut slow_cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 5"]);
+        c
+    };
     let started = Instant::now();
-    let output = command_output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
-
-    assert!(output.is_none());
+    assert!(command_output_with_timeout(&mut slow_cmd, Duration::from_millis(100)).unwrap().is_none());
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 #[test]
-fn codex_model_list_is_empty_when_cpa_has_no_writable_models() {
+fn codex_empty_models_validation_fable_capability_and_thinking_sources() {
     let prepared = prepare_codex_agent_models(&[]).unwrap();
-
     assert!(prepared.models.is_empty());
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(prepared.codex_catalog.as_deref().unwrap())
-            .unwrap(),
-        serde_json::json!({"models": []})
-    );
-}
+    assert_eq!(parse_json(prepared.codex_catalog.as_deref().unwrap()), json!({"models": []}));
 
-#[test]
-fn agent_model_validation_only_accepts_models_in_current_list() {
-    let models = vec![AgentModelOption {
-        input_modalities: None,
-        reasoning_levels: Vec::new(),
-        harness_metadata: None,
-        name: "gpt-5.4".to_string(),
-        alias: Some("GPT 5.4".to_string()),
-        is_alias: false,
-        context_window: None,
-    }];
-
-    assert_eq!(
-        resolve_available_agent_model(&models, "GPT-5.4").unwrap(),
-        "gpt-5.4"
-    );
+    let models = vec![model_opt("gpt-5.4").alias("GPT 5.4", false).ctx(None)];
+    assert_eq!(resolve_available_agent_model(&models, "GPT-5.4").unwrap(), "gpt-5.4");
     assert!(resolve_available_agent_model(&models, "removed-model").is_err());
     assert!(resolve_available_agent_model(&[], "gpt-5.4").is_err());
-}
 
-#[test]
-fn thinking_alias_sources_only_include_current_core_models() {
     let input = "codex-api-key:\n  - name: Codex API\n    api-key: test\n    models:\n      - name: config-only\nopenai-compatibility:\n  - name: DeepSeek\n    base-url: https://api.deepseek.com\n    api-key-entries:\n      - api-key: test\n    models:\n      - name: DeepSeek-Chat\n";
-    let definitions = parse_codex_model_definitions(&serde_json::json!({
-        "models": [
-            {
-                "id": "gpt-runtime",
-                "thinking": { "levels": ["low", "high"] }
-            },
-            {
-                "id": "gpt-built-in-only",
-                "thinking": { "levels": ["low", "high"] }
-            }
-        ]
-    }))
-    .unwrap();
-    let available_models = test_agent_models(&["GPT-RUNTIME", "deepseek-chat"]);
-
-    let sources = resolved_thinking_alias_sources(input, &definitions, &available_models).unwrap();
-    let source_models = sources
-        .iter()
-        .map(|source| source.source.model.as_str())
-        .collect::<Vec<_>>();
-
+    let defs = parse_codex_model_definitions(&json!({"models": [
+        {"id": "gpt-runtime", "thinking": {"levels": ["low", "high"]}},
+        {"id": "gpt-built-in-only", "thinking": {"levels": ["low", "high"]}}
+    ]})).unwrap();
+    let sources = resolved_thinking_alias_sources(input, &defs, &test_agent_models(&["GPT-RUNTIME", "deepseek-chat"])).unwrap();
+    let source_models: Vec<_> = sources.iter().map(|s| s.source.model.as_str()).collect();
     assert_eq!(source_models, vec!["DeepSeek-Chat", "gpt-runtime"]);
-    assert!(!source_models.contains(&"gpt-built-in-only"));
-    assert!(!source_models.contains(&"config-only"));
+    assert!(!source_models.contains(&"gpt-built-in-only") && !source_models.contains(&"config-only"));
+
+    // Claude Code fable mapping is independent and round-trips.
+    let dir = TestHome::new("fable-mapping");
+    let fmodels = test_agent_models(&["route-sonnet", "route-fable"]);
+    let mut fm = ClaudeDesktopModelMappings::all("route-sonnet");
+    fm.fable = "route-fable".into();
+    fm.fable_1m = true;
+    fm.startup_model = Some("fable".into());
+    let resolved = resolve_claude_code_model_mappings(AgentClient::ClaudeCode, &fmodels, "route-sonnet", Some(fm)).unwrap().unwrap();
+    let (rendered, val) = claude_cfg(None, BASE, "test-key", "route-sonnet", &fmodels, Some(&resolved));
+    assert_eq!(val["env"]["ANTHROPIC_DEFAULT_FABLE_MODEL"], "route-fable[1m]");
+    assert_eq!(val["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "route-sonnet");
+    assert_eq!(val["model"], "fable");
+    let path = dir.write("settings.json", rendered);
+    let inspected = inspect_claude_code_model_mappings(&path).unwrap().unwrap();
+    assert_eq!((inspected.fable.as_str(), inspected.fable_1m), ("route-fable", true));
+
+    // Default Tauri capability grants app version.
+    let perms = parse_json(include_str!("../../../../capabilities/default.json"))["permissions"].as_array().unwrap().clone();
+    assert!(perms.iter().any(|e| e.as_str() == Some("core:app:allow-version")));
 }
 
 #[test]
 fn thinking_alias_prefers_codex_api_key_model_over_same_named_oauth_definition() {
     let input = "codex-api-key:\n  - name: CPA\n    api-key: test\n    models:\n      - name: gpt-5.6-luna\n";
-    let definitions = parse_codex_model_definitions(&serde_json::json!({
-        "models": [{
-            "id": "gpt-5.6-luna",
-            "thinking": { "levels": ["low", "high", "xhigh"] }
-        }]
-    }))
-    .unwrap();
-    let available_models = test_agent_models(&["gpt-5.6-luna"]);
-
-    let sources = resolved_thinking_alias_sources(input, &definitions, &available_models).unwrap();
-
+    let defs = parse_codex_model_definitions(&json!({"models": [{"id": "gpt-5.6-luna", "thinking": {"levels": ["low", "high", "xhigh"]}}]})).unwrap();
+    let sources = resolved_thinking_alias_sources(input, &defs, &test_agent_models(&["gpt-5.6-luna"])).unwrap();
     assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].source.model, "gpt-5.6-luna");
-    assert_eq!(sources[0].source.kind, "codex-api");
-    assert!(matches!(
-        sources[0].location,
-        ThinkingAliasSourceLocation::ConfigModel {
-            section: "codex-api-key",
-            ..
-        }
-    ));
-
-    let rendered =
-        add_model_alias_to_yaml(input, &sources[0], "gpt-5.6-luna-xhigh", "xhigh", false).unwrap();
+    assert_eq!((sources[0].source.model.as_str(), sources[0].source.kind.as_str()), ("gpt-5.6-luna", "codex-api"));
+    assert!(matches!(sources[0].location, ThinkingAliasSourceLocation::ConfigModel { section: "codex-api-key", .. }));
+    let rendered = add_model_alias_to_yaml(input, &sources[0], "gpt-5.6-luna-xhigh", "xhigh", false).unwrap();
     assert!(rendered.contains("alias: gpt-5.6-luna-xhigh"), "{rendered}");
     assert!(!rendered.contains("oauth-model-alias"), "{rendered}");
 }
@@ -4025,343 +1770,102 @@ fn thinking_alias_prefers_codex_api_key_model_over_same_named_oauth_definition()
 fn windows_batch_agent_commands_use_call_without_embedded_quotes() {
     let executable = Path::new(r"C:\工具 目录\opencode.cmd");
     let command = windows_command_for_executable(executable, true);
-    let args = command
-        .get_args()
-        .take(3)
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        Path::new(command.get_program())
-            .file_name()
-            .and_then(|name| name.to_str()),
-        Some("cmd.exe")
-    );
-    assert_eq!(
-        args,
-        vec!["/D".to_string(), "/K".to_string(), "call".to_string(),]
-    );
-    assert_eq!(
-        windows_batch_executable_argument(executable),
-        r#""C:\工具 目录\opencode.cmd""#
-    );
-
-    let batch = windows_command_for_executable(Path::new(r"C:\tools\agent.bat"), false);
-    let batch_args = batch
-        .get_args()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(batch_args[1], "/C");
-    assert_eq!(batch_args[2], "call");
-
+    let args: Vec<_> = command.get_args().take(3).map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(Path::new(command.get_program()).file_name().and_then(|n| n.to_str()), Some("cmd.exe"));
+    assert_eq!(args, strs(&["/D", "/K", "call"]));
+    assert_eq!(windows_batch_executable_argument(executable), r#""C:\工具 目录\opencode.cmd""#);
+    let batch_args: Vec<_> = windows_command_for_executable(Path::new(r"C:\tools\agent.bat"), false).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!((batch_args[1].as_str(), batch_args[2].as_str()), ("/C", "call"));
     let native = windows_command_for_executable(Path::new(r"C:\tools\agent.exe"), true);
-    assert_eq!(
-        native.get_program().to_string_lossy(),
-        r"C:\tools\agent.exe"
-    );
+    assert_eq!(native.get_program().to_string_lossy(), r"C:\tools\agent.exe");
     assert_eq!(native.get_args().count(), 0);
 }
 
 #[test]
-fn claude_code_fable_mapping_is_independent_and_round_trips() {
-    let directory = agent_test_home("fable-mapping");
-    let path = directory.join("settings.json");
-    let models = test_agent_models(&["route-sonnet", "route-fable"]);
-    let mut mappings = ClaudeDesktopModelMappings::all("route-sonnet");
-    mappings.fable = "route-fable".into();
-    mappings.fable_1m = true;
-    mappings.startup_model = Some("fable".into());
-    let resolved = resolve_claude_code_model_mappings(AgentClient::ClaudeCode, &models, "route-sonnet", Some(mappings)).unwrap().unwrap();
-    let rendered = build_claude_agent_config(None, "http://127.0.0.1:8317", "test-key", "route-sonnet", &models, Some(&resolved)).unwrap();
-    let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
-    assert_eq!(value["env"]["ANTHROPIC_DEFAULT_FABLE_MODEL"], "route-fable[1m]");
-    assert_eq!(value["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"], "route-sonnet");
-    assert_eq!(value["model"], "fable");
-    fs::write(&path, rendered).unwrap();
-    let inspected = inspect_claude_code_model_mappings(&path).unwrap().unwrap();
-    assert_eq!(inspected.fable, "route-fable");
-    assert!(inspected.fable_1m);
-}
-
-
-#[test]
-fn default_tauri_capability_grants_app_version() {
-    let raw = include_str!("../../../../capabilities/default.json");
-    let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
-    let permissions = parsed["permissions"].as_array().unwrap();
-    assert!(
-        permissions.iter().any(|entry| entry.as_str() == Some("core:app:allow-version")),
-        "src-tauri/capabilities/default.json must include core:app:allow-version"
-    );
-}
-
-#[test]
-fn runtime_catalog_reasoning_levels_reach_workbuddy_opencode_and_harness() {
-    let mut models = parse_agent_model_options(&serde_json::json!({
-        "data": [
-            {"id": "reasoning-model", "object": "model", "created": 0, "owned_by": "test"},
-            {"id": "plain-model", "object": "model", "created": 0, "owned_by": "test"}
-        ]
-    }))
-    .unwrap();
-    assert!(models.iter().all(|model| model.reasoning_levels.is_empty()));
-    let runtime = codex_catalog::parse_runtime_models(&serde_json::json!({
-        "models": [{
-            "slug": "REASONING-MODEL",
-            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]
-        }]
-    }))
-    .unwrap();
+fn reasoning_levels_emitters_opencode_and_harness() {
+    let mut models = parse_agent_model_options(&json!({"data": [
+        {"id": "reasoning-model", "object": "model", "created": 0, "owned_by": "test"},
+        {"id": "plain-model", "object": "model", "created": 0, "owned_by": "test"}
+    ]})).unwrap();
+    assert!(models.iter().all(|m| m.reasoning_levels.is_empty()));
+    let runtime = codex_catalog::parse_runtime_models(&json!({"models": [{"slug": "REASONING-MODEL", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]}]})).unwrap();
     codex_catalog::merge_runtime_reasoning_levels(&mut models, &runtime);
     assert_eq!(models[0].reasoning_levels, ["low", "high"]);
     assert!(models[1].reasoning_levels.is_empty());
 
-    let workbuddy = build_workbuddy_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        "key",
-        "reasoning-model",
-        &models,
-    )
-    .unwrap();
-    let workbuddy = parse_workbuddy_config(Some(&workbuddy)).unwrap();
-    let entry = &workbuddy["models"][0];
-    assert_eq!(entry["name"], "CPA / reasoning-model");
-    assert_eq!(entry["supportsReasoning"], true);
-    assert_eq!(entry["onlyReasoning"], true);
-    assert_eq!(entry["reasoning"]["defaultEffort"], "high");
-    assert_eq!(entry["reasoning"]["supportedEfforts"], serde_json::json!(["low", "high"]));
+    let wb = parse_workbuddy_config(Some(&build_workbuddy_agent_config(None, BASE_V1, "key", "reasoning-model", &models).unwrap())).unwrap();
+    assert_eq!((&wb["models"][0]["name"], &wb["models"][0]["supportsReasoning"], &wb["models"][0]["onlyReasoning"], &wb["models"][0]["reasoning"]["defaultEffort"], &wb["models"][0]["reasoning"]["supportedEfforts"]), (&json!("CPA / reasoning-model"), &json!(true), &json!(true), &json!("high"), &json!(["low", "high"])));
 
-    let opencode = build_opencode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        "key",
-        "reasoning-model",
-        &models,
-    )
-    .unwrap();
-    let opencode: serde_json::Value = serde_json::from_str(&opencode).unwrap();
-    let entry = &opencode["provider"]["cpa-gui"]["models"]["reasoning-model"];
-    assert_eq!(entry["reasoning"], true);
-    assert_eq!(entry["variants"]["low"]["reasoning_effort"], "low");
-    assert_eq!(entry["variants"]["high"]["reasoning_effort"], "high");
-    assert_eq!(entry["request"]["variant"], "high");
+    let oc = opencode_cfg(None, "key", "reasoning-model", &models);
+    let oe = &oc["provider"]["cpa-gui"]["models"]["reasoning-model"];
+    assert_eq!((&oe["reasoning"], &oe["variants"]["low"]["reasoning_effort"], &oe["variants"]["high"]["reasoning_effort"], &oe["request"]["variant"]), (&json!(true), &json!("low"), &json!("high"), &json!("high")));
 
-    let harness = build_deepseek_harness_models(&models, "reasoning-model").unwrap();
-    assert_eq!(harness[0]["reasoningEfforts"]["low"].as_str(), Some("low"));
-    assert_eq!(harness[0]["reasoningEfforts"]["high"].as_str(), Some("high"));
-    assert!(harness[1].get("reasoningEfforts").is_none());
+    let h = build_deepseek_harness_models(&models, "reasoning-model").unwrap();
+    assert_eq!((h[0]["reasoningEfforts"]["low"].as_str(), h[0]["reasoningEfforts"]["high"].as_str()), (Some("low"), Some("high")));
+    assert!(h[1].get("reasoningEfforts").is_none());
+
+    // Preserve custom fields & ignore empty levels.
+    let levels = strs(&["low", "high"]);
+    let mut wb_e = json!({"supportsReasoning": false, "onlyReasoning": false, "reasoning": {"canDisableThinking": true, "defaultEffort": "low", "supportedEfforts": ["low"]}});
+    let orig_wb = wb_e.clone();
+    let mut oc_e = json!({"reasoning": false, "variants": {"low": {"reasoning_effort": "minimal"}}, "request": {"variant": "low"}});
+    let mut h_e = yaml_val("reasoningEfforts:\n  low: minimal\n");
+    for _ in 0..2 {
+        update_workbuddy_reasoning_fields(&mut wb_e, &levels);
+        update_opencode_reasoning_fields(&mut oc_e, &levels);
+        update_harness_reasoning_fields(&mut h_e, &levels);
+    }
+    assert_eq!(wb_e, orig_wb);
+    assert_eq!((&oc_e["reasoning"], &oc_e["variants"]["low"]["reasoning_effort"], &oc_e["variants"]["high"]["reasoning_effort"], &oc_e["request"]["variant"]), (&json!(false), &json!("minimal"), &json!("high"), &json!("low")));
+    assert_eq!((h_e["reasoningEfforts"]["low"].as_str(), h_e["reasoningEfforts"]["high"].as_str()), (Some("minimal"), Some("high")));
+    for orig in [json!({}), wb_e] { let mut e = orig.clone(); update_workbuddy_reasoning_fields(&mut e, &[]); assert_eq!(e, orig); }
+    for orig in [json!({}), oc_e] { let mut e = orig.clone(); update_opencode_reasoning_fields(&mut e, &[]); assert_eq!(e, orig); }
+    for orig in [serde_norway::Value::Mapping(serde_norway::Mapping::new()), h_e] { let mut e = orig.clone(); update_harness_reasoning_fields(&mut e, &[]); assert_eq!(e, orig); }
+
+    // OpenCode & Harness managed reasoning declarations vs plain models.
+    let tiered = vec![model_opt("tc-glm-5.3-flash").ctx(Some(128_000)).reasoning(&["max", "xhigh", "high"])];
+    let plain = vec![model_opt("plain-model").ctx(Some(128_000))];
+    let o_tiered = &opencode_cfg(None, "key", "tc-glm-5.3-flash", &tiered)["provider"]["cpa-gui"]["models"]["tc-glm-5.3-flash"];
+    assert_eq!(o_tiered["reasoning"], true);
+    assert!(o_tiered.get("capabilities").is_none());
+    for l in ["max", "xhigh", "high"] { assert_eq!(o_tiered["variants"][l]["reasoning_effort"], l); }
+    assert_eq!(o_tiered["request"]["variant"], "xhigh");
+    let o_plain = &opencode_cfg(None, "key", "plain-model", &plain)["provider"]["cpa-gui"]["models"]["plain-model"];
+    assert!(o_plain.get("reasoning").is_none() && o_plain.get("variants").is_none() && o_plain.get("request").is_none());
+
+    let h_tiered = build_deepseek_harness_models(&tiered, "tc-glm-5.3-flash").unwrap();
+    assert_eq!(h_tiered[0].get("id").and_then(serde_norway::Value::as_str), Some("tc-glm-5.3-flash"));
+    let efforts = h_tiered[0].get("reasoningEfforts").unwrap();
+    for l in ["max", "xhigh", "high"] { assert_eq!(efforts.get(l).and_then(serde_norway::Value::as_str), Some(l)); }
+    assert!(build_deepseek_harness_models(&plain, "plain-model").unwrap()[0].get("reasoningEfforts").is_none());
 }
 
 #[tokio::test]
 async fn prepared_reasoning_metadata_uses_the_client_catalog_and_tolerates_optional_failures() {
-    use std::io::{Read, Write};
-
     for client in [AgentClient::WorkBuddy, AgentClient::OpenCode, AgentClient::DeepSeekHarness] {
         for available in [true, false] {
-            if client == AgentClient::WorkBuddy && !available {
-                continue;
-            }
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let server = std::thread::spawn(move || {
-                let request_count = if client == AgentClient::DeepSeekHarness { 3 } else { 2 };
-                let mut paths = Vec::new();
-                for _ in 0..request_count {
-                    let (mut socket, _) = listener.accept().unwrap();
-                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                    let mut request = Vec::new();
-                    let mut buffer = [0; 2048];
-                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                        let count = socket.read(&mut buffer).unwrap();
-                        assert!(count > 0);
-                        request.extend_from_slice(&buffer[..count]);
+            if client == AgentClient::WorkBuddy && !available { continue; }
+            let count = if client == AgentClient::DeepSeekHarness { 3 } else { 2 };
+            let (port, server) = spawn_mock_http(count, move |path, req| match path {
+                "/v1/models" => ("200 OK", r#"{"data":[{"id":"reasoning-model","object":"model","created":0,"owned_by":"test"}]}"#),
+                "/v1/models?client_version=0.162.1" => {
+                    assert!(req.to_ascii_lowercase().contains("authorization: bearer reasoning-test-key\r\n"));
+                    if available {
+                        ("200 OK", r#"{"models":[{"slug":"REASONING-MODEL","context_window":128000,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#)
+                    } else {
+                        ("503 Service Unavailable", r#"{"error":"catalog unavailable"}"#)
                     }
-                    let request = String::from_utf8(request).unwrap();
-                    let path = request.split_whitespace().nth(1).unwrap().to_string();
-                    let (status, body) = match path.as_str() {
-                        "/v1/models" => (
-                            "200 OK",
-                            r#"{"data":[{"id":"reasoning-model","object":"model","created":0,"owned_by":"test"}]}"#,
-                        ),
-                        "/v1/models?client_version=0.162.1" => {
-                            assert!(request.to_ascii_lowercase().contains("authorization: bearer reasoning-test-key\r\n"));
-                            if available {
-                                (
-                                    "200 OK",
-                                    r#"{"models":[{"slug":"REASONING-MODEL","context_window":128000,"supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#,
-                                )
-                            } else {
-                                ("503 Service Unavailable", r#"{"error":"catalog unavailable"}"#)
-                            }
-                        }
-                        "/v8/management/config.yaml" => ("200 OK", "config-version: 8\n"),
-                        _ => panic!("unexpected request path: {path}"),
-                    };
-                    write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                    paths.push(path);
                 }
-                assert_eq!(paths.iter().filter(|path| path.contains("client_version=")).count(), 1);
+                "/v8/management/config.yaml" => ("200 OK", "config-version: 8\n"),
+                other => panic!("unexpected request path: {other}"),
             });
-            let config = GuiConfigFile {
-                port,
-                management_secret_key: "management-test-key".into(),
-                api_keys: vec![GuiApiKeyEntry {
-                    key: "reasoning-test-key".into(),
-                    remark: String::new(),
-                }],
-                ..GuiConfigFile::default()
-            };
-            let prepared = fetch_prepared_agent_models(client, &config).await;
-            server.join().unwrap();
+            let prepared = fetch_prepared_agent_models(client, &test_gui_config(port, "reasoning-test-key")).await;
+            let paths = server.join().unwrap();
+            assert_eq!(paths.iter().filter(|p| p.contains("client_version=")).count(), 1);
             let prepared = prepared.unwrap();
             assert_eq!(prepared.models.len(), 1);
             assert_eq!(prepared.models[0].name, "reasoning-model");
-            let expected = if available { vec!["low", "high"] } else { Vec::new() };
-            assert_eq!(prepared.models[0].reasoning_levels, expected);
+            assert_eq!(prepared.models[0].reasoning_levels, if available { vec!["low", "high"] } else { Vec::new() });
         }
     }
-}
-
-#[test]
-fn reasoning_emitters_preserve_custom_fields_and_ignore_empty_levels() {
-    let levels = vec!["low".to_string(), "high".to_string()];
-    let mut workbuddy = serde_json::json!({
-        "supportsReasoning": false,
-        "onlyReasoning": false,
-        "reasoning": {
-            "canDisableThinking": true,
-            "defaultEffort": "low",
-            "supportedEfforts": ["low"]
-        }
-    });
-    let original_workbuddy = workbuddy.clone();
-    let mut opencode = serde_json::json!({
-        "reasoning": false,
-        "variants": {"low": {"reasoning_effort": "minimal"}},
-        "request": {"variant": "low"}
-    });
-    let mut harness: serde_norway::Value = serde_norway::from_str("reasoningEfforts:\n  low: minimal\n").unwrap();
-    for _ in 0..2 {
-        update_workbuddy_reasoning_fields(&mut workbuddy, &levels);
-        update_opencode_reasoning_fields(&mut opencode, &levels);
-        update_harness_reasoning_fields(&mut harness, &levels);
-    }
-    assert_eq!(workbuddy, original_workbuddy);
-    assert_eq!(opencode["reasoning"], false);
-    assert_eq!(opencode["variants"]["low"]["reasoning_effort"], "minimal");
-    assert_eq!(opencode["variants"]["high"]["reasoning_effort"], "high");
-    assert_eq!(opencode["request"]["variant"], "low");
-    assert_eq!(harness["reasoningEfforts"]["low"].as_str(), Some("minimal"));
-    assert_eq!(harness["reasoningEfforts"]["high"].as_str(), Some("high"));
-    for original in [serde_json::json!({}), workbuddy] {
-        let mut entry = original.clone();
-        update_workbuddy_reasoning_fields(&mut entry, &[]);
-        assert_eq!(entry, original);
-    }
-    for original in [serde_json::json!({}), opencode] {
-        let mut entry = original.clone();
-        update_opencode_reasoning_fields(&mut entry, &[]);
-        assert_eq!(entry, original);
-    }
-    for original in [serde_norway::Value::Mapping(serde_norway::Mapping::new()), harness] {
-        let mut entry = original.clone();
-        update_harness_reasoning_fields(&mut entry, &[]);
-        assert_eq!(entry, original);
-    }
-}
-
-#[test]
-fn opencode_managed_models_declare_top_level_reasoning_and_variants() {
-    let models = vec![AgentModelOption {
-        name: "tc-glm-5.3-flash".into(),
-        alias: None,
-        is_alias: false,
-        context_window: Some(128_000),
-        input_modalities: None,
-        reasoning_levels: vec!["max".into(), "xhigh".into(), "high".into()],
-        harness_metadata: None,
-    }];
-    let config = build_opencode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        "key",
-        "tc-glm-5.3-flash",
-        &models,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&config).unwrap();
-    let entry = &value["provider"]["cpa-gui"]["models"]["tc-glm-5.3-flash"];
-    // Top-level boolean only: capabilities.reasoning is dropped by OpenCode at runtime.
-    assert_eq!(entry["reasoning"], true);
-    assert!(entry.get("capabilities").is_none());
-    assert_eq!(entry["variants"]["max"]["reasoning_effort"], "max");
-    assert_eq!(entry["variants"]["xhigh"]["reasoning_effort"], "xhigh");
-    assert_eq!(entry["variants"]["high"]["reasoning_effort"], "high");
-    assert_eq!(entry["request"]["variant"], "xhigh");
-    // Models without configured levels keep the previous minimal shape.
-    let plain = vec![AgentModelOption {
-        name: "plain-model".into(),
-        alias: None,
-        is_alias: false,
-        context_window: Some(128_000),
-        input_modalities: None,
-        reasoning_levels: Vec::new(),
-        harness_metadata: None,
-    }];
-    let config = build_opencode_agent_config(
-        None,
-        "http://127.0.0.1:8317/v1",
-        "key",
-        "plain-model",
-        &plain,
-    )
-    .unwrap();
-    let value: serde_json::Value = serde_json::from_str(&config).unwrap();
-    let entry = &value["provider"]["cpa-gui"]["models"]["plain-model"];
-    assert!(entry.get("reasoning").is_none());
-    assert!(entry.get("variants").is_none());
-    assert!(entry.get("request").is_none());
-}
-
-#[test]
-fn harness_managed_models_declare_reasoning_efforts() {
-    let models = vec![AgentModelOption {
-        name: "tc-glm-5.3-flash".into(),
-        alias: None,
-        is_alias: false,
-        context_window: Some(128_000),
-        input_modalities: None,
-        reasoning_levels: vec!["max".into(), "xhigh".into(), "high".into()],
-        harness_metadata: None,
-    }];
-    let rendered = build_deepseek_harness_models(&models, "tc-glm-5.3-flash").unwrap();
-    let entry = &rendered[0];
-    let id = entry.get("id").and_then(serde_norway::Value::as_str).unwrap();
-    assert_eq!(id, "tc-glm-5.3-flash");
-    let efforts = entry.get("reasoningEfforts").unwrap();
-    assert_eq!(
-        efforts.get("max").and_then(serde_norway::Value::as_str),
-        Some("max")
-    );
-    assert_eq!(
-        efforts.get("xhigh").and_then(serde_norway::Value::as_str),
-        Some("xhigh")
-    );
-    assert_eq!(
-        efforts.get("high").and_then(serde_norway::Value::as_str),
-        Some("high")
-    );
-    // Without configured levels the field is absent.
-    let plain = vec![AgentModelOption {
-        name: "plain-model".into(),
-        alias: None,
-        is_alias: false,
-        context_window: Some(128_000),
-        input_modalities: None,
-        reasoning_levels: Vec::new(),
-        harness_metadata: None,
-    }];
-    let rendered = build_deepseek_harness_models(&plain, "plain-model").unwrap();
-    assert!(rendered[0].get("reasoningEfforts").is_none());
 }

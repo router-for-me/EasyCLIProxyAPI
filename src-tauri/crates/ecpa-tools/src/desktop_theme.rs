@@ -1,4 +1,11 @@
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+use base64::Engine;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ThemeSelection {
     version: u8,
@@ -10,76 +17,53 @@ pub(crate) struct ThemeSelection {
 }
 
 fn valid_theme_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && bytes[0].is_ascii_lowercase()
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+    let b = id.as_bytes();
+    !b.is_empty() && b.len() <= 64 && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 impl ThemeSelection {
     fn validate(&self) -> Result<(), String> {
-        if self.version != 1
-            || !valid_theme_id(&self.selected_id)
-            || [self.last_light_id.as_deref(), self.last_dark_id.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|id| id == "system" || !valid_theme_id(id))
-        {
-            return Err("Invalid theme selection".to_string());
+        let bad_history = [self.last_light_id.as_deref(), self.last_dark_id.as_deref()]
+            .into_iter().flatten().any(|id| id == "system" || !valid_theme_id(id));
+        if self.version != 1 || !valid_theme_id(&self.selected_id) || bad_history {
+            return Err("Invalid theme selection".into());
         }
         Ok(())
     }
 }
 
-fn read_selection(path: &std::path::Path) -> Result<Option<ThemeSelection>, String> {
-    match std::fs::read(path) {
+fn read_selection(path: &Path) -> Result<Option<ThemeSelection>, String> {
+    match fs::read(path) {
         Ok(content) => {
-            let selection: ThemeSelection = serde_json::from_slice(&content)
-                .map_err(|_| "Failed to parse theme selection".to_string())?;
-            selection.validate()?;
-            Ok(Some(selection))
+            let sel: ThemeSelection = serde_json::from_slice(&content).map_err(|_| "Failed to parse theme selection")?;
+            sel.validate()?;
+            Ok(Some(sel))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("Failed to read theme selection".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("Failed to read theme selection".into()),
     }
 }
 
-fn write_selection(path: &std::path::Path, selection: &ThemeSelection) -> Result<(), String> {
+fn write_selection(path: &Path, selection: &ThemeSelection) -> Result<(), String> {
     selection.validate()?;
-    let content = serde_json::to_vec(selection).map_err(|error| error.to_string())?;
-    ecpa_core::write_bytes_atomically(path, &content)
+    ecpa_core::write_bytes_atomically(path, &serde_json::to_vec(selection).map_err(|e| e.to_string())?)
 }
 
-fn read_legacy_preference(path: &std::path::Path) -> Option<ThemeSelection> {
-    let content = std::fs::read(path).ok()?;
-    let preference: String = serde_json::from_slice(&content).ok()?;
-    matches!(preference.as_str(), "light" | "dark" | "system").then(|| ThemeSelection {
-        version: 1,
-        selected_id: preference,
-        last_light_id: None,
-        last_dark_id: None,
-    })
-}
-
-fn load_selection(directory: &std::path::Path) -> Result<Option<ThemeSelection>, String> {
-    Ok(read_selection(&directory.join("theme-selection.json"))?
-        .or_else(|| read_legacy_preference(&directory.join("theme-preference.json"))))
+fn load_selection(directory: &Path) -> Result<Option<ThemeSelection>, String> {
+    if let Some(sel) = read_selection(&directory.join("theme-selection.json"))? { return Ok(Some(sel)); }
+    Ok(fs::read(directory.join("theme-preference.json")).ok()
+        .and_then(|b| serde_json::from_slice::<String>(&b).ok())
+        .filter(|p| matches!(p.as_str(), "light" | "dark" | "system"))
+        .map(|selected_id| ThemeSelection { version: 1, selected_id, last_light_id: None, last_dark_id: None }))
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn get_theme_selection() -> Result<Option<ThemeSelection>, String> {
-    load_selection(&ecpa_core::core_base_dir()?)
-}
+pub(crate) fn get_theme_selection() -> Result<Option<ThemeSelection>, String> { load_selection(&ecpa_core::core_base_dir()?) }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) fn save_theme_selection(selection: ThemeSelection) -> Result<(), String> {
-    write_selection(
-        &ecpa_core::core_base_dir()?.join("theme-selection.json"),
-        &selection,
-    )
+    write_selection(&ecpa_core::core_base_dir()?.join("theme-selection.json"), &selection)
 }
 
 const CUSTOM_THEME_LIMIT: usize = 64;
@@ -89,24 +73,17 @@ const CUSTOM_THEME_IMPORT_MAX_BYTES: u64 = 20 * 1024 * 1024;
 const CUSTOM_THEME_IMPORT_MAX_FILES: usize = 128;
 const CUSTOM_THEME_IMPORT_MAX_ENTRIES: usize = 256;
 const CUSTOM_THEME_IMPORT_MAX_DEPTH: usize = 8;
-const BUILTIN_THEME_IDS: &[&str] = &[
-    "light",
-    "dark",
-    "warm-sand-light",
-    "graphite-dark",
-    "midnight-dark",
-    "sakura-light",
-    "anime-light",
-];
+const BUILTIN_THEME_IDS: &[&str] = &["light", "dark", "warm-sand-light", "graphite-dark", "midnight-dark", "sakura-light", "anime-light"];
+const THEME_LABEL_LOCALES: &[&str] = &["zh-CN", "zh-TW", "ja", "en", "ru", "pt-BR"];
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportCustomThemeResult {
     imported_ids: Vec<String>,
     existing_ids: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CustomThemeFile {
     folder: String,
@@ -115,501 +92,281 @@ pub(crate) struct CustomThemeFile {
     backdrop_image: Option<String>,
 }
 
-#[derive(Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CustomThemeList {
     files: Vec<CustomThemeFile>,
     omitted: usize,
 }
 
-fn read_custom_theme(path: &std::path::Path) -> Option<String> {
-    use std::io::Read;
+fn read_custom_theme(path: &Path) -> Option<String> {
     let mut content = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(CUSTOM_THEME_MAX_BYTES + 1)
-        .read_to_string(&mut content)
-        .ok()?;
+    fs::File::open(path).ok()?.take(CUSTOM_THEME_MAX_BYTES + 1).read_to_string(&mut content).ok()?;
     (content.len() as u64 <= CUSTOM_THEME_MAX_BYTES).then_some(content)
 }
 
-fn theme_file_in(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+fn theme_file_in(folder: &Path) -> Option<PathBuf> {
     let path = folder.join("theme.json");
-    std::fs::symlink_metadata(&path)
-        .ok()
-        .filter(|metadata| metadata.is_file())
-        .map(|_| path)
+    fs::symlink_metadata(&path).ok().filter(|m| m.is_file()).map(|_| path)
 }
 
-fn read_backdrop_image(folder: &std::path::Path, content: &str) -> Option<String> {
-    use base64::Engine;
-    use std::io::Read;
-    use std::path::Component;
+#[derive(Deserialize)]
+struct BackdropManifest { assets: Option<BackdropAssets> }
 
-    let theme: serde_json::Value = serde_json::from_str(content).ok()?;
-    let asset = theme.get("assets")?.get("backdropImage")?.as_str()?;
-    if asset.is_empty() || asset.contains(['\\', ':']) {
-        return None;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackdropAssets { backdrop_image: Option<String> }
+
+fn is_valid_image_magic(mime: &str, b: &[u8]) -> bool {
+    match mime {
+        "image/png" => b.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => b.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/webp" => b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"),
+        "image/avif" => {
+            let size = b.get(..4).and_then(|v| v.try_into().ok()).map(u32::from_be_bytes).unwrap_or(0) as usize;
+            size >= 16 && size <= b.len() && b.get(4..8) == Some(b"ftyp")
+                && (b.get(8..12).is_some_and(|m| matches!(m, b"avif" | b"avis"))
+                    || b[16..size].chunks_exact(4).any(|m| matches!(m, b"avif" | b"avis")))
+        }
+        _ => false,
     }
-    let relative = std::path::Path::new(asset);
-    let mime = match relative
-        .extension()?
-        .to_str()?
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        _ => return None,
+}
+
+fn read_backdrop_image(folder: &Path, content: &str) -> Option<String> {
+    let asset = serde_json::from_str::<BackdropManifest>(content).ok()?.assets?.backdrop_image?;
+    if asset.is_empty() || asset.contains(['\\', ':']) { return None; }
+    let relative = Path::new(&asset);
+    let mime = match relative.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "avif" => "image/avif", _ => return None,
     };
     let mut path = folder.to_path_buf();
     for component in relative.components() {
-        let Component::Normal(name) = component else {
-            return None;
-        };
+        let Component::Normal(name) = component else { return None };
         path.push(name);
-        if std::fs::symlink_metadata(&path)
-            .ok()?
-            .file_type()
-            .is_symlink()
-        {
-            return None;
-        }
+        if fs::symlink_metadata(&path).ok()?.file_type().is_symlink() { return None; }
     }
-    let metadata = std::fs::metadata(&path).ok()?;
-    if !metadata.is_file() || metadata.len() > CUSTOM_THEME_IMAGE_MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(CUSTOM_THEME_IMAGE_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > CUSTOM_THEME_IMAGE_MAX_BYTES {
-        return None;
-    }
-    let valid = match mime {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "image/webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        "image/avif" => {
-            let size = bytes
-                .get(..4)
-                .and_then(|value| value.try_into().ok())
-                .map(u32::from_be_bytes)
-                .unwrap_or(0) as usize;
-            size >= 16
-                && size <= bytes.len()
-                && bytes.get(4..8) == Some(b"ftyp")
-                && (bytes
-                    .get(8..12)
-                    .is_some_and(|brand| matches!(brand, b"avif" | b"avis"))
-                    || bytes[16..size]
-                        .chunks_exact(4)
-                        .any(|brand| matches!(brand, b"avif" | b"avis")))
-        }
-        _ => false,
-    };
-    valid.then(|| {
-        format!(
-            "data:{mime};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        )
-    })
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > CUSTOM_THEME_IMAGE_MAX_BYTES { return None; }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    fs::File::open(path).ok()?.take(CUSTOM_THEME_IMAGE_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > CUSTOM_THEME_IMAGE_MAX_BYTES || !is_valid_image_magic(mime, &bytes) { return None; }
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
-fn list_theme_files(directory: &std::path::Path) -> Result<CustomThemeList, String> {
-    let entries = match std::fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CustomThemeList::default())
-        }
-        Err(_) => return Err("Failed to read custom themes directory".to_string()),
+fn list_theme_files(directory: &Path) -> Result<CustomThemeList, String> {
+    let entries = match fs::read_dir(directory) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CustomThemeList::default()),
+        Err(_) => return Err("Failed to read custom themes directory".into()),
     };
-    let mut files = std::collections::BinaryHeap::with_capacity(CUSTOM_THEME_LIMIT + 1);
-    let mut omitted = 0;
-    for entry in entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-    {
-        let Ok(folder) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Some(path) = theme_file_in(&entry.path()) else {
-            continue;
-        };
+    let (mut files, mut omitted) = (BinaryHeap::with_capacity(CUSTOM_THEME_LIMIT + 1), 0);
+    for entry in entries.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|k| k.is_dir())) {
+        let (Ok(folder), Some(path)) = (entry.file_name().into_string(), theme_file_in(&entry.path())) else { continue };
         files.push((folder, path));
-        if files.len() > CUSTOM_THEME_LIMIT {
-            files.pop();
-            omitted += 1;
-        }
+        if files.len() > CUSTOM_THEME_LIMIT { files.pop(); omitted += 1; }
     }
     Ok(CustomThemeList {
-        files: files
-            .into_sorted_vec()
-            .into_iter()
-            .map(|(folder, path)| {
-                let content = read_custom_theme(&path);
-                let backdrop_image = content
-                    .as_deref()
-                    .and_then(|content| read_backdrop_image(path.parent()?, content));
-                CustomThemeFile {
-                    content,
-                    folder,
-                    backdrop_image,
-                }
-            })
-            .collect(),
+        files: files.into_sorted_vec().into_iter().map(|(folder, path)| {
+            let content = read_custom_theme(&path);
+            let backdrop_image = content.as_deref().and_then(|c| read_backdrop_image(path.parent()?, c));
+            CustomThemeFile { folder, content, backdrop_image }
+        }).collect(),
         omitted,
     })
 }
 
-fn custom_themes_dir() -> Result<std::path::PathBuf, String> {
-    Ok(ecpa_core::core_base_dir()?.join("themes"))
-}
+fn custom_themes_dir() -> Result<PathBuf, String> { Ok(ecpa_core::core_base_dir()?.join("themes")) }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) fn list_custom_themes() -> Result<CustomThemeList, String> {
-    list_theme_files(&custom_themes_dir()?)
-}
+pub(crate) fn list_custom_themes() -> Result<CustomThemeList, String> { list_theme_files(&custom_themes_dir()?) }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) fn open_custom_themes_directory(app: ecpa_core::runtime::AppHandle) -> Result<(), String> {
     let directory = custom_themes_dir()?;
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("Failed to create custom themes directory: {error}"))?;
+    fs::create_dir_all(&directory).map_err(|e| format!("Failed to create custom themes directory: {e}"))?;
     app.host().open_path(&directory)
 }
 
-struct ImportStagingDir(std::path::PathBuf);
+fn import_err<T, E>(res: Result<T, E>) -> Result<T, String> { res.map_err(|_| "import-failed".into()) }
 
+struct ImportStagingDir(PathBuf);
 impl ImportStagingDir {
-    fn new(parent: &std::path::Path) -> Result<Self, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
+    fn new(parent: &Path) -> Result<Self, String> {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let path = parent.join(format!(".import-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&path).map_err(|_| "import-failed".to_string())?;
+        import_err(fs::create_dir_all(&path))?;
         Ok(Self(path))
     }
 }
-
 impl Drop for ImportStagingDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
 #[derive(Default)]
-struct ImportBudget {
-    bytes: u64,
-    files: usize,
-}
-
+struct ImportBudget { bytes: u64, files: usize }
 impl ImportBudget {
-    fn copy_reader<R: std::io::Read>(
-        &mut self,
-        reader: R,
-        dest: &std::path::Path,
-    ) -> Result<(), String> {
-        if self.files >= CUSTOM_THEME_IMPORT_MAX_FILES {
-            return Err("too-large".to_string());
-        }
+    fn copy_reader<R: Read>(&mut self, reader: R, dest: &Path) -> Result<(), String> {
+        if self.files >= CUSTOM_THEME_IMPORT_MAX_FILES { return Err("too-large".into()); }
         self.files += 1;
         let remaining = CUSTOM_THEME_IMPORT_MAX_BYTES.saturating_sub(self.bytes);
-        let mut output = std::fs::File::create(dest).map_err(|_| "import-failed".to_string())?;
-        let written = std::io::copy(&mut reader.take(remaining + 1), &mut output)
-            .map_err(|_| "import-failed".to_string())?;
-        if written > remaining {
-            return Err("too-large".to_string());
-        }
+        let written = import_err(std::io::copy(&mut reader.take(remaining + 1), &mut import_err(fs::File::create(dest))?))?;
+        if written > remaining { return Err("too-large".into()); }
         self.bytes += written;
         Ok(())
     }
 }
 
-fn is_ignored_import_name(name: &std::ffi::OsStr) -> bool {
-    name == "__MACOSX" || name == ".DS_Store"
-}
+fn is_ignored_import_name(name: &std::ffi::OsStr) -> bool { name == "__MACOSX" || name == ".DS_Store" }
 
-fn extract_theme_zip(
-    archive_path: &std::path::Path,
-    staging: &std::path::Path,
-    budget: &mut ImportBudget,
-) -> Result<(), String> {
-    use std::path::Component;
-    let file = std::fs::File::open(archive_path).map_err(|_| "not-found".to_string())?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|_| "unsupported-format".to_string())?;
-    if archive.len() > CUSTOM_THEME_IMPORT_MAX_ENTRIES {
-        return Err("too-large".to_string());
-    }
+fn extract_theme_zip(archive_path: &Path, staging: &Path, budget: &mut ImportBudget) -> Result<(), String> {
+    let file = fs::File::open(archive_path).map_err(|_| "not-found")?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|_| "unsupported-format")?;
+    if archive.len() > CUSTOM_THEME_IMPORT_MAX_ENTRIES { return Err("too-large".into()); }
     for index in 0..archive.len() {
-        let entry = archive
-            .by_index(index)
-            .map_err(|_| "unsupported-format".to_string())?;
-        if ecpa_core::core_runtime::is_zip_symlink(&entry) {
-            return Err("unsafe-archive".to_string());
-        }
-        let Some(rel_path) = entry.enclosed_name() else {
-            return Err("unsafe-archive".to_string());
-        };
-        if rel_path.as_os_str().is_empty()
-            || rel_path.components().any(|component| {
-                matches!(component, Component::Normal(name) if is_ignored_import_name(name))
-            })
-        {
-            continue;
-        }
-        if rel_path.components().count() > CUSTOM_THEME_IMPORT_MAX_DEPTH {
-            return Err("too-large".to_string());
-        }
-        let dest = staging.join(&rel_path);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&dest).map_err(|_| "import-failed".to_string())?;
-        } else {
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|_| "import-failed".to_string())?;
-            }
+        let entry = archive.by_index(index).map_err(|_| "unsupported-format")?;
+        if ecpa_core::core_runtime::is_zip_symlink(&entry) { return Err("unsafe-archive".into()); }
+        let rel = entry.enclosed_name().ok_or("unsafe-archive")?;
+        if rel.as_os_str().is_empty() || rel.components().any(|c| matches!(c, Component::Normal(n) if is_ignored_import_name(n))) { continue; }
+        if rel.components().count() > CUSTOM_THEME_IMPORT_MAX_DEPTH { return Err("too-large".into()); }
+        let dest = staging.join(&rel);
+        if entry.is_dir() { import_err(fs::create_dir_all(&dest))?; }
+        else {
+            if let Some(parent) = dest.parent() { import_err(fs::create_dir_all(parent))?; }
             budget.copy_reader(entry, &dest)?;
         }
     }
     Ok(())
 }
 
-fn copy_theme_dir(
-    src: &std::path::Path,
-    dst: &std::path::Path,
-    depth: usize,
-    budget: &mut ImportBudget,
-) -> Result<(), String> {
-    if depth > CUSTOM_THEME_IMPORT_MAX_DEPTH {
-        return Err("too-large".to_string());
-    }
-    std::fs::create_dir_all(dst).map_err(|_| "import-failed".to_string())?;
-    let entries = std::fs::read_dir(src).map_err(|_| "import-failed".to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|_| "import-failed".to_string())?;
+fn copy_theme_dir(src: &Path, dst: &Path, depth: usize, budget: &mut ImportBudget) -> Result<(), String> {
+    if depth > CUSTOM_THEME_IMPORT_MAX_DEPTH { return Err("too-large".into()); }
+    import_err(fs::create_dir_all(dst))?;
+    for entry in import_err(fs::read_dir(src))? {
+        let entry = import_err(entry)?;
         let name = entry.file_name();
-        if is_ignored_import_name(&name) {
-            continue;
-        }
+        if is_ignored_import_name(&name) { continue; }
         let path = entry.path();
-        let metadata =
-            std::fs::symlink_metadata(&path).map_err(|_| "import-failed".to_string())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
+        let meta = import_err(fs::symlink_metadata(&path))?;
+        if meta.file_type().is_symlink() { continue; }
         let dest = dst.join(&name);
-        if metadata.is_dir() {
-            copy_theme_dir(&path, &dest, depth + 1, budget)?;
-        } else if metadata.is_file() {
-            let file = std::fs::File::open(&path).map_err(|_| "import-failed".to_string())?;
-            budget.copy_reader(file, &dest)?;
-        }
+        if meta.is_dir() { copy_theme_dir(&path, &dest, depth + 1, budget)?; }
+        else if meta.is_file() { budget.copy_reader(import_err(fs::File::open(&path))?, &dest)?; }
     }
     Ok(())
 }
 
-fn collect_theme_roots(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
-    if theme_file_in(dir).is_some() {
-        return Ok(vec![dir.to_path_buf()]);
-    }
-    let entries = std::fs::read_dir(dir).map_err(|_| "import-failed".to_string())?;
-    let mut roots = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let name = entry.file_name();
-        if is_ignored_import_name(&name) || name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        if theme_file_in(&path).is_some() {
-            roots.push(path);
-        }
-    }
+fn collect_theme_roots(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if theme_file_in(dir).is_some() { return Ok(vec![dir.to_path_buf()]); }
+    let mut roots: Vec<PathBuf> = import_err(fs::read_dir(dir))?.filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|k| k.is_dir()) && {
+            let n = e.file_name(); !is_ignored_import_name(&n) && !n.to_string_lossy().starts_with('.')
+        })
+        .map(|e| e.path()).filter(|p| theme_file_in(p).is_some()).collect();
     roots.sort();
-    if roots.is_empty() {
-        return Err("no-theme-found".to_string());
-    }
-    if roots.len() > CUSTOM_THEME_LIMIT {
-        return Err("too-large".to_string());
-    }
+    if roots.is_empty() { return Err("no-theme-found".into()); }
+    if roots.len() > CUSTOM_THEME_LIMIT { return Err("too-large".into()); }
     Ok(roots)
 }
 
-const ALLOWED_THEME_KEYS: &[&str] = &[
-    "$schema",
-    "schemaVersion",
-    "id",
-    "name",
-    "description",
-    "appearance",
-    "windowBackground",
-    "windowMaterial",
-    "icon",
-    "assets",
-    "tokens",
-    "backdrop",
-];
-const THEME_LABEL_LOCALES: &[&str] = &["zh-CN", "zh-TW", "ja", "en", "ru", "pt-BR"];
+fn non_null<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> { T::deserialize(d).map(Some) }
 
-fn is_valid_theme_label(value: &serde_json::Value) -> bool {
-    let valid_text = |text: &str| !text.trim().is_empty() && text.chars().count() <= 80;
-    match value {
-        serde_json::Value::String(text) => valid_text(text),
-        serde_json::Value::Object(map) => {
-            !map.is_empty()
-                && map.iter().all(|(locale, entry)| {
-                    THEME_LABEL_LOCALES.contains(&locale.as_str())
-                        && entry.as_str().is_some_and(valid_text)
-                })
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ThemeAppearance { Light, Dark }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WindowMaterial { Solid, Translucent }
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ThemeLabel { Text(String), Localized(BTreeMap<String, String>) }
+
+impl ThemeLabel {
+    fn is_valid(&self) -> bool {
+        let ok = |t: &str| !t.trim().is_empty() && t.chars().count() <= 80;
+        match self {
+            Self::Text(t) => ok(t),
+            Self::Localized(m) => !m.is_empty() && m.iter().all(|(l, v)| THEME_LABEL_LOCALES.contains(&l.as_str()) && ok(v)),
         }
-        _ => false,
     }
 }
 
-fn validate_theme_manifest(folder: &std::path::Path) -> Result<String, String> {
-    let Some(content) = read_custom_theme(&folder.join("theme.json")) else {
-        return Err("invalid-theme".to_string());
-    };
-    let value: serde_json::Value =
-        serde_json::from_str(&content).map_err(|_| "invalid-theme".to_string())?;
-    let Some(object) = value.as_object() else {
-        return Err("invalid-theme".to_string());
-    };
-    if object
-        .keys()
-        .any(|key| !ALLOWED_THEME_KEYS.contains(&key.as_str()))
-    {
-        return Err("invalid-theme".to_string());
-    }
-    if let Some(schema) = object.get("$schema") {
-        if !schema.is_string() {
-            return Err("invalid-theme".to_string());
-        }
-    }
-    if let Some(version) = object.get("schemaVersion") {
-        if version.as_u64() != Some(1) {
-            return Err("invalid-theme".to_string());
-        }
-    }
-    if let Some(material) = object.get("windowMaterial") {
-        if !matches!(material.as_str(), Some("solid" | "translucent")) {
-            return Err("invalid-theme".to_string());
-        }
-    }
-    let Some(id) = object.get("id").and_then(|v| v.as_str()) else {
-        return Err("invalid-theme".to_string());
-    };
-    if !valid_theme_id(id) || id == "system" {
-        return Err("invalid-theme".to_string());
-    }
-    if BUILTIN_THEME_IDS.contains(&id) {
-        return Err("duplicate-id".to_string());
-    }
-    let valid_name = object.get("name").is_some_and(is_valid_theme_label);
-    let valid_description = object
-        .get("description")
-        .is_none_or(is_valid_theme_label);
-    let valid_appearance = matches!(
-        object.get("appearance").and_then(|v| v.as_str()),
-        Some("light" | "dark")
-    );
-    let valid_background = object
-        .get("windowBackground")
-        .and_then(|v| v.as_str())
-        .is_some_and(|bg| {
-            let bytes = bg.as_bytes();
-            bytes.len() == 7
-                && bytes[0] == b'#'
-                && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
-        });
-    let valid_tokens = object.get("tokens").is_some_and(|v| v.is_object());
-    let valid_backdrop = object.get("backdrop").is_none_or(|v| v.is_object());
-    if !valid_name
-        || !valid_description
-        || !valid_appearance
-        || !valid_background
-        || !valid_tokens
-        || !valid_backdrop
-    {
-        return Err("invalid-theme".to_string());
-    }
-    Ok(id.to_string())
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct ThemeManifest {
+    #[serde(rename = "$schema", default, deserialize_with = "non_null")]
+    schema: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
+    schema_version: Option<u64>,
+    id: String,
+    name: ThemeLabel,
+    #[serde(default, deserialize_with = "non_null")]
+    description: Option<ThemeLabel>,
+    appearance: ThemeAppearance,
+    window_background: String,
+    #[serde(default, deserialize_with = "non_null")]
+    window_material: Option<WindowMaterial>,
+    #[serde(default)]
+    icon: Option<serde_json::Value>,
+    #[serde(default)]
+    assets: Option<serde_json::Value>,
+    tokens: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, deserialize_with = "non_null")]
+    backdrop: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-fn import_theme_from_path(
-    source: &std::path::Path,
-    themes_dir: &std::path::Path,
-    overwrite: bool,
-) -> Result<ImportCustomThemeResult, String> {
-    let metadata = std::fs::metadata(source).map_err(|_| "not-found".to_string())?;
-    std::fs::create_dir_all(themes_dir).map_err(|_| "import-failed".to_string())?;
+fn validate_theme_manifest(folder: &Path) -> Result<String, String> {
+    let content = read_custom_theme(&folder.join("theme.json")).ok_or("invalid-theme")?;
+    let m: ThemeManifest = serde_json::from_str(&content).map_err(|_| "invalid-theme")?;
+    if m.schema_version.is_some_and(|v| v != 1) || !valid_theme_id(&m.id) || m.id == "system" { return Err("invalid-theme".into()); }
+    if BUILTIN_THEME_IDS.contains(&m.id.as_str()) { return Err("duplicate-id".into()); }
+    let bg = m.window_background.as_bytes();
+    let valid_bg = bg.len() == 7 && bg[0] == b'#' && bg[1..].iter().all(u8::is_ascii_hexdigit);
+    if !m.name.is_valid() || m.description.as_ref().is_some_and(|d| !d.is_valid()) || !valid_bg { return Err("invalid-theme".into()); }
+    Ok(m.id)
+}
+
+fn import_theme_from_path(source: &Path, themes_dir: &Path, overwrite: bool) -> Result<ImportCustomThemeResult, String> {
+    let meta = fs::metadata(source).map_err(|_| "not-found")?;
+    import_err(fs::create_dir_all(themes_dir))?;
     let staging = ImportStagingDir::new(themes_dir)?;
-    let mut budget = ImportBudget::default();
-    let mut seen = std::collections::HashSet::new();
-    let mut prepared: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+    let (mut budget, mut seen, mut prepared) = (ImportBudget::default(), HashSet::new(), Vec::new());
 
-    if metadata.is_file() {
-        let is_zip = source
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-        if !is_zip {
-            return Err("unsupported-format".to_string());
-        }
-        if metadata.len() > CUSTOM_THEME_IMPORT_MAX_BYTES {
-            return Err("too-large".to_string());
-        }
+    let (source_roots, stage_copies) = if meta.is_file() {
+        if !source.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip")) { return Err("unsupported-format".into()); }
+        if meta.len() > CUSTOM_THEME_IMPORT_MAX_BYTES { return Err("too-large".into()); }
         let extract_dir = staging.0.join("extract");
-        std::fs::create_dir_all(&extract_dir).map_err(|_| "import-failed".to_string())?;
+        import_err(fs::create_dir_all(&extract_dir))?;
         extract_theme_zip(source, &extract_dir, &mut budget)?;
-        for root in collect_theme_roots(&extract_dir)? {
-            let id = validate_theme_manifest(&root)?;
-            if !seen.insert(id.clone()) {
-                return Err("invalid-theme".to_string());
-            }
-            prepared.push((id, Some(root)));
-        }
-    } else if metadata.is_dir() {
-        let ready_dir = staging.0.join("ready");
-        for root in collect_theme_roots(source)? {
-            let id = validate_theme_manifest(&root)?;
-            if !seen.insert(id.clone()) {
-                return Err("invalid-theme".to_string());
-            }
-            let target = themes_dir.join(&id);
-            let same_folder = target.exists()
-                && std::fs::canonicalize(&root).ok() == std::fs::canonicalize(&target).ok();
-            if same_folder {
-                prepared.push((id, None));
-            } else {
-                let staged = ready_dir.join(&id);
-                copy_theme_dir(&root, &staged, 0, &mut budget)?;
-                prepared.push((id, Some(staged)));
-            }
-        }
+        (collect_theme_roots(&extract_dir)?, false)
+    } else if meta.is_dir() {
+        (collect_theme_roots(source)?, true)
     } else {
-        return Err("unsupported-format".to_string());
+        return Err("unsupported-format".into());
+    };
+
+    let ready_dir = staging.0.join("ready");
+    for root in source_roots {
+        let id = validate_theme_manifest(&root)?;
+        if !seen.insert(id.clone()) { return Err("invalid-theme".into()); }
+        if !stage_copies { prepared.push((id, Some(root))); continue; }
+        let target = themes_dir.join(&id);
+        if target.exists() && fs::canonicalize(&root).ok() == fs::canonicalize(&target).ok() {
+            prepared.push((id, None));
+        } else {
+            let staged = ready_dir.join(&id);
+            copy_theme_dir(&root, &staged, 0, &mut budget)?;
+            prepared.push((id, Some(staged)));
+        }
     }
 
     if !overwrite {
-        let existing_ids: Vec<String> = prepared
-            .iter()
-            .filter_map(|(id, staged)| (staged.is_some() && themes_dir.join(id).exists()).then(|| id.clone()))
-            .collect();
+        let existing_ids: Vec<String> = prepared.iter()
+            .filter_map(|(id, staged)| (staged.is_some() && themes_dir.join(id).exists()).then(|| id.clone())).collect();
         if !existing_ids.is_empty() {
-            return Ok(ImportCustomThemeResult {
-                imported_ids: Vec::new(),
-                existing_ids,
-            });
+            return Ok(ImportCustomThemeResult { imported_ids: Vec::new(), existing_ids });
         }
     }
 
@@ -619,42 +376,30 @@ fn import_theme_from_path(
             let target = themes_dir.join(&id);
             if target.exists() {
                 let backup = staging.0.join(format!("backup-{id}"));
-                std::fs::rename(&target, &backup).map_err(|_| "import-failed".to_string())?;
-                if std::fs::rename(&staged_path, &target).is_err() {
-                    let _ = std::fs::rename(&backup, &target);
-                    return Err("import-failed".to_string());
+                import_err(fs::rename(&target, &backup))?;
+                if fs::rename(&staged_path, &target).is_err() {
+                    let _ = fs::rename(&backup, &target);
+                    return Err("import-failed".into());
                 }
             } else {
-                std::fs::rename(&staged_path, &target).map_err(|_| "import-failed".to_string())?;
+                import_err(fs::rename(&staged_path, &target))?;
             }
         }
         imported_ids.push(id);
     }
-
-    Ok(ImportCustomThemeResult {
-        imported_ids,
-        existing_ids: Vec::new(),
-    })
+    Ok(ImportCustomThemeResult { imported_ids, existing_ids: Vec::new() })
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn import_custom_theme(
-    path: String,
-    overwrite: Option<bool>,
-) -> Result<ImportCustomThemeResult, String> {
+pub(crate) async fn import_custom_theme(path: String, overwrite: Option<bool>) -> Result<ImportCustomThemeResult, String> {
     let themes_dir = custom_themes_dir()?;
     let overwrite = overwrite.unwrap_or(false);
-    ecpa_core::runtime::async_runtime::spawn_blocking(move || {
-        import_theme_from_path(std::path::Path::new(&path), &themes_dir, overwrite)
-    })
-    .await
-    .map_err(|_| "import-failed".to_string())?
+    ecpa_core::runtime::async_runtime::spawn_blocking(move || import_theme_from_path(Path::new(&path), &themes_dir, overwrite))
+        .await.map_err(|_| "import-failed".to_string())?
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn get_linux_system_theme() -> Option<String> {
-    None
-}
+pub(crate) async fn get_linux_system_theme() -> Option<String> { None }
 
 #[cfg(test)]
 mod tests;
