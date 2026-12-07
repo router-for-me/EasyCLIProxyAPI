@@ -1,5 +1,4 @@
-// Upstream cedar_ember contract, following opencodex anthropic-reset-grants.
-import { managementApi, isRecord as isApiRecord } from './managementApi';
+import { managementApi, isRecord } from './managementApi';
 
 const CLAUDE_REQUEST_HEADERS = {
   'User-Agent': 'claude-cli/2.1.280 (external, cli)',
@@ -7,50 +6,20 @@ const CLAUDE_REQUEST_HEADERS = {
   'Content-Type': 'application/json',
   'anthropic-beta': 'oauth-2025-04-20',
 };
-const apiCallApi = {
-  async request(body: { authIndex: string; method: string; url: string; header: Record<string, string>; data?: string }, options: { timeout: number }) {
-    const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', body, { timeoutMs: options.timeout });
-    let payload = response.body ?? response.bodyText;
-    if (typeof payload === 'string') {
-      try { payload = JSON.parse(payload); } catch { payload = null; }
-    }
-    return { statusCode: Number(response.status_code ?? response.statusCode ?? 0), body: isApiRecord(payload) ? payload : null };
-  },
-};
+const ANTHROPIC_API_ORIGIN = 'https://api.anthropic.com';
+const ANTHROPIC_RESET_GRANT_PROGRAM = 'cedar_ember';
+const ANTHROPIC_RESET_GRANT_STATUS_PATH = '/api/oauth/usage?cedar_ember=1&skip_spend=1';
+const ANTHROPIC_PROFILE_PATH = '/api/oauth/profile';
+const ANTHROPIC_RESET_GRANT_REDEEM_TIMEOUT_MS = 25_000;
+const ANTHROPIC_RESET_GRANT_ID_RE = /^[a-z0-9_-]{1,40}$/;
+const ANTHROPIC_RESET_REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const ORGANIZATION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export const ANTHROPIC_API_ORIGIN = 'https://api.anthropic.com';
-export const ANTHROPIC_RESET_GRANT_PROGRAM = 'cedar_ember';
-export const ANTHROPIC_RESET_GRANT_STATUS_PATH = '/api/oauth/usage?cedar_ember=1&skip_spend=1';
-export const ANTHROPIC_PROFILE_PATH = '/api/oauth/profile';
-/** Same bound the Claude Code client uses for the claim. */
-export const ANTHROPIC_RESET_GRANT_REDEEM_TIMEOUT_MS = 25_000;
-
-export const ANTHROPIC_RESET_GRANT_ID_RE = /^[a-z0-9_-]{1,40}$/;
-export const ANTHROPIC_RESET_REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-export const ORGANIZATION_UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Usage windows a grant can clear. Others upstream may add are dropped. */
-export const ANTHROPIC_RESET_WINDOWS = [
-  'five_hour',
-  'seven_day',
-  'seven_day_overage_included',
-] as const;
+const ANTHROPIC_RESET_WINDOWS = ['five_hour', 'seven_day', 'seven_day_overage_included'] as const;
 export type AnthropicResetWindow = (typeof ANTHROPIC_RESET_WINDOWS)[number];
-
-/** Terminal answers the claim endpoint can give. */
-export const ANTHROPIC_RESET_RESULTS = [
-  'reset',
-  'already_used',
-  'not_limited',
-  'cooldown',
-  'ineligible',
-  'unavailable',
-] as const;
+const ANTHROPIC_RESET_RESULTS = ['reset', 'already_used', 'not_limited', 'cooldown', 'ineligible', 'unavailable'] as const;
 export type AnthropicResetUpstreamResult = (typeof ANTHROPIC_RESET_RESULTS)[number];
-/** Upstream results plus the two HTTP refusals that prove nothing was spent. */
-export type AnthropicResetSettledCode =
-  AnthropicResetUpstreamResult | 'rate_limited' | 'auth_error';
+export type AnthropicResetSettledCode = AnthropicResetUpstreamResult | 'rate_limited' | 'auth_error';
 
 export interface AnthropicResetGrant {
   id: string;
@@ -65,7 +34,6 @@ export interface AnthropicResetGrant {
   useRequiresLimit: boolean;
   percentUsed: Partial<Record<AnthropicResetWindow, number>>;
 }
-
 export interface AnthropicResetGrantStatus {
   eligible: boolean;
   ineligibleReason: string | null;
@@ -75,10 +43,8 @@ export interface AnthropicResetGrantStatus {
   weeklyResetsAt: string | null;
   cooldownUntil: string | null;
 }
-
 export type AnthropicResetGrantErrorCode = 'auth' | 'upstream' | 'malformed';
 
-/** A read failure. `message` is fixed text; upstream detail is never attached. */
 export class AnthropicResetGrantError extends Error {
   constructor(readonly code: AnthropicResetGrantErrorCode) {
     super(`Anthropic reset-grant read failed (${code})`);
@@ -86,7 +52,6 @@ export class AnthropicResetGrantError extends Error {
   }
 }
 
-/** The claim was sent (or may have been) and no terminal answer came back. */
 export class AnthropicResetGrantUnknownOutcome extends Error {
   constructor() {
     super('Anthropic reset-grant claim outcome is unknown');
@@ -95,111 +60,58 @@ export class AnthropicResetGrantUnknownOutcome extends Error {
 }
 
 const KNOWN_INELIGIBLE_REASONS = new Set([
-  'config_off',
-  'tier',
-  'seat',
-  'mobile',
-  'surface',
-  'cli_version',
-  'no_grant',
-  'tenure',
-  'other_experiment',
-  'unavailable',
-  'unknown',
+  'config_off', 'tier', 'seat', 'mobile', 'surface', 'cli_version',
+  'no_grant', 'tenure', 'other_experiment', 'unavailable', 'unknown',
 ]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const optTs = (v: unknown): string | null | undefined =>
+  v === undefined || v === null ? null : typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : undefined;
+const optBool = (v: unknown, fallback: boolean): boolean | undefined =>
+  v === undefined || v === null ? fallback : typeof v === 'boolean' ? v : undefined;
+const safeLabel = (v: unknown): string =>
+  typeof v === 'string'
+    // eslint-disable-next-line no-control-regex
+    ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)
+    : '';
 
-function isCount(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
-}
-
-/** Optional ISO timestamp: absent/null → null, anything unparsable rejects the block. */
-function optionalTimestamp(value: unknown): string | null | undefined {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) return undefined;
-  return value;
-}
-
-function optionalBoolean(value: unknown, fallback: boolean): boolean | undefined {
-  if (value === undefined || value === null) return fallback;
-  return typeof value === 'boolean' ? value : undefined;
-}
-
-/** Upstream display text, stripped of control characters and bounded. */
-function safeLabel(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  return (
-    value
-      // Strip untrusted display control characters.
-      // eslint-disable-next-line no-control-regex
-      .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 120)
-  );
-}
-
-function parseWindows(value: unknown): AnthropicResetWindow[] | undefined {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) return undefined;
-  return ANTHROPIC_RESET_WINDOWS.filter((window) => value.includes(window));
-}
-
-function parsePercentUsed(value: unknown): Partial<Record<AnthropicResetWindow, number>> {
-  const out: Partial<Record<AnthropicResetWindow, number>> = {};
-  if (!isRecord(value)) return out;
-  for (const window of ANTHROPIC_RESET_WINDOWS) {
-    const percent = value[window];
-    if (typeof percent === 'number' && Number.isInteger(percent) && percent >= 0 && percent <= 100)
-      out[window] = percent;
+async function claudeApiCall(
+  body: { authIndex: string; method: string; url: string; header: Record<string, string>; data?: string },
+  timeoutMs: number,
+) {
+  const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', body, { timeoutMs });
+  let payload = response.body ?? response.bodyText;
+  if (typeof payload === 'string') {
+    try { payload = JSON.parse(payload); } catch { payload = null; }
   }
-  return out;
+  return { statusCode: Number(response.status_code ?? response.statusCode ?? 0), body: isRecord(payload) ? payload : null };
 }
 
 function parseGrant(value: unknown): AnthropicResetGrant | null {
   if (!isRecord(value)) return null;
   const { id, resets_total: total, resets_left: left } = value;
-  if (typeof id !== 'string' || !ANTHROPIC_RESET_GRANT_ID_RE.test(id)) return null;
-  if (!isCount(total) || !isCount(left) || left > total) return null;
-  const startsAt = optionalTimestamp(value.starts_at);
-  const endsAt = optionalTimestamp(value.ends_at);
-  const clears = parseWindows(value.clears);
-  const paused = optionalBoolean(value.paused, false);
-  // Missing usability flags default to the refusing side: a grant that does not
-  // say it is usable is not offered for spending.
-  const usableNow = optionalBoolean(value.usable_now, false);
-  const useRequiresLimit = optionalBoolean(value.use_requires_limit, true);
-  if (
-    startsAt === undefined ||
-    endsAt === undefined ||
-    clears === undefined ||
-    paused === undefined ||
-    usableNow === undefined ||
-    useRequiresLimit === undefined
-  )
+  if (typeof id !== 'string' || !ANTHROPIC_RESET_GRANT_ID_RE.test(id) || !isCount(total) || !isCount(left) || left > total) return null;
+  const startsAt = optTs(value.starts_at);
+  const endsAt = optTs(value.ends_at);
+  const clears = value.clears === undefined || value.clears === null
+    ? []
+    : Array.isArray(value.clears) ? ANTHROPIC_RESET_WINDOWS.filter((w) => (value.clears as unknown[]).includes(w)) : undefined;
+  const paused = optBool(value.paused, false);
+  const usableNow = optBool(value.usable_now, false);
+  const useRequiresLimit = optBool(value.use_requires_limit, true);
+  if (startsAt === undefined || endsAt === undefined || clears === undefined || paused === undefined || usableNow === undefined || useRequiresLimit === undefined) {
     return null;
-  return {
-    id,
-    label: safeLabel(value.label),
-    resetsTotal: total,
-    resetsLeft: left,
-    startsAt,
-    endsAt,
-    clears,
-    paused,
-    usableNow,
-    useRequiresLimit,
-    percentUsed: parsePercentUsed(value.percent_used),
-  };
+  }
+  const percentUsed: Partial<Record<AnthropicResetWindow, number>> = {};
+  if (isRecord(value.percent_used)) {
+    for (const w of ANTHROPIC_RESET_WINDOWS) {
+      const p = value.percent_used[w];
+      if (typeof p === 'number' && Number.isInteger(p) && p >= 0 && p <= 100) percentUsed[w] = p;
+    }
+  }
+  return { id, label: safeLabel(value.label), resetsTotal: total, resetsLeft: left, startsAt, endsAt, clears, paused, usableNow, useRequiresLimit, percentUsed };
 }
 
-/**
- * Parses the `cedar_ember` block. Returns null for a missing or malformed block;
- * one malformed grant, a duplicate id, or a bad timestamp rejects the whole block.
- */
 export function parseAnthropicResetGrantStatus(block: unknown): AnthropicResetGrantStatus | null {
   if (!isRecord(block) || typeof block.eligible !== 'boolean') return null;
   const rawGrants = block.grants ?? [];
@@ -214,32 +126,24 @@ export function parseAnthropicResetGrantStatus(block: unknown): AnthropicResetGr
   }
   const reason = block.ineligible_reason;
   if (reason !== undefined && reason !== null && typeof reason !== 'string') return null;
-  const atLimit = optionalBoolean(block.at_limit, false);
-  const weeklyResetsAt = optionalTimestamp(block.weekly_resets_at);
-  const cooldownUntil = optionalTimestamp(block.cooldown_until);
-  if (atLimit === undefined || weeklyResetsAt === undefined || cooldownUntil === undefined)
-    return null;
-  const next = block.next_grant_id;
+  const atLimit = optBool(block.at_limit, false);
+  const weeklyResetsAt = optTs(block.weekly_resets_at);
+  const cooldownUntil = optTs(block.cooldown_until);
+  if (atLimit === undefined || weeklyResetsAt === undefined || cooldownUntil === undefined) return null;
   return {
     eligible: block.eligible,
-    ineligibleReason:
-      typeof reason === 'string'
-        ? KNOWN_INELIGIBLE_REASONS.has(reason)
-          ? reason
-          : 'unknown'
-        : null,
+    ineligibleReason: typeof reason === 'string' ? (KNOWN_INELIGIBLE_REASONS.has(reason) ? reason : 'unknown') : null,
     atLimit,
     grants,
-    nextGrantId: typeof next === 'string' && seen.has(next) ? next : null,
+    nextGrantId: typeof block.next_grant_id === 'string' && seen.has(block.next_grant_id) ? block.next_grant_id : null,
     weeklyResetsAt,
     cooldownUntil,
   };
 }
 
-/** Why a grant cannot be spent right now, or null when it can. */
 export function anthropicResetGrantBlocker(
   status: AnthropicResetGrantStatus,
-  grantId: string
+  grantId: string,
 ): 'ineligible' | 'unknown_grant' | 'paused' | 'not_usable' | 'exhausted' | 'not_limited' | null {
   if (!status.eligible) return 'ineligible';
   const grant = status.grants.find((candidate) => candidate.id === grantId);
@@ -247,19 +151,13 @@ export function anthropicResetGrantBlocker(
   if (grant.paused) return 'paused';
   if (!grant.usableNow) return 'not_usable';
   if (grant.resetsLeft <= 0) return 'exhausted';
-  if (grant.useRequiresLimit && !status.atLimit) return 'not_limited';
-  return null;
+  return grant.useRequiresLimit && !status.atLimit ? 'not_limited' : null;
 }
 
 async function readAccount(authIndex: string, path: string): Promise<Record<string, unknown>> {
-  const response = await apiCallApi.request(
-    {
-      authIndex,
-      method: 'GET',
-      url: ANTHROPIC_API_ORIGIN + path,
-      header: { ...CLAUDE_REQUEST_HEADERS },
-    },
-    { timeout: 12000 }
+  const response = await claudeApiCall(
+    { authIndex, method: 'GET', url: ANTHROPIC_API_ORIGIN + path, header: { ...CLAUDE_REQUEST_HEADERS } },
+    12_000,
   );
   if (response.statusCode < 200 || response.statusCode >= 300 || !isRecord(response.body)) {
     throw new AnthropicResetGrantError('upstream');
@@ -277,9 +175,7 @@ export async function readClaudeResetGrants(authIndex: string) {
 export async function readClaudeOrganization(authIndex: string) {
   const body = await readAccount(authIndex, ANTHROPIC_PROFILE_PATH);
   const uuid = isRecord(body.organization) ? body.organization.uuid : undefined;
-  if (typeof uuid !== 'string' || !ORGANIZATION_UUID_RE.test(uuid)) {
-    throw new AnthropicResetGrantError('malformed');
-  }
+  if (typeof uuid !== 'string' || !ORGANIZATION_UUID_RE.test(uuid)) throw new AnthropicResetGrantError('malformed');
   return uuid.toLowerCase();
 }
 
@@ -287,42 +183,25 @@ export async function claimClaudeResetGrant(
   authIndex: string,
   organization: string,
   grantId: string,
-  requestId: string
+  requestId: string,
 ): Promise<AnthropicResetSettledCode> {
-  if (
-    !ORGANIZATION_UUID_RE.test(organization) ||
-    !ANTHROPIC_RESET_GRANT_ID_RE.test(grantId) ||
-    !ANTHROPIC_RESET_REQUEST_ID_RE.test(requestId)
-  )
+  if (!ORGANIZATION_UUID_RE.test(organization) || !ANTHROPIC_RESET_GRANT_ID_RE.test(grantId) || !ANTHROPIC_RESET_REQUEST_ID_RE.test(requestId)) {
     throw new AnthropicResetGrantError('malformed');
+  }
   try {
-    const response = await apiCallApi.request(
-      {
-        authIndex,
-        method: 'POST',
-        url: `${ANTHROPIC_API_ORIGIN}/api/organizations/${organization}/reset_rate_limits`,
-        header: { ...CLAUDE_REQUEST_HEADERS },
-        data: JSON.stringify({
-          program: ANTHROPIC_RESET_GRANT_PROGRAM,
-          grant_id: grantId,
-          request_id: requestId,
-        }),
-      },
-      { timeout: ANTHROPIC_RESET_GRANT_REDEEM_TIMEOUT_MS }
-    );
+    const response = await claudeApiCall({
+      authIndex,
+      method: 'POST',
+      url: `${ANTHROPIC_API_ORIGIN}/api/organizations/${organization}/reset_rate_limits`,
+      header: { ...CLAUDE_REQUEST_HEADERS },
+      data: JSON.stringify({ program: ANTHROPIC_RESET_GRANT_PROGRAM, grant_id: grantId, request_id: requestId }),
+    }, ANTHROPIC_RESET_GRANT_REDEEM_TIMEOUT_MS);
     if (response.statusCode === 429) return 'rate_limited';
     if (response.statusCode === 401 || response.statusCode === 403) return 'auth_error';
     const result = isRecord(response.body) ? response.body.result : undefined;
-    if (
-      response.statusCode >= 200 &&
-      response.statusCode < 300 &&
-      typeof result === 'string' &&
-      (ANTHROPIC_RESET_RESULTS as readonly string[]).includes(result)
-    ) {
+    if (response.statusCode >= 200 && response.statusCode < 300 && typeof result === 'string' && (ANTHROPIC_RESET_RESULTS as readonly string[]).includes(result)) {
       return result as AnthropicResetUpstreamResult;
     }
-  } catch {
-    /* The proxy may have sent the claim even if the management request failed. */
-  }
+  } catch { /* Claim outcome may still have been applied upstream. */ }
   throw new AnthropicResetGrantUnknownOutcome();
 }

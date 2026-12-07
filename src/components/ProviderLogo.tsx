@@ -2,11 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Puzzle } from 'lucide-react';
 import { pluginsApi, type PluginListEntry } from '../services/plugins';
 import { safePluginLogoUrl } from '../services/pluginLogos';
+import { onConnectionTargetChange } from '../services/remoteCpa';
 
-let pluginLookup: Promise<PluginListEntry[]> | undefined;
+const PLUGIN_LIST_TTL_MS = 15_000;
 const MAX_LOADED_LOGO_CACHE = 500;
+let pluginLookup: Promise<PluginListEntry[]> | undefined;
+let pluginCache: { list: PluginListEntry[]; expiresAt: number } | null = null;
 const loadedLogoUrls = new Set<string>();
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+onConnectionTargetChange(() => {
+  pluginLookup = undefined;
+  pluginCache = null;
+});
 
 function rememberLoadedLogo(url: string) {
   if (!url || loadedLogoUrls.has(url)) return;
@@ -20,17 +28,30 @@ function rememberLoadedLogo(url: string) {
 /** Test helper to clear the in-memory loaded logo cache. */
 export function resetPluginLogoCacheForTest() {
   loadedLogoUrls.clear();
+  pluginLookup = undefined;
+  pluginCache = null;
 }
 
-/** Installed plugins, shared by concurrent callers; failures yield no logos. */
+/** Installed plugins, shared by concurrent callers with short TTL cache; failures yield no logos. */
 export function usePluginList(): PluginListEntry[] {
-  const [plugins, setPlugins] = useState<PluginListEntry[]>([]);
+  const [plugins, setPlugins] = useState<PluginListEntry[]>(() =>
+    pluginCache && pluginCache.expiresAt > Date.now() ? pluginCache.list : [],
+  );
   useEffect(() => {
+    const now = Date.now();
+    if (pluginCache && pluginCache.expiresAt > now) {
+      setPlugins(pluginCache.list);
+      return undefined;
+    }
     let active = true;
-    const lookup = pluginLookup ??= pluginsApi.list().then(result => result.plugins).catch(() => []);
-    void lookup.then(list => { if (active) setPlugins(list); }).finally(() => {
-      if (pluginLookup === lookup) pluginLookup = undefined;
-    });
+    const lookup = pluginLookup ??= pluginsApi.list()
+      .then((result) => {
+        pluginCache = { list: result.plugins, expiresAt: Date.now() + PLUGIN_LIST_TTL_MS };
+        return result.plugins;
+      })
+      .catch(() => [])
+      .finally(() => { if (pluginLookup === lookup) pluginLookup = undefined; });
+    void lookup.then((list) => { if (active) setPlugins(list); });
     return () => { active = false; };
   }, []);
   return plugins;
@@ -47,9 +68,7 @@ export function resolvePluginLogoStatus(
   cachedLoaded: ReadonlySet<string> = loadedLogoUrls,
 ): LogoLoadStatus {
   if (!safeUrl) return 'failed';
-  if (state.src === safeUrl && (state.reloadKey === reloadKey || state.status === 'loaded')) {
-    return state.status;
-  }
+  if (state.src === safeUrl && (state.reloadKey === reloadKey || state.status === 'loaded')) return state.status;
   return cachedLoaded.has(safeUrl) ? 'loaded' : 'loading';
 }
 
@@ -62,7 +81,6 @@ export function PluginLogo({ src, size, className = 'provider-logo', reloadKey =
     reloadKey,
     status: safe && loadedLogoUrls.has(safe) ? 'loaded' : 'loading',
   }));
-
   const currentStatus = resolvePluginLogoStatus(safe, reloadKey, loadState);
 
   useIsomorphicLayoutEffect(() => {
@@ -77,7 +95,6 @@ export function PluginLogo({ src, size, className = 'provider-logo', reloadKey =
   if (!safe || currentStatus === 'failed') {
     return <Puzzle className={className} size={size} aria-hidden="true" />;
   }
-
   const loaded = currentStatus === 'loaded';
   const imgKey = `${safe}#${loadState.src === safe && loadState.status === 'loaded' ? loadState.reloadKey : reloadKey}`;
   return (
@@ -94,14 +111,8 @@ export function PluginLogo({ src, size, className = 'provider-logo', reloadKey =
         referrerPolicy="no-referrer"
         decoding="async"
         style={loaded ? undefined : { position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
-        onLoad={() => {
-          rememberLoadedLogo(safe);
-          setLoadState({ src: safe, reloadKey, status: 'loaded' });
-        }}
-        onError={() => {
-          loadedLogoUrls.delete(safe);
-          setLoadState({ src: safe, reloadKey, status: 'failed' });
-        }}
+        onLoad={() => { rememberLoadedLogo(safe); setLoadState({ src: safe, reloadKey, status: 'loaded' }); }}
+        onError={() => { loadedLogoUrls.delete(safe); setLoadState({ src: safe, reloadKey, status: 'failed' }); }}
       />
     </>
   );

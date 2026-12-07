@@ -3,7 +3,6 @@ import { listen as nativeListen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
 
 export type RuntimeMode = 'desktop' | 'webui';
-
 export type RuntimeCapabilities = {
   mode: RuntimeMode;
   canOpenLocalBrowser: boolean;
@@ -18,9 +17,7 @@ export type RuntimeCapabilities = {
   appVersion: string;
   dataDir: string;
 };
-
 export type WebAuthMode = 'password' | 'none';
-
 export type WebAuthStatus = {
   mode: 'desktop' | 'webui' | 'browser';
   authRequired: boolean;
@@ -28,9 +25,7 @@ export type WebAuthStatus = {
   authMode: WebAuthMode;
   version: string;
 };
-
 export type WebUiSettingSource = 'cli' | 'env' | 'file' | 'default';
-
 export type WebUiNetworkSettings = {
   activeHost: string;
   activePort: number;
@@ -43,26 +38,9 @@ export type WebUiNetworkSettings = {
   restartRequired: boolean;
   configPath: string;
 };
-
-export type ServerPathEntry = {
-  name: string;
-  path: string;
-  isDir: boolean;
-  size?: number | null;
-};
-
-export type ServerPathListing = {
-  currentPath: string;
-  parentPath: string | null;
-  entries: ServerPathEntry[];
-};
-
-export type StagedUploadResult = {
-  path: string;
-  fileName: string;
-  size: number;
-};
-
+export type ServerPathEntry = { name: string; path: string; isDir: boolean; size?: number | null };
+export type ServerPathListing = { currentPath: string; parentPath: string | null; entries: ServerPathEntry[] };
+export type StagedUploadResult = { path: string; fileName: string; size: number };
 export type ServerFileFilter = { name: string; extensions: string[] };
 export type ServerPathPickerOptions = {
   title?: string;
@@ -71,35 +49,23 @@ export type ServerPathPickerOptions = {
   filters?: ServerFileFilter[];
 };
 
-const DEFAULT_DESKTOP_CAPABILITIES: RuntimeCapabilities = {
-  mode: 'desktop',
-  canOpenLocalBrowser: true,
-  canOpenFileManager: true,
-  canLaunchDesktopApps: true,
-  canSelfUpdate: true,
-  supportsNativePluginWebview: true,
-  supportsNativeDialog: true,
-  supportsTray: true,
-  supportsAutostart: true,
-  supportsWindowMaterial: true,
-  appVersion: '',
+const makeCapabilities = (mode: RuntimeMode, flag: boolean, appVersion = ''): RuntimeCapabilities => ({
+  mode,
+  canOpenLocalBrowser: flag,
+  canOpenFileManager: flag,
+  canLaunchDesktopApps: flag,
+  canSelfUpdate: flag,
+  supportsNativePluginWebview: flag,
+  supportsNativeDialog: flag,
+  supportsTray: flag,
+  supportsAutostart: flag,
+  supportsWindowMaterial: flag,
+  appVersion,
   dataDir: '',
-};
+});
 
-const DEFAULT_WEBUI_CAPABILITIES: RuntimeCapabilities = {
-  mode: 'webui',
-  canOpenLocalBrowser: false,
-  canOpenFileManager: false,
-  canLaunchDesktopApps: false,
-  canSelfUpdate: false,
-  supportsNativePluginWebview: false,
-  supportsNativeDialog: false,
-  supportsTray: false,
-  supportsAutostart: false,
-  supportsWindowMaterial: false,
-  appVersion: '',
-  dataDir: '',
-};
+const DEFAULT_DESKTOP_CAPABILITIES = makeCapabilities('desktop', true);
+const DEFAULT_WEBUI_CAPABILITIES = makeCapabilities('webui', false);
 
 let webUiDetected = false;
 let authSnapshot: WebAuthStatus = {
@@ -114,14 +80,6 @@ let capabilitiesSnapshot: RuntimeCapabilities = DEFAULT_DESKTOP_CAPABILITIES;
 const authListeners = new Set<() => void>();
 const capabilityListeners = new Set<() => void>();
 
-function notifyAuth() {
-  authListeners.forEach((listener) => listener());
-}
-
-function notifyCapabilities() {
-  capabilityListeners.forEach((listener) => listener());
-}
-
 function setAuthSnapshot(next: WebAuthStatus) {
   if (
     authSnapshot.mode === next.mode
@@ -129,59 +87,86 @@ function setAuthSnapshot(next: WebAuthStatus) {
     && authSnapshot.authenticated === next.authenticated
     && authSnapshot.authMode === next.authMode
     && authSnapshot.version === next.version
-  ) {
-    return;
-  }
+  ) return;
   authSnapshot = next;
-  notifyAuth();
+  authListeners.forEach((listener) => listener());
 }
 
 function setCapabilitiesSnapshot(next: RuntimeCapabilities) {
   capabilitiesSnapshot = next;
-  notifyCapabilities();
+  capabilityListeners.forEach((listener) => listener());
 }
+
+const subscribeTo = (set: Set<() => void>) => (listener: () => void): (() => void) => {
+  set.add(listener);
+  return () => { set.delete(listener); };
+};
 
 export const isDesktopApp = (): boolean => nativeIsTauri();
 export const isWebUi = (): boolean => !nativeIsTauri() && webUiDetected;
 export const hasBackend = (): boolean => isDesktopApp() || isWebUi();
 
 export const getWebAuthSnapshot = (): WebAuthStatus => authSnapshot;
-export const subscribeWebAuth = (listener: () => void): (() => void) => {
-  authListeners.add(listener);
-  return () => {
-    authListeners.delete(listener);
-  };
-};
+export const subscribeWebAuth = subscribeTo(authListeners);
 export const useWebAuthStatus = (): WebAuthStatus =>
   useSyncExternalStore(subscribeWebAuth, getWebAuthSnapshot, getWebAuthSnapshot);
 
 export const getRuntimeCapabilities = (): RuntimeCapabilities => capabilitiesSnapshot;
-export const subscribeRuntimeCapabilities = (listener: () => void): (() => void) => {
-  capabilityListeners.add(listener);
-  return () => {
-    capabilityListeners.delete(listener);
-  };
-};
+export const subscribeRuntimeCapabilities = subscribeTo(capabilityListeners);
 export const useRuntimeCapabilities = (): RuntimeCapabilities =>
-  useSyncExternalStore(
-    subscribeRuntimeCapabilities,
-    getRuntimeCapabilities,
-    getRuntimeCapabilities,
-  );
+  useSyncExternalStore(subscribeRuntimeCapabilities, getRuntimeCapabilities, getRuntimeCapabilities);
 
 function markWebUnauthenticated() {
   if (!webUiDetected) return;
   closeSseStream();
-  setAuthSnapshot({
-    ...authSnapshot,
-    authenticated: false,
+  setAuthSnapshot({ ...authSnapshot, authenticated: false });
+}
+
+type WebApiEnvelope<T> = { ok?: boolean; data?: T; error?: unknown };
+
+async function webFetch<T>(
+  url: string,
+  options: {
+    method?: 'GET' | 'POST';
+    json?: unknown;
+    body?: BodyInit;
+    errorLabel: string;
+    requireData?: boolean;
+    handle401?: boolean;
+    rawError?: boolean;
+  },
+): Promise<T> {
+  const headers: Record<string, string> = { 'X-ECPA-Client': 'webui' };
+  let body: BodyInit | undefined = options.body;
+  if (options.json !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(options.json);
+  }
+  const response = await fetch(url, {
+    method: options.method ?? 'POST',
+    credentials: 'same-origin',
+    headers,
+    body,
   });
+  if (options.handle401 !== false && response.status === 401) {
+    markWebUnauthenticated();
+    throw new Error('Authentication required');
+  }
+  const parsed = (await response.json().catch(() => null)) as WebApiEnvelope<T> | null;
+  const fallback = `${options.errorLabel} (${response.status})`;
+  if (!parsed || typeof parsed !== 'object') throw new Error(fallback);
+  if (options.rawError) {
+    if (!parsed.ok) throw parsed.error ?? fallback;
+    return parsed.data as T;
+  }
+  if (!response.ok || !parsed.ok || (options.requireData && !parsed.data)) {
+    throw new Error((typeof parsed.error === 'string' && parsed.error) || fallback);
+  }
+  return parsed.data as T;
 }
 
 export async function loadRuntimeCapabilities(): Promise<RuntimeCapabilities> {
-  if (!hasBackend()) {
-    return capabilitiesSnapshot;
-  }
+  if (!hasBackend()) return capabilitiesSnapshot;
   try {
     const caps = await invoke<RuntimeCapabilities>('get_runtime_capabilities');
     if (caps && typeof caps === 'object' && (caps.mode === 'desktop' || caps.mode === 'webui')) {
@@ -189,113 +174,59 @@ export async function loadRuntimeCapabilities(): Promise<RuntimeCapabilities> {
       return caps;
     }
   } catch {
-    if (isWebUi()) {
-      setCapabilitiesSnapshot({
-        ...DEFAULT_WEBUI_CAPABILITIES,
-        appVersion: authSnapshot.version,
-      });
-    }
+    if (isWebUi()) setCapabilitiesSnapshot({ ...DEFAULT_WEBUI_CAPABILITIES, appVersion: authSnapshot.version });
   }
   return capabilitiesSnapshot;
 }
 
 export async function initializeRuntimeTransport(): Promise<WebAuthStatus> {
   if (isDesktopApp()) {
-    setAuthSnapshot({
-      mode: 'desktop',
-      authRequired: false,
-      authenticated: true,
-      authMode: 'none',
-      version: '',
-    });
+    setAuthSnapshot({ mode: 'desktop', authRequired: false, authenticated: true, authMode: 'none', version: '' });
     void loadRuntimeCapabilities();
     return authSnapshot;
   }
-
-  if (typeof window === 'undefined' || typeof fetch !== 'function') {
-    return authSnapshot;
-  }
-
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return authSnapshot;
   try {
     const response = await fetch('/api/auth/status', {
       method: 'GET',
       credentials: 'same-origin',
       headers: { Accept: 'application/json' },
     });
-    if (response.ok) {
-      const contentType = response.headers.get('content-type') ?? '';
-      if (contentType.includes('application/json')) {
-        const data = (await response.json()) as Partial<WebAuthStatus>;
-        if (data && data.mode === 'webui') {
-          webUiDetected = true;
-          const authRequired = Boolean(data.authRequired);
-          const rawAuthMode = data.authMode;
-          const authMode: WebAuthMode =
-            rawAuthMode === 'password' || rawAuthMode === 'none'
-              ? rawAuthMode
-              : authRequired
-                ? 'password'
-                : 'none';
-          const next: WebAuthStatus = {
-            mode: 'webui',
-            authRequired,
-            authenticated: Boolean(data.authenticated),
-            authMode,
-            version: typeof data.version === 'string' ? data.version : '',
-          };
-          setAuthSnapshot(next);
-          setCapabilitiesSnapshot({
-            ...DEFAULT_WEBUI_CAPABILITIES,
-            appVersion: next.version,
-          });
-          if (next.authenticated) {
-            await loadRuntimeCapabilities();
-          }
-          return next;
-        }
+    if (response.ok && (response.headers.get('content-type') ?? '').includes('application/json')) {
+      const data = (await response.json()) as Partial<WebAuthStatus>;
+      if (data && data.mode === 'webui') {
+        webUiDetected = true;
+        const authRequired = Boolean(data.authRequired);
+        const authMode: WebAuthMode =
+          data.authMode === 'password' || data.authMode === 'none'
+            ? data.authMode
+            : authRequired ? 'password' : 'none';
+        const next: WebAuthStatus = {
+          mode: 'webui',
+          authRequired,
+          authenticated: Boolean(data.authenticated),
+          authMode,
+          version: typeof data.version === 'string' ? data.version : '',
+        };
+        setAuthSnapshot(next);
+        setCapabilitiesSnapshot({ ...DEFAULT_WEBUI_CAPABILITIES, appVersion: next.version });
+        if (next.authenticated) await loadRuntimeCapabilities();
+        return next;
       }
     }
   } catch {
     // No WebUI backend reachable (e.g. standalone Vite dev server using browserMock).
   }
-
   return authSnapshot;
 }
 
 export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isWebUi()) {
-    return nativeInvoke<T>(command, args);
-  }
-
-  const response = await fetch(`/api/rpc/${encodeURIComponent(command)}`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-ECPA-Client': 'webui',
-    },
-    body: JSON.stringify(args ?? {}),
+  if (!isWebUi()) return nativeInvoke<T>(command, args);
+  return webFetch<T>(`/api/rpc/${encodeURIComponent(command)}`, {
+    json: args ?? {},
+    errorLabel: `RPC ${command} failed`,
+    rawError: true,
   });
-
-  if (response.status === 401) {
-    markWebUnauthenticated();
-    throw new Error('Authentication required');
-  }
-
-  let body: { ok?: boolean; data?: T; error?: unknown } | null = null;
-  try {
-    body = (await response.json()) as { ok?: boolean; data?: T; error?: unknown };
-  } catch {
-    body = null;
-  }
-
-  if (!body || typeof body !== 'object') {
-    throw new Error(`RPC ${command} failed (${response.status})`);
-  }
-  if (!body.ok) {
-    throw body.error ?? `RPC ${command} failed (${response.status})`;
-  }
-  return body.data as T;
 }
 
 // Shared SSE event bus for WebUI mode
@@ -305,85 +236,48 @@ let eventSource: EventSource | null = null;
 let sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 function closeSseStream() {
-  if (sseReconnectTimer !== null) {
-    clearTimeout(sseReconnectTimer);
-    sseReconnectTimer = null;
-  }
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
-  }
+  if (sseReconnectTimer !== null) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
+  if (eventSource) { eventSource.close(); eventSource = null; }
 }
 
 function ensureSseStream() {
-  if (!isWebUi() || !authSnapshot.authenticated) return;
-  if (eventSource || typeof EventSource === 'undefined') return;
-  if (sseHandlers.size === 0) return;
-
+  if (!isWebUi() || !authSnapshot.authenticated || eventSource || typeof EventSource === 'undefined' || sseHandlers.size === 0) return;
   const source = new EventSource('/api/events', { withCredentials: true });
   eventSource = source;
-
   source.addEventListener('ecpa', (raw: Event) => {
-    const message = raw as MessageEvent<string>;
-    if (!message.data) return;
+    const data = (raw as MessageEvent<string>).data;
+    if (!data) return;
     try {
-      const parsed = JSON.parse(message.data) as { event?: string; payload?: unknown };
-      if (!parsed.event) return;
-      const listeners = sseHandlers.get(parsed.event);
-      if (!listeners || listeners.size === 0) return;
+      const parsed = JSON.parse(data) as { event?: string; payload?: unknown };
+      const listeners = parsed.event ? sseHandlers.get(parsed.event) : undefined;
+      if (!listeners?.size) return;
       listeners.forEach((fn) => {
-        try {
-          fn({ payload: parsed.payload });
-        } catch (error) {
-          console.error(`WebUI event handler failed for ${parsed.event}`, error);
-        }
+        try { fn({ payload: parsed.payload }); } catch (error) { console.error(`WebUI event handler failed for ${parsed.event}`, error); }
       });
-    } catch {
-      // Ignore malformed frames
-    }
+    } catch { /* Ignore malformed frames */ }
   });
-
   source.onerror = () => {
     if (eventSource !== source) return;
     source.close();
     eventSource = null;
-    if (!authSnapshot.authenticated || sseHandlers.size === 0) return;
-    if (sseReconnectTimer === null) {
-      sseReconnectTimer = setTimeout(() => {
-        sseReconnectTimer = null;
-        ensureSseStream();
-      }, 2000);
-    }
+    if (!authSnapshot.authenticated || sseHandlers.size === 0 || sseReconnectTimer !== null) return;
+    sseReconnectTimer = setTimeout(() => { sseReconnectTimer = null; ensureSseStream(); }, 2000);
   };
 }
 
-export async function listen<T>(
-  event: string,
-  handler: (event: { payload: T }) => void,
-): Promise<() => void> {
-  if (!isWebUi()) {
-    return nativeListen<T>(event, handler);
-  }
-
+export async function listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> {
+  if (!isWebUi()) return nativeListen<T>(event, handler);
   let set = sseHandlers.get(event);
-  if (!set) {
-    set = new Set();
-    sseHandlers.set(event, set);
-  }
+  if (!set) { set = new Set(); sseHandlers.set(event, set); }
   const wrapped = handler as EventHandler;
   set.add(wrapped);
   ensureSseStream();
-
   return () => {
     const existing = sseHandlers.get(event);
     if (!existing) return;
     existing.delete(wrapped);
-    if (existing.size === 0) {
-      sseHandlers.delete(event);
-    }
-    if (sseHandlers.size === 0) {
-      closeSseStream();
-    }
+    if (existing.size === 0) sseHandlers.delete(event);
+    if (sseHandlers.size === 0) closeSseStream();
   };
 }
 
@@ -393,94 +287,38 @@ type MockWebAuthHandler = {
   logout: () => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
 };
-
 let mockWebAuthHandler: MockWebAuthHandler | null = null;
 
 export function registerMockWebAuth(handler: MockWebAuthHandler | null): void {
   mockWebAuthHandler = handler;
-  if (handler) {
-    setAuthSnapshot(handler.initialStatus);
-  }
+  if (handler) setAuthSnapshot(handler.initialStatus);
 }
 
 export const webAuth = {
   async login(password: string, remember = false): Promise<void> {
     if (mockWebAuthHandler) {
       await mockWebAuthHandler.login(password);
-      setAuthSnapshot({
-        ...authSnapshot,
-        mode: 'webui',
-        authenticated: true,
-      });
+      setAuthSnapshot({ ...authSnapshot, mode: 'webui', authenticated: true });
       return;
     }
-    const response = await fetch('/api/auth/login', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-ECPA-Client': 'webui',
-      },
-      body: JSON.stringify({ password, remember }),
-    });
-    const body = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-    if (!response.ok || !body?.ok) {
-      throw new Error(body?.error || `Login failed (${response.status})`);
-    }
-    setAuthSnapshot({
-      ...authSnapshot,
-      mode: 'webui',
-      authenticated: true,
-    });
+    await webFetch('/api/auth/login', { json: { password, remember }, errorLabel: 'Login failed', handle401: false });
+    setAuthSnapshot({ ...authSnapshot, mode: 'webui', authenticated: true });
     await loadRuntimeCapabilities();
     ensureSseStream();
   },
-
   async logout(): Promise<void> {
     if (mockWebAuthHandler) {
       await mockWebAuthHandler.logout();
-      setAuthSnapshot({
-        ...authSnapshot,
-        authenticated: !authSnapshot.authRequired,
-      });
+      setAuthSnapshot({ ...authSnapshot, authenticated: !authSnapshot.authRequired });
       return;
     }
     closeSseStream();
-    await fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'X-ECPA-Client': 'webui',
-      },
-    }).catch(() => undefined);
-    setAuthSnapshot({
-      ...authSnapshot,
-      authenticated: !authSnapshot.authRequired,
-    });
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-ECPA-Client': 'webui' } }).catch(() => undefined);
+    setAuthSnapshot({ ...authSnapshot, authenticated: !authSnapshot.authRequired });
   },
-
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    if (mockWebAuthHandler) {
-      await mockWebAuthHandler.changePassword(currentPassword, newPassword);
-      return;
-    }
-    const response = await fetch('/api/auth/password', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-ECPA-Client': 'webui',
-      },
-      body: JSON.stringify({ currentPassword, newPassword }),
-    });
-    if (response.status === 401) {
-      markWebUnauthenticated();
-      throw new Error('Authentication required');
-    }
-    const body = (await response.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-    if (!response.ok || !body?.ok) {
-      throw new Error(body?.error || `Failed to update password (${response.status})`);
-    }
+    if (mockWebAuthHandler) { await mockWebAuthHandler.changePassword(currentPassword, newPassword); return; }
+    await webFetch('/api/auth/password', { json: { currentPassword, newPassword }, errorLabel: 'Failed to update password' });
   },
 };
 
@@ -488,104 +326,40 @@ type MockWebServerNetworkHandler = {
   get: () => Promise<WebUiNetworkSettings>;
   save: (host: string, port: number) => Promise<WebUiNetworkSettings>;
 };
-
 let mockWebServerNetworkHandler: MockWebServerNetworkHandler | null = null;
-
 export function registerMockWebServerNetwork(handler: MockWebServerNetworkHandler | null): void {
   mockWebServerNetworkHandler = handler;
 }
-
-export const hasWebServerNetworkSettings = (): boolean =>
-  isWebUi() || mockWebServerNetworkHandler !== null;
+export const hasWebServerNetworkSettings = (): boolean => isWebUi() || mockWebServerNetworkHandler !== null;
 
 export const webServer = {
-  async getNetworkSettings(): Promise<WebUiNetworkSettings> {
-    if (mockWebServerNetworkHandler) {
-      return mockWebServerNetworkHandler.get();
-    }
-    const response = await fetch('/api/webui/network', {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: {
-        'X-ECPA-Client': 'webui',
-      },
-    });
-    if (response.status === 401) {
-      markWebUnauthenticated();
-      throw new Error('Authentication required');
-    }
-    const body = (await response.json().catch(() => null)) as {
-      ok?: boolean;
-      data?: WebUiNetworkSettings;
-      error?: string;
-    } | null;
-    if (!response.ok || !body?.ok || !body.data) {
-      throw new Error(body?.error || `Failed to load WebUI network settings (${response.status})`);
-    }
-    return body.data;
-  },
-
-  async saveNetworkSettings(host: string, port: number): Promise<WebUiNetworkSettings> {
-    if (mockWebServerNetworkHandler) {
-      return mockWebServerNetworkHandler.save(host, port);
-    }
-    const response = await fetch('/api/webui/network', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-ECPA-Client': 'webui',
-      },
-      body: JSON.stringify({ host, port }),
-    });
-    if (response.status === 401) {
-      markWebUnauthenticated();
-      throw new Error('Authentication required');
-    }
-    const body = (await response.json().catch(() => null)) as {
-      ok?: boolean;
-      data?: WebUiNetworkSettings;
-      error?: string;
-    } | null;
-    if (!response.ok || !body?.ok || !body.data) {
-      throw new Error(body?.error || `Failed to save WebUI network settings (${response.status})`);
-    }
-    return body.data;
-  },
+  getNetworkSettings: (): Promise<WebUiNetworkSettings> =>
+    mockWebServerNetworkHandler
+      ? mockWebServerNetworkHandler.get()
+      : webFetch<WebUiNetworkSettings>('/api/webui/network', {
+          method: 'GET',
+          errorLabel: 'Failed to load WebUI network settings',
+          requireData: true,
+        }),
+  saveNetworkSettings: (host: string, port: number): Promise<WebUiNetworkSettings> =>
+    mockWebServerNetworkHandler
+      ? mockWebServerNetworkHandler.save(host, port)
+      : webFetch<WebUiNetworkSettings>('/api/webui/network', {
+          json: { host, port },
+          errorLabel: 'Failed to save WebUI network settings',
+          requireData: true,
+        }),
 };
 
 export async function uploadTempFile(file: File): Promise<StagedUploadResult> {
   const form = new FormData();
   form.append('file', file, file.name);
-  const response = await fetch('/api/upload/temp', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {
-      'X-ECPA-Client': 'webui',
-    },
-    body: form,
-  });
-  if (response.status === 401) {
-    markWebUnauthenticated();
-    throw new Error('Authentication required');
-  }
-  const body = (await response.json().catch(() => null)) as {
-    ok?: boolean;
-    data?: StagedUploadResult;
-    error?: string;
-  } | null;
-  if (!response.ok || !body?.ok || !body.data) {
-    throw new Error(body?.error || `Upload failed (${response.status})`);
-  }
-  return body.data;
+  return webFetch<StagedUploadResult>('/api/upload/temp', { body: form, errorLabel: 'Upload failed', requireData: true });
 }
 
 export function pickBrowserFile(accept: string): Promise<File | null> {
   return new Promise<File | null>((resolve) => {
-    if (typeof document === 'undefined') {
-      resolve(null);
-      return;
-    }
+    if (typeof document === 'undefined') { resolve(null); return; }
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
@@ -598,15 +372,8 @@ export function pickBrowserFile(accept: string): Promise<File | null> {
       input.remove();
       resolve(file);
     };
-    const onWindowFocus = () => {
-      // Wait briefly for `change` to fire after native browser file picker closes.
-      setTimeout(() => {
-        finish(input.files?.[0] ?? null);
-      }, 300);
-    };
-    input.addEventListener('change', () => {
-      finish(input.files?.[0] ?? null);
-    });
+    const onWindowFocus = () => setTimeout(() => finish(input.files?.[0] ?? null), 300);
+    input.addEventListener('change', () => finish(input.files?.[0] ?? null));
     input.addEventListener('cancel', () => finish(null));
     document.body.appendChild(input);
     window.addEventListener('focus', onWindowFocus);
@@ -622,16 +389,6 @@ export const browseServerPath = (args: {
 
 type ServerPathPickerHandler = (options: ServerPathPickerOptions) => Promise<string | null>;
 let serverPathPickerHandler: ServerPathPickerHandler | null = null;
-
-export function registerServerPathPicker(handler: ServerPathPickerHandler | null) {
-  serverPathPickerHandler = handler;
-}
-
-export async function requestServerPathPicker(
-  options: ServerPathPickerOptions,
-): Promise<string | null> {
-  if (!serverPathPickerHandler) {
-    return null;
-  }
-  return serverPathPickerHandler(options);
-}
+export function registerServerPathPicker(handler: ServerPathPickerHandler | null) { serverPathPickerHandler = handler; }
+export const requestServerPathPicker = async (options: ServerPathPickerOptions): Promise<string | null> =>
+  serverPathPickerHandler ? serverPathPickerHandler(options) : null;

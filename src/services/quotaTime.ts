@@ -1,6 +1,16 @@
 import { pollWhileActive } from './windowActivity';
 import { useSyncExternalStore } from 'react';
 import { getCurrentLocale, translate, type AppLocale } from '../i18n';
+import { formatCachedDate, formatCachedRelativeTime } from './intlCache';
+
+const QUOTA_RESET_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+};
+const RELATIVE_ALWAYS_OPTIONS: Intl.RelativeTimeFormatOptions = { numeric: 'always' };
 
 export const quotaResetInstant = (value: unknown): number | undefined => {
   if (typeof value !== 'number' && typeof value !== 'string') return undefined;
@@ -24,8 +34,7 @@ export const quotaResetFor = (
   }
   for (const key of relativeKeys) {
     const raw = record[key];
-    if (typeof raw !== 'number' && typeof raw !== 'string') continue;
-    if (typeof raw === 'string' && !raw.trim()) continue;
+    if ((typeof raw !== 'number' && typeof raw !== 'string') || (typeof raw === 'string' && !raw.trim())) continue;
     const seconds = Number(raw);
     const ms = nowMs + seconds * 1000;
     if (Number.isFinite(seconds) && seconds >= 0 && Number.isFinite(new Date(ms).getTime())) return ms;
@@ -40,16 +49,15 @@ export const formatQuotaReset = (
   nowMs = Date.now(),
 ): string => {
   if (resetAtMs === undefined || !Number.isFinite(resetAtMs)) return fallback || '';
-  const absolute = new Intl.DateTimeFormat(locale, {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(resetAtMs);
+  const absolute = formatCachedDate(locale, resetAtMs, QUOTA_RESET_DATE_OPTIONS);
   const delta = resetAtMs - nowMs;
   if (delta <= 0) return `${absolute} · ${translate(locale, 'quota.resetPassed')}`;
   const minutes = Math.max(1, Math.floor(delta / 60000));
-  const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'always' });
-  const label = minutes >= 1440 ? relative.format(Math.floor(minutes / 1440), 'day')
-    : minutes >= 60 ? relative.format(Math.floor(minutes / 60), 'hour')
-      : relative.format(minutes, 'minute');
+  const label = minutes >= 1440
+    ? formatCachedRelativeTime(locale, Math.floor(minutes / 1440), 'day', RELATIVE_ALWAYS_OPTIONS)
+    : minutes >= 60
+      ? formatCachedRelativeTime(locale, Math.floor(minutes / 60), 'hour', RELATIVE_ALWAYS_OPTIONS)
+      : formatCachedRelativeTime(locale, minutes, 'minute', RELATIVE_ALWAYS_OPTIONS);
   return `${absolute} · ${label}`;
 };
 
@@ -67,10 +75,7 @@ const subscribe = (listener: () => void) => {
   }
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) {
-      stopClock?.();
-      stopClock = undefined;
-    }
+    if (!listeners.size) { stopClock?.(); stopClock = undefined; }
   };
 };
 export const useQuotaClock = () => useSyncExternalStore(subscribe, () => now, () => now);

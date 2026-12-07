@@ -1,10 +1,7 @@
 import { hasBackend, invoke } from './platform';
 
 type Preferences = Record<string, string>;
-type Backend = {
-  load: () => Promise<Preferences>;
-  save: (values: Preferences) => Promise<unknown>;
-};
+type Backend = { load: () => Promise<Preferences>; save: (values: Preferences) => Promise<unknown> };
 const isUsageKey = (key: string) => key.startsWith('cpa-gui.usage-') || key === 'cpa-gui.pricing-sync-source.v1';
 
 export class UsagePreferences {
@@ -17,38 +14,28 @@ export class UsagePreferences {
 
   subscribe(listener: (key?: string) => void): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   }
 
   private notify(key?: string) {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(key);
-      } catch {
-      }
-    }
+    for (const listener of [...this.listeners]) { try { listener(key); } catch {} }
   }
 
   async initialize(backend: Backend) {
-    // A failed read must not be followed by writing defaults over the saved file.
     const saved = await backend.load();
     const legacy: Preferences = {};
     try {
       const storage = this.storage();
-      for (let i = 0; i < storage.length; i++) {
+      for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (key && isUsageKey(key)) {
-          const value = storage.getItem(key);
-          if (value !== null) legacy[key] = value;
-        }
+        const value = key && isUsageKey(key) ? storage.getItem(key) : null;
+        if (key && value !== null) legacy[key] = value;
       }
     } catch {}
     this.values = { ...legacy, ...saved };
     this.backend = backend;
     this.notify();
-    if (Object.keys(legacy).some((key) => !(key in saved))) await this.persist();
+    if (Object.keys(legacy).some((k) => !(k in saved))) await this.persist();
   }
 
   getItem(key: string): string | null {
@@ -67,7 +54,6 @@ export class UsagePreferences {
     }
   }
 
-  /** 响应跨标签页 storage 事件，将浏览器存储中的最新值同步回内存缓存 */
   syncFromStorage(key?: string | null) {
     try {
       const storage = this.storage();
@@ -75,47 +61,32 @@ export class UsagePreferences {
         if (!isUsageKey(key)) return;
         const next = storage.getItem(key);
         if (next === null) {
-          // 后端持久化模式下磁盘文件为权威源，不因清理浏览器存储而抹除已持久化的偏好
-          if (!this.backend && key in this.values) {
-            delete this.values[key];
-            this.notify(key);
-          }
+          if (!this.backend && key in this.values) { delete this.values[key]; this.notify(key); }
         } else if (this.values[key] !== next) {
-          this.values[key] = next;
-          this.notify(key);
+          this.values[key] = next; this.notify(key);
         }
         return;
       }
       let changed = false;
       if (!this.backend) {
         for (const existing of Object.keys(this.values)) {
-          if (storage.getItem(existing) === null) {
-            delete this.values[existing];
-            changed = true;
-          }
+          if (storage.getItem(existing) === null) { delete this.values[existing]; changed = true; }
         }
       }
-      for (let i = 0; i < storage.length; i++) {
-        const storageKey = storage.key(i);
-        if (!storageKey || !isUsageKey(storageKey)) continue;
-        const next = storage.getItem(storageKey);
-        if (next !== null && this.values[storageKey] !== next) {
-          this.values[storageKey] = next;
-          changed = true;
-        }
+      for (let i = 0; i < storage.length; i += 1) {
+        const k = storage.key(i);
+        const next = k && isUsageKey(k) ? storage.getItem(k) : null;
+        if (k && next !== null && this.values[k] !== next) { this.values[k] = next; changed = true; }
       }
       if (changed) this.notify();
-    } catch {
-    }
+    } catch {}
   }
 
   flush() { return this.pending; }
 
   private persist() {
     const values = { ...this.values };
-    this.pending = this.pending.then(() => this.backend!.save(values)).then(() => {}, (error) => {
-      console.error('Failed to save usage preferences', error);
-    });
+    this.pending = this.pending.then(() => this.backend!.save(values)).then(() => {}, (e) => { console.error('Failed to save usage preferences', e); });
     return this.pending;
   }
 }
@@ -129,7 +100,7 @@ export async function initializeUsagePreferences() {
       load: () => invoke<Preferences>('get_usage_view_preferences'),
       save: (values) => invoke('save_usage_view_preferences', { values }),
     });
-  } catch (error) {
-    console.error('Failed to load usage preferences; using browser preferences', error);
+  } catch (e) {
+    console.error('Failed to load usage preferences; using browser preferences', e);
   }
 }
