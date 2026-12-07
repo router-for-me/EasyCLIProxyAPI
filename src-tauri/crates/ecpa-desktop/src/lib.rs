@@ -15,32 +15,14 @@ mod window_material;
 mod windows_frame;
 
 use ecpa_core::{
-    acquire_app_instance_guard, configured_window_size, core_base_dir, current_core_status,
-    emit_core_status, lock_core_operation, normalize_app_locale, open_directory_in_file_manager,
-    path_to_string, restart_core_process_with_state, should_start_hidden,
-    start_core_process_with_state, stop_core_process_with_state, AppHandle as CoreAppHandle,
-    AppShellServices, CoreProcessState, CoreStatus, GuiConfigState, HostPlatform, OpenUrlOutcome,
-    RuntimeCapabilities, WindowsCloseAction, WindowsCloseBehavior,
+    acquire_app_instance_guard, configured_window_size, core_base_dir,
+    open_directory_in_file_manager, path_to_string, should_start_hidden,
+    AppHandle as CoreAppHandle, AppShellServices, CoreProcessState, CoreStatus, GuiConfigState,
+    HostPlatform, OpenUrlOutcome, RuntimeCapabilities, WindowsCloseAction, WindowsCloseBehavior,
 };
-#[cfg(target_os = "macos")]
-use objc2::MainThreadMarker;
-#[cfg(target_os = "macos")]
-use objc2_app_kit::NSEvent;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
-    },
-};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use tauri::menu::PredefinedMenuItem;
-#[cfg(target_os = "macos")]
-use tauri::tray::{MouseButtonState, TrayIcon};
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    sync::{atomic::Ordering, Arc, OnceLock},
 };
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
@@ -53,154 +35,91 @@ use window_geometry::*;
 const WINDOWS_CLOSE_REQUEST_EVENT: &str = "windows-close-requested";
 const AUTOSTART_ARGUMENT: &str = "--autostart";
 
+pub(crate) fn log_err<T, E: std::fmt::Display>(action: &str, result: Result<T, E>) {
+    if let Err(error) = result {
+        eprintln!("Failed to {action}: {error}");
+    }
+}
+
 struct DesktopHostPlatform {
     tauri_app: OnceLock<tauri::AppHandle>,
     data_dir: String,
 }
 
 impl DesktopHostPlatform {
-    fn new(data_dir: String) -> Self {
-        Self {
-            tauri_app: OnceLock::new(),
-            data_dir,
-        }
-    }
-
-    fn attach(&self, app: tauri::AppHandle) {
-        let _ = self.tauri_app.set(app);
-    }
-
-    fn tauri_handle(&self) -> Option<&tauri::AppHandle> {
-        self.tauri_app.get()
+    fn new(data_dir: String) -> Self { Self { tauri_app: OnceLock::new(), data_dir } }
+    fn attach(&self, app: tauri::AppHandle) { let _ = self.tauri_app.set(app); }
+    fn tauri_handle(&self) -> Result<&tauri::AppHandle, String> {
+        self.tauri_app.get().ok_or_else(|| "Desktop host is unavailable".into())
     }
 }
 
 impl HostPlatform for DesktopHostPlatform {
-    fn capabilities(&self) -> RuntimeCapabilities {
-        RuntimeCapabilities::desktop(self.data_dir.clone())
-    }
-
-    fn exit(&self, code: i32) {
-        if let Some(app) = self.tauri_handle() {
-            app.exit(code);
-        }
-    }
-
-    fn request_restart(&self) {
-        if let Some(app) = self.tauri_handle() {
-            app.request_restart();
-        }
-    }
-
+    fn capabilities(&self) -> RuntimeCapabilities { RuntimeCapabilities::desktop(self.data_dir.clone()) }
+    fn exit(&self, code: i32) { if let Ok(app) = self.tauri_handle() { app.exit(code); } }
+    fn request_restart(&self) { if let Ok(app) = self.tauri_handle() { app.request_restart(); } }
     fn app_data_dir(&self) -> Result<PathBuf, String> {
-        if let Some(app) = self.tauri_handle() {
-            app.path().app_data_dir().map_err(|error| error.to_string())
-        } else {
-            ecpa_core::runtime::default_app_data_dir()
+        match self.tauri_handle() {
+            Ok(app) => app.path().app_data_dir().map_err(|e| e.to_string()),
+            Err(_) => ecpa_core::runtime::default_app_data_dir(),
         }
     }
-
-    fn is_ui_active(&self) -> bool {
-        self.tauri_handle()
-            .is_some_and(window_activity::is_active)
-    }
-
+    fn is_ui_active(&self) -> bool { self.tauri_app.get().is_some_and(window_activity::is_active) }
     fn on_core_status_changed(&self, status: &CoreStatus) {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some(app) = self.tauri_handle() {
-            update_windows_tray_status(app, status);
-        }
+        if let Ok(app) = self.tauri_handle() { update_windows_tray_status(app, status); }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = status;
     }
-
     fn on_locale_changed(&self, locale: &str, status: &CoreStatus) {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some(app) = self.tauri_handle() {
-            update_windows_tray_locale(app, locale, status);
-        }
+        if let Ok(app) = self.tauri_handle() { update_windows_tray_locale(app, locale, status); }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = (locale, status);
     }
-
     fn autostart_enabled(&self) -> Result<bool, String> {
-        let app = self
-            .tauri_handle()
-            .ok_or_else(|| "Desktop host is unavailable".to_string())?;
-        app.autolaunch()
-            .is_enabled()
-            .map_err(|error| format!("Failed to read system startup status: {error}"))
+        self.tauri_handle()?.autolaunch().is_enabled().map_err(|e| format!("Failed to read system startup status: {e}"))
     }
-
     fn set_autostart_enabled(&self, enabled: bool) -> Result<(), String> {
-        let app = self
-            .tauri_handle()
-            .ok_or_else(|| "Desktop host is unavailable".to_string())?;
-        let manager = app.autolaunch();
-        if enabled {
-            manager
-                .enable()
-                .map_err(|error| format!("Failed to enable launch at startup: {error}"))
-        } else {
-            manager
-                .disable()
-                .map_err(|error| format!("Failed to disable launch at startup: {error}"))
-        }
+        let mgr = self.tauri_handle()?.autolaunch();
+        if enabled { mgr.enable().map_err(|e| format!("Failed to enable launch at startup: {e}")) }
+        else { mgr.disable().map_err(|e| format!("Failed to disable launch at startup: {e}")) }
     }
-
     fn open_url(&self, url: &str, program: Option<&str>) -> Result<OpenUrlOutcome, String> {
-        let app = self
-            .tauri_handle()
-            .ok_or_else(|| "Desktop host is unavailable".to_string())?;
-        app.opener()
-            .open_url(url, program)
-            .map_err(|error| format!("Failed to open browser: {error}"))?;
+        self.tauri_handle()?.opener().open_url(url, program).map_err(|e| format!("Failed to open browser: {e}"))?;
         Ok(OpenUrlOutcome::Opened)
     }
-
     fn open_path(&self, path: &Path) -> Result<(), String> {
-        if path.is_dir() {
-            open_directory_in_file_manager(path)
-        } else {
-            tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
-        }
+        if path.is_dir() { open_directory_in_file_manager(path) }
+        else { tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string()) }
     }
 }
 
 #[tauri::command]
-fn resolve_windows_close_request(
+async fn resolve_windows_close_request(
     app: tauri::AppHandle,
     core_app: tauri::State<'_, CoreAppHandle>,
     action: WindowsCloseAction,
     remember: Option<bool>,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    if action == WindowsCloseAction::MinimizeToTray && !linux_tray_available(&app) {
-        return Err(
-            "System tray is unavailable; keep the main window open or exit the app".to_string(),
-        );
+    if action == WindowsCloseAction::MinimizeToTray && !linux_tray_available_async(&app).await {
+        return Err("System tray is unavailable; keep the main window open or exit the app".into());
     }
-
     if remember.unwrap_or(false) {
-        let close_behavior = match action {
+        let behavior = match action {
             WindowsCloseAction::Exit => WindowsCloseBehavior::Exit,
             WindowsCloseAction::MinimizeToTray => WindowsCloseBehavior::MinimizeToTray,
         };
-        core_app
-            .state::<GuiConfigState>()
-            .set_close_behavior(close_behavior)?;
+        core_app.state::<GuiConfigState>().set_close_behavior(behavior)?;
     }
-
     match action {
         WindowsCloseAction::Exit => app.exit(0),
         WindowsCloseAction::MinimizeToTray => {
-            let window =
-                main_window(&app).ok_or_else(|| "Main window does not exist".to_string())?;
-            crate::window_activity::hide(&window)
-                .map_err(|error| format!("Failed to hide main window: {error}"))?;
+            let window = main_window(&app).ok_or("Main window does not exist")?;
+            window_activity::hide(&window).map_err(|e| format!("Failed to hide main window: {e}"))?;
         }
     }
-
     Ok(())
 }
 
@@ -214,20 +133,11 @@ async fn add_acp_account(
 ) -> Result<serde_json::Value, String> {
     services
         .add_acp_account_with_callback(
-            core_app.inner().clone(),
-            label,
-            replace,
-            Box::new(move |link| {
-                on_link
-                    .send(link)
-                    .map_err(|_| "Antigravity terminal sign-in did not complete".to_string())
-            }),
+            core_app.inner().clone(), label, replace,
+            Box::new(move |link| on_link.send(link).map_err(|_| "Antigravity terminal sign-in did not complete".into())),
         )
         .await
-        .map_err(|error| match error {
-            serde_json::Value::String(text) => text,
-            other => other.to_string(),
-        })
+        .map_err(|e| match e { serde_json::Value::String(s) => s, other => other.to_string() })
 }
 
 macro_rules! define_desktop_commands {
@@ -236,25 +146,13 @@ macro_rules! define_desktop_commands {
         local_only { $($local_name:literal => $local_fn:path,)* }
     ) => {
         fn desktop_local_handler() -> fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
-            tauri::generate_handler![
-                $($local_fn,)*
-                $($remote_fn,)*
-            ]
+            tauri::generate_handler![$($local_fn,)* $($remote_fn,)*]
         }
-
         fn desktop_remote_handler() -> fn(tauri::ipc::Invoke<tauri::Wry>) -> bool {
-            tauri::generate_handler![
-                $($remote_fn,)*
-            ]
+            tauri::generate_handler![$($remote_fn,)*]
         }
-
-        fn is_desktop_command(command: &str) -> bool {
-            matches!(command, $($local_name |)* $($remote_name)|*)
-        }
-
-        fn is_remote_desktop_command(command: &str) -> bool {
-            matches!(command, $($remote_name)|*)
-        }
+        fn is_desktop_command(command: &str) -> bool { matches!(command, $($local_name |)* $($remote_name)|*) }
+        fn is_remote_desktop_command(command: &str) -> bool { matches!(command, $($remote_name)|*) }
     };
 }
 
@@ -280,12 +178,8 @@ fn start_linux_activation_for_main_window(_app: &tauri::AppHandle) {
     {
         let activation_app = _app.clone();
         if let Err(error) = ecpa_core::start_app_activation_listener(move || {
-            let app_handle = activation_app.clone();
-            if let Err(error) = activation_app
-                .run_on_main_thread(move || show_windows_main_window(&app_handle))
-            {
-                eprintln!("Failed to schedule showing the main window: {error}");
-            }
+            let handle = activation_app.clone();
+            log_err("schedule showing the main window", activation_app.run_on_main_thread(move || show_windows_main_window(&handle)));
         }) {
             eprintln!("{error}");
         }
@@ -297,12 +191,11 @@ fn spawn_event_bridge(core_app: &CoreAppHandle, tauri_app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             match rx.recv().await {
-                Ok(event) => {
-                    if let Some(target) = event.target.as_deref() {
-                        let _ = tauri_app.emit_to(target, &event.event, event.payload);
-                    } else {
-                        let _ = tauri_app.emit(&event.event, event.payload);
-                    }
+                Ok(ev) => {
+                    let _ = match ev.target.as_deref() {
+                        Some(target) => tauri_app.emit_to(target, &ev.event, ev.payload),
+                        None => tauri_app.emit(&ev.event, ev.payload),
+                    };
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -317,27 +210,18 @@ pub fn run(
     build_context: fn() -> tauri::Context<tauri::Wry>,
 ) {
     ecpa_core::init_build_info(build_info);
-
     if let Some(code) = services.try_run_helper_subcommand() {
-        if code != 0 {
-            std::process::exit(code);
-        }
+        if code != 0 { std::process::exit(code); }
         return;
     }
-
-    // SAFETY: no worker threads or GTK/WebKit runtime have started yet.
     #[cfg(target_os = "linux")]
-    unsafe {
-        linux_graphics::configure();
-    }
+    unsafe { linux_graphics::configure(); }
 
     let instance_guard = match acquire_app_instance_guard() {
         Ok(guard) => guard,
         Err(error) => {
             #[cfg(target_os = "linux")]
-            if ecpa_core::portable_update_ack_argument().is_none()
-                && ecpa_core::request_running_app_activation()
-            {
+            if ecpa_core::portable_update_ack_argument().is_none() && ecpa_core::request_running_app_activation() {
                 return;
             }
             eprintln!("{error}");
@@ -345,34 +229,27 @@ pub fn run(
         }
     };
 
-    let data_dir = core_base_dir()
-        .map(|p| path_to_string(&p))
-        .unwrap_or_default();
+    let data_dir = core_base_dir().map(|p| path_to_string(&p)).unwrap_or_default();
     let host = Arc::new(DesktopHostPlatform::new(data_dir));
     let core_app = CoreAppHandle::new(host.clone());
     let bootstrap = match services.bootstrap_core_states(&core_app, instance_guard) {
-        Ok(bootstrap) => bootstrap,
-        Err(error) => {
-            eprintln!("{error}");
-            return;
-        }
+        Ok(b) => b,
+        Err(error) => { eprintln!("{error}"); return; }
     };
 
-    let remote_launch = bootstrap.remote_launch;
-    let switch_start = bootstrap.switch_start;
-    let portable_update_ack = bootstrap.portable_update_ack;
+    let (remote_launch, switch_start, portable_update_ack) =
+        (bootstrap.remote_launch, bootstrap.switch_start, bootstrap.portable_update_ack);
     let initial_window_size = configured_window_size(&bootstrap.gui_config);
     let initial_window_position = configured_window_position(&bootstrap.gui_config);
-    let start_hidden =
-        !switch_start && !remote_launch && should_start_hidden(&bootstrap.gui_config);
+    let start_hidden = !switch_start && !remote_launch && should_start_hidden(&bootstrap.gui_config);
 
-    let context = build_context();
+    #[allow(unused_mut)]
+    let mut context = build_context();
     #[cfg(target_os = "linux")]
-    let context = {
-        let mut context = context;
-        linux_graphics::configure_main_window(context.config_mut());
-        context
-    };
+    linux_graphics::configure_main_window(context.config_mut());
+
+    let (setup_core, setup_host, setup_services) = (core_app.clone(), host.clone(), services.clone());
+    let (desktop_local, desktop_remote, invoke_services) = (desktop_local_handler(), desktop_remote_handler(), services.clone());
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -381,261 +258,149 @@ pub fn run(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARGUMENT]),
         ))
-        .plugin(
-            tauri_plugin_opener::Builder::new()
-                .open_js_links_on_click(false)
-                .build(),
-        )
-        .manage(core_app.clone())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .manage(core_app)
         .manage(services.clone())
         .manage(window_activity::WindowActivity::default())
         .manage(plugin_webview::PluginWebviewState::default())
-        .manage(MainWindowState::new(
-            initial_window_size,
-            initial_window_position,
-        ));
-
-    let app = app.on_window_event(|window, event| {
-        if window.label() != "main" {
-            return;
-        }
-
-        #[cfg(windows)]
-        if matches!(
-            event,
-            tauri::WindowEvent::Resized(_)
-                | tauri::WindowEvent::ScaleFactorChanged { .. }
-                | tauri::WindowEvent::Focused(true)
-        ) {
-            webview_recovery::request(window.app_handle());
-        }
-
-        if matches!(
-            event,
-            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)
-        ) {
-            window_activity::sync(window.app_handle());
-        }
-
-        if let tauri::WindowEvent::Moved(position) = event {
-            let state = window.state::<MainWindowState>();
-            if state.position_tracking.load(Ordering::Acquire)
-                && !window.is_minimized().unwrap_or(true)
-                && !window.is_maximized().unwrap_or(true)
-            {
-                if let Err(error) = state.replace_position(*position) {
-                    eprintln!("Failed to record main window position: {error}");
+        .manage(MainWindowState::new(initial_window_size, initial_window_position))
+        .on_window_event(move |window, event| {
+            if window.label() != "main" { return; }
+            #[cfg(windows)]
+            match event {
+                tauri::WindowEvent::ScaleFactorChanged { .. } => webview_recovery::request_bounds_refresh(window.app_handle()),
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true) => webview_recovery::request(window.app_handle()),
+                _ => {}
+            }
+            if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+                window_activity::sync(window.app_handle());
+            }
+            match event {
+                tauri::WindowEvent::Moved(pos) => {
+                    let state = window.state::<MainWindowState>();
+                    if state.position_tracking.load(Ordering::Acquire)
+                        && !window.is_minimized().unwrap_or(true)
+                        && !window.is_maximized().unwrap_or(true)
+                    {
+                        log_err("record main window position", state.replace_position(*pos));
+                    }
                 }
-            }
-        }
-
-        let observed_size = match event {
-            tauri::WindowEvent::Resized(physical_size) => {
-                window.scale_factor().ok().and_then(|scale_factor| {
-                    logical_window_size_from_physical(physical_size, scale_factor)
-                })
-            }
-            tauri::WindowEvent::ScaleFactorChanged {
-                scale_factor,
-                new_inner_size,
-                ..
-            } => logical_window_size_from_physical(new_inner_size, *scale_factor),
-            _ => None,
-        };
-
-        if let Some(observed_size) = observed_size {
-            let window_size_state = window.state::<MainWindowState>();
-            if let Err(error) = window_size_state.replace(observed_size) {
-                eprintln!("Failed to record main window size: {error}");
-            }
-        }
-    });
-
-    #[cfg(target_os = "macos")]
-    let app = app.on_window_event(move |window, event| {
-        let remote_selected = window
-            .state::<CoreAppHandle>()
-            .state::<CoreProcessState>()
-            .remote_selected
-            .load(Ordering::Acquire);
-        if !remote_launch && !remote_selected && window.label() == "main" {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                set_macos_dock_visible(window.app_handle(), false);
-                if let Err(error) = window_activity::hide(window) {
-                    eprintln!("Failed to hide main window: {error}");
-                    set_macos_dock_visible(window.app_handle(), true);
+                tauri::WindowEvent::Resized(phys) => {
+                    if let Some(sz) = window.scale_factor().ok().and_then(|s| logical_window_size_from_physical(phys, s)) {
+                        log_err("record main window size", window.state::<MainWindowState>().replace(sz));
+                    }
                 }
-            }
-        }
-    });
-
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let app = app.on_window_event(move |window, event| {
-        let remote_selected = window
-            .state::<CoreAppHandle>()
-            .state::<CoreProcessState>()
-            .remote_selected
-            .load(Ordering::Acquire);
-        if !remote_launch && !remote_selected && window.label() == "main" {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                if let Err(error) = window.emit(WINDOWS_CLOSE_REQUEST_EVENT, ()) {
-                    eprintln!("Failed to show desktop close confirmation: {error}");
+                tauri::WindowEvent::ScaleFactorChanged { scale_factor, new_inner_size, .. } => {
+                    if let Some(sz) = logical_window_size_from_physical(new_inner_size, *scale_factor) {
+                        log_err("record main window size", window.state::<MainWindowState>().replace(sz));
+                    }
                 }
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let remote_selected = window.state::<CoreAppHandle>().state::<CoreProcessState>().remote_selected.load(Ordering::Acquire);
+                    if !remote_launch && !remote_selected {
+                        api.prevent_close();
+                        #[cfg(target_os = "macos")]
+                        {
+                            set_macos_dock_visible(window.app_handle(), false);
+                            if let Err(err) = window_activity::hide(window) {
+                                eprintln!("Failed to hide main window: {err}");
+                                set_macos_dock_visible(window.app_handle(), true);
+                            }
+                        }
+                        #[cfg(any(target_os = "linux", target_os = "windows"))]
+                        log_err("show desktop close confirmation", window.emit(WINDOWS_CLOSE_REQUEST_EVENT, ()));
+                    }
+                }
+                _ => {}
             }
-        }
-    });
-
-    let setup_core = core_app.clone();
-    let setup_host = host.clone();
-    let setup_services = services.clone();
-    let app = app.setup(move |app| {
-        setup_host.attach(app.handle().clone());
-        if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
-            ecpa_core::runtime::async_runtime::set_handle(rt_handle);
-        }
-        spawn_event_bridge(&setup_core, app.handle().clone());
-
-        #[cfg(target_os = "windows")]
-        if let Some(window) = app.get_webview_window("main") {
-            windows_frame::install(&window)?;
-            window.set_decorations(false)?;
-            webview_recovery::install(&window)?;
-        }
-        if let Some(window) = app.get_webview_window("main") {
-            window.set_background_color(Some(tauri::window::Color(255, 255, 255, 255)))?;
-        }
-        if remote_launch {
+        })
+        .setup(move |app| {
+            setup_host.attach(app.handle().clone());
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                ecpa_core::runtime::async_runtime::set_handle(rt);
+            }
+            spawn_event_bridge(&setup_core, app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "windows")]
+                {
+                    windows_frame::install(&window)?;
+                    window.set_decorations(false)?;
+                    webview_recovery::install(&window)?;
+                }
+                window.set_background_color(Some(tauri::window::Color(255, 255, 255, 255)))?;
+            }
+            if remote_launch {
+                start_linux_activation_for_main_window(app.handle());
+                configure_initial_main_window(app.handle(), false)?;
+                setup_services.start_remote_background_services(&setup_core, portable_update_ack.as_deref())?;
+                return Ok(());
+            }
+            if let Err(error) = restore_main_window_geometry(app.handle()) { eprintln!("{error}"); }
+            app.state::<MainWindowState>().position_tracking.store(true, Ordering::Release);
+            #[cfg(target_os = "macos")]
+            setup_macos_tray(app)?;
+            #[cfg(target_os = "linux")]
+            if let Err(error) = setup_windows_tray(app) {
+                eprintln!("Failed to set up Linux tray; keeping the main window available: {error}");
+            }
+            #[cfg(target_os = "windows")]
+            setup_windows_tray(app)?;
+            log_err("configure startup window state", configure_initial_main_window(app.handle(), start_hidden));
             start_linux_activation_for_main_window(app.handle());
-            configure_initial_main_window(app.handle(), false)?;
-            setup_services
-                .start_remote_background_services(&setup_core, portable_update_ack.as_deref())?;
-            return Ok(());
-        }
-
-        if let Err(error) = restore_main_window_geometry(app.handle()) {
-            eprintln!("{error}");
-        }
-        app.state::<MainWindowState>()
-            .position_tracking
-            .store(true, Ordering::Release);
-
-        #[cfg(target_os = "macos")]
-        setup_macos_tray(app)?;
-        #[cfg(target_os = "linux")]
-        if let Err(error) = setup_windows_tray(app) {
-            eprintln!(
-                "Failed to set up Linux tray; keeping the main window available: {error}"
-            );
-        }
-        #[cfg(target_os = "windows")]
-        setup_windows_tray(app)?;
-
-        if let Err(error) = configure_initial_main_window(app.handle(), start_hidden) {
-            eprintln!("Failed to configure startup window state: {error}");
-        }
-
-        start_linux_activation_for_main_window(app.handle());
-        setup_services.start_local_background_services(
-            &setup_core,
-            switch_start,
-            portable_update_ack,
-        );
-
-        Ok(())
-    });
-
-    let desktop_local = desktop_local_handler();
-    let desktop_remote = desktop_remote_handler();
-    let invoke_services = services.clone();
-
-    let app = app.invoke_handler(move |invoke| {
-        let command = invoke.message.command().to_string();
-        let core_app = invoke
-            .message
-            .webview()
-            .state::<CoreAppHandle>()
-            .inner()
-            .clone();
-        let remote = core_app
-            .state::<ecpa_core::remote_cpa::RemoteCpaState>()
-            .uses_external_dispatch();
-
-        if is_desktop_command(&command) {
-            if remote {
-                if is_remote_desktop_command(&command) {
-                    return desktop_remote(invoke);
+            setup_services.start_local_background_services(&setup_core, switch_start, portable_update_ack);
+            Ok(())
+        })
+        .invoke_handler(move |invoke| {
+            let command = invoke.message.command().to_string();
+            let core_app = invoke.message.webview().state::<CoreAppHandle>().inner().clone();
+            let remote = core_app.state::<ecpa_core::remote_cpa::RemoteCpaState>().uses_external_dispatch();
+            if is_desktop_command(&command) {
+                if remote {
+                    if is_remote_desktop_command(&command) { return desktop_remote(invoke); }
+                    invoke.resolver.reject(format!("Built-in CPA operation unavailable for the selected external instance: {command}"));
+                    return true;
                 }
-                invoke.resolver.reject(format!(
-                    "Built-in CPA operation unavailable for the selected external instance: {command}"
-                ));
-                return true;
+                return desktop_local(invoke);
             }
-            return desktop_local(invoke);
-        }
-
-        let payload = match invoke.message.payload() {
-            tauri::ipc::InvokeBody::Json(value) => value.clone(),
-            tauri::ipc::InvokeBody::Raw(_) => serde_json::Value::Null,
-        };
-        let resolver = invoke.resolver;
-        let dispatch_services = invoke_services.clone();
-        tauri::async_runtime::spawn(async move {
-            match dispatch_services.dispatch_rpc(core_app, command, payload).await {
-                Ok(value) => resolver.resolve(value),
-                Err(error) => resolver.reject(error),
-            }
-        });
-        true
-    });
-
-    let app = app.build(context).expect("failed to build app");
-    let run_services = services;
+            let payload = match invoke.message.payload() {
+                tauri::ipc::InvokeBody::Json(value) => value.clone(),
+                tauri::ipc::InvokeBody::Raw(_) => serde_json::Value::Null,
+            };
+            let (resolver, dispatch_services) = (invoke.resolver, invoke_services.clone());
+            tauri::async_runtime::spawn(async move {
+                match dispatch_services.dispatch_rpc(core_app, command, payload).await {
+                    Ok(value) => resolver.resolve(value),
+                    Err(error) => resolver.reject(error),
+                }
+            });
+            true
+        })
+        .build(context)
+        .expect("failed to build app");
 
     app.run(move |app_handle, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen {
-            has_visible_windows: false,
-            ..
-        } => show_main_window(app_handle),
-        tauri::RunEvent::ExitRequested { .. } if remote_launch => {
-            #[cfg(windows)]
-            webview_recovery::stop(app_handle);
-        }
-        tauri::RunEvent::Exit if remote_launch => {
-            #[cfg(windows)]
-            webview_recovery::stop(app_handle);
-            let core_app = app_handle.state::<CoreAppHandle>();
-            run_services.shutdown_core_services(core_app.inner(), true);
-        }
+        tauri::RunEvent::Reopen { has_visible_windows: false, .. } => show_main_window(app_handle),
         tauri::RunEvent::ExitRequested { api, code, .. } => {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
+            if remote_launch { return; }
             let core_app = app_handle.state::<CoreAppHandle>().inner().clone();
             let process_state = core_app.state::<CoreProcessState>();
-            if process_state.shutdown_complete.load(Ordering::Acquire) {
-                return;
-            }
+            if process_state.shutdown_complete.load(Ordering::Acquire) { return; }
             api.prevent_exit();
-            if process_state.shutting_down.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            if let Err(error) = persist_main_window_geometry(app_handle) {
-                eprintln!("Failed to save main window geometry: {error}");
-            }
-            let app_handle = app_handle.clone();
-            let shutdown_services = run_services.clone();
+            if process_state.shutting_down.swap(true, Ordering::AcqRel) { return; }
+            log_err("save main window geometry", persist_main_window_geometry(app_handle));
+            let (handle, shutdown_services) = (app_handle.clone(), services.clone());
             tauri::async_runtime::spawn_blocking(move || {
                 shutdown_services.shutdown_core_services(&core_app, false);
-                app_handle.exit(code.unwrap_or(0));
+                handle.exit(code.unwrap_or(0));
             });
         }
         tauri::RunEvent::Exit => {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
-            let core_app = app_handle.state::<CoreAppHandle>();
-            run_services.shutdown_core_services(core_app.inner(), false);
+            services.shutdown_core_services(app_handle.state::<CoreAppHandle>().inner(), remote_launch);
         }
         _ => {}
     });

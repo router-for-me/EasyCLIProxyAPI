@@ -1,9 +1,8 @@
 //! Multi-account request concurrency pool with priority tiers, routing
 //! strategies, async slot queuing, and per-(account, model) cooldown tracking.
-//! API traffic admission is decoupled from interactive UI operations while
-//! still protecting accounts undergoing destructive/credential mutations.
 use super::*;
 use std::collections::BTreeSet;
+use std::fmt::Display;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,30 +30,6 @@ pub(crate) enum RoutingStrategy {
     Weighted,
 }
 
-fn default_max_global_concurrency() -> usize {
-    DEFAULT_MAX_GLOBAL_CONCURRENCY
-}
-
-fn default_max_live_sessions() -> usize {
-    agent::DEFAULT_MAX_LIVE
-}
-
-fn default_queue_wait_ms() -> u64 {
-    DEFAULT_QUEUE_WAIT_MS
-}
-
-fn default_max_failover_attempts() -> usize {
-    DEFAULT_MAX_FAILOVER_ATTEMPTS
-}
-
-fn default_cooldown_base_secs() -> u64 {
-    DEFAULT_COOLDOWN_BASE_SECS
-}
-
-fn default_cooldown_max_secs() -> u64 {
-    DEFAULT_COOLDOWN_MAX_SECS
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct PoolSettings {
@@ -62,29 +37,17 @@ pub(crate) struct PoolSettings {
     pub account_pool: bool,
     #[serde(alias = "routing_strategy")]
     pub routing_strategy: RoutingStrategy,
-    #[serde(
-        default = "default_max_global_concurrency",
-        alias = "max_global_concurrency"
-    )]
+    #[serde(alias = "max_global_concurrency")]
     pub max_global_concurrency: usize,
-    #[serde(default = "default_max_live_sessions", alias = "max_live_sessions")]
+    #[serde(alias = "max_live_sessions")]
     pub max_live_sessions: usize,
-    #[serde(default = "default_queue_wait_ms", alias = "queue_wait_ms")]
+    #[serde(alias = "queue_wait_ms")]
     pub queue_wait_ms: u64,
-    #[serde(
-        default = "default_max_failover_attempts",
-        alias = "max_failover_attempts"
-    )]
+    #[serde(alias = "max_failover_attempts")]
     pub max_failover_attempts: usize,
-    #[serde(
-        default = "default_cooldown_base_secs",
-        alias = "cooldown_base_secs"
-    )]
+    #[serde(alias = "cooldown_base_secs")]
     pub cooldown_base_secs: u64,
-    #[serde(
-        default = "default_cooldown_max_secs",
-        alias = "cooldown_max_secs"
-    )]
+    #[serde(alias = "cooldown_max_secs")]
     pub cooldown_max_secs: u64,
     #[serde(alias = "prompt_profile")]
     pub prompt_profile: bridge::PromptProfile,
@@ -106,45 +69,21 @@ impl Default for PoolSettings {
     }
 }
 
+fn check_range<T: PartialOrd + Display>(val: T, min: T, max: T, label: &str, unit: &str) -> Result<(), String> {
+    if val < min || val > max {
+        return Err(format!("{label} must be between {min} and {max}{unit}"));
+    }
+    Ok(())
+}
+
 impl PoolSettings {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !(MIN_GLOBAL_CONCURRENCY..=MAX_GLOBAL_CONCURRENCY).contains(&self.max_global_concurrency)
-        {
-            return Err(format!(
-                "ACP global max concurrency must be between {MIN_GLOBAL_CONCURRENCY} and {MAX_GLOBAL_CONCURRENCY}"
-            ));
-        }
-        if !(agent::MIN_MAX_LIVE..=agent::MAX_MAX_LIVE).contains(&self.max_live_sessions) {
-            return Err(format!(
-                "ACP max live sessions must be between {} and {}",
-                agent::MIN_MAX_LIVE,
-                agent::MAX_MAX_LIVE
-            ));
-        }
-        if self.queue_wait_ms > MAX_QUEUE_WAIT_MS {
-            return Err(format!(
-                "ACP queue wait timeout must be between 0 and {MAX_QUEUE_WAIT_MS} ms"
-            ));
-        }
-        if self.max_failover_attempts > MAX_FAILOVER_ATTEMPTS {
-            return Err(format!(
-                "ACP failover attempts must be between 0 and {MAX_FAILOVER_ATTEMPTS}"
-            ));
-        }
-        if !(MIN_COOLDOWN_BASE_SECS..=MAX_COOLDOWN_BASE_SECS).contains(&self.cooldown_base_secs) {
-            return Err(format!(
-                "ACP cooldown base must be between {MIN_COOLDOWN_BASE_SECS} and {MAX_COOLDOWN_BASE_SECS} seconds"
-            ));
-        }
-        if !(MIN_COOLDOWN_MAX_SECS..=MAX_COOLDOWN_MAX_SECS).contains(&self.cooldown_max_secs)
-            || self.cooldown_max_secs < self.cooldown_base_secs
-        {
-            return Err(format!(
-                "ACP cooldown max must be between {} and {MAX_COOLDOWN_MAX_SECS} seconds",
-                self.cooldown_base_secs.max(MIN_COOLDOWN_MAX_SECS)
-            ));
-        }
-        Ok(())
+        check_range(self.max_global_concurrency, MIN_GLOBAL_CONCURRENCY, MAX_GLOBAL_CONCURRENCY, "ACP global max concurrency", "")?;
+        check_range(self.max_live_sessions, agent::MIN_MAX_LIVE, agent::MAX_MAX_LIVE, "ACP max live sessions", "")?;
+        check_range(self.queue_wait_ms, 0, MAX_QUEUE_WAIT_MS, "ACP queue wait timeout", " ms")?;
+        check_range(self.max_failover_attempts, 0, MAX_FAILOVER_ATTEMPTS, "ACP failover attempts", "")?;
+        check_range(self.cooldown_base_secs, MIN_COOLDOWN_BASE_SECS, MAX_COOLDOWN_BASE_SECS, "ACP cooldown base", " seconds")?;
+        check_range(self.cooldown_max_secs, self.cooldown_base_secs.max(MIN_COOLDOWN_MAX_SECS), MAX_COOLDOWN_MAX_SECS, "ACP cooldown max", " seconds")
     }
 }
 
@@ -161,7 +100,22 @@ pub(super) struct Candidate {
     pub weight: u32,
     pub max_concurrency: usize,
     pub proxy_url: Option<String>,
-    pub is_primary: bool,
+}
+
+impl Candidate {
+    fn default_primary(route: AccountRoute) -> Self {
+        Self { route, priority: 0, weight: 1, max_concurrency: 1, proxy_url: None }
+    }
+
+    pub(super) fn from_account(account: &accounts::Account, profile: PathBuf) -> Self {
+        Self {
+            route: AccountRoute { id: account.id.clone(), profile },
+            priority: account.priority,
+            weight: account.weight.max(1),
+            max_concurrency: account.max_concurrency.max(1) as usize,
+            proxy_url: account.proxy_url.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -182,19 +136,33 @@ struct CooldownEntry {
     reason: String,
 }
 
+#[derive(Default)]
+struct AccountCooldowns {
+    account: Option<CooldownEntry>,
+    models: BTreeMap<String, CooldownEntry>,
+}
+
+impl AccountCooldowns {
+    fn retain_active(&mut self, now: Instant) -> bool {
+        if self.account.as_ref().is_some_and(|e| e.until <= now) {
+            self.account = None;
+        }
+        self.models.retain(|_, e| e.until > now);
+        self.account.is_some() || !self.models.is_empty()
+    }
+}
+
 #[derive(Clone)]
 struct ActiveSlot {
     slot_id: u64,
     cancel: Arc<AtomicBool>,
 }
 
-type ActiveMap = BTreeMap<String, Vec<ActiveSlot>>;
-
 #[derive(Default)]
 struct SchedulerState {
-    active: ActiveMap,
+    active: BTreeMap<String, Vec<ActiveSlot>>,
     weighted_scores: BTreeMap<String, i64>,
-    cooldowns: BTreeMap<(String, Option<String>), CooldownEntry>,
+    cooldowns: BTreeMap<String, AccountCooldowns>,
 }
 
 pub(super) struct Pool {
@@ -203,6 +171,7 @@ pub(super) struct Pool {
     settings: Mutex<PoolSettings>,
     rr_cursor: AtomicUsize,
     next_slot_id: AtomicU64,
+    pinned_waiters: AtomicUsize,
     notify: Arc<tokio::sync::Notify>,
     stopped: AtomicBool,
 }
@@ -215,6 +184,7 @@ impl Default for Pool {
             settings: Mutex::new(PoolSettings::default()),
             rr_cursor: AtomicUsize::new(0),
             next_slot_id: AtomicU64::new(1),
+            pinned_waiters: AtomicUsize::new(0),
             notify: Arc::new(tokio::sync::Notify::new()),
             stopped: AtomicBool::new(false),
         }
@@ -223,117 +193,95 @@ impl Default for Pool {
 
 impl Pool {
     pub fn settings(&self) -> PoolSettings {
-        self.settings
+        self.settings.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.root.lock().ok().is_some_and(|r| r.is_some())
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.is_active() || self.settings.lock().ok().is_some_and(|s| s.account_pool)
+    }
+
+    pub fn set_root(&self, root: Option<PathBuf>) -> Result<(), String> {
+        *self.root.lock().map_err(|_| "ACP pool unavailable")? = root;
+        Ok(())
+    }
+
+    pub fn set_settings(&self, settings: PoolSettings) -> bool {
+        let changed = self
+            .settings
             .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn set_settings(&self, settings: PoolSettings) {
-        if let Ok(mut guard) = self.settings.lock() {
-            *guard = settings;
+            .map(|mut g| if *g == settings { false } else { *g = settings; true })
+            .unwrap_or(false);
+        if changed {
+            self.notify.notify_waiters();
         }
-        self.notify.notify_waiters();
+        changed
     }
 
-    pub fn wake_waiters(&self) {
-        self.notify.notify_waiters();
-    }
-
-    pub fn mark_running(&self) {
-        self.stopped.store(false, Ordering::Release);
-    }
+    pub fn wake_waiters(&self) { self.notify.notify_waiters(); }
+    pub fn mark_running(&self) { self.stopped.store(false, Ordering::Release); }
 
     pub fn cancel(&self) {
         self.stopped.store(true, Ordering::Release);
         if let Ok(inner) = self.inner.lock() {
-            for slots in inner.active.values() {
-                for slot in slots {
-                    slot.cancel.store(true, Ordering::Release);
-                }
+            for slot in inner.active.values().flatten() {
+                slot.cancel.store(true, Ordering::Release);
             }
         }
         self.notify.notify_waiters();
     }
 
     pub fn active_count(&self) -> usize {
-        self.inner
-            .lock()
-            .map(|inner| inner.active.values().map(Vec::len).sum())
-            .unwrap_or(0)
+        self.inner.lock().map(|i| i.active.values().map(Vec::len).sum()).unwrap_or(0)
     }
 
     pub fn active_for(&self, account_id: &str) -> usize {
-        self.inner
-            .lock()
-            .map(|inner| inner.active.get(account_id).map_or(0, Vec::len))
-            .unwrap_or(0)
+        self.inner.lock().map(|i| i.active.get(account_id).map_or(0, Vec::len)).unwrap_or(0)
     }
 
     pub fn active_counts_by_account(&self) -> BTreeMap<String, usize> {
-        let mut counts = BTreeMap::new();
-        if let Ok(inner) = self.inner.lock() {
-            for (account_id, slots) in &inner.active {
-                if !slots.is_empty() {
-                    counts.insert(account_id.clone(), slots.len());
-                }
-            }
-        }
-        counts
+        self.inner
+            .lock()
+            .map(|i| i.active.iter().filter(|(_, s)| !s.is_empty()).map(|(id, s)| (id.clone(), s.len())).collect())
+            .unwrap_or_default()
     }
 
-    pub fn record_failure(
-        &self,
-        account_id: &str,
-        model: Option<&str>,
-        kind: rpc::Rejection,
-    ) {
+    pub fn record_failure(&self, account_id: &str, model: Option<&str>, kind: rpc::Rejection) {
         let settings = self.settings();
-        let (base_secs, reason) = match kind {
-            rpc::Rejection::Quota => (settings.cooldown_base_secs, "rate_limited"),
-            rpc::Rejection::Overloaded => ((settings.cooldown_base_secs / 2).max(5), "overloaded"),
-            rpc::Rejection::Timeout => ((settings.cooldown_base_secs / 2).max(5), "timeout"),
-            rpc::Rejection::Authentication | rpc::Rejection::Permission => {
-                (settings.cooldown_max_secs, "auth_required")
-            }
-            rpc::Rejection::AccountRestricted => (settings.cooldown_max_secs, "account_restricted"),
-            rpc::Rejection::Unknown => ((settings.cooldown_base_secs / 4).max(5), "upstream_error"),
+        let (base_secs, reason, account_wide) = match kind {
+            rpc::Rejection::Quota => (settings.cooldown_base_secs, "rate_limited", false),
+            rpc::Rejection::Overloaded => ((settings.cooldown_base_secs / 2).max(5), "overloaded", false),
+            rpc::Rejection::Timeout => ((settings.cooldown_base_secs / 2).max(5), "timeout", false),
+            rpc::Rejection::Authentication | rpc::Rejection::Permission => (settings.cooldown_max_secs, "auth_required", true),
+            rpc::Rejection::AccountRestricted => (settings.cooldown_max_secs, "account_restricted", true),
+            rpc::Rejection::Unknown => ((settings.cooldown_base_secs / 4).max(5), "upstream_error", false),
             rpc::Rejection::InvalidRequest => return,
         };
-        let key = (
-            account_id.to_string(),
-            match kind {
-                rpc::Rejection::Authentication
-                | rpc::Rejection::Permission
-                | rpc::Rejection::AccountRestricted => None,
-                _ => model.map(str::to_owned),
-            },
-        );
+        let model_key = (!account_wide).then_some(model).flatten();
         let now = Instant::now();
-        let now_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         if let Ok(mut inner) = self.inner.lock() {
-            let failures = inner
-                .cooldowns
-                .get(&key)
-                .map(|entry| entry.consecutive_failures.saturating_add(1))
-                .unwrap_or(1);
+            let slot = inner.cooldowns.entry(account_id.to_string()).or_default();
+            let prev = match model_key {
+                Some(m) => slot.models.get(m).map_or(0, |e| e.consecutive_failures),
+                None => slot.account.as_ref().map_or(0, |e| e.consecutive_failures),
+            };
+            let failures = prev.saturating_add(1);
             let exp = 1_u64.checked_shl(failures.saturating_sub(1).min(10)).unwrap_or(u64::MAX);
-            let duration_secs = base_secs
-                .saturating_mul(exp)
-                .min(settings.cooldown_max_secs)
-                .max(1);
-            inner.cooldowns.insert(
-                key,
-                CooldownEntry {
-                    until: now + Duration::from_secs(duration_secs),
-                    until_epoch_secs: now_epoch.saturating_add(duration_secs),
-                    consecutive_failures: failures,
-                    reason: reason.to_string(),
-                },
-            );
+            let duration_secs = base_secs.saturating_mul(exp).min(settings.cooldown_max_secs).max(1);
+            let entry = CooldownEntry {
+                until: now + Duration::from_secs(duration_secs),
+                until_epoch_secs: now_epoch.saturating_add(duration_secs),
+                consecutive_failures: failures,
+                reason: reason.to_string(),
+            };
+            match model_key {
+                Some(m) => { slot.models.insert(m.to_string(), entry); }
+                None => { slot.account = Some(entry); }
+            }
         }
         self.notify.notify_waiters();
     }
@@ -344,19 +292,22 @@ impl Pool {
 
     pub fn record_success(&self, account_id: &str, model: Option<&str>) {
         if let Ok(mut inner) = self.inner.lock() {
-            if let Some(model) = model {
-                inner
-                    .cooldowns
-                    .remove(&(account_id.to_string(), Some(model.to_string())));
+            if let Some(cd) = inner.cooldowns.get_mut(account_id) {
+                cd.account = None;
+                if let Some(m) = model {
+                    cd.models.remove(m);
+                }
+                if cd.models.is_empty() {
+                    inner.cooldowns.remove(account_id);
+                }
             }
-            inner.cooldowns.remove(&(account_id.to_string(), None));
         }
     }
 
     pub fn reset_cooldown(&self, account_id: Option<&str>) {
         if let Ok(mut inner) = self.inner.lock() {
             match account_id {
-                Some(target) => inner.cooldowns.retain(|(id, _), _| id != target),
+                Some(target) => { inner.cooldowns.remove(target); }
                 None => inner.cooldowns.clear(),
             }
         }
@@ -365,59 +316,41 @@ impl Pool {
 
     pub fn remove_account(&self, account_id: &str) {
         if let Ok(mut inner) = self.inner.lock() {
-            inner.cooldowns.retain(|(id, _), _| id != account_id);
+            inner.cooldowns.remove(account_id);
             inner.weighted_scores.remove(account_id);
         }
     }
 
     pub fn cooldowns_by_account(&self) -> BTreeMap<String, Vec<CooldownSnapshot>> {
-        let mut result: BTreeMap<String, Vec<CooldownSnapshot>> = BTreeMap::new();
+        let mut result = BTreeMap::new();
         let now = Instant::now();
         if let Ok(mut inner) = self.inner.lock() {
-            inner.cooldowns.retain(|_, entry| entry.until > now);
-            for ((account_id, model), entry) in &inner.cooldowns {
-                let remaining_secs = entry
-                    .until
-                    .saturating_duration_since(now)
-                    .as_secs()
-                    .max(1);
-                result
-                    .entry(account_id.clone())
-                    .or_default()
-                    .push(CooldownSnapshot {
-                        model: model.clone(),
-                        reason: entry.reason.clone(),
-                        until_epoch_secs: entry.until_epoch_secs,
-                        remaining_secs,
-                        consecutive_failures: entry.consecutive_failures,
-                    });
+            inner.cooldowns.retain(|_, cd| cd.retain_active(now));
+            for (account_id, cd) in &inner.cooldowns {
+                let to_snap = |model: Option<String>, e: &CooldownEntry| CooldownSnapshot {
+                    model,
+                    reason: e.reason.clone(),
+                    until_epoch_secs: e.until_epoch_secs,
+                    remaining_secs: e.until.saturating_duration_since(now).as_secs().max(1),
+                    consecutive_failures: e.consecutive_failures,
+                };
+                let mut snaps = Vec::with_capacity(usize::from(cd.account.is_some()) + cd.models.len());
+                if let Some(e) = &cd.account { snaps.push(to_snap(None, e)); }
+                snaps.extend(cd.models.iter().map(|(m, e)| to_snap(Some(m.clone()), e)));
+                if !snaps.is_empty() {
+                    result.insert(account_id.clone(), snaps);
+                }
             }
         }
         result
     }
 }
 
-fn is_cooled_down(
-    cooldowns: &BTreeMap<(String, Option<String>), CooldownEntry>,
-    account_id: &str,
-    model: Option<&str>,
-    now: Instant,
-) -> bool {
-    if cooldowns
-        .get(&(account_id.to_string(), None))
-        .is_some_and(|entry| entry.until > now)
-    {
-        return true;
-    }
-    if let Some(model) = model {
-        if cooldowns
-            .get(&(account_id.to_string(), Some(model.to_string())))
-            .is_some_and(|entry| entry.until > now)
-        {
-            return true;
-        }
-    }
-    false
+fn is_cooled_down(cooldowns: &BTreeMap<String, AccountCooldowns>, id: &str, model: Option<&str>, now: Instant) -> bool {
+    cooldowns.get(id).is_some_and(|cd| {
+        cd.account.as_ref().is_some_and(|e| e.until > now)
+            || model.is_some_and(|m| cd.models.get(m).is_some_and(|e| e.until > now))
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -429,104 +362,24 @@ pub(super) enum AdmissionError {
     Cancelled,
 }
 
-fn build_candidates(
-    status: &AcpStatus,
-    primary: AccountRoute,
-    root: Option<&Path>,
-) -> Vec<Candidate> {
-    let mut candidates = Vec::new();
-    let Some(root_path) = root else {
-        if !status.authenticated {
-            return candidates;
-        }
-        let meta = status
-            .accounts
-            .iter()
-            .find(|account| account.id == primary.id);
-        if meta.is_some_and(|account| !account.enabled) {
-            return candidates;
-        }
-        candidates.push(Candidate {
-            route: primary,
-            priority: meta.map_or(0, |a| a.priority),
-            weight: meta.map_or(1, |a| a.weight.max(1)),
-            max_concurrency: meta.map_or(1, |a| a.max_concurrency.max(1) as usize),
-            proxy_url: meta.and_then(|a| a.proxy_url.clone()),
-            is_primary: true,
-        });
-        return candidates;
-    };
+enum Candidates {
+    Shared(Arc<Vec<Candidate>>),
+    Owned(Vec<Candidate>),
+}
 
-    let registry = accounts::read(root_path).ok();
-    if let Some(registry) = registry {
-        let mut included_primary = false;
-        for account in registry.accounts {
-            let is_primary = account.id == primary.id;
-            if !account.enabled {
-                continue;
-            }
-            let route_path = if is_primary {
-                if status.authenticated {
-                    Some(primary.profile.clone())
-                } else {
-                    accounts::route_profile(root_path, &account)
-                }
-            } else {
-                accounts::route_profile(root_path, &account)
-            };
-            if let Some(profile) = route_path {
-                if is_primary {
-                    included_primary = true;
-                }
-                candidates.push(Candidate {
-                    route: AccountRoute {
-                        id: account.id,
-                        profile,
-                    },
-                    priority: account.priority,
-                    weight: account.weight.max(1),
-                    max_concurrency: account.max_concurrency.max(1) as usize,
-                    proxy_url: account.proxy_url,
-                    is_primary,
-                });
-            }
+impl Candidates {
+    fn as_slice(&self) -> &[Candidate] {
+        match self {
+            Self::Shared(v) => v.as_slice(),
+            Self::Owned(v) => v.as_slice(),
         }
-        if !included_primary && status.authenticated {
-            // Only fall back to primary when it wasn't explicitly disabled in registry.
-            let explicitly_disabled = status
-                .accounts
-                .iter()
-                .any(|a| a.id == primary.id && !a.enabled);
-            if !explicitly_disabled {
-                candidates.insert(
-                    0,
-                    Candidate {
-                        route: primary,
-                        priority: 0,
-                        weight: 1,
-                        max_concurrency: 1,
-                        proxy_url: None,
-                        is_primary: true,
-                    },
-                );
-            }
-        }
-    } else if status.authenticated {
-        candidates.push(Candidate {
-            route: primary,
-            priority: 0,
-            weight: 1,
-            max_concurrency: 1,
-            proxy_url: None,
-            is_primary: true,
-        });
     }
-    candidates
 }
 
 #[allow(clippy::too_many_arguments)]
 fn select<'a>(
     candidates: &'a [Candidate],
+    primary_idx: Option<usize>,
     inner: &mut SchedulerState,
     settings: &PoolSettings,
     rr_cursor: &AtomicUsize,
@@ -534,28 +387,22 @@ fn select<'a>(
     model: Option<&str>,
     excluded: &BTreeSet<String>,
     operating: &BTreeSet<String>,
-    runtime: &BTreeMap<String, AccountRuntime>,
+    runtime: &HashMap<String, AccountRuntime>,
     now: Instant,
 ) -> Result<&'a Candidate, AdmissionError> {
-    inner.cooldowns.retain(|_, entry| entry.until > now);
+    if !inner.cooldowns.is_empty() {
+        inner.cooldowns.retain(|_, cd| cd.retain_active(now));
+    }
     let total_active: usize = inner.active.values().map(Vec::len).sum();
 
     if let Some(pin) = pinned {
-        let candidate = candidates
-            .iter()
-            .find(|c| c.route == *pin)
-            .ok_or(AdmissionError::Stale)?;
-        if runtime
-            .get(&pin.id)
-            .is_some_and(|entry| entry.auth_state == AccountAuthState::AuthRequired)
-        {
+        let candidate = candidates.iter().find(|c| c.route == *pin).ok_or(AdmissionError::Stale)?;
+        if runtime.get(&pin.id).is_some_and(|e| e.auth_state == AccountAuthState::AuthRequired) {
             return Err(AdmissionError::Stale);
         }
-        if operating.contains(&pin.id) {
-            return Err(AdmissionError::Busy);
-        }
         let account_active = inner.active.get(&pin.id).map_or(0, Vec::len);
-        if total_active >= settings.max_global_concurrency
+        if operating.contains(&pin.id)
+            || total_active >= settings.max_global_concurrency
             || account_active >= candidate.max_concurrency
         {
             return Err(AdmissionError::Busy);
@@ -563,126 +410,117 @@ fn select<'a>(
         return Ok(candidate);
     }
 
-    // Filter out structurally ineligible, auth-failed, model-incompatible, or cooled-down accounts.
-    let mut healthy = Vec::new();
-    let mut saw_cooled_down = false;
-    let mut saw_auth_required = false;
-    for candidate in candidates {
+    // Stack-allocated candidate index buffer (0 heap allocs for <= 64 accounts).
+    let mut stack_buf = [0_usize; accounts::MAX_ACCOUNTS + 1];
+    let mut heap_buf = Vec::new();
+    let use_stack = candidates.len() <= stack_buf.len();
+    let mut avail_len = 0_usize;
+    let (mut any_healthy, mut saw_cooled_down, mut saw_auth_required) = (false, false, false);
+    let mut min_priority = u32::MAX;
+
+    let bare_model = model.map(|m| m.strip_prefix("acp/").unwrap_or(m));
+    let (has_excluded, has_operating, has_cooldowns, has_runtime) =
+        (!excluded.is_empty(), !operating.is_empty(), !inner.cooldowns.is_empty(), !runtime.is_empty());
+
+    for (idx, candidate) in candidates.iter().enumerate() {
         let id = &candidate.route.id;
-        if excluded.contains(id) {
+        if (has_excluded && excluded.contains(id)) || (has_operating && operating.contains(id)) {
             continue;
         }
-        if operating.contains(id) {
-            continue;
-        }
-        if let Some(rt) = runtime.get(id) {
-            if rt.auth_state == AccountAuthState::AuthRequired {
-                saw_auth_required = true;
-                continue;
-            }
-            if let Some(requested_model) = model {
-                if !rt.models.is_empty() && !model_supported(&rt.models, requested_model) {
+        if has_runtime {
+            if let Some(rt) = runtime.get(id) {
+                if rt.auth_state == AccountAuthState::AuthRequired {
+                    saw_auth_required = true;
                     continue;
+                }
+                if let Some(bare) = bare_model {
+                    if !rt.models.is_empty() && !model_supported_bare(&rt.models, bare) {
+                        continue;
+                    }
                 }
             }
         }
-        if is_cooled_down(&inner.cooldowns, id, model, now) {
+        if has_cooldowns && is_cooled_down(&inner.cooldowns, id, model, now) {
             saw_cooled_down = true;
             continue;
         }
-        healthy.push(candidate);
+        any_healthy = true;
+        let acct_active = if total_active == 0 { 0 } else { inner.active.get(id).map_or(0, Vec::len) };
+        if total_active < settings.max_global_concurrency && acct_active < candidate.max_concurrency {
+            if candidate.priority < min_priority {
+                min_priority = candidate.priority;
+                avail_len = 0;
+                heap_buf.clear();
+            }
+            if candidate.priority == min_priority {
+                if use_stack {
+                    stack_buf[avail_len] = idx;
+                    avail_len += 1;
+                } else {
+                    heap_buf.push(idx);
+                }
+            }
+        }
     }
 
-    if healthy.is_empty() {
-        if saw_cooled_down {
-            return Err(AdmissionError::NoHealthyAccount(
-                "All eligible ACP accounts are currently cooling down".into(),
-            ));
-        }
-        if saw_auth_required {
-            return Err(AdmissionError::NoHealthyAccount(
-                "All eligible ACP accounts require attention before they can be used".into(),
-            ));
-        }
-        if !excluded.is_empty() {
-            return Err(AdmissionError::NoHealthyAccount(
-                "No additional healthy ACP accounts remain for failover".into(),
-            ));
-        }
-        return Err(AdmissionError::Disconnected);
+    if !any_healthy {
+        return Err(if saw_cooled_down {
+            AdmissionError::NoHealthyAccount("All eligible ACP accounts are currently cooling down".into())
+        } else if saw_auth_required {
+            AdmissionError::NoHealthyAccount("All eligible ACP accounts require attention before they can be used".into())
+        } else if !excluded.is_empty() {
+            AdmissionError::NoHealthyAccount("No additional healthy ACP accounts remain for failover".into())
+        } else {
+            AdmissionError::Disconnected
+        });
     }
-
-    if total_active >= settings.max_global_concurrency {
+    let tier: &[usize] = if use_stack { &stack_buf[..avail_len] } else { &heap_buf[..] };
+    if tier.is_empty() {
         return Err(AdmissionError::Busy);
     }
-
-    let available: Vec<&Candidate> = healthy
-        .into_iter()
-        .filter(|candidate| {
-            inner
-                .active
-                .get(&candidate.route.id)
-                .map_or(0, Vec::len)
-                < candidate.max_concurrency
-        })
-        .collect();
-
-    if available.is_empty() {
-        return Err(AdmissionError::Busy);
-    }
-
-    // Choose from the highest priority tier (lowest priority integer) that has free capacity.
-    let min_priority = available.iter().map(|c| c.priority).min().unwrap_or(0);
-    let tier: Vec<&Candidate> = available
-        .into_iter()
-        .filter(|c| c.priority == min_priority)
-        .collect();
 
     match settings.routing_strategy {
-        RoutingStrategy::FillFirst => Ok(tier
-            .iter()
-            .copied()
-            .find(|c| c.is_primary)
-            .unwrap_or(tier[0])),
+        RoutingStrategy::FillFirst => {
+            let chosen = primary_idx
+                .filter(|p| tier.contains(p))
+                .unwrap_or(tier[0]);
+            Ok(&candidates[chosen])
+        }
         RoutingStrategy::RoundRobin => {
-            let idx = rr_cursor.fetch_add(1, Ordering::Relaxed) % tier.len();
-            Ok(tier[idx])
+            Ok(&candidates[tier[rr_cursor.fetch_add(1, Ordering::Relaxed) % tier.len()]])
         }
         RoutingStrategy::LeastBusy => {
             let start = rr_cursor.fetch_add(1, Ordering::Relaxed) % tier.len();
-            let mut best = tier[start];
-            let score = |c: &Candidate| -> (usize, usize) {
+            let score = |idx: usize| {
+                let c = &candidates[idx];
                 let active = inner.active.get(&c.route.id).map_or(0, Vec::len);
-                let ratio = active.saturating_mul(10_000) / c.max_concurrency.max(1);
-                (ratio, active)
+                (active.saturating_mul(10_000) / c.max_concurrency.max(1), active)
             };
+            let mut best = tier[start];
             let mut best_score = score(best);
             for offset in 1..tier.len() {
-                let candidate = tier[(start + offset) % tier.len()];
-                let candidate_score = score(candidate);
-                if candidate_score < best_score {
-                    best = candidate;
-                    best_score = candidate_score;
+                let idx = tier[(start + offset) % tier.len()];
+                let s = score(idx);
+                if s < best_score {
+                    best = idx;
+                    best_score = s;
                 }
             }
-            Ok(best)
+            Ok(&candidates[best])
         }
         RoutingStrategy::Weighted => {
-            let total_weight: i64 = tier.iter().map(|c| i64::from(c.weight.max(1))).sum();
-            let mut best_idx = 0_usize;
-            let mut best_score = i64::MIN;
-            for (idx, candidate) in tier.iter().enumerate() {
-                let entry = inner
-                    .weighted_scores
-                    .entry(candidate.route.id.clone())
-                    .or_insert(0);
-                *entry += i64::from(candidate.weight.max(1));
+            let total_weight: i64 = tier.iter().map(|&i| i64::from(candidates[i].weight.max(1))).sum();
+            let (mut best_idx, mut best_score) = (tier[0], i64::MIN);
+            for &idx in tier {
+                let c = &candidates[idx];
+                let entry = inner.weighted_scores.entry(c.route.id.clone()).or_insert(0);
+                *entry += i64::from(c.weight.max(1));
                 if *entry > best_score {
                     best_score = *entry;
                     best_idx = idx;
                 }
             }
-            let chosen = tier[best_idx];
+            let chosen = &candidates[best_idx];
             if let Some(score) = inner.weighted_scores.get_mut(&chosen.route.id) {
                 *score -= total_weight;
             }
@@ -691,11 +529,8 @@ fn select<'a>(
     }
 }
 
-fn model_supported(models: &[AcpModel], target: &str) -> bool {
-    let bare = target.strip_prefix("acp/").unwrap_or(target);
-    models.iter().any(|model| {
-        model.id == bare || model.reasoning_variants.values().any(|variant| variant == bare)
-    })
+fn model_supported_bare(models: &[AcpModel], bare: &str) -> bool {
+    models.iter().any(|m| m.id == bare || (!m.reasoning_variants.is_empty() && m.reasoning_variants.values().any(|v| v == bare)))
 }
 
 pub(super) struct Guard {
@@ -712,14 +547,76 @@ impl Drop for Guard {
         let state = self.app.state::<AcpState>();
         if let Ok(mut inner) = state.request_pool.inner.lock() {
             if let Some(slots) = inner.active.get_mut(&self.account.id) {
-                slots.retain(|slot| slot.slot_id != self.slot_id);
+                slots.retain(|s| s.slot_id != self.slot_id);
                 if slots.is_empty() {
                     inner.active.remove(&self.account.id);
                 }
             }
         }
-        state.request_pool.notify.notify_waiters();
+        if state.request_pool.pinned_waiters.load(Ordering::Acquire) > 0 {
+            state.request_pool.notify.notify_waiters();
+        } else {
+            state.request_pool.notify.notify_one();
+        }
     }
+}
+
+struct PinnedWaiterGuard<'a>(&'a AtomicUsize);
+impl Drop for PinnedWaiterGuard<'_> {
+    fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Release); }
+}
+
+fn resolve_candidates_for_request(
+    state: &AcpState,
+    root: Option<&Path>,
+) -> Result<(Candidates, Option<usize>), AdmissionError> {
+    let cached = root.and_then(|r| accounts::read_cached_candidates(r).ok());
+    let status = state.status.lock().map_err(|_| AdmissionError::Disconnected)?;
+    if !status.upstream_enabled || (root.is_none() && !status.authenticated) {
+        return Err(AdmissionError::Disconnected);
+    }
+    let profile_path = Path::new(&status.profile);
+    if !profile_path.is_absolute() && root.is_none() {
+        return Err(AdmissionError::Disconnected);
+    }
+    if let Some((registry, cands)) = cached {
+        if let Some(idx) = cands.iter().position(|c| c.route.id == status.active_account) {
+            if !status.authenticated || cands[idx].route.profile == profile_path {
+                return Ok((Candidates::Shared(cands), Some(idx)));
+            }
+            let mut owned = (*cands).clone();
+            owned[idx].route.profile = profile_path.to_path_buf();
+            return Ok((Candidates::Owned(owned), Some(idx)));
+        }
+        if status.authenticated && !status.active_account.is_empty() && profile_path.is_absolute() {
+            if let Some(acc) = registry.accounts.iter().find(|a| a.id == status.active_account) {
+                if acc.enabled {
+                    let mut owned = Vec::with_capacity(cands.len() + 1);
+                    owned.push(Candidate::from_account(acc, profile_path.to_path_buf()));
+                    owned.extend(cands.iter().cloned());
+                    return Ok((Candidates::Owned(owned), Some(0)));
+                }
+            } else if !status.accounts.iter().any(|a| a.id == status.active_account && !a.enabled) {
+                let mut owned = Vec::with_capacity(cands.len() + 1);
+                owned.push(Candidate::default_primary(AccountRoute {
+                    id: status.active_account.clone(),
+                    profile: profile_path.to_path_buf(),
+                }));
+                owned.extend(cands.iter().cloned());
+                return Ok((Candidates::Owned(owned), Some(0)));
+            }
+        }
+        return Ok((Candidates::Shared(cands), None));
+    }
+    if !status.authenticated || status.accounts.iter().any(|a| a.id == status.active_account && !a.enabled) {
+        return Ok((Candidates::Owned(Vec::new()), None));
+    }
+    let route = AccountRoute { id: status.active_account.clone(), profile: profile_path.to_path_buf() };
+    let primary = match status.accounts.iter().find(|a| a.id == status.active_account) {
+        Some(acc) => Candidate::from_account(acc, route.profile),
+        None => Candidate::default_primary(route),
+    };
+    Ok((Candidates::Owned(vec![primary]), Some(0)))
 }
 
 fn try_begin_request(
@@ -727,63 +624,23 @@ fn try_begin_request(
     pinned: Option<&AccountRoute>,
     model: Option<&str>,
     excluded: &BTreeSet<String>,
-) -> Result<(Guard, AcpStatus), AdmissionError> {
+) -> Result<Guard, AdmissionError> {
     let state = app.state::<AcpState>();
     if state.request_pool.stopped.load(Ordering::Acquire) {
         return Err(AdmissionError::Cancelled);
     }
-    let status = state
-        .status
-        .lock()
-        .map_err(|_| AdmissionError::Disconnected)?
-        .clone();
-    let root = state
-        .request_pool
-        .root
-        .lock()
-        .map_err(|_| AdmissionError::Disconnected)?
-        .clone();
-    if !status.upstream_enabled {
-        return Err(AdmissionError::Disconnected);
-    }
-    if root.is_none() && !status.authenticated {
-        return Err(AdmissionError::Disconnected);
-    }
-    let profile = PathBuf::from(&status.profile);
-    if !profile.is_absolute() && root.is_none() {
-        return Err(AdmissionError::Disconnected);
-    }
-    let primary = AccountRoute {
-        id: status.active_account.clone(),
-        profile,
-    };
-    let candidates = build_candidates(&status, primary, root.as_deref());
-    if candidates.is_empty() {
-        return Err(if pinned.is_some() {
-            AdmissionError::Stale
-        } else {
-            AdmissionError::Disconnected
-        });
+    let root = state.request_pool.root.lock().map_err(|_| AdmissionError::Disconnected)?.clone();
+    let (candidates, primary_idx) = resolve_candidates_for_request(state.inner(), root.as_deref())?;
+    if candidates.as_slice().is_empty() {
+        return Err(if pinned.is_some() { AdmissionError::Stale } else { AdmissionError::Disconnected });
     }
     let settings = state.request_pool.settings();
-    let operating = state
-        .operating_accounts
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let runtime = state
-        .account_runtime
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-
-    let mut inner = state
-        .request_pool
-        .inner
-        .lock()
-        .map_err(|_| AdmissionError::Disconnected)?;
+    let operating = state.operating_accounts.lock().map_err(|_| AdmissionError::Disconnected)?;
+    let runtime = state.account_runtime.lock().map_err(|_| AdmissionError::Disconnected)?;
+    let mut inner = state.request_pool.inner.lock().map_err(|_| AdmissionError::Disconnected)?;
     let chosen = select(
-        &candidates,
+        candidates.as_slice(),
+        primary_idx,
         &mut inner,
         &settings,
         &state.request_pool.rr_cursor,
@@ -796,28 +653,9 @@ fn try_begin_request(
     )?
     .clone();
     let cancel = Arc::new(AtomicBool::new(false));
-    let slot_id = state
-        .request_pool
-        .next_slot_id
-        .fetch_add(1, Ordering::Relaxed);
-    inner
-        .active
-        .entry(chosen.route.id.clone())
-        .or_default()
-        .push(ActiveSlot {
-            slot_id,
-            cancel: cancel.clone(),
-        });
-    Ok((
-        Guard {
-            app: app.clone(),
-            slot_id,
-            account: chosen.route,
-            proxy_url: chosen.proxy_url,
-            cancel,
-        },
-        status,
-    ))
+    let slot_id = state.request_pool.next_slot_id.fetch_add(1, Ordering::Relaxed);
+    inner.active.entry(chosen.route.id.clone()).or_default().push(ActiveSlot { slot_id, cancel: cancel.clone() });
+    Ok(Guard { app: app.clone(), slot_id, account: chosen.route, proxy_url: chosen.proxy_url, cancel })
 }
 
 pub(super) async fn acquire_request(
@@ -825,24 +663,25 @@ pub(super) async fn acquire_request(
     pinned: Option<&AccountRoute>,
     model: Option<&str>,
     excluded: &BTreeSet<String>,
-) -> Result<(Guard, AcpStatus), AdmissionError> {
-    let wait_ms = app.state::<AcpState>().request_pool.settings().queue_wait_ms;
+) -> Result<Guard, AdmissionError> {
+    let state = app.state::<AcpState>();
+    let wait_ms = state.request_pool.settings().queue_wait_ms;
     let deadline = (wait_ms > 0).then(|| Instant::now() + Duration::from_millis(wait_ms));
-    let notify = app.state::<AcpState>().request_pool.notify.clone();
+    let notify = state.request_pool.notify.clone();
+    let _pinned = pinned.map(|_| {
+        state.request_pool.pinned_waiters.fetch_add(1, Ordering::AcqRel);
+        PinnedWaiterGuard(&state.request_pool.pinned_waiters)
+    });
     loop {
-        // Register notified future before attempting acquisition so no wakeup is lost.
         let notified = notify.notified();
         match try_begin_request(app, pinned, model, excluded) {
             Ok(admitted) => return Ok(admitted),
             Err(AdmissionError::Busy) => {
-                let Some(deadline) = deadline else {
-                    return Err(AdmissionError::Busy);
-                };
-                let now = Instant::now();
-                if now >= deadline {
+                let Some(deadline) = deadline else { return Err(AdmissionError::Busy) };
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     return Err(AdmissionError::Busy);
                 }
-                let remaining = deadline.saturating_duration_since(now);
                 let _ = tokio::time::timeout(remaining, notified).await;
             }
             Err(other) => return Err(other),
@@ -854,244 +693,93 @@ pub(super) async fn acquire_request(
 mod tests {
     use super::*;
 
-    fn candidate(id: &str, priority: u32, weight: u32, max_concurrency: usize, is_primary: bool) -> Candidate {
-        Candidate {
-            route: AccountRoute {
-                id: id.into(),
-                profile: PathBuf::from(id),
-            },
-            priority,
-            weight,
-            max_concurrency,
-            proxy_url: None,
-            is_primary,
-        }
+    fn cand(id: &str, priority: u32, weight: u32, max_concurrency: usize) -> Candidate {
+        Candidate { route: AccountRoute { id: id.into(), profile: PathBuf::from(id) }, priority, weight, max_concurrency, proxy_url: None }
+    }
+
+    fn pick<'a>(
+        cands: &'a [Candidate],
+        primary_idx: Option<usize>,
+        inner: &mut SchedulerState,
+        settings: &PoolSettings,
+        rr: &AtomicUsize,
+        pinned: Option<&AccountRoute>,
+        model: Option<&str>,
+        runtime: &HashMap<String, AccountRuntime>,
+        now: Instant,
+    ) -> Result<&'a Candidate, AdmissionError> {
+        let empty = BTreeSet::new();
+        select(cands, primary_idx, inner, settings, rr, pinned, model, &empty, &empty, runtime, now)
     }
 
     #[test]
     fn pool_limits_global_occupancy_and_never_reroutes_a_pinned_turn() {
-        let mut settings = PoolSettings::default();
-        settings.max_global_concurrency = 4;
-        settings.routing_strategy = RoutingStrategy::FillFirst;
-        let candidates = (0..6)
-            .map(|id| candidate(&id.to_string(), 0, 1, 1, id == 0))
-            .collect::<Vec<_>>();
-        let mut inner = SchedulerState::default();
-        let rr = AtomicUsize::new(0);
-        let empty_set = BTreeSet::new();
-        let empty_rt = BTreeMap::new();
-        let now = Instant::now();
-
-        for (idx, c) in candidates[..4].iter().enumerate() {
-            let chosen = select(
-                &candidates,
-                &mut inner,
-                &settings,
-                &rr,
-                None,
-                None,
-                &empty_set,
-                &empty_set,
-                &empty_rt,
-                now,
-            )
-            .unwrap();
-            assert_eq!(chosen.route, c.route);
-            inner.active.entry(c.route.id.clone()).or_default().push(ActiveSlot {
-                slot_id: idx as u64,
-                cancel: Arc::new(AtomicBool::new(false)),
-            });
-            assert_eq!(
-                select(
-                    &candidates,
-                    &mut inner,
-                    &settings,
-                    &rr,
-                    Some(&c.route),
-                    None,
-                    &empty_set,
-                    &empty_set,
-                    &empty_rt,
-                    now,
-                )
-                .unwrap_err(),
-                AdmissionError::Busy
-            );
+        let settings = PoolSettings { max_global_concurrency: 4, routing_strategy: RoutingStrategy::FillFirst, ..Default::default() };
+        let cands: Vec<_> = (0..6).map(|id| cand(&id.to_string(), 0, 1, 1)).collect();
+        let (mut inner, rr, empty_rt, now) = (SchedulerState::default(), AtomicUsize::new(0), HashMap::new(), Instant::now());
+        for (idx, c) in cands[..4].iter().enumerate() {
+            assert_eq!(pick(&cands, Some(0), &mut inner, &settings, &rr, None, None, &empty_rt, now).unwrap().route, c.route);
+            inner.active.entry(c.route.id.clone()).or_default().push(ActiveSlot { slot_id: idx as u64, cancel: Arc::new(AtomicBool::new(false)) });
+            assert_eq!(pick(&cands, Some(0), &mut inner, &settings, &rr, Some(&c.route), None, &empty_rt, now).unwrap_err(), AdmissionError::Busy);
         }
-        assert_eq!(
-            select(
-                &candidates,
-                &mut inner,
-                &settings,
-                &rr,
-                None,
-                None,
-                &empty_set,
-                &empty_set,
-                &empty_rt,
-                now,
-            )
-            .unwrap_err(),
-            AdmissionError::Busy
-        );
-        inner.active.remove(&candidates[0].route.id);
-        assert_eq!(
-            select(
-                &candidates[..1],
-                &mut inner,
-                &settings,
-                &rr,
-                Some(&candidates[1].route),
-                None,
-                &empty_set,
-                &empty_set,
-                &empty_rt,
-                now,
-            )
-            .unwrap_err(),
-            AdmissionError::Stale
-        );
-        assert_eq!(
-            select(
-                &candidates,
-                &mut inner,
-                &settings,
-                &rr,
-                Some(&candidates[4].route),
-                None,
-                &empty_set,
-                &empty_set,
-                &empty_rt,
-                now,
-            )
-            .unwrap()
-            .route,
-            candidates[4].route
-        );
-        let runtime = BTreeMap::from([(
-            candidates[4].route.id.clone(),
-            AccountRuntime {
-                auth_state: AccountAuthState::AuthRequired,
-                ..Default::default()
-            },
-        )]);
-        assert_eq!(
-            select(
-                &candidates,
-                &mut inner,
-                &settings,
-                &rr,
-                Some(&candidates[4].route),
-                None,
-                &empty_set,
-                &empty_set,
-                &runtime,
-                now,
-            )
-            .unwrap_err(),
-            AdmissionError::Stale,
-        );
+        assert_eq!(pick(&cands, Some(0), &mut inner, &settings, &rr, None, None, &empty_rt, now).unwrap_err(), AdmissionError::Busy);
+        inner.active.remove(&cands[0].route.id);
+        assert_eq!(pick(&cands[..1], Some(0), &mut inner, &settings, &rr, Some(&cands[1].route), None, &empty_rt, now).unwrap_err(), AdmissionError::Stale);
+        assert_eq!(pick(&cands, Some(0), &mut inner, &settings, &rr, Some(&cands[4].route), None, &empty_rt, now).unwrap().route, cands[4].route);
+        let rt = HashMap::from([(cands[4].route.id.clone(), AccountRuntime { auth_state: AccountAuthState::AuthRequired, ..Default::default() })]);
+        assert_eq!(pick(&cands, Some(0), &mut inner, &settings, &rr, Some(&cands[4].route), None, &rt, now).unwrap_err(), AdmissionError::Stale);
     }
 
     #[test]
     fn routing_strategies_priority_tiers_and_per_model_cooldowns_work() {
-        let empty_set = BTreeSet::new();
-        let empty_rt = BTreeMap::new();
-        let now = Instant::now();
-        let rr = AtomicUsize::new(0);
-
-        // Round-robin within priority 0, spilling to priority 1 when tier 0 is saturated.
-        let candidates = vec![
-            candidate("a", 0, 1, 2, true),
-            candidate("b", 0, 1, 2, false),
-            candidate("backup", 1, 1, 2, false),
-        ];
-        let mut settings = PoolSettings::default();
-        settings.routing_strategy = RoutingStrategy::RoundRobin;
+        let (empty_rt, now, rr) = (HashMap::new(), Instant::now(), AtomicUsize::new(0));
+        let cands = vec![cand("a", 0, 1, 2), cand("b", 0, 1, 2), cand("backup", 1, 1, 2)];
+        let mut settings = PoolSettings { routing_strategy: RoutingStrategy::RoundRobin, ..Default::default() };
         let mut inner = SchedulerState::default();
-        let first = select(&candidates, &mut inner, &settings, &rr, None, Some("m1"), &empty_set, &empty_set, &empty_rt, now).unwrap().route.id.clone();
-        let second = select(&candidates, &mut inner, &settings, &rr, None, Some("m1"), &empty_set, &empty_set, &empty_rt, now).unwrap().route.id.clone();
+        let first = pick(&cands, Some(0), &mut inner, &settings, &rr, None, Some("m1"), &empty_rt, now).unwrap().route.id.clone();
+        let second = pick(&cands, Some(0), &mut inner, &settings, &rr, None, Some("m1"), &empty_rt, now).unwrap().route.id.clone();
         assert_ne!(first, second);
-        assert!(first == "a" || first == "b");
-        assert!(second == "a" || second == "b");
+        assert!(matches!(first.as_str(), "a" | "b") && matches!(second.as_str(), "a" | "b"));
 
-        // Cool down both tier-0 accounts for m1 -> must spill to backup for m1, but still use tier 0 for m2!
         for id in ["a", "b"] {
-            inner.cooldowns.insert(
-                (id.into(), Some("m1".into())),
-                CooldownEntry {
-                    until: now + Duration::from_secs(60),
-                    until_epoch_secs: 9999999999,
-                    consecutive_failures: 1,
-                    reason: "rate_limited".into(),
-                },
+            inner.cooldowns.entry(id.into()).or_default().models.insert(
+                "m1".into(),
+                CooldownEntry { until: now + Duration::from_secs(60), until_epoch_secs: 9_999_999_999, consecutive_failures: 1, reason: "rate_limited".into() },
             );
         }
-        assert_eq!(
-            select(&candidates, &mut inner, &settings, &rr, None, Some("m1"), &empty_set, &empty_set, &empty_rt, now).unwrap().route.id,
-            "backup"
-        );
-        let for_m2 = select(&candidates, &mut inner, &settings, &rr, None, Some("m2"), &empty_set, &empty_set, &empty_rt, now).unwrap().route.id.clone();
-        assert!(for_m2 == "a" || for_m2 == "b");
+        assert_eq!(pick(&cands, Some(0), &mut inner, &settings, &rr, None, Some("m1"), &empty_rt, now).unwrap().route.id, "backup");
+        assert!(matches!(pick(&cands, Some(0), &mut inner, &settings, &rr, None, Some("m2"), &empty_rt, now).unwrap().route.id.as_str(), "a" | "b"));
 
-        // Weighted routing distributes proportionally (weight 3 vs 1 -> 3:1 over 4 picks).
         inner.cooldowns.clear();
         settings.routing_strategy = RoutingStrategy::Weighted;
-        let weighted = vec![
-            candidate("heavy", 0, 3, 4, true),
-            candidate("light", 0, 1, 4, false),
-        ];
-        let mut heavy_count = 0;
-        let mut light_count = 0;
-        for _ in 0..8 {
-            let id = select(&weighted, &mut inner, &settings, &rr, None, None, &empty_set, &empty_set, &empty_rt, now).unwrap().route.id.clone();
-            if id == "heavy" { heavy_count += 1; } else { light_count += 1; }
-        }
+        let weighted = vec![cand("heavy", 0, 3, 4), cand("light", 0, 1, 4)];
+        let heavy_count = (0..8).filter(|_| pick(&weighted, Some(0), &mut inner, &settings, &rr, None, None, &empty_rt, now).unwrap().route.id == "heavy").count();
         assert_eq!(heavy_count, 6);
-        assert_eq!(light_count, 2);
 
-        // LeastBusy picks lowest utilization ratio.
         settings.routing_strategy = RoutingStrategy::LeastBusy;
         inner.active.insert("heavy".into(), vec![ActiveSlot { slot_id: 1, cancel: Arc::new(AtomicBool::new(false)) }]);
-        assert_eq!(
-            select(&weighted, &mut inner, &settings, &rr, None, None, &empty_set, &empty_set, &empty_rt, now).unwrap().route.id,
-            "light"
-        );
+        assert_eq!(pick(&weighted, Some(0), &mut inner, &settings, &rr, None, None, &empty_rt, now).unwrap().route.id, "light");
     }
 
     #[test]
     fn cooldown_exponential_backoff_and_reset_work() {
         let pool = Pool::default();
-        let mut settings = PoolSettings::default();
-        settings.cooldown_base_secs = 30;
-        settings.cooldown_max_secs = 100;
-        pool.set_settings(settings);
-
-        pool.record_failure("acc1", Some("m1"), rpc::Rejection::Quota);
-        let snap1 = pool.cooldowns_by_account();
-        assert_eq!(snap1["acc1"].len(), 1);
-        assert_eq!(snap1["acc1"][0].consecutive_failures, 1);
-        assert!(snap1["acc1"][0].remaining_secs <= 30 && snap1["acc1"][0].remaining_secs >= 29);
-
-        pool.record_failure("acc1", Some("m1"), rpc::Rejection::Quota);
-        let snap2 = pool.cooldowns_by_account();
-        assert_eq!(snap2["acc1"][0].consecutive_failures, 2);
-        assert!(snap2["acc1"][0].remaining_secs <= 60 && snap2["acc1"][0].remaining_secs >= 59);
-
-        pool.record_failure("acc1", Some("m1"), rpc::Rejection::Quota);
-        let snap3 = pool.cooldowns_by_account();
-        assert_eq!(snap3["acc1"][0].consecutive_failures, 3);
-        assert!(snap3["acc1"][0].remaining_secs <= 100 && snap3["acc1"][0].remaining_secs >= 99);
-
+        pool.set_settings(PoolSettings { cooldown_base_secs: 30, cooldown_max_secs: 100, ..Default::default() });
+        for (failures, min_s, max_s) in [(1, 29, 30), (2, 59, 60), (3, 99, 100)] {
+            pool.record_failure("acc1", Some("m1"), rpc::Rejection::Quota);
+            let snap = &pool.cooldowns_by_account()["acc1"];
+            assert_eq!(snap.len(), 1);
+            assert_eq!(snap[0].consecutive_failures, failures);
+            assert!((min_s..=max_s).contains(&snap[0].remaining_secs));
+        }
         pool.record_success("acc1", Some("m1"));
         assert!(pool.cooldowns_by_account().is_empty());
 
         pool.record_failure("acc1", Some("m1"), rpc::Rejection::Quota);
         pool.record_failure("acc2", Some("m1"), rpc::Rejection::Quota);
         pool.reset_cooldown(Some("acc1"));
-        let snap4 = pool.cooldowns_by_account();
-        assert!(!snap4.contains_key("acc1"));
-        assert!(snap4.contains_key("acc2"));
+        let snap = pool.cooldowns_by_account();
+        assert!(!snap.contains_key("acc1") && snap.contains_key("acc2"));
         pool.reset_cooldown(None);
         assert!(pool.cooldowns_by_account().is_empty());
     }

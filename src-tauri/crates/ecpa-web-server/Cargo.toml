@@ -9,11 +9,13 @@ description = "Cached headless WebUI HTTP/TLS server library for EasyCLIProxyAPI
 axum = { version = "0.8", features = ["http1", "json", "multipart", "tokio"] }
 base64.workspace = true
 ecpa-core = { path = "../ecpa-core" }
+ecpa-reverse-proxy = { path = "../ecpa-reverse-proxy" }
 futures-util.workspace = true
 getrandom.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mime_guess.workspace = true
+pbkdf2.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true

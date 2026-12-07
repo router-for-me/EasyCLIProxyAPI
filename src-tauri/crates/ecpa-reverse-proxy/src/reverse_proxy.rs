@@ -1,22 +1,21 @@
-use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::{
+    fs::File,
+    io::BufReader,
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock, RwLock},
+    time::{Duration, UNIX_EPOCH},
+};
 
 use ecpa_core::core_config::{
-    core_config_uses_v8, lock_core_config_file, nested_yaml_value,
-    patch_existing_core_config, read_core_config_document,
+    core_config_uses_v8, lock_core_config_file, nested_yaml_value, patch_existing_core_config,
+    read_core_config_document,
 };
 pub use ecpa_core::reverse_proxy::{
     harden_core_config_document, prepare_core_start, ReverseProxyConfig,
 };
-use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use http_body_util::{combinators::BoxBody, BodyExt, Full};
+use hyper::{body::Bytes, header::{HeaderName, HeaderValue}, HeaderMap, StatusCode};
+use hyper_util::{client::legacy::{connect::HttpConnector, Client}, rt::{TokioExecutor, TokioIo}};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsAcceptor;
@@ -26,36 +25,71 @@ type ProxyClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, hyper::bo
 #[cfg(test)]
 mod real_kernel_tests;
 
-fn read_proxy_config_document(
-    document: &serde_norway::Value,
-) -> Result<Option<ReverseProxyConfig>, String> {
+#[cfg(unix)]
+type FileStamp = (PathBuf, u64, Option<u128>, (i64, i64), u64);
+#[cfg(not(unix))]
+type FileStamp = (PathBuf, u64, Option<u128>);
+
+fn file_stamp(path: &Path, meta: &std::fs::Metadata) -> FileStamp {
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (path.to_path_buf(), meta.len(), mtime, (meta.ctime(), meta.ctime_nsec()), meta.ino())
+    }
+    #[cfg(not(unix))]
+    (path.to_path_buf(), meta.len(), mtime)
+}
+
+static INSTALLED_HARDENING_CACHE: LazyLock<RwLock<Option<(FileStamp, ReverseProxyHardening)>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+fn update_hardening_cache(path: &Path, meta: Option<std::fs::Metadata>, hardening: &ReverseProxyHardening) {
+    if let Some(meta) = meta.filter(std::fs::Metadata::is_file) {
+        if let Ok(mut cache) = INSTALLED_HARDENING_CACHE.write() {
+            *cache = Some((file_stamp(path, &meta), hardening.clone()));
+        }
+    }
+}
+
+fn read_proxy_config_document(document: &serde_norway::Value) -> Result<Option<ReverseProxyConfig>, String> {
     document
         .get("reverse-proxy")
-        .map(|value| {
-            serde_norway::from_value(value.clone())
-                .map_err(|error| format!("Failed to read reverse proxy configuration: {error}"))
-        })
+        .map(|v| serde_norway::from_value(v.clone()).map_err(|e| format!("Failed to read reverse proxy configuration: {e}")))
         .transpose()
 }
 
 fn configured_core_port(document: &serde_norway::Value) -> Result<Option<u16>, String> {
     let port = if core_config_uses_v8(document) {
-        document.get("server").and_then(|server| server.get("port"))
+        document.get("server").and_then(|s| s.get("port"))
     } else {
         document.get("port")
     };
-    port.map(|port| {
-        port.as_u64()
-            .and_then(|port| u16::try_from(port).ok())
-            .filter(|port| *port != 0)
+    port.map(|p| {
+        p.as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p != 0)
             .ok_or_else(|| "Kernel port must be between 1 and 65535".to_string())
-    }).transpose()
+    })
+    .transpose()
+}
+
+fn read_pem_certs(cert_path: &Path, missing_err: &str, open_err: &str, parse_err: &str, empty_err: &str) -> Result<Vec<CertificateDer<'static>>, String> {
+    if !cert_path.exists() {
+        return Err(missing_err.to_string());
+    }
+    let file = File::open(cert_path).map_err(|e| format!("{open_err}: {e}"))?;
+    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut BufReader::new(file))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{parse_err}: {e}"))?;
+    if certs.is_empty() {
+        return Err(empty_err.to_string());
+    }
+    Ok(certs)
 }
 
 fn core_forward_client(config: &ReverseProxyConfig) -> Result<(ProxyClient, bool, u16), String> {
-    let mut roots = rustls::RootCertStore::empty();
-    let mut tls_enabled = false;
-    let mut core_port = None;
+    let (mut roots, mut tls_enabled, mut core_port) = (rustls::RootCertStore::empty(), false, None);
     {
         let _config_guard = lock_core_config_file()?;
         let install_dir = ecpa_core::core_runtime::core_install_dir()?;
@@ -66,207 +100,138 @@ fn core_forward_client(config: &ReverseProxyConfig) -> Result<(ProxyClient, bool
             tls_enabled = tls.enabled;
             if tls_enabled {
                 let cert_path = install_dir.join(&tls.cert);
-                let file = File::open(&cert_path).map_err(|error| {
-                    format!("Failed to read kernel TLS certificate '{}': {error}", cert_path.display())
-                })?;
-                for certificate in rustls_pemfile::certs(&mut BufReader::new(file)) {
-                    roots.add(certificate.map_err(|error| format!("Invalid kernel TLS certificate: {error}"))?)
-                        .map_err(|error| format!("Invalid kernel TLS certificate: {error}"))?;
-                }
-                if roots.is_empty() {
-                    return Err("Kernel TLS certificate file contains no certificates".to_string());
+                let open_msg = format!("Failed to read kernel TLS certificate '{}'", cert_path.display());
+                let certs = read_pem_certs(
+                    &cert_path,
+                    &open_msg,
+                    &open_msg,
+                    "Invalid kernel TLS certificate",
+                    "Kernel TLS certificate file contains no certificates",
+                )?;
+                for cert in certs {
+                    roots.add(cert).map_err(|e| format!("Invalid kernel TLS certificate: {e}"))?;
                 }
             }
         }
     }
     let target_port = match config.target_port {
-        0 => core_port.ok_or_else(|| {
-            "Reverse proxy target port follows the kernel port, but no kernel port is configured"
-                .to_string()
-        })?,
+        0 => core_port.ok_or_else(|| "Reverse proxy target port follows the kernel port, but no kernel port is configured".to_string())?,
         port => port,
     };
     let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-    let connector = hyper_rustls::HttpsConnectorBuilder::new().with_tls_config(tls)
-        .https_or_http().enable_http1().build();
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    http.set_nodelay(true);
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls)
+        .https_or_http()
+        .enable_http1()
+        .wrap_connector(http);
     Ok((Client::builder(TokioExecutor::new()).build(connector), tls_enabled, target_port))
 }
 
-/// Reads the saved settings from the GUI configuration, which is where they are
-/// stored; used by tests that check what a save left behind.
 #[cfg(test)]
 fn read_saved_proxy_config_for_test() -> Result<Option<ReverseProxyConfig>, String> {
     read_gui_proxy_config_at(&ecpa_core::core_runtime::core_base_dir()?)
 }
 
-/// The GUI's own durable configuration (config.toml). Its copy of the settings
-/// survives kernel configuration regeneration, which is why it is read first
-/// when the listener is restored and written first when settings are saved.
 fn read_gui_proxy_config_at(base_dir: &Path) -> Result<Option<ReverseProxyConfig>, String> {
-    let config_path = base_dir.join(ecpa_core::GUI_CONFIG_FILE);
-    let content = match std::fs::read_to_string(&config_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "Failed to read GUI configuration {}: {error}",
-                config_path.display()
-            ))
-        }
+    let path = base_dir.join(ecpa_core::GUI_CONFIG_FILE);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to read GUI configuration {}: {e}", path.display())),
     };
-    let config = toml::from_str::<ecpa_core::GuiConfigFile>(&content)
-        .map_err(|error| format!("Failed to parse GUI configuration: {error}"))?;
-    Ok(config.reverse_proxy)
+    Ok(toml::from_str::<ecpa_core::GuiConfigFile>(&content)
+        .map_err(|e| format!("Failed to parse GUI configuration: {e}"))?
+        .reverse_proxy)
 }
 
-fn read_saved_proxy_config(
-    gui_state: Option<&ecpa_core::GuiConfigState>,
-) -> Result<Option<ReverseProxyConfig>, String> {
+fn read_saved_proxy_config(gui_state: Option<&ecpa_core::GuiConfigState>) -> Result<Option<ReverseProxyConfig>, String> {
     let base_dir = ecpa_core::core_runtime::core_base_dir()?;
-    migrate_proxy_config_from_kernel(&base_dir, gui_state)?;
-    read_gui_proxy_config_at(&base_dir)
+    if let Some(config) = read_gui_proxy_config_at(&base_dir)? {
+        return Ok(Some(config));
+    }
+    migrate_proxy_config_inner(&base_dir, &ecpa_core::core_runtime::core_install_dir()?, gui_state, false)
 }
 
-/// Moves settings written by older versions out of the kernel configuration.
-/// The kernel copy is removed only after the GUI configuration file holds the
-/// same values and, when the in-memory GUI settings are available, after they
-/// hold them too, so a failure at either step keeps the settings readable and
-/// the next attempt migrates them again.
-fn migrate_proxy_config_from_kernel(
-    base_dir: &Path,
-    gui_state: Option<&ecpa_core::GuiConfigState>,
-) -> Result<(), String> {
-    migrate_proxy_config_from_kernel_at(
-        base_dir,
-        &ecpa_core::core_runtime::core_install_dir()?,
-        gui_state,
-    )
-}
-
+#[cfg(test)]
 fn migrate_proxy_config_from_kernel_at(
     base_dir: &Path,
     kernel_dir: &Path,
     gui_state: Option<&ecpa_core::GuiConfigState>,
 ) -> Result<(), String> {
-    if read_gui_proxy_config_at(base_dir)?.is_some() {
-        return Ok(());
+    migrate_proxy_config_inner(base_dir, kernel_dir, gui_state, true).map(|_| ())
+}
+
+fn migrate_proxy_config_inner(
+    base_dir: &Path,
+    kernel_dir: &Path,
+    gui_state: Option<&ecpa_core::GuiConfigState>,
+    check_gui_file: bool,
+) -> Result<Option<ReverseProxyConfig>, String> {
+    if check_gui_file {
+        if let Some(existing) = read_gui_proxy_config_at(base_dir)? {
+            return Ok(Some(existing));
+        }
     }
-    if gui_state
-        .and_then(|state| state.snapshot().ok())
-        .and_then(|config| config.reverse_proxy)
-        .is_some()
-    {
-        return Ok(());
+    if let Some(existing) = gui_state.and_then(|s| s.snapshot().ok()).and_then(|c| c.reverse_proxy) {
+        return Ok(Some(existing));
     }
     let config_path = kernel_dir.join(ecpa_core::CORE_CONFIG_FILE);
     let Some(kernel_config) = read_kernel_proxy_config_at(&config_path)? else {
-        return Ok(());
+        return Ok(None);
     };
-    // The file and the in-memory settings are written together; the kernel copy
-    // stays in place unless both succeeded, because the in-memory settings are
-    // serialized as a whole on the next unrelated GUI save.
-    let stored = persist_proxy_config_in_gui_state(kernel_config, base_dir, gui_state)?;
-    if stored.is_some() {
-        if let Err(error) = remove_kernel_proxy_config_at(&config_path) {
-            eprintln!(
-                "Failed to remove reverse proxy settings from the kernel configuration: {error}"
-            );
+    if persist_proxy_config_in_gui_state(kernel_config.clone(), base_dir, gui_state)?.is_some() {
+        if let Err(e) = remove_kernel_proxy_config_at(&config_path) {
+            eprintln!("Failed to remove reverse proxy settings from the kernel configuration: {e}");
         }
+        return Ok(Some(kernel_config));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn read_kernel_proxy_config_at(config_path: &Path) -> Result<Option<ReverseProxyConfig>, String> {
     if !config_path.is_file() {
         return Ok(None);
     }
-    let content = std::fs::read_to_string(config_path).map_err(|error| {
-        format!(
-            "Failed to read kernel configuration {}: {error}",
-            config_path.display()
-        )
-    })?;
-    let document = serde_norway::from_str::<serde_norway::Value>(&content)
-        .map_err(|error| format!("Failed to parse kernel configuration: {error}"))?;
-    read_proxy_config_document(&document)
-}
-
-fn remove_kernel_proxy_config() -> Result<(), String> {
-    remove_kernel_proxy_config_at(&ecpa_core::core_runtime::core_install_dir()?.join(ecpa_core::CORE_CONFIG_FILE))
+    let content = std::fs::read_to_string(config_path)
+        .map_err(|e| format!("Failed to read kernel configuration {}: {e}", config_path.display()))?;
+    if !content.contains("reverse-proxy") {
+        return Ok(None);
+    }
+    let doc = serde_norway::from_str::<serde_norway::Value>(&content)
+        .map_err(|e| format!("Failed to parse kernel configuration: {e}"))?;
+    read_proxy_config_document(&doc)
 }
 
 fn remove_kernel_proxy_config_at(config_path: &Path) -> Result<(), String> {
     let _config_guard = lock_core_config_file()?;
     let content = match std::fs::read_to_string(config_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(format!(
-                "Failed to read kernel configuration {}: {error}",
-                config_path.display()
-            ))
-        }
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed to read kernel configuration {}: {e}", config_path.display())),
     };
+    if !content.contains("reverse-proxy") {
+        return Ok(());
+    }
     if let Some(updated) = ecpa_core::core_config::remove_core_yaml_section(&content, "reverse-proxy")? {
         ecpa_core::core_config::write_bytes_atomically(config_path, updated.as_bytes())?;
     }
     Ok(())
 }
 
-/// Stores the settings in the GUI configuration file at `base_dir`, keeping
-/// every other field of the currently saved GUI settings.
-fn attach_saved_proxy_config(
-    config: ReverseProxyConfig,
-    base_dir: &Path,
-) -> Result<ecpa_core::GuiConfigFile, String> {
-    let config_path = base_dir.join(ecpa_core::GUI_CONFIG_FILE);
-    let mut gui_config = match std::fs::read_to_string(&config_path) {
-        Ok(content) => toml::from_str::<ecpa_core::GuiConfigFile>(&content).unwrap_or_default(),
-        Err(_) => ecpa_core::GuiConfigFile::default(),
-    };
+fn attach_saved_proxy_config(config: ReverseProxyConfig, base_dir: &Path) -> Result<ecpa_core::GuiConfigFile, String> {
+    let path = base_dir.join(ecpa_core::GUI_CONFIG_FILE);
+    let mut gui_config = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|c| toml::from_str::<ecpa_core::GuiConfigFile>(&c).ok())
+        .unwrap_or_default();
     gui_config.reverse_proxy = Some(config);
-    ecpa_core::core_config::write_gui_config_to_path(&gui_config, &config_path)?;
+    ecpa_core::core_config::write_gui_config_to_path(&gui_config, &path)?;
     Ok(gui_config)
 }
 
-fn persist_proxy_config_in_gui(
-    config: &ReverseProxyConfig,
-    app: Option<&ecpa_core::runtime::AppHandle>,
-) -> Result<(), String> {
-    let base_dir = ecpa_core::core_runtime::core_base_dir()?;
-    match app {
-        Some(app) => {
-            let gui_state = gui_state_of(app);
-            persist_proxy_config_in_gui_state(
-                config.clone(),
-                &base_dir,
-                Some(gui_state.inner()),
-            )?
-            .ok_or_else(|| {
-                "Failed to store reverse proxy settings in the GUI configuration".to_string()
-            })?;
-        }
-        None => {
-            attach_saved_proxy_config(config.clone(), &base_dir)?;
-        }
-    }
-    if let Err(error) = remove_kernel_proxy_config() {
-        eprintln!("Failed to remove reverse proxy settings from the kernel configuration: {error}");
-    }
-    Ok(())
-}
-
-/// The in-memory GUI settings of the running application.
-fn gui_state_of(app: &ecpa_core::runtime::AppHandle) -> ecpa_core::runtime::State<'_, ecpa_core::GuiConfigState> {
-    app.state::<ecpa_core::GuiConfigState>()
-}
-
-/// Writes the block into the GUI configuration file and, when the in-memory GUI
-/// settings are available, mirrors it there in the same step. The next unrelated
-/// GUI save serializes the whole file from those in-memory settings, so a file
-/// write that is not mirrored there would be undone by that save. A state that
-/// could not be updated is reported through the `Option`, which keeps the kernel
-/// copy so the migration can be retried.
 fn persist_proxy_config_in_gui_state(
     config: ReverseProxyConfig,
     base_dir: &Path,
@@ -276,43 +241,30 @@ fn persist_proxy_config_in_gui_state(
     let Some(gui_state) = gui_state else {
         return Ok(Some(saved));
     };
-    remember_proxy_config_in_gui_state(gui_state, &config)?;
-    match gui_state.snapshot() {
-        Ok(snapshot) if snapshot.reverse_proxy.as_ref() == Some(&config) => Ok(Some(snapshot)),
-        _ => Ok(None),
-    }
+    gui_state.update(|g| { g.reverse_proxy = Some(config.clone()); Ok(()) }).map_err(|e| {
+        eprintln!("Failed to keep reverse proxy settings in the in-memory GUI settings: {e}");
+        e
+    })?;
+    Ok(gui_state.snapshot().ok().filter(|s| s.reverse_proxy.as_ref() == Some(&config)))
 }
 
-fn remember_proxy_config_in_gui_state(
-    gui_state: &ecpa_core::GuiConfigState,
-    config: &ReverseProxyConfig,
-) -> Result<(), String> {
-    let updated = gui_state.update(|gui_config| {
-        gui_config.reverse_proxy = Some(config.clone());
-        Ok(())
-    });
-    match updated {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            eprintln!("Failed to keep reverse proxy settings in the in-memory GUI settings: {error}");
-            Err(error)
+fn persist_proxy_config(config: &ReverseProxyConfig, app: Option<&ecpa_core::runtime::AppHandle>) -> Result<(), String> {
+    let base_dir = ecpa_core::core_runtime::core_base_dir()?;
+    let gui_state = app.map(|a| a.state::<ecpa_core::GuiConfigState>());
+    if persist_proxy_config_in_gui_state(config.clone(), &base_dir, gui_state.as_deref())?.is_none() {
+        return Err("Failed to store reverse proxy settings in the GUI configuration".to_string());
+    }
+    if let Ok(install_dir) = ecpa_core::core_runtime::core_install_dir() {
+        if let Err(e) = remove_kernel_proxy_config_at(&install_dir.join(ecpa_core::CORE_CONFIG_FILE)) {
+            eprintln!("Failed to remove reverse proxy settings from the kernel configuration: {e}");
         }
     }
+    Ok(())
 }
 
-fn persist_proxy_config(
-    config: &ReverseProxyConfig,
-    app: Option<&ecpa_core::runtime::AppHandle>,
-) -> Result<(), String> {
-    persist_proxy_config_in_gui(config, app)
-}
-
-/// Explains an OS access-denied bind failure, which on Windows (os error 10013)
-/// is usually a reserved or excluded port range rather than a listener conflict.
 fn describe_bind_error(bind_addr: &str, error: &std::io::Error) -> String {
     #[cfg(windows)]
-    let access_denied = error.kind() == std::io::ErrorKind::PermissionDenied
-        || error.raw_os_error() == Some(10013);
+    let access_denied = error.kind() == std::io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(10013);
     #[cfg(not(windows))]
     let access_denied = error.raw_os_error() == Some(libc::EACCES);
     let base = format!("Failed to bind listener on {bind_addr}: {error}");
@@ -340,172 +292,133 @@ pub struct ReverseProxyHardening {
 #[serde(rename_all = "camelCase")]
 pub struct ReverseProxyState {
     pub running: bool,
-    pub listening: Option<String>, // "0.0.0.0:443"
-    pub target: Option<String>,    // "127.0.0.1:8317"
+    pub listening: Option<String>,
+    pub target: Option<String>,
     pub requests_total: u64,
-    pub error: Option<String>, // last failure, user-facing and specific
+    pub error: Option<String>,
     pub hardening: ReverseProxyHardening,
     pub config: Option<ReverseProxyConfig>,
 }
 
 pub fn read_core_hardening(document: &serde_norway::Value) -> ReverseProxyHardening {
-    let (host_val, proxies_val) = if let Some(root) = document.as_mapping() {
+    let (host_val, proxies_val) = document.as_mapping().map_or((None, None), |root| {
         if core_config_uses_v8(document) {
-            (
-                nested_yaml_value(root, &["server", "host"]),
-                nested_yaml_value(root, &["server", "trusted-proxies"]),
-            )
+            (nested_yaml_value(root, &["server", "host"]), nested_yaml_value(root, &["server", "trusted-proxies"]))
         } else {
-            (
-                nested_yaml_value(root, &["host"]),
-                nested_yaml_value(root, &["trusted-proxies"]),
-            )
+            (nested_yaml_value(root, &["host"]), nested_yaml_value(root, &["trusted-proxies"]))
         }
-    } else {
-        (None, None)
-    };
-
-    let loopback_bind = host_val.and_then(|v| v.as_str()) == Some("127.0.0.1");
-    let trusted_proxies = proxies_val
-        .and_then(|v| v.as_sequence())
-        .map(|seq| seq.iter().any(|item| item.as_str() == Some("127.0.0.1")))
-        .unwrap_or(false);
-
+    });
     ReverseProxyHardening {
-        loopback_bind,
-        trusted_proxies,
+        loopback_bind: host_val.and_then(|v| v.as_str()) == Some("127.0.0.1"),
+        trusted_proxies: proxies_val
+            .and_then(|v| v.as_sequence())
+            .is_some_and(|seq| seq.iter().any(|item| item.as_str() == Some("127.0.0.1"))),
         restart_required: false,
     }
 }
 
 pub fn apply_core_hardening() -> Result<ReverseProxyHardening, String> {
-    let install_dir = ecpa_core::core_runtime::core_install_dir()?;
-    let config_path = install_dir.join(ecpa_core::CORE_CONFIG_FILE);
+    let config_path = ecpa_core::core_runtime::core_install_dir()?.join(ecpa_core::CORE_CONFIG_FILE);
     if !config_path.is_file() {
         return Err("Kernel configuration has not been generated. Start the CPA kernel first".to_string());
     }
-
     let mut changed = false;
-    patch_existing_core_config(|document| {
-        changed = harden_core_config_document(document)?;
+    patch_existing_core_config(|doc| {
+        changed = harden_core_config_document(doc)?;
         Ok(changed)
     })?;
-
-    let _config_guard = lock_core_config_file()?;
-    let (_, document) = read_core_config_document()?;
-    let mut hardening = read_core_hardening(&document);
+    let _guard = lock_core_config_file()?;
+    let (_, doc) = read_core_config_document()?;
+    let mut hardening = read_core_hardening(&doc);
+    update_hardening_cache(&config_path, std::fs::metadata(&config_path).ok(), &hardening);
     hardening.restart_required = changed;
     Ok(hardening)
 }
 
 pub fn read_installed_core_hardening() -> ReverseProxyHardening {
-    let Ok(_config_guard) = lock_core_config_file() else {
+    let Ok(install_dir) = ecpa_core::core_runtime::core_install_dir() else {
+        return ReverseProxyHardening::default();
+    };
+    let config_path = install_dir.join(ecpa_core::CORE_CONFIG_FILE);
+    let Ok(meta) = std::fs::metadata(&config_path) else {
+        return ReverseProxyHardening::default();
+    };
+    if !meta.is_file() {
+        return ReverseProxyHardening::default();
+    }
+    let stamp = file_stamp(&config_path, &meta);
+    if let Ok(cache) = INSTALLED_HARDENING_CACHE.read() {
+        if let Some((cached_stamp, cached)) = cache.as_ref() {
+            if *cached_stamp == stamp {
+                return cached.clone();
+            }
+        }
+    }
+    let Ok(_guard) = lock_core_config_file() else {
         return ReverseProxyHardening::default();
     };
     match read_core_config_document() {
-        Ok((_, document)) => {
-            let mut hardening = read_core_hardening(&document);
-            hardening.restart_required = false;
+        Ok((_, doc)) => {
+            let hardening = read_core_hardening(&doc);
+            update_hardening_cache(&config_path, std::fs::metadata(&config_path).ok(), &hardening);
             hardening
         }
         Err(_) => ReverseProxyHardening::default(),
     }
 }
 
-pub fn is_hop_by_hop(name: &hyper::header::HeaderName) -> bool {
-    let s = name.as_str();
-    s.eq_ignore_ascii_case("connection")
-        || s.eq_ignore_ascii_case("keep-alive")
-        || s.eq_ignore_ascii_case("transfer-encoding")
-        || s.eq_ignore_ascii_case("upgrade")
-        || s.to_ascii_lowercase().starts_with("proxy-")
+/// Zero-allocation RFC 9110 hop-by-hop header check shared across reverse-proxy and WebUI proxy.
+pub fn is_hop_by_hop_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("keep-alive")
+        || name.eq_ignore_ascii_case("te")
+        || name.eq_ignore_ascii_case("trailer")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("upgrade")
+        || (name.len() >= 6 && name.as_bytes()[..6].eq_ignore_ascii_case(b"proxy-"))
 }
 
-pub fn prepare_forwarded_headers(
-    headers: &hyper::HeaderMap,
-    peer_ip: &str,
-) -> hyper::HeaderMap {
-    let mut forwarded = hyper::HeaderMap::new();
+pub fn is_hop_by_hop(name: &HeaderName) -> bool {
+    is_hop_by_hop_name(name.as_str())
+}
 
-    let mut connection_tokens = Vec::new();
-    for val in headers.get_all(hyper::header::CONNECTION) {
-        if let Ok(s) = val.to_str() {
-            for part in s.split(',') {
-                let trimmed = part.trim();
-                if !trimmed.is_empty() {
-                    connection_tokens.push(trimmed.to_ascii_lowercase());
-                }
-            }
-        }
-    }
+pub fn connection_header_tokens<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    values.into_iter().flat_map(|s| s.split(',')).map(str::trim).filter(|t| !t.is_empty()).collect()
+}
 
-    for (name, value) in headers.iter() {
-        let name_str = name.as_str();
+pub fn has_connection_token(tokens: &[&str], name: &str) -> bool {
+    tokens.iter().any(|t| t.eq_ignore_ascii_case(name))
+}
 
-        if is_hop_by_hop(name) {
-            continue;
-        }
-
-        if connection_tokens
-            .iter()
-            .any(|token| token.eq_ignore_ascii_case(name_str))
-        {
-            continue;
-        }
-
-        if name_str.eq_ignore_ascii_case("x-forwarded-for")
-            || name_str.eq_ignore_ascii_case("x-forwarded-proto")
-        {
-            continue;
-        }
-
-        forwarded.append(name.clone(), value.clone());
-    }
-
-    if let Ok(val) = hyper::header::HeaderValue::from_str(peer_ip) {
-        forwarded.insert(
-            hyper::header::HeaderName::from_static("x-forwarded-for"),
-            val,
-        );
-    }
-    forwarded.insert(
-        hyper::header::HeaderName::from_static("x-forwarded-proto"),
-        hyper::header::HeaderValue::from_static("https"),
+fn filter_hop_by_hop_headers(headers: &HeaderMap, extra_skip: &[&str]) -> HeaderMap {
+    let tokens = connection_header_tokens(
+        headers.get_all(hyper::header::CONNECTION).iter().filter_map(|v| v.to_str().ok()),
     );
+    let mut filtered = HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        let s = name.as_str();
+        if is_hop_by_hop_name(s)
+            || has_connection_token(&tokens, s)
+            || extra_skip.iter().any(|skip| s.eq_ignore_ascii_case(skip))
+        {
+            continue;
+        }
+        filtered.append(name.clone(), value.clone());
+    }
+    filtered
+}
 
+pub fn prepare_forwarded_headers(headers: &HeaderMap, peer_ip: &str) -> HeaderMap {
+    let mut forwarded = filter_hop_by_hop_headers(headers, &["x-forwarded-for", "x-forwarded-proto"]);
+    if let Ok(val) = HeaderValue::from_str(peer_ip) {
+        forwarded.insert(HeaderName::from_static("x-forwarded-for"), val);
+    }
+    forwarded.insert(HeaderName::from_static("x-forwarded-proto"), HeaderValue::from_static("https"));
     forwarded
 }
 
-pub fn prepare_response_headers(headers: &hyper::HeaderMap) -> hyper::HeaderMap {
-    let mut response_headers = hyper::HeaderMap::new();
-
-    let mut connection_tokens = Vec::new();
-    for val in headers.get_all(hyper::header::CONNECTION) {
-        if let Ok(s) = val.to_str() {
-            for part in s.split(',') {
-                let trimmed = part.trim();
-                if !trimmed.is_empty() {
-                    connection_tokens.push(trimmed.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-
-    for (name, value) in headers.iter() {
-        let name_str = name.as_str();
-        if is_hop_by_hop(name) {
-            continue;
-        }
-        if connection_tokens
-            .iter()
-            .any(|token| token.eq_ignore_ascii_case(name_str))
-        {
-            continue;
-        }
-        response_headers.append(name.clone(), value.clone());
-    }
-
-    response_headers
+pub fn prepare_response_headers(headers: &HeaderMap) -> HeaderMap {
+    filter_hop_by_hop_headers(headers, &[])
 }
 
 pub fn build_target_uri(target_port: u16, original_uri: &hyper::Uri) -> Result<hyper::Uri, String> {
@@ -513,76 +426,41 @@ pub fn build_target_uri(target_port: u16, original_uri: &hyper::Uri) -> Result<h
 }
 
 fn build_target_uri_with_scheme(target_port: u16, original_uri: &hyper::Uri, scheme: &str) -> Result<hyper::Uri, String> {
-    let path_and_query = match original_uri.path_and_query() {
-        Some(pq) => {
-            let s = pq.as_str();
-            if s.starts_with('/') {
-                s.to_string()
-            } else {
-                format!("/{s}")
-            }
-        }
-        None => {
-            let path = original_uri.path();
-            if path.is_empty() {
-                "/".to_string()
-            } else if path.starts_with('/') {
-                path.to_string()
-            } else {
-                format!("/{path}")
-            }
-        }
-    };
-    let url_str = format!("{scheme}://127.0.0.1:{}{}", target_port, path_and_query);
-    url_str
-        .parse::<hyper::Uri>()
-        .map_err(|e| format!("Failed to build target URI from '{}': {e}", original_uri))
+    let raw = original_uri.path_and_query().map(|pq| pq.as_str()).unwrap_or_else(|| {
+        let path = original_uri.path();
+        if path.is_empty() { "/" } else { path }
+    });
+    let slash = if raw.starts_with('/') { "" } else { "/" };
+    format!("{scheme}://127.0.0.1:{target_port}{slash}{raw}")
+        .parse()
+        .map_err(|e| format!("Failed to build target URI from '{original_uri}': {e}"))
 }
 
 #[allow(dead_code)]
 pub fn build_target_url(target_port: u16, original_uri: &hyper::Uri) -> Result<String, String> {
-    let uri = build_target_uri(target_port, original_uri)?;
-    Ok(uri.to_string())
+    build_target_uri(target_port, original_uri).map(|uri| uri.to_string())
 }
 
 pub fn normalize_proxy_config(mut config: ReverseProxyConfig) -> ReverseProxyConfig {
-    let trimmed_host = config
-        .listen_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    config.listen_host = if trimmed_host.is_empty() {
-        "0.0.0.0".to_string()
-    } else {
-        trimmed_host.to_string()
-    };
+    let trimmed = config.listen_host.trim().trim_start_matches('[').trim_end_matches(']');
+    config.listen_host = if trimmed.is_empty() { "0.0.0.0" } else { trimmed }.to_string();
     config.cert_path = config.cert_path.trim().to_string();
     config.key_path = config.key_path.trim().to_string();
     config
 }
 
 fn format_bind_addr(host: &str, port: u16) -> String {
-    if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    }
+    if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
 pub fn validate_config(config: &ReverseProxyConfig) -> Result<(), String> {
-    let raw_host = config
-        .listen_host
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let raw_host = config.listen_host.trim().trim_start_matches('[').trim_end_matches(']');
     if raw_host.is_empty() {
         return Err("Listen host cannot be empty".to_string());
     }
     if !raw_host.eq_ignore_ascii_case("localhost") && raw_host.parse::<std::net::IpAddr>().is_err() {
         return Err("Listen host must be localhost or a valid IPv4/IPv6 address".to_string());
     }
-    // target_port 0 is the "follow the kernel port" sentinel; it is resolved to
-    // the effective kernel port when the forwarding client is built.
     if config.cert_path.trim().is_empty() {
         return Err("Certificate path cannot be empty".to_string());
     }
@@ -592,41 +470,44 @@ pub fn validate_config(config: &ReverseProxyConfig) -> Result<(), String> {
     Ok(())
 }
 
-pub fn load_tls_config(config: &ReverseProxyConfig) -> Result<Arc<rustls::ServerConfig>, String> {
-    let cert_path = Path::new(&config.cert_path);
-    if !cert_path.exists() {
-        return Err(format!("Certificate file does not exist: {}", config.cert_path));
-    }
-    let cert_file = File::open(cert_path)
-        .map_err(|e| format!("Failed to read certificate file '{}': {e}", config.cert_path))?;
-    let mut cert_reader = BufReader::new(cert_file);
-    let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_reader)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to parse certificate PEM in '{}': {e}", config.cert_path))?;
-    if certs.is_empty() {
-        return Err(format!("No certificates found in '{}'", config.cert_path));
-    }
-
-    let key_path = Path::new(&config.key_path);
+/// Shared PEM TLS server loader used by both `ecpa-reverse-proxy` and `ecpa-web-server`.
+pub fn load_tls_server_config(cert_path: &Path, key_path: &Path, alpn_http1: bool) -> Result<Arc<rustls::ServerConfig>, String> {
+    let certs = read_pem_certs(
+        cert_path,
+        &format!("Certificate file does not exist: {}", cert_path.display()),
+        &format!("Failed to read certificate file '{}'", cert_path.display()),
+        &format!("Failed to parse certificate PEM in '{}'", cert_path.display()),
+        &format!("No certificates found in '{}'", cert_path.display()),
+    )?;
     if !key_path.exists() {
-        return Err(format!("Private key file does not exist: {}", config.key_path));
+        return Err(format!("Private key file does not exist: {}", key_path.display()));
     }
-    let key_file = File::open(key_path)
-        .map_err(|e| format!("Failed to read private key file '{}': {e}", config.key_path))?;
-    let mut key_reader = BufReader::new(key_file);
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_reader)
-        .map_err(|e| format!("Failed to parse private key PEM in '{}': {e}", config.key_path))?
-        .ok_or_else(|| format!("No private key found in '{}'", config.key_path))?;
+    let key_file = File::open(key_path).map_err(|e| format!("Failed to read private key file '{}': {e}", key_path.display()))?;
+    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut BufReader::new(key_file))
+        .map_err(|e| format!("Failed to parse private key PEM in '{}': {e}", key_path.display()))?
+        .ok_or_else(|| format!("No private key found in '{}'", key_path.display()))?;
 
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut cfg = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("Invalid TLS certificate/key configuration: {e}"))?;
+    if alpn_http1 {
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    }
+    Ok(Arc::new(cfg))
+}
 
-    server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+pub fn load_tls_config(config: &ReverseProxyConfig) -> Result<Arc<rustls::ServerConfig>, String> {
+    load_tls_server_config(Path::new(&config.cert_path), Path::new(&config.key_path), true)
+}
 
-    Ok(Arc::new(server_config))
+fn text_error(status: StatusCode, body: String) -> hyper::Response<BoxBody<Bytes, hyper::Error>> {
+    hyper::Response::builder()
+        .status(status)
+        .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Full::new(Bytes::from(body)).map_err(|e| match e {}).boxed())
+        .unwrap()
 }
 
 async fn handle_forward(
@@ -638,75 +519,30 @@ async fn handle_forward(
     requests_total: Arc<AtomicU64>,
 ) -> Result<hyper::Response<BoxBody<Bytes, hyper::Error>>, std::convert::Infallible> {
     requests_total.fetch_add(1, Ordering::Relaxed);
-
     let (parts, body) = req.into_parts();
     let target_uri = match build_target_uri_with_scheme(target_port, &parts.uri, if target_tls { "https" } else { "http" }) {
         Ok(uri) => uri,
-        Err(err) => {
-            let resp = hyper::Response::builder()
-                .status(hyper::StatusCode::BAD_REQUEST)
-                .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .body(
-                    Full::new(Bytes::from(format!("Bad Request: {err}")))
-                        .map_err(|e| match e {})
-                        .boxed(),
-                )
-                .unwrap();
-            return Ok(resp);
-        }
+        Err(err) => return Ok(text_error(StatusCode::BAD_REQUEST, format!("Bad Request: {err}"))),
     };
-
-    let forwarded_headers = prepare_forwarded_headers(&parts.headers, &peer_ip);
-
-    let mut forwarded_req_builder = hyper::Request::builder()
-        .method(parts.method)
-        .uri(target_uri);
-
-    if let Some(headers_mut) = forwarded_req_builder.headers_mut() {
-        *headers_mut = forwarded_headers;
+    let mut req_builder = hyper::Request::builder().method(parts.method).uri(target_uri);
+    if let Some(h) = req_builder.headers_mut() {
+        *h = prepare_forwarded_headers(&parts.headers, &peer_ip);
     }
-
-    let forwarded_req = match forwarded_req_builder.body(body) {
+    let forwarded_req = match req_builder.body(body) {
         Ok(req) => req,
-        Err(err) => {
-            let resp = hyper::Response::builder()
-                .status(hyper::StatusCode::INTERNAL_SERVER_ERROR)
-                .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .body(
-                    Full::new(Bytes::from(format!("Internal Server Error: {err}")))
-                        .map_err(|e| match e {})
-                        .boxed(),
-                )
-                .unwrap();
-            return Ok(resp);
-        }
+        Err(err) => return Ok(text_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Internal Server Error: {err}"))),
     };
-
-    match client.request(forwarded_req).await {
+    Ok(match client.request(forwarded_req).await {
         Ok(backend_resp) => {
             let (resp_parts, resp_body) = backend_resp.into_parts();
             let mut resp_builder = hyper::Response::builder().status(resp_parts.status);
-            if let Some(headers_mut) = resp_builder.headers_mut() {
-                *headers_mut = prepare_response_headers(&resp_parts.headers);
+            if let Some(h) = resp_builder.headers_mut() {
+                *h = prepare_response_headers(&resp_parts.headers);
             }
-            let resp = resp_builder.body(resp_body.boxed()).unwrap();
-            Ok(resp)
+            resp_builder.body(resp_body.boxed()).unwrap()
         }
-        Err(err) => {
-            let resp = hyper::Response::builder()
-                .status(hyper::StatusCode::BAD_GATEWAY)
-                .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .body(
-                    Full::new(Bytes::from(format!(
-                        "Bad Gateway: upstream target connection failed: {err}"
-                    )))
-                    .map_err(|e| match e {})
-                    .boxed(),
-                )
-                .unwrap();
-            Ok(resp)
-        }
-    }
+        Err(err) => text_error(StatusCode::BAD_GATEWAY, format!("Bad Gateway: upstream target connection failed: {err}")),
+    })
 }
 
 #[derive(Default)]
@@ -722,27 +558,26 @@ struct ReverseProxyInner {
     listener: Option<Arc<tokio::net::TcpListener>>,
 }
 
-fn accept_retry_delay(error: &std::io::Error, consecutive_errors: u32) -> Option<std::time::Duration> {
+impl ReverseProxyInner {
+    fn clear_runtime(&mut self) {
+        self.running = false;
+        self.listening = None;
+        self.target = None;
+        self.listener = None;
+    }
+}
+
+fn accept_retry_delay(error: &std::io::Error, consecutive_errors: u32) -> Option<Duration> {
     let transient = matches!(
         error.kind(),
-        std::io::ErrorKind::WouldBlock
-            | std::io::ErrorKind::Interrupted
-            | std::io::ErrorKind::ConnectionAborted
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
     );
     #[cfg(unix)]
-    let transient = transient
-        || matches!(
-            error.raw_os_error(),
-            Some(libc::EMFILE) | Some(libc::ENFILE)
-        );
+    let transient = transient || matches!(error.raw_os_error(), Some(libc::EMFILE) | Some(libc::ENFILE));
     #[cfg(windows)]
     let transient = transient || error.raw_os_error() == Some(10024);
-    if !transient || consecutive_errors >= 10 {
-        return None;
-    }
-    Some(std::time::Duration::from_millis(
-        (50_u64 << consecutive_errors.saturating_sub(1).min(2)).min(200),
-    ))
+    (transient && consecutive_errors < 10)
+        .then(|| Duration::from_millis((50_u64 << consecutive_errors.saturating_sub(1).min(2)).min(200)))
 }
 
 #[derive(Clone, Default)]
@@ -758,21 +593,14 @@ impl ReverseProxyManagerState {
         Self::default()
     }
 
+    fn lock_inner(&self) -> Result<std::sync::MutexGuard<'_, ReverseProxyInner>, String> {
+        self.inner.lock().map_err(|e| format!("Failed to acquire state lock: {e}"))
+    }
+
     pub fn get_state(&self) -> Result<ReverseProxyState, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|e| format!("Failed to acquire state lock: {e}"))?;
-        if guard.running
-            && guard
-                .server_task
-                .as_ref()
-                .is_some_and(|task| task.is_finished())
-        {
-            guard.running = false;
-            guard.listening = None;
-            guard.target = None;
-            guard.listener = None;
+        let mut guard = self.lock_inner()?;
+        if guard.running && guard.server_task.as_ref().is_some_and(|t| t.is_finished()) {
+            guard.clear_runtime();
             guard.error = Some("Reverse proxy listener task stopped unexpectedly".to_string());
             eprintln!("Reverse proxy listener task stopped unexpectedly");
         }
@@ -795,24 +623,16 @@ impl ReverseProxyManagerState {
 
     async fn stop_inner(&self) -> Result<ReverseProxyState, String> {
         let (shutdown_tx, server_task) = {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|e| format!("Failed to acquire state lock: {e}"))?;
-            guard.running = false;
-            guard.listening = None;
-            guard.target = None;
-            guard.listener = None;
+            let mut guard = self.lock_inner()?;
+            guard.clear_runtime();
             (guard.shutdown_tx.take(), guard.server_task.take())
         };
-
         if let Some(tx) = shutdown_tx {
             let _ = tx.send(());
         }
         if let Some(task) = server_task {
             let _ = task.await;
         }
-
         self.get_state()
     }
 
@@ -823,31 +643,53 @@ impl ReverseProxyManagerState {
         app: A,
     ) -> Result<ReverseProxyState, String> {
         let _operation = self.operation.lock().await;
-        self.start_inner(config, app.into()).await
+        self.start_candidate(config, app.into(), false).await
     }
 
     fn fail_start(&self, error: String) -> Result<ReverseProxyState, String> {
         eprintln!("Reverse proxy failed: {error}");
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|e| format!("Failed to acquire state lock: {e}"))?;
-        // A failed attempt must not keep looking like a running listener next
-        // to the new error.
-        guard.running = false;
-        guard.listening = None;
-        guard.target = None;
-        guard.listener = None;
+        let mut guard = self.lock_inner()?;
+        guard.clear_runtime();
         guard.error = Some(error.clone());
         Err(error)
     }
 
-    async fn start_inner(
-        &self,
-        config: ReverseProxyConfig,
-        app: Option<ecpa_core::runtime::AppHandle>,
-    ) -> Result<ReverseProxyState, String> {
-        self.start_candidate(config, app, false).await
+    async fn bind_or_reuse_listener(&self, config: &ReverseProxyConfig) -> Result<Arc<tokio::net::TcpListener>, String> {
+        let retained = {
+            let guard = self.lock_inner()?;
+            guard
+                .stored_config
+                .as_ref()
+                .filter(|prev| {
+                    prev.listen_host == config.listen_host
+                        && prev.listen_port == config.listen_port
+                        && guard.running
+                        && guard.server_task.as_ref().is_some_and(|t| !t.is_finished())
+                })
+                .and(guard.listener.clone())
+        };
+        if let Some(listener) = retained {
+            return Ok(listener);
+        }
+        let bind_addr = format_bind_addr(&config.listen_host, config.listen_port);
+        match tokio::net::TcpListener::bind((config.listen_host.as_str(), config.listen_port)).await {
+            Ok(listener) => Ok(Arc::new(listener)),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                let prev = self.get_state()?;
+                let can_rebind = prev.running && prev.config.as_ref().is_some_and(|p| {
+                    p.listen_port == config.listen_port && p.listen_host != config.listen_host
+                });
+                if !can_rebind {
+                    return Err(describe_bind_error(&bind_addr, &error));
+                }
+                self.stop_inner().await?;
+                tokio::net::TcpListener::bind((config.listen_host.as_str(), config.listen_port))
+                    .await
+                    .map(Arc::new)
+                    .map_err(|e| describe_bind_error(&bind_addr, &e))
+            }
+            Err(err) => Err(describe_bind_error(&bind_addr, &err)),
+        }
     }
 
     async fn start_candidate(
@@ -857,217 +699,111 @@ impl ReverseProxyManagerState {
         persist: bool,
     ) -> Result<ReverseProxyState, String> {
         let previous = self.get_state()?;
-        let result = self.start_candidate_inner(config, app, persist).await;
-        if let Err(error) = result {
-            if previous.running && !self.get_state()?.running {
-                if let Some(config) = previous.config {
-                    if let Err(rollback) = Box::pin(self.start_inner(config, None)).await {
-                        return self.fail_start(format!("{error}; failed to restore previous listener: {rollback}"));
+        match self.start_candidate_inner(config, app, persist).await {
+            Ok(state) => Ok(state),
+            Err(error) => {
+                if previous.running && !self.get_state()?.running {
+                    if let Some(prev_cfg) = previous.config {
+                        if let Err(rollback) = Box::pin(self.start_candidate(prev_cfg, None, false)).await {
+                            return self.fail_start(format!("{error}; failed to restore previous listener: {rollback}"));
+                        }
                     }
                 }
+                self.fail_start(error)
             }
-            return self.fail_start(error);
         }
-        result
     }
 
     async fn start_candidate_inner(
         &self,
-        mut config: ReverseProxyConfig,
+        config: ReverseProxyConfig,
         app: Option<ecpa_core::runtime::AppHandle>,
         persist: bool,
     ) -> Result<ReverseProxyState, String> {
-        if let Err(err) = validate_config(&config) {
-            return self.fail_start(err);
-        }
-        config = normalize_proxy_config(config);
+        validate_config(&config)?;
+        let config = normalize_proxy_config(config);
+        let acceptor = TlsAcceptor::from(load_tls_config(&config)?);
+        let listener = self.bind_or_reuse_listener(&config).await?;
+        let listening_addr = listener.local_addr().map_err(|e| format!("Failed to read listener address: {e}"))?.to_string();
 
-        let tls_config = match load_tls_config(&config) {
-            Ok(c) => c,
-            Err(err) => {
-                return self.fail_start(err);
-            }
-        };
-
-        let bind_addr = format_bind_addr(&config.listen_host, config.listen_port);
-        let retained_listener = {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|error| format!("Failed to acquire state lock: {error}"))?;
-            guard
-                .stored_config
-                .as_ref()
-                .filter(|previous| {
-                    previous.listen_host == config.listen_host
-                        && previous.listen_port == config.listen_port
-                        && guard.running
-                        && guard.server_task.as_ref().is_some_and(|task| !task.is_finished())
-                })
-                .and(guard.listener.clone())
-        };
-        let listener = if let Some(listener) = retained_listener {
-            listener
-        } else {
-            match tokio::net::TcpListener::bind((config.listen_host.as_str(), config.listen_port))
-                .await
-            {
-                Ok(listener) => Arc::new(listener),
-                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-                    let previous = self.get_state()?;
-                    if !previous.running || !previous.config.as_ref().is_some_and(|previous| {
-                        previous.listen_port == config.listen_port
-                            && previous.listen_host != config.listen_host
-                    }) {
-                        return self.fail_start(describe_bind_error(&bind_addr, &error));
-                    }
-                    self.stop_inner().await?;
-                    match tokio::net::TcpListener::bind((config.listen_host.as_str(), config.listen_port)).await {
-                        Ok(listener) => Arc::new(listener),
-                        Err(error) => return self.fail_start(describe_bind_error(&bind_addr, &error)),
-                    }
-                }
-                Err(err) => {
-                    return self.fail_start(describe_bind_error(&bind_addr, &err));
-                }
-            }
-        };
-
-        let listening_addr = listener
-            .local_addr()
-            .map_err(|error| format!("Failed to read listener address: {error}"))?
-            .to_string();
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-        let acceptor = TlsAcceptor::from(tls_config);
-        let requests_total = self.requests_total.clone();
-
-        let mut hardening = match apply_core_hardening() {
-            Ok(h) => h,
-            Err(err) => {
-                eprintln!("Reverse proxy hardening failed: {err}");
-                ReverseProxyHardening::default()
-            }
-        };
-        if hardening.loopback_bind {
-            if let Some(app_handle) = app.as_ref() {
-                if let Err(error) = gui_state_of(app_handle).update(|gui_config| {
-                    gui_config.host = "127.0.0.1".to_string();
-                    gui_config.allow_lan = false;
+        let mut hardening = apply_core_hardening().unwrap_or_else(|err| {
+            eprintln!("Reverse proxy hardening failed: {err}");
+            ReverseProxyHardening::default()
+        });
+        if let Some(app_handle) = app.as_ref() {
+            if hardening.loopback_bind {
+                if let Err(e) = app_handle.state::<ecpa_core::GuiConfigState>().update(|g| {
+                    g.host = "127.0.0.1".to_string();
+                    g.allow_lan = false;
                     Ok(())
                 }) {
-                    eprintln!("Failed to sync hardened host into GUI configuration: {error}");
+                    eprintln!("Failed to sync hardened host into GUI configuration: {e}");
+                }
+            }
+            if hardening.restart_required {
+                match ecpa_core::core_runtime::restart_core_for_proxy(app_handle.clone()).await {
+                    Ok(_) => hardening.restart_required = false,
+                    Err(e) => eprintln!("Reverse proxy hardening failed: Failed to restart CPA kernel: {e}"),
                 }
             }
         }
 
-        if hardening.restart_required {
-            if let Some(app_handle) = app.as_ref() {
-                if let Err(err) = ecpa_core::core_runtime::restart_core_for_proxy(app_handle.clone()).await {
-                    eprintln!("Reverse proxy hardening failed: Failed to restart CPA kernel: {err}");
-                } else {
-                    hardening.restart_required = false;
-                }
-            }
-        }
-
-        let (client, target_tls, target_port) = match core_forward_client(&config) {
-            Ok(target) => target,
-            Err(error) => return self.fail_start(error),
-        };
+        let (client, target_tls, target_port) = core_forward_client(&config)?;
         if persist {
-            if let Err(error) = persist_proxy_config(&config, app.as_ref()) {
-                return self.fail_start(error);
-            }
+            persist_proxy_config(&config, app.as_ref())?;
         }
-        let target_addr = format!("127.0.0.1:{target_port}");
-
         self.stop_inner().await?;
-        let inner = Arc::downgrade(&self.inner);
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|e| format!("Failed to acquire state lock: {e}"))?;
 
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (requests_total, inner) = (self.requests_total.clone(), Arc::downgrade(&self.inner));
+        let mut guard = self.lock_inner()?;
         guard.listener = Some(listener.clone());
+
         let server_task = tokio::spawn(async move {
             let mut consecutive_errors = 0;
             loop {
                 tokio::select! {
-                    _ = &mut shutdown_rx => {
-                        break;
-                    }
-                    accept_res = listener.accept() => {
-                        match accept_res {
-                            Ok((tcp_stream, peer_addr)) => {
-                                consecutive_errors = 0;
-                                let acceptor = acceptor.clone();
-                                let client = client.clone();
-                                let requests_total = requests_total.clone();
-                                let peer_ip = peer_addr.ip().to_string();
-
-                                tokio::spawn(async move {
-                                    let tls_stream = match acceptor.accept(tcp_stream).await {
-                                        Ok(s) => s,
-                                        Err(error) => {
-                                            eprintln!("Reverse proxy TLS handshake failed for {peer_addr}: {error}");
-                                            return;
-                                        }
-                                    };
-
-                                    let io = TokioIo::new(tls_stream);
-                                    let service = hyper::service::service_fn(move |req| {
-                                        let client = client.clone();
-                                        let peer_ip = peer_ip.clone();
-                                        let requests_total = requests_total.clone();
-                                        async move {
-                                            handle_forward(req, client, target_port, target_tls, peer_ip, requests_total).await
-                                        }
-                                    });
-
-                                    let _ = hyper::server::conn::http1::Builder::new()
-                                        .serve_connection(io, service)
-                                        .await;
+                    _ = &mut shutdown_rx => break,
+                    res = listener.accept() => match res {
+                        Ok((tcp_stream, peer_addr)) => {
+                            consecutive_errors = 0;
+                            let _ = tcp_stream.set_nodelay(true);
+                            let (acceptor, client, requests_total, peer_ip) =
+                                (acceptor.clone(), client.clone(), requests_total.clone(), peer_addr.ip().to_string());
+                            tokio::spawn(async move {
+                                let Ok(tls_stream) = acceptor.accept(tcp_stream).await.map_err(|e| {
+                                    eprintln!("Reverse proxy TLS handshake failed for {peer_addr}: {e}");
+                                }) else { return; };
+                                let service = hyper::service::service_fn(move |req| {
+                                    handle_forward(req, client.clone(), target_port, target_tls, peer_ip.clone(), requests_total.clone())
                                 });
+                                let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls_stream), service).await;
+                            });
+                        }
+                        Err(error) => {
+                            consecutive_errors += 1;
+                            if let Some(delay) = accept_retry_delay(&error, consecutive_errors) {
+                                eprintln!("Reverse proxy listener accept retry {consecutive_errors}: {error}");
+                                tokio::select! { _ = &mut shutdown_rx => break, _ = tokio::time::sleep(delay) => continue }
                             }
-                            Err(error) => {
-                                consecutive_errors += 1;
-                                if let Some(delay) = accept_retry_delay(&error, consecutive_errors) {
-                                    eprintln!("Reverse proxy listener accept retry {consecutive_errors}: {error}");
-                                    tokio::select! {
-                                        _ = &mut shutdown_rx => break,
-                                        _ = tokio::time::sleep(delay) => {}
-                                    }
-                                    continue;
-                                }
-                                let message = format!("Reverse proxy listener accept failed: {error}");
-                                eprintln!("{message}");
-                                if let Some(inner) = inner.upgrade() {
-                                    if let Ok(mut guard) = inner.lock() {
-                                        guard.error = Some(message);
-                                    }
-                                }
-                                break;
+                            let msg = format!("Reverse proxy listener accept failed: {error}");
+                            eprintln!("{msg}");
+                            if let Some(inner) = inner.upgrade() {
+                                if let Ok(mut g) = inner.lock() { g.error = Some(msg); }
                             }
+                            break;
                         }
                     }
                 }
             }
             if let Some(inner) = inner.upgrade() {
-                if let Ok(mut guard) = inner.lock() {
-                    guard.running = false;
-                    guard.listening = None;
-                    guard.target = None;
-                    guard.listener = None;
-                }
+                if let Ok(mut g) = inner.lock() { g.clear_runtime(); }
             }
         });
 
         guard.running = true;
         guard.listening = Some(listening_addr.clone());
-        guard.target = Some(target_addr);
-        // A successful start replaces any bind or restore error from an earlier
-        // attempt, so a running listener never shows an unrelated stale error.
-        // Hardening problems keep their own notice instead.
+        guard.target = Some(format!("127.0.0.1:{target_port}"));
         guard.error = None;
         guard.stored_config = Some(config);
         guard.hardening = hardening;
@@ -1075,7 +811,6 @@ impl ReverseProxyManagerState {
         guard.server_task = Some(server_task);
         drop(guard);
         eprintln!("Reverse proxy listening on {listening_addr}");
-
         self.get_state()
     }
 
@@ -1089,99 +824,78 @@ impl ReverseProxyManagerState {
         self.apply_inner(config, app.into()).await
     }
 
-    async fn apply_inner(
-        &self,
-        config: ReverseProxyConfig,
-        app: Option<ecpa_core::runtime::AppHandle>,
-    ) -> Result<ReverseProxyState, String> {
+    async fn apply_inner(&self, config: ReverseProxyConfig, app: Option<ecpa_core::runtime::AppHandle>) -> Result<ReverseProxyState, String> {
         if config.enabled {
-            self.start_inner(config, app).await
-        } else {
-            self.stop_inner().await?;
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|e| format!("Failed to acquire state lock: {e}"))?;
-            guard.stored_config = Some(config);
-            guard.error = None;
-            drop(guard);
-            self.get_state()
+            return self.start_candidate(config, app, false).await;
         }
+        self.stop_inner().await?;
+        let mut guard = self.lock_inner()?;
+        guard.stored_config = Some(config);
+        guard.error = None;
+        drop(guard);
+        self.get_state()
     }
 
-    async fn save_and_apply(
-        &self,
-        config: ReverseProxyConfig,
-        app: Option<ecpa_core::runtime::AppHandle>,
-    ) -> Result<ReverseProxyState, String> {
+    async fn save_and_apply(&self, config: ReverseProxyConfig, app: Option<ecpa_core::runtime::AppHandle>) -> Result<ReverseProxyState, String> {
         let _operation = self.operation.lock().await;
         if config.enabled {
-            self.start_candidate(config, app, true).await
-        } else {
-            let persisted = persist_proxy_config(&config, app.as_ref());
-            let stopped = self.apply_inner(config, app).await?;
-            match persisted {
-                Ok(()) => Ok(stopped),
-                Err(error) => self.config_warning(error),
-            }
+            return self.start_candidate(config, app, true).await;
+        }
+        let persisted = persist_proxy_config(&config, app.as_ref());
+        let stopped = self.apply_inner(config, app).await?;
+        match persisted {
+            Ok(()) => Ok(stopped),
+            Err(error) => self.config_warning(error),
         }
     }
 
     fn config_warning(&self, error: String) -> Result<ReverseProxyState, String> {
         let warning = format!("Reverse proxy stopped, but failed to save configuration: {error}");
         eprintln!("{warning}");
-        self.inner
-            .lock()
-            .map_err(|error| format!("Failed to acquire state lock: {error}"))?
-            .error = Some(warning);
+        self.lock_inner()?.error = Some(warning);
         self.get_state()
     }
 
-    async fn stop_and_save(
-        &self,
-        app: Option<ecpa_core::runtime::AppHandle>,
-    ) -> Result<ReverseProxyState, String> {
+    async fn stop_and_save(&self, app: Option<ecpa_core::runtime::AppHandle>) -> Result<ReverseProxyState, String> {
         let _operation = self.operation.lock().await;
         self.stop_inner().await?;
         let saved = (|| {
-            let gui_state = app.as_ref().map(gui_state_of);
+            let gui_state = app.as_ref().map(|a| a.state::<ecpa_core::GuiConfigState>());
             let config = match self.get_state()?.config {
-                Some(config) => Some(config),
+                Some(c) => Some(c),
                 None => read_saved_proxy_config(gui_state.as_deref())?,
             };
             if let Some(mut config) = config {
                 config.enabled = false;
-                self.inner
-                    .lock()
-                    .map_err(|error| format!("Failed to acquire state lock: {error}"))?
-                    .stored_config = Some(config.clone());
+                self.lock_inner()?.stored_config = Some(config.clone());
                 persist_proxy_config(&config, app.as_ref())?;
             }
             Ok::<_, String>(())
         })();
         match saved {
             Ok(()) => {
-                self.inner
-                    .lock()
-                    .map_err(|error| format!("Failed to acquire state lock: {error}"))?
-                    .error = None;
+                self.lock_inner()?.error = None;
                 self.get_state()
             }
             Err(error) => self.config_warning(error),
         }
     }
 
-    pub async fn restore(&self, app: ecpa_core::runtime::AppHandle) -> Result<ReverseProxyState, String> {
-        let _operation = self.operation.lock().await;
-        let gui_state = gui_state_of(&app);
-        match read_saved_proxy_config(Some(gui_state.inner())) {
-            Ok(Some(config)) => self.apply_inner(config, Some(app)).await,
+    async fn restore_saved(&self, gui_state: &ecpa_core::GuiConfigState, app_for_apply: Option<ecpa_core::runtime::AppHandle>) -> Result<ReverseProxyState, String> {
+        match read_saved_proxy_config(Some(gui_state)) {
+            Ok(Some(config)) => self.apply_inner(config, app_for_apply).await,
             Ok(None) => self.get_state(),
             Err(error) => {
                 self.stop_inner().await?;
                 self.fail_start(error)
             }
         }
+    }
+
+    pub async fn restore(&self, app: ecpa_core::runtime::AppHandle) -> Result<ReverseProxyState, String> {
+        let _operation = self.operation.lock().await;
+        let gui_state = app.state::<ecpa_core::GuiConfigState>();
+        self.restore_saved(gui_state.inner(), Some(app.clone())).await
     }
 
     pub(crate) async fn restore_after_core_start(
@@ -1193,17 +907,8 @@ impl ReverseProxyManagerState {
         if process_state.is_shutting_down() || process_state.managed_pid().is_none() {
             return self.stop_inner().await;
         }
-        // Restoring only starts the listener; it never rewrites the saved
-        // settings, so the next start can retry with the same configuration.
-        let gui_state = gui_state_of(app);
-        let result = match read_saved_proxy_config(Some(gui_state.inner())) {
-            Ok(Some(config)) => self.apply_inner(config, None).await,
-            Ok(None) => self.get_state(),
-            Err(error) => {
-                self.stop_inner().await?;
-                self.fail_start(error)
-            }
-        };
+        let gui_state = app.state::<ecpa_core::GuiConfigState>();
+        let result = self.restore_saved(gui_state.inner(), None).await;
         if process_state.is_shutting_down() || process_state.managed_pid().is_none() {
             return self.stop_inner().await;
         }
@@ -1220,10 +925,9 @@ pub async fn reverse_proxy_get_state(
     if current.config.is_none() {
         current.config = read_saved_proxy_config(Some(gui_config_state.inner()))?;
     }
-    let previous_restart_required = current.hardening.restart_required;
-    let mut hardening = read_installed_core_hardening();
-    hardening.restart_required = previous_restart_required;
-    current.hardening = hardening;
+    let prev_restart = current.hardening.restart_required;
+    current.hardening = read_installed_core_hardening();
+    current.hardening.restart_required = prev_restart;
     if let Ok(mut guard) = state.inner.lock() {
         guard.hardening = current.hardening.clone();
     }

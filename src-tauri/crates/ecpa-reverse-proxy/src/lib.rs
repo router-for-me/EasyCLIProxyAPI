@@ -3,7 +3,8 @@ use std::sync::Arc;
 pub mod reverse_proxy;
 
 pub use reverse_proxy::{
-    harden_core_config_document, ReverseProxyConfig, ReverseProxyManagerState,
+    connection_header_tokens, harden_core_config_document, has_connection_token,
+    is_hop_by_hop_name, load_tls_server_config, ReverseProxyConfig, ReverseProxyManagerState,
 };
 
 struct CoreReverseProxyHooks;
