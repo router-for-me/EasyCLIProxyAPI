@@ -25,21 +25,18 @@ pub fn find_deepseek_harness_desktop_application(home: &Path) -> Option<PathBuf>
     }
     #[cfg(target_os = "linux")]
     {
-        let executable_directories = agent_executable_directories(home);
         let direct_candidates = [
             PathBuf::from("/opt/DeepSeek Harness/deepseek-harness"),
             PathBuf::from("/opt/DeepSeek Harness/DeepSeek Harness"),
             PathBuf::from("/opt/deepseek-harness/deepseek-harness"),
             PathBuf::from("/usr/lib/deepseek-harness/deepseek-harness"),
         ];
-        let data_directories = linux_desktop_data_directories(home);
-        let appimage_directories = linux_desktop_appimage_directories(home);
-        find_linux_deepseek_harness_desktop_in_roots(
+        find_linux_desktop_for_home(
             home,
-            &executable_directories,
+            &LINUX_DEEPSEEK_HARNESS_SPEC,
+            &[],
             &direct_candidates,
-            &data_directories,
-            &appimage_directories,
+            Path::is_file,
         )
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -49,7 +46,7 @@ pub fn find_deepseek_harness_desktop_application(home: &Path) -> Option<PathBuf>
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 pub(crate) fn find_linux_deepseek_harness_desktop_in_roots(
     home: &Path,
     executable_directories: &[PathBuf],
@@ -57,19 +54,14 @@ pub(crate) fn find_linux_deepseek_harness_desktop_in_roots(
     data_directories: &[PathBuf],
     appimage_directories: &[PathBuf],
 ) -> Option<PathBuf> {
-    find_linux_desktop_application_in_roots(
+    find_linux_desktop_spec_in_roots(
         home,
         executable_directories,
-        &[
-            "deepseek-harness",
-            "deepseek-harness-desktop",
-            "DeepSeek-Harness",
-        ],
+        &LINUX_DEEPSEEK_HARNESS_SPEC,
         direct_candidates,
         data_directories,
         appimage_directories,
-        is_deepseek_harness_desktop_entry,
-        is_deepseek_harness_appimage,
+        Path::is_file,
     )
 }
 
@@ -134,7 +126,7 @@ pub(crate) fn read_deepseek_harness_desktop_version(application: &Path) -> Optio
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, target_os = "macos")))]
 pub(crate) fn find_macos_deepseek_harness_desktop_in_roots(roots: &[PathBuf]) -> Option<PathBuf> {
     roots
         .iter()

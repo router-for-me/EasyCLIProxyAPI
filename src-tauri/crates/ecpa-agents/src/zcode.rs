@@ -1,145 +1,79 @@
+use super::*;
+use crate::runtime::State;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const RL_OFF: &[&str] = &["disabled"];
+const RL_TOGGLE: &[&str] = &["disabled", "enabled"];
+const RL_DEEPSEEK: &[&str] = &["disabled", "enabled", "low", "high"];
+const RL_OAI_REASON: &[&str] = &["low", "medium", "high"];
+const RL_HIGH: &[&str] = &["disabled", "enabled", "low", "medium", "high"];
+const RL_MAX: &[&str] = &["disabled", "enabled", "low", "medium", "high", "max"];
+
+const MODEL_KNOWLEDGE: &[(&[&str], u64, u64, bool, bool, &[&str])] = &[
+    (&["gemini"], 1_048_576, 128_000, true, true, RL_HIGH),
+    (&["glm-5", "xopglm5"], 1_000_000, 128_000, true, false, RL_MAX),
+    (&["glm-4-flash"], 128_000, 16_384, true, false, RL_OFF),
+    (&["glm-4"], 200_000, 131_072, true, false, RL_OFF),
+    (&["kimi-k3", "k3-1"], 1_048_576, 131_072, true, false, RL_MAX),
+    (&["kimi-k2"], 262_144, 98_304, true, false, RL_OFF),
+    (&["moonshot"], 131_072, 32_000, true, false, RL_OFF),
+    (&["qwen3.8", "qwen3.7"], 1_000_000, 131_072, true, false, RL_HIGH),
+    (&["qwen3"], 262_144, 65_536, true, false, RL_TOGGLE),
+    (&["qwen"], 131_072, 32_768, true, false, RL_OFF),
+    (&["deepseek-v4", "xopdeepseekv4"], 1_000_000, 384_000, true, false, RL_HIGH),
+    (&["deepseek"], 128_000, 64_000, true, false, RL_DEEPSEEK),
+    (&["step-5", "step-3.7"], 1_000_000, 128_000, true, false, RL_MAX),
+    (&["step"], 128_000, 64_000, true, false, RL_OFF),
+    (&["spark"], 1_000_000, 128_000, true, false, RL_MAX),
+    (&["minimax-m3", "minimax-3"], 1_000_000, 128_000, true, false, RL_HIGH),
+    (&["minimax"], 204_800, 32_000, true, false, RL_OFF),
+    (&["claude-3"], 200_000, 64_000, true, true, RL_HIGH),
+    (&["o1", "o3"], 200_000, 64_000, true, false, RL_OAI_REASON),
+    (&["gpt-4", "gpt-5"], 128_000, 16_384, true, false, RL_OFF),
+];
 
 pub(crate) fn infer_zcode_model_knowledge(model_id: &str) -> (Option<u64>, Option<u64>, bool, bool, Vec<String>) {
     let lower = model_id.to_ascii_lowercase();
-
-    // 1. Gemini: 1M context, 128K output, vision, pdf
-    if lower.contains("gemini") {
-        return (Some(1_048_576), Some(128_000), true, true, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into()]);
+    for &(patterns, cw, mot, img, pdf, levels) in MODEL_KNOWLEDGE {
+        if patterns.iter().any(|p| lower.contains(p)) {
+            return (Some(cw), Some(mot), img, pdf, levels.iter().map(|s| (*s).into()).collect());
+        }
     }
-
-    // 2. GLM 5.x / 4.x
-    if lower.contains("glm-5") || lower.contains("xopglm5") {
-        return (Some(1_000_000), Some(128_000), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into(), "max".into()]);
-    }
-    if lower.contains("glm-4-flash") {
-        return (Some(128_000), Some(16_384), true, false, vec!["disabled".into()]);
-    }
-    if lower.contains("glm-4") {
-        return (Some(200_000), Some(131_072), true, false, vec!["disabled".into()]);
-    }
-
-    // 3. Kimi / Moonshot
-    if lower.contains("kimi-k3") || lower.contains("k3-1") {
-        return (Some(1_048_576), Some(131_072), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into(), "max".into()]);
-    }
-    if lower.contains("kimi-k2") {
-        return (Some(262_144), Some(98_304), true, false, vec!["disabled".into()]);
-    }
-    if lower.contains("moonshot") {
-        return (Some(131_072), Some(32_000), true, false, vec!["disabled".into()]);
-    }
-
-    // 4. Qwen
-    if lower.contains("qwen3.8") || lower.contains("qwen3.7") {
-        return (Some(1_000_000), Some(131_072), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into()]);
-    }
-    if lower.contains("qwen3") {
-        return (Some(262_144), Some(65_536), true, false, vec!["disabled".into(), "enabled".into()]);
-    }
-    if lower.contains("qwen") {
-        return (Some(131_072), Some(32_768), true, false, vec!["disabled".into()]);
-    }
-
-    // 5. DeepSeek
-    if lower.contains("deepseek-v4") || lower.contains("xopdeepseekv4") {
-        return (Some(1_000_000), Some(384_000), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into()]);
-    }
-    if lower.contains("deepseek") {
-        return (Some(128_000), Some(64_000), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "high".into()]);
-    }
-
-    // 6. Step
-    if lower.contains("step-5") || lower.contains("step-3.7") {
-        return (Some(1_000_000), Some(128_000), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into(), "max".into()]);
-    }
-    if lower.contains("step") {
-        return (Some(128_000), Some(64_000), true, false, vec!["disabled".into()]);
-    }
-
-    // 7. Spark (Spark X2.6 / 4.0 Ultra supports 1M context)
-    if lower.contains("spark") {
-        return (Some(1_000_000), Some(128_000), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into(), "max".into()]);
-    }
-
-    // 8. MiniMax
-    if lower.contains("minimax-m3") || lower.contains("minimax-3") {
-        return (Some(1_000_000), Some(128_000), true, false, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into()]);
-    }
-    if lower.contains("minimax") {
-        return (Some(204_800), Some(32_000), true, false, vec!["disabled".into()]);
-    }
-
-    // 9. Claude
-    if lower.contains("claude-3") {
-        return (Some(200_000), Some(64_000), true, true, vec!["disabled".into(), "enabled".into(), "low".into(), "medium".into(), "high".into()]);
-    }
-
-    // 10. OpenAI / GPT
-    if lower.contains("o1") || lower.contains("o3") {
-        return (Some(200_000), Some(64_000), true, false, vec!["low".into(), "medium".into(), "high".into()]);
-    }
-    if lower.contains("gpt-4") || lower.contains("gpt-5") {
-        return (Some(128_000), Some(16_384), true, false, vec!["disabled".into()]);
-    }
-
-    (None, None, false, false, vec![])
+    (None, None, false, false, Vec::new())
 }
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use super::*;
-use crate::GuiConfigState;
-
-
-// Model defaults must not depend on request history: a routed response or a
-// rejected request does not establish a model's context limit or capabilities.
+// Model defaults must not depend on request history; only positive catalog limits are propagated.
 pub(crate) fn infer_zcode_model_knowledge_with_catalog(
     model_id: &str,
     catalog: &[ecpa_model_catalog::ModelCapabilities],
 ) -> (Option<u64>, Option<u64>, bool, bool, Vec<String>) {
     let (mut cw, mut mot, img, pdf, rl) = infer_zcode_model_knowledge(model_id);
-    if let Some(capabilities) = ecpa_model_catalog::find_model_capabilities(catalog, model_id) {
-        // A context/output limit of 0 means "unknown". Never propagate a
-        // non-positive value: ZCode validates both fields as positive integers and
-        // discards the whole personal provider config when one rule is invalid.
-        cw = cw.or(capabilities.context_window.filter(|value| *value > 0));
-        mot = mot.or(capabilities.max_output_tokens.filter(|value| *value > 0));
+    if let Some(cap) = ecpa_model_catalog::find_model_capabilities(catalog, model_id) {
+        cw = cw.or(cap.context_window.filter(|v| *v > 0));
+        mot = mot.or(cap.max_output_tokens.filter(|v| *v > 0));
     }
     (cw, mot, img, pdf, rl)
 }
 
 pub(crate) const ZCODE_CPA_REASONING_MAP: &str = "reasoningLevel == \"none\" || reasoningLevel == \"disabled\" ? {\"thinking\": {\"type\": \"disabled\"}} : {\"thinking\": {\"type\": \"adaptive\"}, \"output_config\": {\"effort\": reasoningLevel}}";
-
-/// ZCode requires `optionSpecs.maxOutputTokens` on manual model rules. When the
-/// value is unknown the writers fall back to this default instead of dropping the
-/// field: an omitted `maxOutputTokens` fails Zod validation of the whole
-/// provider config and makes ZCode discard every custom provider in memory.
 pub(crate) const ZCODE_MANUAL_MAX_OUTPUT_TOKENS_FALLBACK: u64 = 128_000;
-
-/// Manual model rules also require a positive `properties.contextWindow`. When the
-/// upstream catalog reports no limit (0 or unknown) the writer keeps the manual
-/// rule valid with this fallback instead of persisting a non-positive value.
 pub(crate) const ZCODE_MANUAL_CONTEXT_WINDOW_FALLBACK: u64 = 200_000;
-
-/// Manual model rules must carry a non-empty `reasoningLevel.values` list; this
-/// generic ladder keeps the rule valid when the catalog reports no levels.
 pub(crate) const ZCODE_MANUAL_REASONING_LEVELS_FALLBACK: [&str; 3] = ["low", "medium", "high"];
+const MAX_SUBAGENT_SCAN_DEPTH: usize = 8;
 
-/// ZCode rejects `reasoningLevel.values` when the list is empty or repeats a
-/// level, so trim, drop blanks and deduplicate before rendering a rule.
+/// ZCode rejects empty or duplicate `reasoningLevel.values`, so trim, drop blanks, and deduplicate.
 pub(crate) fn sanitize_reasoning_levels(levels: &[String]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut sanitized = Vec::with_capacity(levels.len());
-    for level in levels {
-        let level = level.trim();
-        if level.is_empty() || !seen.insert(level.to_string()) {
-            continue;
-        }
-        sanitized.push(level.to_string());
-    }
-    sanitized
+    let mut seen = HashSet::new();
+    levels
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && seen.insert(*s))
+        .map(str::to_string)
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -206,212 +140,151 @@ pub(crate) struct ZCodeSubagentConfigSnapshot {
     pub subagents: Vec<ZCodeSubagentItem>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ZCodeSubagentConfigSaveRequest {
-    pub default_subagent_model: Option<String>,
-    pub default_thought_level: Option<String>,
-    pub subagents: Vec<ZCodeSubagentItem>,
+type ZCodeSubagentConfigSaveRequest = ZCodeSubagentConfigSnapshot;
+
+fn str_list(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default()
 }
 
-fn parse_zcode_rule_properties(rule: &Value) -> (Option<u64>, Option<u64>, bool, bool, bool, bool, bool, bool) {
-    let properties = rule.get("config").and_then(|c| c.get("properties"));
-    let context_window = properties.and_then(|p| p.get("contextWindow")).and_then(Value::as_u64);
-    let max_output_tokens = rule.get("config").and_then(|c| c.get("optionSpecs"))
-        .and_then(|o| o.get("maxOutputTokens"))
-        .and_then(|m| m.get("max")).and_then(Value::as_u64)
-        .or_else(|| properties.and_then(|p| p.get("maxOutputTokens"))
-            .and_then(|m| m.get("max")).and_then(Value::as_u64))
-        .or_else(|| properties.and_then(|p| p.get("maxOutputTokens")).and_then(Value::as_u64));
-    let input_format = properties.and_then(|p| p.get("inputFormat"));
-    let supports_image = input_format.and_then(|f| f.get("supportsImage")).and_then(Value::as_bool).unwrap_or(true);
-    let supports_pdf = input_format.and_then(|f| f.get("supportsPdf")).and_then(Value::as_bool).unwrap_or(false);
-    let supports_video = input_format.and_then(|f| f.get("supportsVideo")).and_then(Value::as_bool).unwrap_or(false);
-    let supports_json = properties.and_then(|p| p.get("supportsJsonSchemaOutput")).and_then(Value::as_bool).unwrap_or(true);
-    let supports_search = properties.and_then(|p| p.get("supportsNativeWebSearch")).and_then(Value::as_bool).unwrap_or(true);
-    let supports_system = properties.and_then(|p| p.get("supportsMidConversationSystem")).and_then(Value::as_bool).unwrap_or(true);
-    (context_window, max_output_tokens, supports_image, supports_pdf, supports_video, supports_json, supports_search, supports_system)
+fn is_managed_rule(rule: &Value) -> bool {
+    rule.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)
 }
 
-fn parse_zcode_rule_reasoning(rule: &Value) -> (Option<Vec<String>>, Option<String>) {
-    let option_specs = rule.get("config").and_then(|c| c.get("optionSpecs"));
-    let reasoning = option_specs.and_then(|o| o.get("reasoningLevel"));
-    let values = reasoning.map(|r| {
-        r.get("values").and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>())
-            .unwrap_or_default()
-    });
+fn config_from_zcode_rule(rule: &Value, fallback: Option<&ZCodeModelConfig>, is_manual: bool, system_prompt: String) -> ZCodeModelConfig {
+    let (props, specs) = (rule.pointer("/config/properties"), rule.pointer("/config/optionSpecs"));
+    let input = props.and_then(|p| p.get("inputFormat"));
+    let flag = |obj: Option<&Value>, k: &str, d: bool| obj.and_then(|o| o.get(k)).and_then(Value::as_bool).unwrap_or(d);
+    let mot = specs.and_then(|o| o.pointer("/maxOutputTokens/max")).and_then(Value::as_u64)
+        .or_else(|| props.and_then(|p| p.pointer("/maxOutputTokens/max")).and_then(Value::as_u64))
+        .or_else(|| props.and_then(|p| p.get("maxOutputTokens")).and_then(Value::as_u64));
+    let reasoning = specs.and_then(|o| o.get("reasoningLevel"));
+    let rl = reasoning.map(|r| str_list(r.get("values")));
     let map = reasoning.and_then(|r| r.get("map")).and_then(Value::as_str)
-        .filter(|_| values.as_ref().is_some_and(|levels| !levels.is_empty()))
-        .map(String::from);
-    (values, map)
+        .filter(|_| rl.as_ref().is_some_and(|l| !l.is_empty())).map(String::from);
+    ZCodeModelConfig {
+        context_window: props.and_then(|p| p.get("contextWindow")).and_then(Value::as_u64).or_else(|| fallback.and_then(|d| d.context_window)),
+        max_output_tokens: mot.or_else(|| fallback.and_then(|d| d.max_output_tokens)),
+        supports_image: flag(input, "supportsImage", true),
+        supports_pdf: flag(input, "supportsPdf", false),
+        supports_video: flag(input, "supportsVideo", false),
+        supports_json_schema_output: flag(props, "supportsJsonSchemaOutput", true),
+        supports_native_web_search: flag(props, "supportsNativeWebSearch", true),
+        supports_mid_conversation_system: flag(props, "supportsMidConversationSystem", true),
+        reasoning_map: if rl.is_some() { map } else { fallback.and_then(|d| d.reasoning_map.clone()) },
+        reasoning_levels: rl.unwrap_or_else(|| fallback.map(|d| d.reasoning_levels.clone()).unwrap_or_default()),
+        is_manual,
+        system_prompt,
+    }
 }
 
 fn build_zcode_rule_object(model_id: &str, config: &ZCodeModelConfig, existing: Option<&Value>) -> Value {
-    let mut rule = existing.cloned().unwrap_or_else(|| serde_json::json!({}));
+    let mut rule = existing.cloned().unwrap_or_else(|| json!({}));
     let entry = rule.as_object_mut().expect("ZCode model rule must be an object");
-    entry.insert("providerId".into(), serde_json::json!(MANAGED_AGENT_PROVIDER_ID));
-    entry.insert("modelId".into(), serde_json::json!(model_id));
+    entry.insert("providerId".into(), json!(MANAGED_AGENT_PROVIDER_ID));
+    entry.insert("modelId".into(), json!(model_id));
     let cfg = ensure_json_object_entry(entry, "config");
-    let mut properties = cfg.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
-    if let Some(cw) = config.context_window.filter(|value| *value > 0) {
-        properties.insert("contextWindow".into(), serde_json::json!(cw));
-    } else if config.is_manual {
-        // Manual rules require a positive contextWindow in ZCode's schema.
-        properties.insert(
-            "contextWindow".into(),
-            serde_json::json!(ZCODE_MANUAL_CONTEXT_WINDOW_FALLBACK),
-        );
-    } else {
-        properties.remove("contextWindow");
+    let mut props = cfg.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
+    match config.context_window.filter(|v| *v > 0) {
+        Some(cw) => { props.insert("contextWindow".into(), json!(cw)); }
+        None if config.is_manual => { props.insert("contextWindow".into(), json!(ZCODE_MANUAL_CONTEXT_WINDOW_FALLBACK)); }
+        None => { props.remove("contextWindow"); }
     }
-    let input_format = ensure_json_object_entry(&mut properties, "inputFormat");
-    input_format.extend(serde_json::json!({
-        "supportsImage": config.supports_image,
-        "supportsPdf": config.supports_pdf,
-        "supportsVideo": config.supports_video,
-    }).as_object().unwrap().clone());
-    properties.insert("supportsJsonSchemaOutput".into(), serde_json::json!(config.supports_json_schema_output));
-    properties.insert("supportsNativeWebSearch".into(), serde_json::json!(config.supports_native_web_search));
-    properties.insert("supportsMidConversationSystem".into(), serde_json::json!(config.supports_mid_conversation_system));
-
-    let mut option_specs = cfg.get("optionSpecs").and_then(Value::as_object).cloned().unwrap_or_default();
-    if let Some(mot) = config.max_output_tokens.filter(|value| *value > 0) {
-        let mot_obj = ensure_json_object_entry(&mut option_specs, "maxOutputTokens");
-        mot_obj.insert("max".into(), serde_json::json!(mot));
-        mot_obj.remove("map");
-    } else if config.is_manual {
-        option_specs.insert(
-            "maxOutputTokens".into(),
-            serde_json::json!({ "max": ZCODE_MANUAL_MAX_OUTPUT_TOKENS_FALLBACK }),
-        );
-    } else {
-        option_specs.remove("maxOutputTokens");
+    let input = ensure_json_object_entry(&mut props, "inputFormat");
+    for (k, v) in [("supportsImage", config.supports_image), ("supportsPdf", config.supports_pdf), ("supportsVideo", config.supports_video)] {
+        input.insert(k.into(), json!(v));
     }
-    let mut reasoning_levels = sanitize_reasoning_levels(&config.reasoning_levels);
-    if reasoning_levels.is_empty() && config.is_manual {
-        reasoning_levels = ZCODE_MANUAL_REASONING_LEVELS_FALLBACK.iter().map(|level| (*level).to_string()).collect();
+    for (k, v) in [
+        ("supportsJsonSchemaOutput", config.supports_json_schema_output),
+        ("supportsNativeWebSearch", config.supports_native_web_search),
+        ("supportsMidConversationSystem", config.supports_mid_conversation_system),
+    ] {
+        props.insert(k.into(), json!(v));
     }
-    if reasoning_levels.is_empty() {
-        option_specs.remove("reasoningLevel");
-    } else {
-        let mut rl = option_specs.get("reasoningLevel").and_then(Value::as_object).cloned().unwrap_or_default();
-        rl.insert("values".into(), serde_json::json!(reasoning_levels));
-        if let Some(ref m) = config.reasoning_map {
-            rl.insert("map".into(), serde_json::json!(m));
-        } else {
-            rl.insert("map".into(), serde_json::json!(ZCODE_CPA_REASONING_MAP));
+    let mut specs = cfg.get("optionSpecs").and_then(Value::as_object).cloned().unwrap_or_default();
+    match config.max_output_tokens.filter(|v| *v > 0) {
+        Some(mot) => {
+            let m = ensure_json_object_entry(&mut specs, "maxOutputTokens");
+            m.insert("max".into(), json!(mot));
+            m.remove("map");
         }
-        option_specs.insert("reasoningLevel".into(), Value::Object(rl));
+        None if config.is_manual => { specs.insert("maxOutputTokens".into(), json!({ "max": ZCODE_MANUAL_MAX_OUTPUT_TOKENS_FALLBACK })); }
+        None => { specs.remove("maxOutputTokens"); }
     }
-
-    cfg.insert("properties".into(), Value::Object(properties));
-    if !option_specs.is_empty() {
-        cfg.insert("optionSpecs".into(), Value::Object(option_specs));
+    let mut levels = sanitize_reasoning_levels(&config.reasoning_levels);
+    if levels.is_empty() && config.is_manual {
+        levels = ZCODE_MANUAL_REASONING_LEVELS_FALLBACK.iter().map(|s| (*s).into()).collect();
+    }
+    if levels.is_empty() {
+        specs.remove("reasoningLevel");
     } else {
-        cfg.remove("optionSpecs");
+        let rl = ensure_json_object_entry(&mut specs, "reasoningLevel");
+        rl.insert("values".into(), json!(levels));
+        rl.insert("map".into(), json!(config.reasoning_map.as_deref().unwrap_or(ZCODE_CPA_REASONING_MAP)));
     }
-    if config.is_manual {
-        cfg.insert("enabled".into(), serde_json::json!(true));
-    }
-
+    cfg.insert("properties".into(), Value::Object(props));
+    if specs.is_empty() { cfg.remove("optionSpecs"); } else { cfg.insert("optionSpecs".into(), Value::Object(specs)); }
+    if config.is_manual { cfg.insert("enabled".into(), json!(true)); }
     rule
+}
+
+fn extract_managed_rules(model_rules: &Value, key: &str) -> HashMap<String, Value> {
+    model_rules.get(key).and_then(Value::as_array).into_iter().flatten()
+        .filter(|r| is_managed_rule(r))
+        .filter_map(|r| Some((r.get("modelId")?.as_str()?.to_string(), r.clone())))
+        .collect()
 }
 
 pub fn zcode_editor_snapshot(
     home: &Path,
     available_models: &[AgentModelOption],
 ) -> Result<ZCodeCatalogEditorSnapshot, String> {
-    let config_dir = zcode_config_directory(home);
-    let path = config_dir.join(ZCODE_PROVIDER_CONFIG_FILE);
-
-    let (root_opt, configured) = if path.is_file() {
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read ZCode provider configuration: {e}"))?;
-        let root = parse_agent_json_object(Some(&text), "ZCode provider_config.json")?;
-        let is_configured = root.get("config")
-            .and_then(|c| c.get("providerConfigRules"))
-            .and_then(|r| r.get("providerRules"))
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().any(|p| p.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)))
-            .unwrap_or(false);
-        (Some(root), is_configured)
+    let path = zcode_config_directory(home).join(ZCODE_PROVIDER_CONFIG_FILE);
+    let root_opt = if path.is_file() {
+        let text = fs::read_to_string(&path).map_err(|e| format!("Failed to read ZCode provider configuration: {e}"))?;
+        Some(parse_agent_json_object(Some(&text), "ZCode provider_config.json")?)
     } else {
-        (None, false)
+        None
     };
 
-    let mut personal_model_ids: Vec<String> = Vec::new();
-    let mut has_personal_model_ids = false;
-    let mut model_order: Vec<String> = Vec::new();
-    let mut default_model: Option<String> = None;
-    let mut manual_rules: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
-    let mut provider_rules: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let cfg = root_opt.as_ref().and_then(|r| r.get("config"));
+    let managed_provider = cfg
+        .and_then(|c| c.get("providerConfigRules"))
+        .and_then(|r| r.get("providerRules"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|p| is_managed_rule(p)));
+    let configured = managed_provider.is_some();
+    let default_model = cfg
+        .and_then(|c| c.get("defaultModelSelection"))
+        .and_then(|d| d.get("modelId"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let pcfg = managed_provider.and_then(|m| m.get("config"));
+    let has_personal_model_ids = pcfg.and_then(|c| c.get("personalModelIds")).and_then(Value::as_array).is_some();
+    let personal_model_ids = str_list(pcfg.and_then(|c| c.get("personalModelIds")));
+    let mut model_order = str_list(pcfg.and_then(|c| c.get("modelOrder")));
+    let mrules = cfg.and_then(|c| c.get("modelConfigRules"));
+    let manual_rules = mrules.map(|m| extract_managed_rules(m, "manualProviderModelRules")).unwrap_or_default();
+    let provider_rules = mrules.map(|m| extract_managed_rules(m, "providerModelRules")).unwrap_or_default();
 
-    if let Some(ref root) = root_opt {
-        if let Some(cfg) = root.get("config") {
-            if let Some(dm) = cfg.get("defaultModelSelection").and_then(|d| d.get("modelId")).and_then(Value::as_str) {
-                default_model = Some(dm.to_string());
-            }
-            if let Some(rules) = cfg.get("providerConfigRules").and_then(|p| p.get("providerRules")).and_then(Value::as_array) {
-                if let Some(managed) = rules.iter().find(|p| p.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)) {
-                    if let Some(pcfg) = managed.get("config") {
-                        if let Some(pids) = pcfg.get("personalModelIds").and_then(Value::as_array) {
-                            has_personal_model_ids = true;
-                            personal_model_ids = pids.iter().filter_map(Value::as_str).map(String::from).collect();
-                        }
-                        if let Some(morder) = pcfg.get("modelOrder").and_then(Value::as_array) {
-                            model_order = morder.iter().filter_map(Value::as_str).map(String::from).collect();
-                        }
-                    }
-                }
-            }
-            if let Some(mrules) = cfg.get("modelConfigRules") {
-                if let Some(arr) = mrules.get("manualProviderModelRules").and_then(Value::as_array) {
-                    for r in arr {
-                        if r.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID) {
-                            if let Some(mid) = r.get("modelId").and_then(Value::as_str) {
-                                manual_rules.insert(mid.to_string(), r.clone());
-                            }
-                        }
-                    }
-                }
-                if let Some(arr) = mrules.get("providerModelRules").and_then(Value::as_array) {
-                    for r in arr {
-                        if r.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID) {
-                            if let Some(mid) = r.get("modelId").and_then(Value::as_str) {
-                                provider_rules.insert(mid.to_string(), r.clone());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut editor_models = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
-    let (default_system_prompt, model_prompt_overrides) = zcode_model_system_prompts_for_editor(home);
-
+    let (default_prompt, prompt_overrides) = zcode_model_system_prompts_for_editor(home);
     let catalog = ecpa_model_catalog::load_model_capabilities_snapshot();
+    let mut seen_ids = HashSet::new();
+    let mut editor_models = Vec::new();
+
     for option in available_models {
         seen_ids.insert(option.name.clone());
-        let (inferred_cw, inferred_mot, inferred_img, inferred_pdf, inferred_rl) = infer_zcode_model_knowledge_with_catalog(&option.name, &catalog);
-
-        let effective_default_cw = match option.context_window {
+        let (inferred_cw, inferred_mot, img, pdf, inferred_rl) =
+            infer_zcode_model_knowledge_with_catalog(&option.name, &catalog);
+        let cw = match option.context_window {
             Some(500_000) | None => inferred_cw.or(option.context_window),
-            Some(cw) => Some(cw).or(inferred_cw),
+            some => some,
         };
-
-        let model_system_prompt = model_prompt_overrides
-            .get(&option.name)
-            .cloned()
-            .unwrap_or_else(|| default_system_prompt.clone());
-
-        let default_config = ZCodeModelConfig {
-            context_window: effective_default_cw,
+        let prompt = prompt_overrides.get(&option.name).cloned().unwrap_or_else(|| default_prompt.clone());
+        let defaults = ZCodeModelConfig {
+            context_window: cw,
             max_output_tokens: inferred_mot,
-            supports_image: inferred_img,
-            supports_pdf: inferred_pdf,
+            supports_image: img,
+            supports_pdf: pdf,
             supports_video: false,
             supports_json_schema_output: true,
             supports_native_web_search: true,
@@ -419,129 +292,63 @@ pub fn zcode_editor_snapshot(
             reasoning_levels: if inferred_rl.is_empty() { option.reasoning_levels.clone() } else { inferred_rl },
             reasoning_map: Some(ZCODE_CPA_REASONING_MAP.to_string()),
             is_manual: false,
-            system_prompt: default_system_prompt.clone(),
+            system_prompt: default_prompt.clone(),
         };
-
-        let configuration = if let Some(manual_rule) = manual_rules.get(&option.name) {
-            let (cw, mot, img, pdf, vid, json_out, search, sys) = parse_zcode_rule_properties(manual_rule);
-            let (rl, map) = parse_zcode_rule_reasoning(manual_rule);
-            let effective_cw = cw.or(default_config.context_window);
-            ZCodeModelConfig {
-                context_window: effective_cw,
-                max_output_tokens: mot.or(default_config.max_output_tokens),
-                supports_image: img,
-                supports_pdf: pdf,
-                supports_video: vid,
-                supports_json_schema_output: json_out,
-                supports_native_web_search: search,
-                supports_mid_conversation_system: sys,
-                reasoning_map: if rl.is_some() { map } else { default_config.reasoning_map.clone() },
-                reasoning_levels: rl.unwrap_or_else(|| default_config.reasoning_levels.clone()),
-                is_manual: true,
-                system_prompt: model_system_prompt,
-            }
-        } else if let Some(prov_rule) = provider_rules.get(&option.name) {
-            let (cw, mot, img, pdf, vid, json_out, search, sys) = parse_zcode_rule_properties(prov_rule);
-            let (rl, map) = parse_zcode_rule_reasoning(prov_rule);
-            let effective_cw = cw.or(default_config.context_window);
-            ZCodeModelConfig {
-                context_window: effective_cw,
-                max_output_tokens: mot.or(default_config.max_output_tokens),
-                supports_image: img,
-                supports_pdf: pdf,
-                supports_video: vid,
-                supports_json_schema_output: json_out,
-                supports_native_web_search: search,
-                supports_mid_conversation_system: sys,
-                reasoning_map: if rl.is_some() { map } else { default_config.reasoning_map.clone() },
-                reasoning_levels: rl.unwrap_or_else(|| default_config.reasoning_levels.clone()),
-                is_manual: false,
-                system_prompt: model_system_prompt,
-            }
+        let configuration = if let Some(rule) = manual_rules.get(&option.name) {
+            config_from_zcode_rule(rule, Some(&defaults), true, prompt)
+        } else if let Some(rule) = provider_rules.get(&option.name) {
+            config_from_zcode_rule(rule, Some(&defaults), false, prompt)
         } else {
-            ZCodeModelConfig {
-                system_prompt: model_system_prompt,
-                ..default_config.clone()
-            }
+            ZCodeModelConfig { system_prompt: prompt, ..defaults.clone() }
         };
+        let enabled = !has_personal_model_ids || personal_model_ids.contains(&option.name);
+        editor_models.push(ZCodeCatalogEditorModel { id: option.name.clone(), enabled, configuration, defaults });
+    }
 
-        let enabled = if !has_personal_model_ids {
-            true
-        } else {
-            personal_model_ids.contains(&option.name)
-        };
-
+    for (mid, rule) in &manual_rules {
+        if seen_ids.contains(mid) { continue; }
+        let prompt = prompt_overrides.get(mid).cloned().unwrap_or_else(|| default_prompt.clone());
+        let configuration = config_from_zcode_rule(rule, None, true, prompt);
+        let defaults = ZCodeModelConfig { system_prompt: default_prompt.clone(), ..configuration.clone() };
         editor_models.push(ZCodeCatalogEditorModel {
-            id: option.name.clone(),
-            enabled,
+            id: mid.clone(),
+            enabled: personal_model_ids.contains(mid),
             configuration,
-            defaults: default_config,
+            defaults,
         });
     }
 
-    for (mid, manual_rule) in &manual_rules {
-        if !seen_ids.contains(mid) {
-            let (cw, mot, img, pdf, vid, json_out, search, sys) = parse_zcode_rule_properties(manual_rule);
-            let (rl, map) = parse_zcode_rule_reasoning(manual_rule);
-            let model_prompt = model_prompt_overrides
-                .get(mid)
-                .cloned()
-                .unwrap_or_else(|| default_system_prompt.clone());
-            let cfg = ZCodeModelConfig {
-                context_window: cw,
-                max_output_tokens: mot,
-                supports_image: img,
-                supports_pdf: pdf,
-                supports_video: vid,
-                supports_json_schema_output: json_out,
-                supports_native_web_search: search,
-                supports_mid_conversation_system: sys,
-                reasoning_levels: rl.unwrap_or_default(),
-                reasoning_map: map.clone(),
-                is_manual: true,
-                system_prompt: model_prompt,
-            };
-            let defaults_cfg = ZCodeModelConfig {
-                system_prompt: default_system_prompt.clone(),
-                ..cfg.clone()
-            };
-            let enabled = personal_model_ids.contains(mid);
-            editor_models.push(ZCodeCatalogEditorModel {
-                id: mid.clone(),
-                enabled,
-                configuration: cfg,
-                defaults: defaults_cfg,
-            });
-        }
-    }
-
     if !model_order.is_empty() {
-        let order_map: std::collections::HashMap<&str, usize> = model_order
-            .iter()
-            .enumerate()
-            .map(|(i, name)| (name.as_str(), i))
-            .collect();
+        let order_map: HashMap<&str, usize> = model_order.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
         editor_models.sort_by_key(|m| order_map.get(m.id.as_str()).copied().unwrap_or(usize::MAX));
     }
-
-    let final_model_order = if model_order.is_empty() {
-        editor_models.iter().map(|m| m.id.clone()).collect()
+    if model_order.is_empty() {
+        model_order = editor_models.iter().map(|m| m.id.clone()).collect();
     } else {
-        let mut order = model_order;
         for m in &editor_models {
-            if !order.contains(&m.id) {
-                order.push(m.id.clone());
-            }
+            if !model_order.contains(&m.id) { model_order.push(m.id.clone()); }
         }
-        order
-    };
+    }
 
-    Ok(ZCodeCatalogEditorSnapshot {
-        models: editor_models,
-        model_order: final_model_order,
-        default_model,
-        configured,
-    })
+    Ok(ZCodeCatalogEditorSnapshot { models: editor_models, model_order, default_model, configured })
+}
+
+fn replace_managed_model_rules(
+    sec: &mut Map<String, Value>,
+    key: &str,
+    requested_ids: &HashSet<&str>,
+    additions: Vec<Value>,
+) -> Result<(), String> {
+    let arr = sec
+        .entry(key)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| format!("{key} must be an array"))?;
+    arr.retain(|r| {
+        !is_managed_rule(r) || !r.get("modelId").and_then(Value::as_str).is_some_and(|id| requested_ids.contains(id))
+    });
+    arr.extend(additions);
+    Ok(())
 }
 
 pub(crate) fn save_zcode_editor(
@@ -550,40 +357,34 @@ pub(crate) fn save_zcode_editor(
     request: ZCodeCatalogEditorSaveRequest,
 ) -> Result<ZCodeCatalogEditorSnapshot, String> {
     let config_dir = zcode_config_directory(home);
-    fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("Failed to create ZCode config directory: {e}"))?;
+    fs::create_dir_all(&config_dir).map_err(|e| format!("Failed to create ZCode config directory: {e}"))?;
     let path = config_dir.join(ZCODE_PROVIDER_CONFIG_FILE);
 
     let mut root = if path.is_file() {
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read ZCode provider configuration: {e}"))?;
+        let text = fs::read_to_string(&path).map_err(|e| format!("Failed to read ZCode provider configuration: {e}"))?;
         parse_agent_json_object(Some(&text), "ZCode provider_config.json")?
     } else {
-        let mut base = Map::new();
-        base.insert("schemaVersion".into(), serde_json::json!(1));
-        base.insert("config".into(), serde_json::json!({
-            "providerOrder": [MANAGED_AGENT_PROVIDER_ID],
-            "providerConfigRules": {
-                "providerRules": []
-            },
-            "modelConfigRules": {
-                "providerModelRules": [],
-                "manualProviderModelRules": []
+        json!({
+            "schemaVersion": 1,
+            "config": {
+                "providerOrder": [MANAGED_AGENT_PROVIDER_ID],
+                "providerConfigRules": { "providerRules": [] },
+                "modelConfigRules": { "providerModelRules": [], "manualProviderModelRules": [] }
             }
-        }));
-        base
+        })
+        .as_object()
+        .unwrap()
+        .clone()
     };
 
     let config = ensure_json_object_entry(&mut root, "config");
-    let provider_rules_sec = ensure_json_object_entry(config, "providerConfigRules");
-    let rules = provider_rules_sec
+    let rules = ensure_json_object_entry(config, "providerConfigRules")
         .entry("providerRules")
-        .or_insert_with(|| serde_json::json!([]))
+        .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or("ZCode providerRules must be an array")?;
-
-    let managed_index = rules.iter().position(|r| r.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID));
-    let mut managed = managed_index.and_then(|idx| rules.get(idx)).cloned().unwrap_or_else(|| serde_json::json!({
+    let managed_idx = rules.iter().position(is_managed_rule);
+    let mut managed = managed_idx.and_then(|i| rules.get(i)).cloned().unwrap_or_else(|| json!({
         "providerId": MANAGED_AGENT_PROVIDER_ID,
         "providerName": "EasyCLIProxyAPI",
         "enabled": true,
@@ -593,275 +394,171 @@ pub(crate) fn save_zcode_editor(
             "api": { "type": "anthropic-messages", "baseUrl": "" }
         }
     }));
-    let managed_obj = managed.as_object_mut().ok_or("ZCode managed provider must be an object")?;
-    let provider_cfg = ensure_json_object_entry(managed_obj, "config");
+    let pcfg = ensure_json_object_entry(
+        managed.as_object_mut().ok_or("ZCode managed provider must be an object")?,
+        "config",
+    );
 
-    let requested_ids = request.models.iter().map(|model| model.id.as_str())
-        .collect::<std::collections::HashSet<_>>();
-    // The request carries the complete current catalog, so ids that are absent
-    // from it are disabled or deleted models and must not be kept alive.
-    let enabled_id_strings: Vec<String> = request
-        .models
-        .iter()
-        .filter(|m| m.enabled)
-        .map(|m| m.id.clone())
-        .collect();
-    let enabled_ids: Vec<Value> = enabled_id_strings
-        .iter()
-        .map(|id| serde_json::json!(id))
-        .collect();
-    provider_cfg.insert("personalModelIds".into(), Value::Array(enabled_ids));
-    let order_ids: Vec<Value> = request.model_order.iter().map(|id| serde_json::json!(id)).collect();
-    provider_cfg.insert("modelOrder".into(), Value::Array(order_ids));
-
-    if let Some(idx) = managed_index {
-        rules[idx] = managed;
-    } else {
-        rules.push(managed);
+    let requested_ids: HashSet<&str> = request.models.iter().map(|m| m.id.as_str()).collect();
+    let enabled_ids: Vec<String> = request.models.iter().filter(|m| m.enabled).map(|m| m.id.clone()).collect();
+    pcfg.insert("personalModelIds".into(), json!(enabled_ids));
+    pcfg.insert("modelOrder".into(), json!(request.model_order));
+    match managed_idx {
+        Some(idx) => rules[idx] = managed,
+        None => rules.push(managed),
     }
 
-    if !enabled_id_strings.is_empty() {
-        let needs_default_fallback = config
-            .get("defaultModelSelection")
-            .is_some_and(|selection| {
-                selection.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)
-                    && selection
-                        .get("modelId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| !enabled_id_strings.iter().any(|enabled| enabled == id))
-            });
-        if needs_default_fallback {
-            let next_default = request
-                .model_order
-                .iter()
-                .find(|id| enabled_id_strings.iter().any(|enabled| enabled == *id))
-                .unwrap_or(&enabled_id_strings[0]);
-            config.insert(
-                "defaultModelSelection".into(),
-                serde_json::json!({
-                    "providerId": MANAGED_AGENT_PROVIDER_ID,
-                    "modelId": next_default,
-                }),
-            );
-        }
+    if !enabled_ids.is_empty()
+        && config.get("defaultModelSelection").is_some_and(|sel| {
+            is_managed_rule(sel)
+                && sel.get("modelId").and_then(Value::as_str).is_some_and(|id| !enabled_ids.iter().any(|e| e == id))
+        })
+    {
+        let next = request.model_order.iter().find(|id| enabled_ids.contains(id)).unwrap_or(&enabled_ids[0]);
+        config.insert("defaultModelSelection".into(), json!({ "providerId": MANAGED_AGENT_PROVIDER_ID, "modelId": next }));
     }
 
-    let mut new_provider_rules = Vec::new();
-    let mut new_manual_rules = Vec::new();
-    let existing_rules = config.get("modelConfigRules").into_iter()
-        .flat_map(|section| ["providerModelRules", "manualProviderModelRules"].into_iter()
-            .filter_map(|key| section.get(key).and_then(Value::as_array)))
-        .flatten()
-        .filter(|rule| rule.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID))
-        .filter_map(|rule| Some((rule.get("modelId")?.as_str()?.to_string(), rule.clone())))
-        .collect::<std::collections::HashMap<_, _>>();
+    let existing_rules: HashMap<String, Value> = config
+        .get("modelConfigRules")
+        .into_iter()
+        .flat_map(|s| ["providerModelRules", "manualProviderModelRules"].into_iter().flat_map(|k| extract_managed_rules(s, k)))
+        .collect();
+    let (mut new_provider, mut new_manual) = (Vec::new(), Vec::new());
     for model in &request.models {
-        let rule_obj = build_zcode_rule_object(&model.id, &model.configuration, existing_rules.get(&model.id));
-        if model.configuration.is_manual {
-            new_manual_rules.push(rule_obj);
-        } else {
-            new_provider_rules.push(rule_obj);
-        }
+        let obj = build_zcode_rule_object(&model.id, &model.configuration, existing_rules.get(&model.id));
+        if model.configuration.is_manual { new_manual.push(obj); } else { new_provider.push(obj); }
     }
-
     let model_rules_sec = ensure_json_object_entry(config, "modelConfigRules");
-    {
-        let provider_model_rules = model_rules_sec
-            .entry("providerModelRules")
-            .or_insert_with(|| serde_json::json!([]))
-            .as_array_mut()
-            .ok_or("providerModelRules must be an array")?;
-        provider_model_rules.retain(|r| {
-            r.get("providerId").and_then(Value::as_str) != Some(MANAGED_AGENT_PROVIDER_ID)
-                || !r.get("modelId").and_then(Value::as_str).map(|id| requested_ids.contains(id)).unwrap_or(false)
-        });
-        provider_model_rules.extend(new_provider_rules);
-    }
-    {
-        let manual_model_rules = model_rules_sec
-            .entry("manualProviderModelRules")
-            .or_insert_with(|| serde_json::json!([]))
-            .as_array_mut()
-            .ok_or("manualProviderModelRules must be an array")?;
-        manual_model_rules.retain(|r| {
-            r.get("providerId").and_then(Value::as_str) != Some(MANAGED_AGENT_PROVIDER_ID)
-                || !r.get("modelId").and_then(Value::as_str).map(|id| requested_ids.contains(id)).unwrap_or(false)
-        });
-        manual_model_rules.extend(new_manual_rules);
-    }
+    replace_managed_model_rules(model_rules_sec, "providerModelRules", &requested_ids, new_provider)?;
+    replace_managed_model_rules(model_rules_sec, "manualProviderModelRules", &requested_ids, new_manual)?;
 
     let rendered = render_agent_json(root, "ZCode provider configuration")?;
-    fs::write(&path, rendered)
-        .map_err(|e| format!("Failed to save ZCode provider configuration: {e}"))?;
-
+    fs::write(&path, rendered).map_err(|e| format!("Failed to save ZCode provider configuration: {e}"))?;
     zcode_editor_snapshot(home, available_models)
 }
 
-fn parse_subagent_markdown(file_path: &Path) -> Option<ZCodeSubagentItem> {
-    let content = fs::read_to_string(file_path).ok()?;
-    let prefix_len = if content.starts_with("---\r\n") {
-        5
-    } else if content.starts_with("---\n") {
-        4
+fn split_frontmatter(content: &str) -> Option<(&'static str, &str, &str)> {
+    let (nl, rest) = if let Some(r) = content.strip_prefix("---\r\n") {
+        ("\r\n", r)
+    } else if let Some(r) = content.strip_prefix("---\n") {
+        ("\n", r)
     } else {
         return None;
     };
-    let rest = &content[prefix_len..];
-    let (end_idx, sep_len) = if let Some(idx) = rest.find("\r\n---") {
-        (idx, 5)
-    } else if let Some(idx) = rest.find("\n---") {
-        (idx, 4)
-    } else {
-        return None;
-    };
-    let frontmatter = &rest[..end_idx];
-    let after_sep = &rest[end_idx + sep_len..];
-    let body_text = after_sep
+    let end_idx = rest.find("\r\n---").or_else(|| rest.find("\n---"))?;
+    Some((nl, &rest[..end_idx], &rest[end_idx..]))
+}
+
+fn subagent_body_text(tail: &str) -> String {
+    let after_fence = tail.strip_prefix("\r\n---").or_else(|| tail.strip_prefix("\n---")).unwrap_or(tail);
+    after_fence
         .strip_prefix("\r\n")
-        .or_else(|| after_sep.strip_prefix('\n'))
-        .unwrap_or(after_sep)
+        .or_else(|| after_fence.strip_prefix('\n'))
+        .unwrap_or(after_fence)
         .trim()
-        .to_string();
+        .replace("\r\n", "\n")
+}
 
+fn unquote_fm(s: &str) -> &str {
+    s.trim().trim_matches('"').trim_matches('\'')
+}
+
+fn parse_subagent_markdown_str(file_path: &Path, content: &str) -> Option<ZCodeSubagentItem> {
+    let (_, frontmatter, tail) = split_frontmatter(content)?;
     let mut name = file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-    let mut description = String::new();
-    let mut model: Option<String> = None;
-    let mut thought_level: Option<String> = None;
-    let mut tools: Vec<String> = Vec::new();
-
+    let (mut description, mut model, mut thought_level, mut tools) = (String::new(), None, None, Vec::new());
     for line in frontmatter.lines() {
-        let trimmed = line.trim();
-        if let Some(val) = trimmed.strip_prefix("name:") {
-            let v = val.trim().trim_matches('"').trim_matches('\'');
-            if !v.is_empty() { name = v.to_string(); }
-        } else if let Some(val) = trimmed.strip_prefix("description:") {
-            let v = val.trim().trim_matches('"').trim_matches('\'');
-            description = v.to_string();
-        } else if let Some(val) = trimmed.strip_prefix("model:") {
-            let v = val.trim().trim_matches('"').trim_matches('\'');
-            // Report the literal value: the editor needs to tell a pinned model apart from
-            // "inherit", and the save path only writes when something actually changed.
-            if !v.is_empty() { model = Some(v.to_string()); }
-        } else if let Some(val) = trimmed.strip_prefix("thoughtLevel:") {
-            let v = val.trim().trim_matches('"').trim_matches('\'');
-            if !v.is_empty() { thought_level = Some(v.to_string()); }
-        } else if let Some(val) = trimmed.strip_prefix("tools:") {
-            let v = val.trim().trim_matches('[').trim_matches(']');
-            tools = v.split(',').map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string()).filter(|s| !s.is_empty()).collect();
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("name:").map(unquote_fm).filter(|v| !v.is_empty()) {
+            name = v.into();
+        } else if let Some(v) = t.strip_prefix("description:") {
+            description = unquote_fm(v).into();
+        } else if let Some(v) = t.strip_prefix("model:").map(unquote_fm).filter(|v| !v.is_empty()) {
+            model = Some(v.into());
+        } else if let Some(v) = t.strip_prefix("thoughtLevel:").map(unquote_fm).filter(|v| !v.is_empty()) {
+            thought_level = Some(v.into());
+        } else if let Some(v) = t.strip_prefix("tools:") {
+            tools = v.trim().trim_matches(['[', ']']).split(',').map(unquote_fm).filter(|s| !s.is_empty()).map(String::from).collect();
         }
     }
-
     Some(ZCodeSubagentItem {
-        name,
-        description,
-        file_path: file_path.to_string_lossy().to_string(),
-        model,
-        thought_level,
-        tools,
-        system_prompt: Some(body_text),
+        name, description, file_path: file_path.to_string_lossy().to_string(),
+        model, thought_level, tools, system_prompt: Some(subagent_body_text(tail)),
     })
+}
+
+fn collect_md_subagents(dir: &Path, out: &mut Vec<ZCodeSubagentItem>, seen: &mut HashSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue; };
+        if ft.is_symlink() || !ft.is_file() { continue; }
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("md") && seen.insert(p.clone()) {
+            if let Some(item) = fs::read_to_string(&p).ok().and_then(|c| parse_subagent_markdown_str(&p, &c)) {
+                out.push(item);
+            }
+        }
+    }
+}
+
+fn collect_subagents_from_cache(dir: &Path, out: &mut Vec<ZCodeSubagentItem>, seen: &mut HashSet<PathBuf>) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+        return;
+    }
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((current, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&current) else { continue; };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue; };
+            if ft.is_symlink() || !ft.is_dir() { continue; }
+            let p = entry.path();
+            if p.file_name().and_then(|s| s.to_str()) == Some("agents") {
+                collect_md_subagents(&p, out, seen);
+            } else if depth < MAX_SUBAGENT_SCAN_DEPTH {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
 }
 
 pub(crate) fn zcode_subagent_snapshot(home: &Path) -> Result<ZCodeSubagentConfigSnapshot, String> {
     let config_dir = zcode_config_directory(home);
-    let settings_path = config_dir.join("setting.json");
+    let settings_val = fs::read_to_string(config_dir.join("setting.json"))
+        .ok()
+        .and_then(|c| serde_json::from_str::<Value>(&c).ok());
+    let read_setting = |key: &str| {
+        settings_val.as_ref().and_then(|v| v.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)
+    };
 
-    let mut default_subagent_model = None;
-    let mut default_thought_level = None;
-
-    if settings_path.is_file() {
-        if let Ok(content) = fs::read_to_string(&settings_path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&content) {
-                if let Some(m) = val.get("defaultSubagentModel").and_then(Value::as_str) {
-                    if !m.is_empty() { default_subagent_model = Some(m.to_string()); }
-                }
-                if let Some(tl) = val.get("defaultThoughtLevel").and_then(Value::as_str) {
-                    if !tl.is_empty() { default_thought_level = Some(tl.to_string()); }
-                }
-            }
-        }
-    }
-
-    let mut subagents = Vec::new();
-    let mut seen_paths = std::collections::HashSet::new();
-
-    let mut candidate_dirs = Vec::new();
+    let mut roots = Vec::new();
     if agent_config_directory("zcode").is_some() {
-        let root = if config_dir.file_name().is_some_and(|name| name == "v2") {
+        let root = if config_dir.file_name().is_some_and(|n| n == "v2") {
             config_dir.parent().unwrap_or(&config_dir)
         } else {
             &config_dir
         };
-        candidate_dirs.extend([root.join("agents"), root.join("cli/plugins/cache"), root.join("skills")]);
+        roots.push(root.to_path_buf());
     } else {
-        if let Some(base) = zcode_data_base_dir(home) {
-            candidate_dirs.push(base.join(".zcode/agents"));
-            candidate_dirs.push(base.join(".zcode/cli/plugins/cache"));
-            candidate_dirs.push(base.join(".zcode/skills"));
-        }
-        candidate_dirs.push(home.join(".zcode/agents"));
-        candidate_dirs.push(home.join(".zcode/cli/plugins/cache"));
-        candidate_dirs.push(home.join(".zcode/skills"));
+        if let Some(base) = zcode_data_base_dir(home) { roots.push(base.join(".zcode")); }
+        roots.push(home.join(".zcode"));
     }
 
-    for dir in candidate_dirs {
-        if !dir.is_dir() { continue; }
-        if dir.ends_with("cache") || dir.ends_with("skills") {
-            collect_subagents_from_cache(&dir, &mut subagents, &mut seen_paths);
-        } else {
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.extension().and_then(|s| s.to_str()) == Some("md") {
-                        if seen_paths.insert(p.clone()) {
-                            if let Some(item) = parse_subagent_markdown(&p) {
-                                subagents.push(item);
-                            }
-                        }
-                    }
-                }
-            }
+    let (mut subagents, mut seen) = (Vec::new(), HashSet::new());
+    for root in roots {
+        let agents = root.join("agents");
+        if fs::symlink_metadata(&agents).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            collect_md_subagents(&agents, &mut subagents, &mut seen);
+        }
+        for sub in ["cli/plugins/cache", "skills"] {
+            collect_subagents_from_cache(&root.join(sub), &mut subagents, &mut seen);
         }
     }
 
     Ok(ZCodeSubagentConfigSnapshot {
-        default_subagent_model,
-        default_thought_level,
+        default_subagent_model: read_setting("defaultSubagentModel"),
+        default_thought_level: read_setting("defaultThoughtLevel"),
         subagents,
     })
-}
-
-fn collect_subagents_from_cache(
-    dir: &Path,
-    subagents: &mut Vec<ZCodeSubagentItem>,
-    seen_paths: &mut std::collections::HashSet<PathBuf>,
-) {
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        if let Ok(entries) = fs::read_dir(&current) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    if p.file_name().and_then(|s| s.to_str()) == Some("agents") {
-                        if let Ok(agent_entries) = fs::read_dir(&p) {
-                            for agent_entry in agent_entries.flatten() {
-                                let ap = agent_entry.path();
-                                if ap.extension().and_then(|s| s.to_str()) == Some("md") {
-                                    if seen_paths.insert(ap.clone()) {
-                                        if let Some(item) = parse_subagent_markdown(&ap) {
-                                            subagents.push(item);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        stack.push(p);
-                    }
-                }
-            }
-        }
-    }
 }
 
 pub(crate) fn save_zcode_subagent_config_inner(
@@ -870,44 +567,37 @@ pub(crate) fn save_zcode_subagent_config_inner(
 ) -> Result<ZCodeSubagentConfigSnapshot, String> {
     let config_dir = zcode_config_directory(home);
     let settings_path = config_dir.join("setting.json");
-
     let mut val = if settings_path.is_file() {
-        let content = fs::read_to_string(&settings_path)
-            .map_err(|e| format!("Failed to read ZCode settings: {e}"))?;
-        serde_json::from_str::<Value>(&content)
-            .map_err(|e| format!("Failed to parse ZCode settings: {e}"))?
+        let content = fs::read_to_string(&settings_path).map_err(|e| format!("Failed to read ZCode settings: {e}"))?;
+        serde_json::from_str::<Value>(&content).map_err(|e| format!("Failed to parse ZCode settings: {e}"))?
     } else {
-        fs::create_dir_all(&config_dir)
-            .map_err(|e| format!("Failed to create ZCode config directory: {e}"))?;
-        serde_json::json!({})
+        fs::create_dir_all(&config_dir).map_err(|e| format!("Failed to create ZCode config directory: {e}"))?;
+        json!({})
     };
-    let obj = val.as_object_mut()
-        .ok_or_else(|| "ZCode settings must be a JSON object".to_string())?;
-    if let Some(ref m) = request.default_subagent_model {
-        obj.insert("defaultSubagentModel".into(), serde_json::json!(m));
-    } else {
-        obj.remove("defaultSubagentModel");
+    let obj = val.as_object_mut().ok_or("ZCode settings must be a JSON object")?;
+    for (key, value) in [
+        ("defaultSubagentModel", request.default_subagent_model.as_deref()),
+        ("defaultThoughtLevel", request.default_thought_level.as_deref()),
+    ] {
+        match value {
+            Some(v) => { obj.insert(key.into(), json!(v)); }
+            None => { obj.remove(key); }
+        }
     }
-    if let Some(ref tl) = request.default_thought_level {
-        obj.insert("defaultThoughtLevel".into(), serde_json::json!(tl));
-    } else {
-        obj.remove("defaultThoughtLevel");
-    }
-    let rendered = serde_json::to_string_pretty(&val)
-        .map_err(|e| format!("Failed to serialize ZCode settings: {e}"))?;
-    fs::write(&settings_path, rendered)
-        .map_err(|e| format!("Failed to write ZCode settings: {e}"))?;
+    let rendered = serde_json::to_string_pretty(&val).map_err(|e| format!("Failed to serialize ZCode settings: {e}"))?;
+    fs::write(&settings_path, rendered).map_err(|e| format!("Failed to write ZCode settings: {e}"))?;
 
-    let existing_snapshot = zcode_subagent_snapshot(home)?;
-    let allowed_paths: std::collections::HashSet<PathBuf> = existing_snapshot
+    let mut snapshot = zcode_subagent_snapshot(home)?;
+    let path_index: HashMap<PathBuf, usize> = snapshot
         .subagents
         .iter()
-        .map(|item| PathBuf::from(&item.file_path))
+        .enumerate()
+        .map(|(i, item)| (PathBuf::from(&item.file_path), i))
         .collect();
-
     for sub in &request.subagents {
         let p = Path::new(&sub.file_path);
-        if !allowed_paths.contains(p) || !p.is_file() {
+        let Some(&idx) = path_index.get(p) else { continue; };
+        if !fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink()) {
             continue;
         }
         if let Ok(content) = fs::read_to_string(p) {
@@ -917,13 +607,16 @@ pub(crate) fn save_zcode_subagent_config_inner(
                 sub.thought_level.as_deref(),
                 sub.system_prompt.as_deref(),
             ) {
-                fs::write(p, updated)
-                    .map_err(|e| format!("Failed to write ZCode subagent {}: {e}", p.display()))?;
+                fs::write(p, &updated).map_err(|e| format!("Failed to write ZCode subagent {}: {e}", p.display()))?;
+                if let Some(parsed) = parse_subagent_markdown_str(p, &updated) {
+                    snapshot.subagents[idx] = parsed;
+                }
             }
         }
     }
-
-    zcode_subagent_snapshot(home)
+    snapshot.default_subagent_model = request.default_subagent_model.filter(|s| !s.is_empty());
+    snapshot.default_thought_level = request.default_thought_level.filter(|s| !s.is_empty());
+    Ok(snapshot)
 }
 
 fn update_subagent_frontmatter(
@@ -932,108 +625,43 @@ fn update_subagent_frontmatter(
     thought_level: Option<&str>,
     system_prompt: Option<&str>,
 ) -> Option<String> {
-    let prefix_len = if content.starts_with("---\r\n") {
-        5
-    } else if content.starts_with("---\n") {
-        4
-    } else {
-        return None;
-    };
-    let rest = &content[prefix_len..];
-    let (end_idx, _sep_len) = if let Some(idx) = rest.find("\r\n---") {
-        (idx, 5)
-    } else if let Some(idx) = rest.find("\n---") {
-        (idx, 4)
-    } else {
-        return None;
-    };
-    let frontmatter = &rest[..end_idx];
-    let original_tail = &rest[end_idx..];
-
+    let (nl, frontmatter, original_tail) = split_frontmatter(content)?;
     let original_lines: Vec<String> = frontmatter.lines().map(String::from).collect();
     let mut lines = original_lines.clone();
-    let mut has_model = false;
-    let mut has_thought = false;
-    let newline = if content.starts_with("---\r\n") { "\r\n" } else { "\n" };
+    let fields = [("model", model.filter(|s| !s.trim().is_empty())), ("thoughtLevel", thought_level.filter(|s| !s.trim().is_empty()))];
+    let mut present = [false; 2];
 
-    // An absent value means "keep what the file already says"; only a real change rewrites
-    // the line, so a plain refresh of the dialog cannot churn every subagent file.
-    for line in lines.iter_mut() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("model:") {
-            has_model = true;
-            match model.filter(|s| !s.trim().is_empty()) {
-                Some(m) if trimmed != format!("model: {m}") => *line = format!("model: {m}"),
-                Some(_) => {}
-                None if !trimmed.starts_with("model: inherit") => *line = "model: inherit".into(),
-                None => {}
-            }
-        } else if trimmed.starts_with("thoughtLevel:") {
-            has_thought = true;
-            match thought_level.filter(|s| !s.trim().is_empty()) {
-                Some(tl) if trimmed != format!("thoughtLevel: {tl}") => {
-                    *line = format!("thoughtLevel: {tl}")
+    for line in &mut lines {
+        let replacement = {
+            let trimmed = line.trim();
+            fields.iter().enumerate().find_map(|(i, &(key, value))| {
+                trimmed.strip_prefix(key)?.strip_prefix(':')?;
+                present[i] = true;
+                match value {
+                    Some(v) if trimmed != format!("{key}: {v}") => Some(format!("{key}: {v}")),
+                    None if !trimmed.starts_with(&format!("{key}: inherit")) => Some(format!("{key}: inherit")),
+                    _ => None,
                 }
-                Some(_) => {}
-                None if !trimmed.starts_with("thoughtLevel: inherit") => {
-                    *line = "thoughtLevel: inherit".into()
-                }
-                None => {}
-            }
-        }
+            })
+        };
+        if let Some(next) = replacement { *line = next; }
     }
-
-    if !has_model {
-        if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
-            lines.push(format!("model: {m}"));
-        }
-    }
-    if !has_thought {
-        if let Some(tl) = thought_level.filter(|s| !s.trim().is_empty()) {
-            lines.push(format!("thoughtLevel: {tl}"));
+    for (i, &(key, value)) in fields.iter().enumerate() {
+        if !present[i] {
+            if let Some(v) = value { lines.push(format!("{key}: {v}")); }
         }
     }
 
     let Some(next_prompt) = system_prompt else {
-        return Some(format!("---{newline}{}{}", lines.join(newline), original_tail));
+        return Some(format!("---{nl}{}{original_tail}", lines.join(nl)));
     };
     let normalized = next_prompt.replace("\r\n", "\n");
     let body = normalized.trim();
-    // The editor shows `body`, so an unchanged body means "keep the original tail verbatim",
-    // including its trailing spaces and closing newline. Only an edit re-serializes the file.
     let prompt_unchanged = subagent_body_text(original_tail) == body;
-    if prompt_unchanged && lines == original_lines {
-        return None;
-    }
-    if prompt_unchanged {
-        return Some(format!("---{newline}{}{}", lines.join(newline), original_tail));
-    }
-    if body.is_empty() {
-        return Some(format!("---{newline}{}{newline}---{newline}", lines.join(newline)));
-    }
-    Some(format!(
-        "---{newline}{}{newline}---{newline}{newline}{body}{newline}",
-        lines.join(newline)
-    ))
-}
-
-/// Body text after the closing `---` fence in the same form the editor shows it, so an
-/// untouched body is not mistaken for an edited one.
-fn subagent_body_text(tail: &str) -> String {
-    let after_fence = if let Some(rest) = tail.strip_prefix("\r\n---") {
-        rest
-    } else if let Some(rest) = tail.strip_prefix("\n---") {
-        rest
-    } else {
-        tail
-    };
-    after_fence
-        .strip_prefix("\r\n")
-        .or_else(|| after_fence.strip_prefix('\n'))
-        .unwrap_or(after_fence)
-        .trim()
-        // The editor compares LF text; a CRLF file must not look edited just for its endings.
-        .replace("\r\n", "\n")
+    if prompt_unchanged && lines == original_lines { return None; }
+    if prompt_unchanged { return Some(format!("---{nl}{}{original_tail}", lines.join(nl))); }
+    if body.is_empty() { return Some(format!("---{nl}{}{nl}---{nl}", lines.join(nl))); }
+    Some(format!("---{nl}{}{nl}---{nl}{nl}{body}{nl}", lines.join(nl)))
 }
 
 #[cfg(test)]
@@ -1044,20 +672,14 @@ mod subagent_frontmatter_tests {
 
     #[test]
     fn unchanged_prompt_and_model_skip_the_write() {
-        let updated =
-            update_subagent_frontmatter(FILE, None, None, Some("Review the diff.\n\nKeep the report short."));
+        let updated = update_subagent_frontmatter(FILE, None, None, Some("Review the diff.\n\nKeep the report short."));
         assert!(updated.is_none(), "an unchanged subagent must not be rewritten, got {updated:?}");
     }
 
     #[test]
     fn model_only_change_keeps_the_body_byte_for_byte() {
-        let updated = update_subagent_frontmatter(
-            FILE,
-            Some("cpa-gui/glm-5.3"),
-            None,
-            Some("Review the diff.\n\nKeep the report short."),
-        )
-        .expect("a model change must still update the frontmatter");
+        let updated = update_subagent_frontmatter(FILE, Some("cpa-gui/glm-5.3"), None, Some("Review the diff.\n\nKeep the report short."))
+            .expect("a model change must still update the frontmatter");
         assert_eq!(updated, FILE.replace("model: inherit", "model: cpa-gui/glm-5.3"));
     }
 
@@ -1065,10 +687,7 @@ mod subagent_frontmatter_tests {
     fn edited_prompt_replaces_the_body() {
         let updated = update_subagent_frontmatter(FILE, None, None, Some("New instructions."))
             .expect("an edited prompt must be written");
-        assert_eq!(
-            updated,
-            "---\nname: reviewer\nmodel: inherit\ndescription: Reviews code\n---\n\nNew instructions.\n"
-        );
+        assert_eq!(updated, "---\nname: reviewer\nmodel: inherit\ndescription: Reviews code\n---\n\nNew instructions.\n");
     }
 
     #[test]
@@ -1076,166 +695,80 @@ mod subagent_frontmatter_tests {
         let crlf = "---\r\nname: reviewer\r\nmodel: inherit\r\n---\r\n\r\nBody line.\r\n";
         let updated = update_subagent_frontmatter(crlf, None, Some("high"), Some("Body line."))
             .expect("a thought level change must be written");
-        assert_eq!(
-            updated,
-            "---\r\nname: reviewer\r\nmodel: inherit\r\nthoughtLevel: high\r\n---\r\n\r\nBody line.\r\n"
-        );
+        assert_eq!(updated, "---\r\nname: reviewer\r\nmodel: inherit\r\nthoughtLevel: high\r\n---\r\n\r\nBody line.\r\n");
     }
 
     #[test]
     fn crlf_multiline_body_is_not_rewritten_when_unchanged() {
         let crlf = "---\r\nname: reviewer\r\nmodel: inherit\r\n---\r\n\r\nFirst paragraph.\r\n\r\nSecond paragraph.\r\n";
-        // What the editor submits: the trimmed body as LF text.
         let edited = "First paragraph.\n\nSecond paragraph.";
-        assert!(
-            update_subagent_frontmatter(crlf, None, None, Some(edited)).is_none(),
-            "a CRLF file whose body is unchanged must not be rewritten"
-        );
+        assert!(update_subagent_frontmatter(crlf, None, None, Some(edited)).is_none(), "a CRLF file whose body is unchanged must not be rewritten");
         let updated = update_subagent_frontmatter(crlf, Some("glm-5.3"), None, Some(edited))
             .expect("a model change must still be written");
-        assert_eq!(
-            updated,
-            "---\r\nname: reviewer\r\nmodel: glm-5.3\r\n---\r\n\r\nFirst paragraph.\r\n\r\nSecond paragraph.\r\n"
-        );
+        assert_eq!(updated, "---\r\nname: reviewer\r\nmodel: glm-5.3\r\n---\r\n\r\nFirst paragraph.\r\n\r\nSecond paragraph.\r\n");
     }
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn get_zcode_model_catalog_editor(
-    app: crate::runtime::AppHandle,
-    gui_config_state: crate::runtime::State<'_, GuiConfigState>,
-    config_directories: Option<AgentConfigDirectories>,
+    app: AppHandle, gui_config_state: State<'_, GuiConfigState>, config_directories: Option<AgentConfigDirectories>,
 ) -> Result<ZCodeCatalogEditorSnapshot, String> {
-    let directories = validate_agent_config_directories(config_directories)?;
-    AGENT_CONFIG_DIRECTORIES
-        .scope(directories, async move {
-            get_zcode_model_catalog_editor_in_directories(app, gui_config_state).await
-        })
-        .await
-}
-
-pub(crate) async fn get_zcode_model_catalog_editor_in_directories(
-    app: crate::runtime::AppHandle,
-    gui_config_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<ZCodeCatalogEditorSnapshot, String> {
-    let config = gui_config_state.snapshot()?;
-    let models = fetch_prepared_agent_models(AgentClient::ZCode, &config).await?;
-    let home = app.path().home_dir().map_err(|_| "Failed to get user directory")?;
-    let _guard = crate::AGENT_CONFIG_FILE_LOCK
-        .lock()
-        .map_err(|_| "Agent configuration file lock is poisoned")?;
-    zcode_editor_snapshot(&home, &models.models)
+    with_agent_dirs(config_directories, async move {
+        let models = fetch_prepared_agent_models(AgentClient::ZCode, &gui_config_state.snapshot()?).await?;
+        let home = home_dir(&app)?;
+        let _guard = lock_agent_config_files()?;
+        zcode_editor_snapshot(&home, &models.models)
+    }).await
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn save_zcode_model_catalog_editor(
-    app: crate::runtime::AppHandle,
-    gui_config_state: crate::runtime::State<'_, GuiConfigState>,
-    status_cache: crate::runtime::State<'_, AgentConfigStatusCache>,
-    request: ZCodeCatalogEditorSaveRequest,
-    config_directories: Option<AgentConfigDirectories>,
+    app: AppHandle, gui_config_state: State<'_, GuiConfigState>, status_cache: State<'_, AgentConfigStatusCache>,
+    request: ZCodeCatalogEditorSaveRequest, config_directories: Option<AgentConfigDirectories>,
     preserve_system_prompts: Option<bool>,
 ) -> Result<ZCodeCatalogEditorSnapshot, String> {
-    let directories = validate_agent_config_directories(config_directories)?;
-    AGENT_CONFIG_DIRECTORIES
-        .scope(directories, async move {
-            save_zcode_model_catalog_editor_in_directories(
-                app,
-                gui_config_state,
-                status_cache,
-                request,
-                preserve_system_prompts.unwrap_or(false),
-            )
-            .await
-        })
-        .await
-}
-
-pub(crate) async fn save_zcode_model_catalog_editor_in_directories(
-    app: crate::runtime::AppHandle,
-    gui_config_state: crate::runtime::State<'_, GuiConfigState>,
-    status_cache: crate::runtime::State<'_, AgentConfigStatusCache>,
-    request: ZCodeCatalogEditorSaveRequest,
-    preserve_system_prompts: bool,
-) -> Result<ZCodeCatalogEditorSnapshot, String> {
-    let config = gui_config_state.snapshot()?;
-    let models = fetch_prepared_agent_models(AgentClient::ZCode, &config).await?;
-    let home = app.path().home_dir().map_err(|_| "Failed to get user directory")?;
-    // The model settings dialog no longer edits prompts. A stale catalog snapshot
-    // (including a reset to recommended model settings) must not overwrite their rules.
-    let model_prompts = (!preserve_system_prompts).then(|| {
-        request
-            .models
-            .iter()
-            .map(|m| {
-                let prompt = m.configuration.system_prompt.trim();
-                (
-                    m.id.clone(),
-                    (!prompt.is_empty()).then(|| m.configuration.system_prompt.clone()),
-                )
-            })
-            .collect()
-    });
-    {
-        let _guard = crate::AGENT_CONFIG_FILE_LOCK
-            .lock()
-            .map_err(|_| "Agent configuration file lock is poisoned")?;
-        save_zcode_editor(&home, &models.models, request)?;
-    }
-    if let Some(model_prompts) = model_prompts {
-        sync_zcode_catalog_model_prompts(&app, &home, config.port, model_prompts).await?;
-    }
-    let _ = status_cache.clear();
-    let _guard = crate::AGENT_CONFIG_FILE_LOCK
-        .lock()
-        .map_err(|_| "Agent configuration file lock is poisoned")?;
-    zcode_editor_snapshot(&home, &models.models)
+    with_agent_dirs(config_directories, async move {
+        let config = gui_config_state.snapshot()?;
+        let models = fetch_prepared_agent_models(AgentClient::ZCode, &config).await?;
+        let home = home_dir(&app)?;
+        let model_prompts = (!preserve_system_prompts.unwrap_or(false)).then(|| {
+            request.models.iter().map(|m| {
+                let p = m.configuration.system_prompt.trim();
+                (m.id.clone(), (!p.is_empty()).then(|| m.configuration.system_prompt.clone()))
+            }).collect()
+        });
+        let snapshot = {
+            let _guard = lock_agent_config_files()?;
+            save_zcode_editor(&home, &models.models, request)?
+        };
+        let _ = status_cache.clear();
+        if let Some(model_prompts) = model_prompts {
+            sync_zcode_catalog_model_prompts(&app, &home, config.port, model_prompts).await?;
+            let _guard = lock_agent_config_files()?;
+            return zcode_editor_snapshot(&home, &models.models);
+        }
+        Ok(snapshot)
+    }).await
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn get_zcode_subagent_config(
-    app: crate::runtime::AppHandle,
-    config_directories: Option<AgentConfigDirectories>,
+    app: AppHandle, config_directories: Option<AgentConfigDirectories>,
 ) -> Result<ZCodeSubagentConfigSnapshot, String> {
-    let directories = validate_agent_config_directories(config_directories)?;
-    AGENT_CONFIG_DIRECTORIES
-        .scope(directories, async move {
-            get_zcode_subagent_config_in_directories(app).await
-        })
-        .await
-}
-
-pub(crate) async fn get_zcode_subagent_config_in_directories(
-    app: crate::runtime::AppHandle,
-) -> Result<ZCodeSubagentConfigSnapshot, String> {
-    let home = app.path().home_dir().map_err(|_| "Failed to get user directory")?;
-    let _guard = crate::AGENT_CONFIG_FILE_LOCK
-        .lock()
-        .map_err(|_| "Agent configuration file lock is poisoned")?;
-    zcode_subagent_snapshot(&home)
+    with_agent_dirs(config_directories, async move {
+        let home = home_dir(&app)?;
+        let _guard = lock_agent_config_files()?;
+        zcode_subagent_snapshot(&home)
+    }).await
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn save_zcode_subagent_config(
-    app: crate::runtime::AppHandle,
-    request: ZCodeSubagentConfigSaveRequest,
-    config_directories: Option<AgentConfigDirectories>,
+    app: AppHandle, request: ZCodeSubagentConfigSaveRequest, config_directories: Option<AgentConfigDirectories>,
 ) -> Result<ZCodeSubagentConfigSnapshot, String> {
-    let directories = validate_agent_config_directories(config_directories)?;
-    AGENT_CONFIG_DIRECTORIES
-        .scope(directories, async move {
-            save_zcode_subagent_config_in_directories(app, request).await
-        })
-        .await
-}
-
-pub(crate) async fn save_zcode_subagent_config_in_directories(
-    app: crate::runtime::AppHandle,
-    request: ZCodeSubagentConfigSaveRequest,
-) -> Result<ZCodeSubagentConfigSnapshot, String> {
-    let home = app.path().home_dir().map_err(|_| "Failed to get user directory")?;
-    let _guard = crate::AGENT_CONFIG_FILE_LOCK
-        .lock()
-        .map_err(|_| "Agent configuration file lock is poisoned")?;
-    save_zcode_subagent_config_inner(&home, request)
+    with_agent_dirs(config_directories, async move {
+        let home = home_dir(&app)?;
+        let _guard = lock_agent_config_files()?;
+        save_zcode_subagent_config_inner(&home, request)
+    }).await
 }

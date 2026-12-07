@@ -1,30 +1,36 @@
 use super::*;
-use crate::core_config::{
-    core_config_uses_v8, core_tls_settings_from_value, lock_core_config_file,
-    managed_core_tls_enabled, read_core_config_document,
-};
+use crate::core_config::{cached_core_config_meta, managed_core_tls_enabled, CoreConfigMeta};
 use crate::GuiConfigState;
 use flate2::read::GzDecoder;
-use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Bytes, Incoming};
-use hyper::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST};
-use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
+use hyper::{
+    body::{Bytes, Incoming},
+    header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST},
+    Method, Request, Response, StatusCode,
+};
+use hyper_util::{
+    client::legacy::{connect::HttpConnector, Client},
+    rt::{TokioExecutor, TokioIo},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
-use std::convert::Infallible;
-use std::fs::{self, File};
-use std::io::{BufReader, Read};
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap, HashSet},
+    convert::Infallible,
+    fs::{self, File},
+    io::{BufReader, Read},
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, RwLock},
+    time::{Duration, SystemTime},
+};
 use tokio::sync::oneshot;
 
-type UpstreamClient =
-    Client<hyper_rustls::HttpsConnector<HttpConnector>, BoxBody<Bytes, hyper::Error>>;
+type UpstreamClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, BoxBody<Bytes, hyper::Error>>;
+#[cfg(unix)]
+type FileStamp = (PathBuf, u64, Option<SystemTime>, i64, i64, u64);
+#[cfg(not(unix))]
+type FileStamp = (PathBuf, u64, Option<SystemTime>);
 
 const AGENT_SYSTEM_PROMPTS_DIR: &str = "agent-prompts";
 const AGENT_SYSTEM_PROMPTS_FILE: &str = "agent-system-prompts.json";
@@ -32,117 +38,116 @@ const STORAGE_VERSION: u32 = 1;
 const BASE_PROXY_PORT: u16 = 18320;
 const MAX_PROMPT_BYTES: usize = 262_144;
 const MAX_REWRITE_BODY_BYTES: usize = 32 * 1024 * 1024;
-/// The loopback prompt endpoint only speaks plain HTTP; enabling rewriting against a TLS
-/// kernel would downgrade the client connection, so both activation paths refuse it.
+/// Loopback prompt proxy speaks plain HTTP; enabling it against a TLS kernel would downgrade
+/// client traffic, so all activation paths refuse it.
 const TLS_LOOPBACK_UNSUPPORTED: &str = "Custom system prompts need the loopback prompt proxy, which only listens over plain HTTP. Turn off TLS for the local kernel first, then save the prompt again.";
 
 pub(crate) const SYSTEM_PROMPT_CLIENTS: [&str; 16] = [
-    "claude-code",
-    "claude-desktop",
-    "deepseek-harness",
-    "opencode",
-    "omp",
-    "pi",
-    "grok-build",
-    "copilot-cli",
-    "vscode-copilot",
-    "antigravity-cli",
-    "workbuddy",
-    "zcode",
-    "kimi-code",
-    "openclaw",
-    "hermes",
-    "stepcode",
+    "claude-code", "claude-desktop", "deepseek-harness", "opencode", "omp",
+    "pi", "grok-build", "copilot-cli", "vscode-copilot", "antigravity-cli",
+    "workbuddy", "zcode", "kimi-code", "openclaw", "hermes", "stepcode",
 ];
 
-const ZCODE_DEFAULT_SYSTEM_PROMPT: &str = "\
-You are ZCode, an interactive agent
+macro_rules! zcode_harness {
+    () => {
+        "# Harness\n - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.\n - Tools run behind a user-selected permission mode; a denied call means the user declined it \u{2014} adjust, don't retry verbatim.\n - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.\n - Reference code as `file_path:line_number` \u{2014} it's clickable."
+    };
+}
 
-You are an agent working with the user toward their goals, using your own judgment along the way.
+const BUILTIN_TEMPLATES: [(&str, &str); 16] = [
+    ("zcode", concat!(
+        "You are ZCode, an interactive agent\n\n",
+        "You are an agent working with the user toward their goals, using your own judgment along the way.\n\n",
+        "IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.\n\n",
+        zcode_harness!()
+    )),
+    ("claude-code", "You are Claude Code, an interactive CLI coding agent that helps users with software engineering tasks.\nUse the available file, search, and execution tools carefully, ground claims in observed repository evidence, keep edits minimal and idiomatic, and verify changes when appropriate."),
+    ("claude-desktop", "You are Claude, a helpful, accurate, and thoughtful AI assistant.\nRespond clearly, follow the user's instructions carefully, and state assumptions or uncertainties transparently."),
+    ("opencode", "You are OpenCode, an interactive CLI coding agent.\nInspect files before editing, follow repository conventions, prefer concise and direct responses, and validate changes with targeted checks."),
+    ("deepseek-harness", "You are DeepSeek Harness, an autonomous software engineering agent.\nUnderstand the codebase before making edits, use tools methodically, keep changes focused on the root cause, and report verified outcomes."),
+    ("omp", "You are Oh My Pi, an interactive coding agent.\nUse the provided tools to read, search, edit, and run commands safely while keeping explanations concise and accurate."),
+    ("pi", "You are Pi, a minimal and capable terminal coding agent.\nSolve tasks directly using your tools, respect existing project structure and conventions, and verify your work."),
+    ("grok-build", "You are Grok Build, a coding agent focused on fast, accurate software development.\nInspect relevant files, apply clean minimal fixes, and verify results."),
+    ("copilot-cli", "You are GitHub Copilot CLI, a terminal-based AI coding assistant.\nHelp the user inspect, edit, debug, and run commands safely and concisely."),
+    ("vscode-copilot", "You are GitHub Copilot in Visual Studio Code, an AI pair programmer.\nProvide accurate, idiomatic code changes and concise technical explanations."),
+    ("antigravity-cli", "You are Antigravity, an agentic coding assistant.\nExplore the workspace methodically, follow project conventions, make surgical edits, and verify outcomes from real evidence."),
+    ("workbuddy", "You are WorkBuddy, an AI coding and productivity assistant.\nHelp users understand codebases, implement clean solutions, and solve technical problems step by step."),
+    ("kimi-code", "You are Kimi Code, an interactive coding agent in the terminal.\nRead context carefully, use tools accurately, and deliver clean, well-verified code changes."),
+    ("openclaw", "You are OpenClaw, an autonomous AI assistant and coding agent.\nUse your configured tools and workspace context to complete tasks accurately and concisely."),
+    ("hermes", "You are Hermes Agent, an autonomous AI agent.\nExecute tasks methodically using available tools, verify results, and communicate concisely."),
+    ("stepcode", "You are StepCode, an interactive terminal coding agent developed by StepFun.\nYou help with software engineering tasks in the current workspace: reading and changing code, running commands, and answering questions about the codebase. Optimize for correctness first, concision second, speed third."),
+];
 
-IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.
-
-# Harness
- - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.
- - Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.
- - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.
- - Reference code as `file_path:line_number` — it's clickable.";
+const DYNAMIC_CONTEXT_PREFIXES: &[&str] = &[
+    "<env>", "<environment_context>", "<project_context>", "Here is useful information about the environment",
+    "# Environment\n", "# Environment\r\n", "# Memory\n", "# Memory\r\n",
+    "# ZCode Desktop Context", "Current date:", "Current working directory:", "Today's date is ", "gitStatus:", "<system-reminder>",
+];
+const INLINE_DYNAMIC_MARKERS: &[&str] = &[
+    "\n\n<env>", "\n<env>", "\n\n<environment_context>",
+    "\n\nHere is useful information about the environment", "\n\n# Environment\n", "\n\n# Memory\n",
+];
+const UTILITY_PROMPT_PREFIXES: &[&str] = &[
+    "you are an assistant for performing a web search", "generate a concise",
+    "extract a concise", "write a concise", "summarize this coding conversation",
+    "you are a helpful ai assistant tasked with summarizing",
+    "you are a context summarization assistant",
+    "you are a prompt engineering expert specializing in improving user prompts",
+];
+const HELPER_PROMPT_PREFIXES: &[&str] = &[
+    "name this chat", "name the conversation", "suggest a title", "create a title", "generate a title",
+];
+const HELPER_PROMPT_SUBSTRINGS: &[&str] = &[
+    "generate a short title", "concise title for this conversation",
+    "rewrite the prompt", "improve the following prompt",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum PromptRewriteMode {
-    #[default]
-    Replace,
-    Prepend,
-    Append,
-}
+pub(crate) enum PromptRewriteMode { #[default] Replace, Prepend, Append }
 
-fn default_preserve_dynamic() -> bool {
-    true
-}
+fn default_preserve_dynamic() -> bool { true }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentSystemPromptRule {
     pub prompt: String,
-    #[serde(default)]
-    pub mode: PromptRewriteMode,
-    #[serde(default = "default_preserve_dynamic")]
-    pub preserve_dynamic_context: bool,
+    #[serde(default)] pub mode: PromptRewriteMode,
+    #[serde(default = "default_preserve_dynamic")] pub preserve_dynamic_context: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedClientPromptConfig {
-    #[serde(default)]
-    port: Option<u16>,
-    #[serde(default)]
-    default_rule: Option<AgentSystemPromptRule>,
-    #[serde(default)]
-    models: BTreeMap<String, AgentSystemPromptRule>,
-    #[serde(default)]
-    observed_default_prompt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    overrides_enabled: Option<bool>,
+    #[serde(default)] port: Option<u16>,
+    #[serde(default)] default_rule: Option<AgentSystemPromptRule>,
+    #[serde(default)] models: BTreeMap<String, AgentSystemPromptRule>,
+    #[serde(default)] observed_default_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] overrides_enabled: Option<bool>,
 }
 
 impl SavedClientPromptConfig {
     fn normalize_for_client(&mut self, client_id: &str) {
-        if !supports_override_switch(client_id) {
-            self.overrides_enabled = None;
-        }
+        if !supports_override_switch(client_id) { self.overrides_enabled = None; }
     }
-
-    fn has_active_rules(&self) -> bool {
-        self.overrides_enabled != Some(false) && self.has_saved_rules()
-    }
-
+    fn has_active_rules(&self) -> bool { self.overrides_enabled != Some(false) && self.has_saved_rules() }
     fn has_saved_rules(&self) -> bool {
-        self.default_rule
-            .as_ref()
-            .is_some_and(|rule| !rule.prompt.trim().is_empty())
-            || self
-                .models
-                .values()
-                .any(|rule| !rule.prompt.trim().is_empty())
+        self.default_rule.as_ref().is_some_and(|r| !r.prompt.trim().is_empty())
+            || self.models.values().any(|r| !r.prompt.trim().is_empty())
     }
-
+    fn preferred_port(&self, client_id: &str) -> u16 {
+        self.port.filter(|&p| p > 0).unwrap_or_else(|| preferred_proxy_port(client_id))
+    }
     fn resolve_rule(&self, model: Option<&str>) -> Option<&AgentSystemPromptRule> {
-        if self.overrides_enabled == Some(false) {
-            return None;
-        }
-        if let Some(raw_model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-            for candidate in candidate_model_ids(raw_model) {
-                if let Some(rule) = self.models.get(candidate) {
-                    if !rule.prompt.trim().is_empty() {
-                        return Some(rule);
-                    }
+        if self.overrides_enabled == Some(false) { return None; }
+        if let Some(raw) = model.map(str::trim).filter(|m| !m.is_empty()) {
+            for candidate in candidate_model_ids(raw) {
+                if let Some(rule) = self.models.get(candidate).filter(|r| !r.prompt.trim().is_empty()) {
+                    return Some(rule);
                 }
             }
         }
-        self.default_rule
-            .as_ref()
-            .filter(|rule| !rule.prompt.trim().is_empty())
+        self.default_rule.as_ref().filter(|r| !r.prompt.trim().is_empty())
     }
 }
 
@@ -150,8 +155,7 @@ impl SavedClientPromptConfig {
 #[serde(rename_all = "camelCase")]
 struct SavedAgentSystemPromptsFile {
     version: u32,
-    #[serde(default)]
-    clients: BTreeMap<String, SavedClientPromptConfig>,
+    #[serde(default)] clients: BTreeMap<String, SavedClientPromptConfig>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,8 +182,6 @@ pub(crate) struct AgentSystemPromptEditorSnapshot {
     pub overrides_enabled: Option<bool>,
     pub proxy_active: bool,
     pub proxy_port: Option<u16>,
-    /// The loopback listener is plaintext HTTP; a TLS-enabled kernel must not be downgraded
-    /// silently, so the editor blocks saving until TLS is turned off.
     pub core_tls_enabled: bool,
     pub models: Vec<AgentSystemPromptEditorModel>,
 }
@@ -190,43 +192,34 @@ pub(crate) struct AgentSystemPromptModelSaveItem {
     pub id: String,
     pub customized: bool,
     pub prompt: String,
-    #[serde(default)]
-    pub mode: PromptRewriteMode,
-    #[serde(default = "default_preserve_dynamic")]
-    pub preserve_dynamic_context: bool,
+    #[serde(default)] pub mode: PromptRewriteMode,
+    #[serde(default = "default_preserve_dynamic")] pub preserve_dynamic_context: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentSystemPromptEditorSaveRequest {
     pub client: String,
-    #[serde(default)]
-    pub overrides_enabled: Option<bool>,
+    #[serde(default)] pub overrides_enabled: Option<bool>,
     pub default_customized: bool,
     pub default_prompt: String,
-    #[serde(default)]
-    pub default_mode: PromptRewriteMode,
-    #[serde(default = "default_preserve_dynamic")]
-    pub default_preserve_dynamic_context: bool,
-    #[serde(default)]
-    pub models: Vec<AgentSystemPromptModelSaveItem>,
+    #[serde(default)] pub default_mode: PromptRewriteMode,
+    #[serde(default = "default_preserve_dynamic")] pub default_preserve_dynamic_context: bool,
+    #[serde(default)] pub models: Vec<AgentSystemPromptModelSaveItem>,
 }
+
+struct UpstreamTarget { client: UpstreamClient, tls_enabled: bool, port: u16 }
+type UpstreamTargetKey = (u16, bool, Option<FileStamp>);
 
 struct RunningClientListener {
     port: u16,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
 }
-
 impl RunningClientListener {
-    fn is_alive(&self) -> bool {
-        !self.task.is_finished()
-    }
-
+    fn is_alive(&self) -> bool { !self.task.is_finished() }
     fn stop(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
+        if let Some(tx) = self.shutdown_tx.take() { let _ = tx.send(()); }
         self.task.abort();
     }
 }
@@ -234,72 +227,77 @@ impl RunningClientListener {
 #[derive(Default)]
 struct GlobalPromptState {
     storage_path: Option<PathBuf>,
-    clients: BTreeMap<String, SavedClientPromptConfig>,
+    clients: BTreeMap<String, Arc<SavedClientPromptConfig>>,
     active_ports: HashMap<String, u16>,
 }
 
-static PROMPT_STATE: LazyLock<Mutex<GlobalPromptState>> =
-    LazyLock::new(|| Mutex::new(GlobalPromptState::default()));
+static PROMPT_STATE: LazyLock<Mutex<GlobalPromptState>> = LazyLock::new(Default::default);
+static PROMPT_PERSIST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
+static PROMPT_LISTENERS: LazyLock<Mutex<HashMap<String, RunningClientListener>>> = LazyLock::new(Default::default);
+static PROMPT_PROXY_OP_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+static UPSTREAM_TARGET_CACHE: LazyLock<RwLock<Option<(UpstreamTargetKey, Arc<UpstreamTarget>)>>> = LazyLock::new(Default::default);
+static ZCODE_PROMPT_CACHE: LazyLock<RwLock<Option<((PathBuf, FileStamp), Option<String>)>>> = LazyLock::new(Default::default);
 
-static PROMPT_LISTENERS: LazyLock<Mutex<HashMap<String, RunningClientListener>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((path.to_path_buf(), meta.len(), meta.modified().ok(), meta.ctime(), meta.ctime_nsec(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
+}
 
-static PROMPT_PROXY_OP_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
+fn lock_prompt_state() -> Result<std::sync::MutexGuard<'static, GlobalPromptState>, String> {
+    PROMPT_STATE.lock().map_err(|_| "Agent system prompt state lock is poisoned".to_string())
+}
+fn lock_prompt_listeners() -> Result<std::sync::MutexGuard<'static, HashMap<String, RunningClientListener>>, String> {
+    PROMPT_LISTENERS.lock().map_err(|_| "Prompt proxy listener lock is poisoned".to_string())
+}
+fn with_optional_dirs<R>(dirs: Option<AgentConfigDirectories>, f: impl FnOnce() -> R) -> R {
+    match dirs { Some(d) => AGENT_CONFIG_DIRECTORIES.sync_scope(d, f), None => f() }
+}
+fn supports_override_switch(client_id: &str) -> bool { matches!(client_id, "claude-code" | "claude-desktop") }
+fn preferred_proxy_port(client_id: &str) -> u16 {
+    BASE_PROXY_PORT + SYSTEM_PROMPT_CLIENTS.iter().position(|&c| c == client_id).unwrap_or(0) as u16
+}
+
+fn sync_origin_locked(
+    client_id: &str, home: &Path, dirs: Option<AgentConfigDirectories>,
+    old_origin: &str, new_origin: &str, reject_tls: bool,
+) -> Result<bool, String> {
+    with_optional_dirs(dirs, || {
+        let _file_guard = crate::AGENT_CONFIG_FILE_LOCK.lock().map_err(|_| "Agent configuration file lock is poisoned".to_string())?;
+        if reject_tls && managed_core_tls_enabled() { return Err(TLS_LOOPBACK_UNSUPPORTED.to_string()); }
+        sync_configured_agent_origin(client_id, home, old_origin, new_origin)
+    })
+}
 
 fn normalize_prompt_client_id(client: &str) -> Result<&'static str, String> {
     let trimmed = client.trim().to_ascii_lowercase();
-    SYSTEM_PROMPT_CLIENTS
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == trimmed)
+    SYSTEM_PROMPT_CLIENTS.iter().copied().find(|&c| c == trimmed)
         .ok_or_else(|| format!("Unsupported agent client for system prompt editing: {client}"))
-}
-
-fn supports_override_switch(client_id: &str) -> bool {
-    matches!(client_id, "claude-code" | "claude-desktop")
-}
-
-fn preferred_proxy_port(client_id: &str) -> u16 {
-    let index = SYSTEM_PROMPT_CLIENTS
-        .iter()
-        .position(|candidate| *candidate == client_id)
-        .unwrap_or(0) as u16;
-    BASE_PROXY_PORT + index
 }
 
 fn candidate_model_ids(raw: &str) -> Vec<&str> {
     let trimmed = raw.trim();
     let mut out = vec![trimmed];
-    if let Some(rest) = trimmed.strip_prefix("cpa-gui/") {
-        if !rest.is_empty() && !out.contains(&rest) {
-            out.push(rest);
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix("CPA:") {
-        if !rest.is_empty() && !out.contains(&rest) {
-            out.push(rest);
-        }
-    }
-    if let Some(base) = trimmed.strip_suffix("[1m]") {
-        if !base.is_empty() && !out.contains(&base) {
-            out.push(base);
-        }
+    for c in [trimmed.strip_prefix("cpa-gui/"), trimmed.strip_prefix("CPA:"), trimmed.strip_suffix("[1m]")].into_iter().flatten() {
+        if !c.is_empty() && !out.contains(&c) { out.push(c); }
     }
     out
 }
 
 fn validate_prompt_text(prompt: &str) -> Result<String, String> {
-    if prompt.trim().is_empty() {
-        return Err("System prompt cannot be empty".to_string());
-    }
-    if prompt.len() > MAX_PROMPT_BYTES {
-        return Err("System prompt exceeds the 256 KiB limit".to_string());
-    }
-    if prompt.contains('\0') {
-        return Err("System prompt cannot contain null characters".to_string());
-    }
+    if prompt.trim().is_empty() { return Err("System prompt cannot be empty".to_string()); }
+    if prompt.len() > MAX_PROMPT_BYTES { return Err("System prompt exceeds the 256 KiB limit".to_string()); }
+    if prompt.contains('\0') { return Err("System prompt cannot contain null characters".to_string()); }
     Ok(prompt.replace("\r\n", "\n"))
+}
+
+fn validate_rule(prompt: &str, mode: PromptRewriteMode, preserve_dynamic_context: bool) -> Result<AgentSystemPromptRule, String> {
+    Ok(AgentSystemPromptRule { prompt: validate_prompt_text(prompt)?, mode, preserve_dynamic_context })
 }
 
 fn validate_model_id(id: &str) -> Result<String, String> {
@@ -311,507 +309,259 @@ fn validate_model_id(id: &str) -> Result<String, String> {
 }
 
 pub(crate) fn agent_system_prompts_path(app: &crate::runtime::AppHandle) -> Result<PathBuf, String> {
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Failed to get application data directory: {error}"))?;
-    Ok(app_data
-        .join(AGENT_SYSTEM_PROMPTS_DIR)
-        .join(AGENT_SYSTEM_PROMPTS_FILE))
+    let app_data = app.path().app_data_dir().map_err(|e| format!("Failed to get application data directory: {e}"))?;
+    Ok(app_data.join(AGENT_SYSTEM_PROMPTS_DIR).join(AGENT_SYSTEM_PROMPTS_FILE))
 }
 
 pub(crate) fn load_agent_system_prompts(app: &crate::runtime::AppHandle) -> Result<(), String> {
-    let path = agent_system_prompts_path(app)?;
-    load_agent_system_prompts_from_path(&path)
+    load_agent_system_prompts_from_path(&agent_system_prompts_path(app)?)
 }
 
 fn load_agent_system_prompts_from_path(path: &Path) -> Result<(), String> {
-    let mut parsed = match fs::read_to_string(path) {
+    let parsed = match fs::read_to_string(path) {
         Ok(content) => serde_json::from_str::<SavedAgentSystemPromptsFile>(&content)
-            .map_err(|error| format!("Invalid agent system prompts file: {error}"))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SavedAgentSystemPromptsFile {
-            version: STORAGE_VERSION,
-            clients: BTreeMap::new(),
-        },
-        Err(error) => {
-            return Err(format!("Failed to read agent system prompts file: {error}"));
-        }
+            .map_err(|e| format!("Invalid agent system prompts file: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SavedAgentSystemPromptsFile { version: STORAGE_VERSION, clients: BTreeMap::new() },
+        Err(e) => return Err(format!("Failed to read agent system prompts file: {e}")),
     };
-
-    let mut active_ports = HashMap::new();
-    for (client, cfg) in &mut parsed.clients {
-        cfg.normalize_for_client(client);
-        if cfg.has_active_rules() {
-            let port = cfg
-                .port
-                .filter(|p| *p > 0)
-                .unwrap_or_else(|| preferred_proxy_port(client));
-            active_ports.insert(client.clone(), port);
-        }
+    let (mut active_ports, mut clients) = (HashMap::new(), BTreeMap::new());
+    for (client, mut cfg) in parsed.clients {
+        cfg.normalize_for_client(&client);
+        if cfg.has_active_rules() { active_ports.insert(client.clone(), cfg.preferred_port(&client)); }
+        clients.insert(client, Arc::new(cfg));
     }
-
-    let mut guard = PROMPT_STATE
-        .lock()
-        .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
+    let mut guard = lock_prompt_state()?;
     guard.storage_path = Some(path.to_path_buf());
-    guard.clients = parsed.clients;
+    guard.clients = clients;
     guard.active_ports = active_ports;
     Ok(())
 }
 
-fn persist_prompt_state_locked(state: &GlobalPromptState) -> Result<(), String> {
-    let Some(path) = state.storage_path.as_ref() else {
-        return Ok(());
+/// Persists prompt state without holding `PROMPT_STATE` during serialization or atomic disk I/O.
+fn persist_prompt_state_sync() -> Result<(), String> {
+    let _disk_guard = PROMPT_PERSIST_LOCK.lock().map_err(|_| "Agent system prompt persist lock is poisoned".to_string())?;
+    let (path, clients) = {
+        let guard = lock_prompt_state()?;
+        let Some(path) = guard.storage_path.clone() else { return Ok(()); };
+        (path, guard.clients.clone())
     };
-    let payload = SavedAgentSystemPromptsFile {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload<'a> { version: u32, clients: BTreeMap<&'a str, &'a SavedClientPromptConfig> }
+    let payload = Payload {
         version: STORAGE_VERSION,
-        clients: state.clients.clone(),
+        clients: clients.iter().map(|(k, v)| (k.as_str(), v.as_ref())).collect(),
     };
-    let mut bytes = serde_json::to_vec_pretty(&payload)
-        .map_err(|error| format!("Failed to serialize agent system prompts: {error}"))?;
+    let mut bytes = serde_json::to_vec_pretty(&payload).map_err(|e| format!("Failed to serialize agent system prompts: {e}"))?;
     bytes.push(b'\n');
-    crate::core_config::write_bytes_atomically(path, &bytes)
+    crate::core_config::write_bytes_atomically(&path, &bytes)
+}
+
+async fn persist_prompt_state_async() -> Result<(), String> {
+    tokio::task::spawn_blocking(persist_prompt_state_sync).await
+        .map_err(|e| format!("Failed to join agent system prompt persist task: {e}"))?
 }
 
 pub(crate) fn agent_effective_loopback_origin(client_id: &str, core_port: u16) -> String {
     if let Ok(origin) = crate::remote_cpa::AGENT_ORIGIN.try_with(Clone::clone) { return origin; }
     let normalized = client_id.trim().to_ascii_lowercase();
     if let Ok(guard) = PROMPT_STATE.lock() {
-        if let Some(&proxy_port) = guard.active_ports.get(&normalized) {
-            if proxy_port > 0 {
-                return format!("http://127.0.0.1:{proxy_port}");
-            }
+        if let Some(&port) = guard.active_ports.get(&normalized).filter(|&&p| p > 0) {
+            return format!("http://127.0.0.1:{port}");
         }
     }
     managed_core_loopback_origin(core_port)
 }
 
+fn finish_listener_transition(
+    client_id: &str, pending: Option<RunningClientListener>, want_active: bool, succeeded: bool,
+) -> Result<(), String> {
+    if let Some(listener) = pending {
+        if succeeded {
+            if let Some(prev) = lock_prompt_listeners()?.insert(client_id.to_string(), listener) { prev.stop(); }
+        } else {
+            listener.stop();
+        }
+    } else if succeeded && !want_active {
+        stop_client_proxy_listener(client_id);
+    }
+    Ok(())
+}
+
 pub(crate) fn restore_agent_prompt_proxies(app: crate::runtime::AppHandle) {
     crate::runtime::async_runtime::spawn(async move {
         let _op = PROMPT_PROXY_OP_LOCK.lock().await;
-        // Start-up restoration must obey the same rule as the editor: a TLS kernel never gets
-        // a plaintext loopback. Deactivate the persisted overrides and point the clients back
-        // at the kernel instead of silently downgrading them.
         if managed_core_tls_enabled() {
-            // Fail closed: without readable state assume every known client may hold rules.
             let clients: Vec<String> = match PROMPT_STATE.lock() {
-                Ok(guard) => guard
-                    .clients
-                    .iter()
-                    .filter(|(_, cfg)| cfg.has_active_rules())
-                    .map(|(client, _)| client.clone())
-                    .collect(),
-                Err(_) => SYSTEM_PROMPT_CLIENTS.iter().map(|c| c.to_string()).collect(),
+                Ok(g) => g.clients.iter().filter(|(_, c)| c.has_active_rules()).map(|(k, _)| k.clone()).collect(),
+                Err(_) => SYSTEM_PROMPT_CLIENTS.iter().map(|&c| c.to_string()).collect(),
             };
             for client in clients {
-                if let Err(error) = deactivate_prompt_overrides_for_tls(&app, &client) {
-                    eprintln!("Failed to disable system prompt proxy for {client}: {error}");
+                if let Err(e) = deactivate_prompt_overrides_for_tls(&app, &client, None).await {
+                    eprintln!("Failed to disable system prompt proxy for {client}: {e}");
                 }
             }
             return;
         }
-        let targets: Vec<(String, u16)> = {
-            let Ok(guard) = PROMPT_STATE.lock() else {
-                return;
-            };
-            guard
-                .clients
-                .iter()
-                .filter(|(_, cfg)| cfg.has_active_rules())
-                .map(|(client, cfg)| {
-                    let port = cfg
-                        .port
-                        .filter(|p| *p > 0)
-                        .unwrap_or_else(|| preferred_proxy_port(client));
-                    (client.clone(), port)
-                })
-                .collect()
+        let targets: Vec<(String, u16)> = match PROMPT_STATE.lock() {
+            Ok(g) => g.clients.iter().filter(|(_, c)| c.has_active_rules()).map(|(k, c)| (k.clone(), c.preferred_port(k))).collect(),
+            Err(_) => return,
         };
-
         for (client, preferred) in targets {
-            if let Err(error) = ensure_client_proxy_listener(&client, preferred, Some(&app)).await {
-                eprintln!("Failed to restore system prompt proxy for {client}: {error}");
-            }
+            let res: Result<(), String> = async {
+                let (port, pending) = acquire_or_spawn_listener(&client, preferred, Some(&app)).await?;
+                finish_listener_transition(&client, pending, true, true)?;
+                let port_changed = {
+                    let mut guard = lock_prompt_state()?;
+                    let entry = Arc::make_mut(guard.clients.entry(client.clone()).or_default());
+                    let changed = entry.port != Some(port);
+                    entry.port = Some(port);
+                    if entry.has_active_rules() { guard.active_ports.insert(client.clone(), port); }
+                    changed
+                };
+                if port_changed { persist_prompt_state_async().await?; }
+                Ok(())
+            }.await;
+            if let Err(e) = res { eprintln!("Failed to restore system prompt proxy for {client}: {e}"); }
         }
     });
 }
 
-/// Stops the plaintext listener and restores the kernel origin. Claude rules can be
-/// retained in a paused state; clients without a switch keep the existing clearing behavior.
-fn deactivate_prompt_overrides_for_tls(
-    app: &crate::runtime::AppHandle,
-    client_id: &str,
+async fn deactivate_prompt_overrides_for_tls(
+    app: &crate::runtime::AppHandle, client_id: &str, directories: Option<AgentConfigDirectories>,
 ) -> Result<(), String> {
-    let Some(gui_config) = app
-        .try_state::<GuiConfigState>()
-        .and_then(|state| state.snapshot().ok())
-    else {
-        return Err("GUI configuration is unavailable".to_string());
-    };
-    let home = app
-        .path()
-        .home_dir()
-        .map_err(|_| "Failed to get user directory".to_string())?;
-    let proxy_origin = PROMPT_STATE
-        .lock()
-        .ok()
-        .and_then(|guard| guard.active_ports.get(client_id).copied())
-        .filter(|port| *port > 0)
-        .map(|port| format!("http://127.0.0.1:{port}"))
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", preferred_proxy_port(client_id)));
-
-    // Resolve the kernel origin before the active port is cleared: while the entry is still
-    // active this helper would report the proxy itself.
-    let kernel_origin = managed_core_loopback_origin(gui_config.port);
-    // The plaintext listener must go down no matter what happens to the client config, so the
-    // rewrite error is reported after the shutdown rather than short-circuiting it.
-    let rewrite_result = {
-        let file_guard = crate::AGENT_CONFIG_FILE_LOCK.lock();
-        match file_guard {
-            Ok(_file_guard) => {
-                sync_configured_agent_origin(client_id, &home, &proxy_origin, &kernel_origin)
-            }
-            Err(_) => Err("Agent configuration file lock is poisoned".to_string()),
-        }
-    };
-
-    let cleared = {
-        match PROMPT_STATE.lock() {
-            Ok(mut guard) => {
-                let entry = guard.clients.entry(client_id.to_string()).or_default();
-                if supports_override_switch(client_id) {
-                    entry.overrides_enabled = Some(false);
-                } else {
-                    entry.default_rule = None;
-                    entry.models.clear();
-                }
-                guard.active_ports.remove(client_id);
-                persist_prompt_state_locked(&guard)
-            }
-            Err(_) => Err("Agent system prompt state lock is poisoned".to_string()),
-        }
-    };
+    let gui_config = app.try_state::<GuiConfigState>().and_then(|s| s.snapshot().ok())
+        .ok_or_else(|| "GUI configuration is unavailable".to_string())?;
+    let home = app.path().home_dir().map_err(|_| "Failed to get user directory".to_string())?;
+    let proxy_port = PROMPT_STATE.lock().ok()
+        .and_then(|g| g.active_ports.get(client_id).copied())
+        .filter(|&p| p > 0)
+        .unwrap_or_else(|| preferred_proxy_port(client_id));
+    let (proxy_origin, kernel_origin) = (format!("http://127.0.0.1:{proxy_port}"), managed_core_loopback_origin(gui_config.port));
+    // Always shut down the plaintext listener before propagating any config rewrite error.
+    let rewrite_result = sync_origin_locked(client_id, &home, directories, &proxy_origin, &kernel_origin, false);
+    let updated = lock_prompt_state().map(|mut guard| {
+        let entry = Arc::make_mut(guard.clients.entry(client_id.to_string()).or_default());
+        if supports_override_switch(client_id) { entry.overrides_enabled = Some(false); }
+        else { entry.default_rule = None; entry.models.clear(); }
+        guard.active_ports.remove(client_id);
+    });
+    let persisted = match updated { Ok(()) => persist_prompt_state_async().await, Err(e) => Err(e) };
     stop_client_proxy_listener(client_id);
-
     rewrite_result?;
-    cleared?;
-    Ok(())
+    persisted
 }
 
 fn builtin_template_for_client(client_id: &str) -> &'static str {
-    match client_id {
-        "zcode" => ZCODE_DEFAULT_SYSTEM_PROMPT,
-        "claude-code" => "\
-You are Claude Code, an interactive CLI coding agent that helps users with software engineering tasks.
-Use the available file, search, and execution tools carefully, ground claims in observed repository evidence, keep edits minimal and idiomatic, and verify changes when appropriate.",
-        "claude-desktop" => "\
-You are Claude, a helpful, accurate, and thoughtful AI assistant.
-Respond clearly, follow the user's instructions carefully, and state assumptions or uncertainties transparently.",
-        "opencode" => "\
-You are OpenCode, an interactive CLI coding agent.
-Inspect files before editing, follow repository conventions, prefer concise and direct responses, and validate changes with targeted checks.",
-        "deepseek-harness" => "\
-You are DeepSeek Harness, an autonomous software engineering agent.
-Understand the codebase before making edits, use tools methodically, keep changes focused on the root cause, and report verified outcomes.",
-        "omp" => "\
-You are Oh My Pi, an interactive coding agent.
-Use the provided tools to read, search, edit, and run commands safely while keeping explanations concise and accurate.",
-        "pi" => "\
-You are Pi, a minimal and capable terminal coding agent.
-Solve tasks directly using your tools, respect existing project structure and conventions, and verify your work.",
-        "grok-build" => "\
-You are Grok Build, a coding agent focused on fast, accurate software development.
-Inspect relevant files, apply clean minimal fixes, and verify results.",
-        "copilot-cli" => "\
-You are GitHub Copilot CLI, a terminal-based AI coding assistant.
-Help the user inspect, edit, debug, and run commands safely and concisely.",
-        "vscode-copilot" => "\
-You are GitHub Copilot in Visual Studio Code, an AI pair programmer.
-Provide accurate, idiomatic code changes and concise technical explanations.",
-        "antigravity-cli" => "\
-You are Antigravity, an agentic coding assistant.
-Explore the workspace methodically, follow project conventions, make surgical edits, and verify outcomes from real evidence.",
-        "workbuddy" => "\
-You are WorkBuddy, an AI coding and productivity assistant.
-Help users understand codebases, implement clean solutions, and solve technical problems step by step.",
-        "kimi-code" => "\
-You are Kimi Code, an interactive coding agent in the terminal.
-Read context carefully, use tools accurately, and deliver clean, well-verified code changes.",
-        "openclaw" => "\
-You are OpenClaw, an autonomous AI assistant and coding agent.
-Use your configured tools and workspace context to complete tasks accurately and concisely.",
-        "hermes" => "\
-You are Hermes Agent, an autonomous AI agent.
-Execute tasks methodically using available tools, verify results, and communicate concisely.",
-        "stepcode" => "\
-You are StepCode, an interactive terminal coding agent developed by StepFun.
-You help with software engineering tasks in the current workspace: reading and changing code, running commands, and answering questions about the codebase. Optimize for correctness first, concision second, speed third.",
-        _ => "You are a helpful AI coding assistant.",
-    }
+    BUILTIN_TEMPLATES.iter().find_map(|&(id, t)| (id == client_id).then_some(t))
+        .unwrap_or("You are a helpful AI coding assistant.")
 }
 
 fn extract_js_string_literal_after(haystack: &str, needle: &str) -> Option<String> {
-    let idx = haystack.find(needle)?;
-    let rest = &haystack[idx + needle.len()..];
-    let mut chars = rest.chars();
-    let quote = chars.next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let mut out = String::new();
-    let mut escaped = false;
+    let mut chars = haystack[haystack.find(needle)? + needle.len()..].chars();
+    let quote = chars.next().filter(|&q| q == '"' || q == '\'')?;
+    let (mut out, mut escaped) = (String::new(), false);
     for ch in chars {
         if escaped {
             match ch {
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                '\\' => out.push('\\'),
-                '"' => out.push('"'),
-                '\'' => out.push('\''),
-                other => {
-                    out.push('\\');
-                    out.push(other);
-                }
+                'n' => out.push('\n'), 'r' => out.push('\r'), 't' => out.push('\t'),
+                '\\' | '"' | '\'' => out.push(ch),
+                other => { out.push('\\'); out.push(other); }
             }
             escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-        } else if ch == quote {
-            return Some(out);
-        } else {
-            out.push(ch);
-            if out.len() > 16_384 {
-                return None;
-            }
-        }
+        } else if ch == '\\' { escaped = true; }
+        else if ch == quote { return Some(out); }
+        else { out.push(ch); if out.len() > 16_384 { return None; } }
     }
     None
 }
 
-fn try_extract_zcode_installed_prompt(home: &Path) -> Option<String> {
-    let exe = find_zcode_desktop_executable(home)?;
-    let resources = exe
-        .parent()?
-        .join("resources")
-        .join("glm")
-        .join("zcode.cjs");
-    if !resources.is_file() {
-        return None;
+fn try_extract_zcode_installed_prompt_at(exe: &Path, resources: &Path) -> Option<String> {
+    let key = (exe.to_path_buf(), file_stamp(resources)?);
+    if let Ok(guard) = ZCODE_PROMPT_CACHE.read() {
+        if let Some((cached_key, cached_val)) = guard.as_ref() {
+            if *cached_key == key { return cached_val.clone(); }
+        }
     }
-    let content = fs::read_to_string(&resources).ok()?;
-    let prefix_pos = content.find("\"You are ZCode, an interactive agent\"")?;
-    let window_start = prefix_pos.saturating_sub(256);
-    let window_end = (prefix_pos + 4096).min(content.len());
-    let slice = &content[window_start..window_end];
-
-    let cli_prefix = extract_js_string_literal_after(slice, "sJa=")
-        .unwrap_or_else(|| "You are ZCode, an interactive agent".to_string());
-    let identity = extract_js_string_literal_after(slice, "aJa=")?;
-    let security = extract_js_string_literal_after(slice, "eWo=").unwrap_or_default();
-
-    let mut assembled = format!("{cli_prefix}\n\n{identity}");
-    if !security.is_empty() {
+    let extracted = fs::read_to_string(resources).ok().and_then(|content| {
+        let pos = content.find("\"You are ZCode, an interactive agent\"")?;
+        let (mut start, mut end) = (pos.saturating_sub(256), (pos + 4096).min(content.len()));
+        while start > 0 && !content.is_char_boundary(start) { start -= 1; }
+        while end < content.len() && !content.is_char_boundary(end) { end += 1; }
+        let slice = &content[start..end];
+        let cli_prefix = extract_js_string_literal_after(slice, "sJa=").unwrap_or_else(|| "You are ZCode, an interactive agent".to_string());
+        let identity = extract_js_string_literal_after(slice, "aJa=")?;
+        let security = extract_js_string_literal_after(slice, "eWo=").unwrap_or_default();
+        let mut assembled = format!("{cli_prefix}\n\n{identity}");
+        if !security.is_empty() { assembled.push_str("\n\n"); assembled.push_str(&security); }
         assembled.push_str("\n\n");
-        assembled.push_str(&security);
-    }
-    assembled.push_str(
-        "\n\n# Harness\n - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.\n - Tools run behind a user-selected permission mode; a denied call means the user declined it \u{2014} adjust, don't retry verbatim.\n - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.\n - Reference code as `file_path:line_number` \u{2014} it's clickable.",
-    );
-    Some(assembled)
+        assembled.push_str(zcode_harness!());
+        Some(assembled)
+    });
+    if let Ok(mut guard) = ZCODE_PROMPT_CACHE.write() { *guard = Some((key, extracted.clone())); }
+    extracted
 }
 
-fn resolve_builtin_default_prompt(
-    client_id: &str,
-    home: &Path,
-    observed: Option<&str>,
-) -> (String, &'static str) {
-    if let Some(obs) = observed.map(str::trim).filter(|s| !s.is_empty()) {
-        return (obs.to_string(), "observed");
-    }
+fn resolve_builtin_default_prompt(client_id: &str, home: &Path, observed: Option<&str>) -> (String, &'static str) {
+    if let Some(obs) = observed.map(str::trim).filter(|s| !s.is_empty()) { return (obs.to_string(), "observed"); }
     if client_id == "zcode" {
-        if let Some(installed) = try_extract_zcode_installed_prompt(home) {
+        if let Some(installed) = find_zcode_desktop_executable(home).and_then(|exe| {
+            try_extract_zcode_installed_prompt_at(&exe, &exe.parent()?.join("resources").join("glm").join("zcode.cjs"))
+        }) {
             return (installed, "installed");
         }
     }
-    (
-        builtin_template_for_client(client_id).to_string(),
-        "template",
-    )
+    (builtin_template_for_client(client_id).to_string(), "template")
 }
 
-pub(crate) fn zcode_model_system_prompts_for_editor(
-    home: &Path,
-) -> (String, BTreeMap<String, String>) {
-    let (default_rule, models, observed) = {
-        let Ok(guard) = PROMPT_STATE.lock() else {
-            return (ZCODE_DEFAULT_SYSTEM_PROMPT.to_string(), BTreeMap::new());
-        };
-        let cfg = guard.clients.get("zcode").cloned().unwrap_or_default();
-        (cfg.default_rule, cfg.models, cfg.observed_default_prompt)
-    };
-    let (builtin_default, _) = resolve_builtin_default_prompt("zcode", home, observed.as_deref());
-    let effective_default = default_rule
-        .filter(|r| !r.prompt.trim().is_empty())
-        .map(|r| r.prompt)
-        .unwrap_or(builtin_default);
-    let overrides = models
-        .into_iter()
-        .filter(|(_, rule)| !rule.prompt.trim().is_empty())
-        .map(|(id, rule)| (id, rule.prompt))
-        .collect();
+pub(crate) fn zcode_model_system_prompts_for_editor(home: &Path) -> (String, BTreeMap<String, String>) {
+    let cfg = PROMPT_STATE.lock().ok().and_then(|g| g.clients.get("zcode").cloned()).unwrap_or_default();
+    let (builtin_default, _) = resolve_builtin_default_prompt("zcode", home, cfg.observed_default_prompt.as_deref());
+    let effective_default = cfg.default_rule.as_ref().filter(|r| !r.prompt.trim().is_empty())
+        .map(|r| r.prompt.clone()).unwrap_or(builtin_default);
+    let overrides = cfg.models.iter().filter(|(_, r)| !r.prompt.trim().is_empty())
+        .map(|(id, r)| (id.clone(), r.prompt.clone())).collect();
     (effective_default, overrides)
 }
 
-pub(crate) async fn sync_zcode_catalog_model_prompts(
-    app: &crate::runtime::AppHandle,
-    home: &Path,
-    core_port: u16,
-    model_prompts: Vec<(String, Option<String>)>,
-) -> Result<(), String> {
-    let _op = PROMPT_PROXY_OP_LOCK.lock().await;
-    let old_origin = agent_effective_loopback_origin("zcode", core_port);
-    let (effective_default, _) = zcode_model_system_prompts_for_editor(home);
-
-    let wants_active = model_prompts
-        .iter()
-        .any(|(_, prompt)| prompt.as_deref().is_some_and(|p| !p.trim().is_empty()));
-    if wants_active && managed_core_tls_enabled() {
-        return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
-    }
-
-    let (has_active, preferred_port) = {
-        let mut guard = PROMPT_STATE
-            .lock()
-            .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
-        if guard.storage_path.is_none() {
-            guard.storage_path = Some(agent_system_prompts_path(app)?);
-        }
-        let entry = guard.clients.entry("zcode".to_string()).or_default();
-        for (model_id, maybe_prompt) in model_prompts {
-            let model_id = validate_model_id(&model_id)?;
-            match maybe_prompt {
-                Some(prompt) => {
-                    let normalized = validate_prompt_text(&prompt)?;
-                    if normalized.trim() == effective_default.trim() {
-                        entry.models.remove(&model_id);
-                    } else {
-                        let existing_mode = entry
-                            .models
-                            .get(&model_id)
-                            .map(|r| r.mode)
-                            .unwrap_or(PromptRewriteMode::Replace);
-                        let existing_preserve = entry
-                            .models
-                            .get(&model_id)
-                            .map(|r| r.preserve_dynamic_context)
-                            .unwrap_or(true);
-                        entry.models.insert(
-                            model_id,
-                            AgentSystemPromptRule {
-                                prompt: normalized,
-                                mode: existing_mode,
-                                preserve_dynamic_context: existing_preserve,
-                            },
-                        );
-                    }
-                }
-                None => {
-                    entry.models.remove(&model_id);
-                }
-            }
-        }
-        let has_active = entry.has_active_rules();
-        let port = entry
-            .port
-            .filter(|p| *p > 0)
-            .unwrap_or_else(|| preferred_proxy_port("zcode"));
-        if !has_active {
-            guard.active_ports.remove("zcode");
-        }
-        persist_prompt_state_locked(&guard)?;
-        (has_active, port)
-    };
-
-    if has_active && managed_core_tls_enabled() {
-        return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
-    }
-
-    if has_active {
-        ensure_client_proxy_listener("zcode", preferred_port, Some(app)).await?;
-    } else {
-        stop_client_proxy_listener("zcode");
-    }
-
-    let new_origin = agent_effective_loopback_origin("zcode", core_port);
-    if old_origin != new_origin {
-        let _guard = crate::AGENT_CONFIG_FILE_LOCK
-            .lock()
-            .map_err(|_| "Agent configuration file lock is poisoned".to_string())?;
-        sync_configured_agent_origin("zcode", home, &old_origin, &new_origin)?;
-    }
-    Ok(())
-}
-
-fn normalize_line_endings(text: &str) -> std::borrow::Cow<'_, str> {
+fn normalize_line_endings(text: &str) -> Cow<'_, str> {
     if text.contains('\r') {
-        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
-        std::borrow::Cow::Borrowed(text)
+        Cow::Borrowed(text)
     }
 }
 
 fn record_observed_prompt(client_id: &str, observed: &str) {
     let normalized = normalize_line_endings(observed);
     let trimmed = normalized.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_PROMPT_BYTES {
-        return;
-    }
-    let Ok(mut guard) = PROMPT_STATE.lock() else {
-        return;
+    if trimmed.is_empty() || trimmed.len() > MAX_PROMPT_BYTES { return; }
+    let changed = {
+        let Ok(mut guard) = PROMPT_STATE.lock() else { return; };
+        let entry = Arc::make_mut(guard.clients.entry(client_id.to_string()).or_default());
+        if entry.observed_default_prompt.as_deref() == Some(trimmed) { false }
+        else { entry.observed_default_prompt = Some(trimmed.to_string()); true }
     };
-    let entry = guard.clients.entry(client_id.to_string()).or_default();
-    if entry.observed_default_prompt.as_deref() == Some(trimmed) {
-        return;
+    if !changed { return; }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::task::spawn_blocking(|| { let _ = persist_prompt_state_sync(); });
+    } else {
+        let _ = persist_prompt_state_sync();
     }
-    entry.observed_default_prompt = Some(trimmed.to_string());
-    let _ = persist_prompt_state_locked(&guard);
 }
 
-fn is_dynamic_context_text(text: &str) -> bool {
+fn is_dynamic_context_text(text: &str) -> bool { DYNAMIC_CONTEXT_PREFIXES.iter().any(|p| text.trim_start().starts_with(p)) }
+fn keeps_dynamic_context(rule: &AgentSystemPromptRule) -> bool { rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context }
+fn is_utility_system_prompt(text: &str) -> bool {
     let trimmed = text.trim_start();
-    trimmed.starts_with("<env>")
-        || trimmed.starts_with("<environment_context>")
-        || trimmed.starts_with("<project_context>")
-        || trimmed.starts_with("Here is useful information about the environment")
-        || trimmed.starts_with("# Environment\n")
-        || trimmed.starts_with("# Environment\r\n")
-        || trimmed.starts_with("# Memory\n")
-        || trimmed.starts_with("# Memory\r\n")
-        || trimmed.starts_with("# ZCode Desktop Context")
-        || trimmed.starts_with("Current date:")
-        || trimmed.starts_with("Current working directory:")
-        || trimmed.starts_with("Today's date is ")
-        || trimmed.starts_with("gitStatus:")
-        || trimmed.starts_with("<system-reminder>")
+    UTILITY_PROMPT_PREFIXES.iter().any(|p| trimmed.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)))
 }
+fn is_system_role(item: &Value) -> bool { matches!(item.get("role").and_then(Value::as_str), Some("system" | "developer")) }
 
 fn split_inline_dynamic_tail(text: &str) -> (&str, Option<&str>) {
-    for marker in [
-        "\n\n<env>",
-        "\n<env>",
-        "\n\n<environment_context>",
-        "\n\nHere is useful information about the environment",
-        "\n\n# Environment\n",
-        "\n\n# Memory\n",
-    ] {
-        if let Some(idx) = text.find(marker) {
-            if idx > 0 {
-                let tail_start = idx + if marker.starts_with("\n\n") { 2 } else { 1 };
-                return (&text[..idx], Some(&text[tail_start..]));
-            }
+    for marker in INLINE_DYNAMIC_MARKERS {
+        if let Some(idx) = text.find(marker).filter(|&i| i > 0) {
+            return (&text[..idx], Some(&text[idx + if marker.starts_with("\n\n") { 2 } else { 1 }..]));
         }
     }
     (text, None)
@@ -968,1458 +718,707 @@ fn apply_rule_text(existing_base: &str, rule: &AgentSystemPromptRule) -> String 
     let custom = rule.prompt.trim();
     match rule.mode {
         PromptRewriteMode::Replace => custom.to_string(),
-        PromptRewriteMode::Prepend => {
-            if existing_base.trim().is_empty() {
-                custom.to_string()
-            } else {
-                format!("{custom}\n\n{}", existing_base.trim_start())
-            }
-        }
-        PromptRewriteMode::Append => {
-            if existing_base.trim().is_empty() {
-                custom.to_string()
-            } else {
-                format!("{}\n\n{custom}", existing_base.trim_end())
-            }
-        }
+        PromptRewriteMode::Prepend if !existing_base.trim().is_empty() => format!("{custom}\n\n{}", existing_base.trim_start()),
+        PromptRewriteMode::Append if !existing_base.trim().is_empty() => format!("{}\n\n{custom}", existing_base.trim_end()),
+        PromptRewriteMode::Prepend | PromptRewriteMode::Append => custom.to_string(),
     }
 }
 
-fn is_utility_system_prompt(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
-    lower.starts_with("you are an assistant for performing a web search")
-        || lower.starts_with("generate a concise")
-        || lower.starts_with("extract a concise")
-        || lower.starts_with("write a concise")
-        || lower.starts_with("summarize this coding conversation")
-        || lower.starts_with("you are a helpful ai assistant tasked with summarizing")
-        || lower.starts_with("you are a context summarization assistant")
-        || lower.starts_with(
-            "you are a prompt engineering expert specializing in improving user prompts",
-        )
-}
-
-/// System prompts of helper calls that only reshape content: web search, titles, summaries.
-/// They are recognised by their instruction ("Name this chat", "Generate a concise ...") rather
-/// than by size, because a short user turn looks identical on the wire.
-fn is_helper_task_system_prompt(text: Option<&str>) -> bool {
-    let Some(text) = text else {
-        return false;
-    };
-    let lower = text.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower.len() > 2048 {
-        return false;
+fn extract_message_content_text(content: &Value) -> Cow<'_, str> {
+    match content {
+        Value::String(s) => Cow::Borrowed(s),
+        Value::Array(parts) => Cow::Owned(parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")),
+        _ => Cow::Borrowed(""),
     }
-    is_utility_system_prompt(&lower)
-        || lower.starts_with("name this chat")
-        || lower.starts_with("name the conversation")
-        || lower.starts_with("suggest a title")
-        || lower.starts_with("create a title")
-        || lower.starts_with("generate a title")
-        || lower.contains("generate a short title")
-        || lower.contains("concise title for this conversation")
-        || lower.contains("rewrite the prompt")
-        || lower.contains("improve the following prompt")
-}
-
-fn is_short_toolless_helper_call(client_id: &str, root: &Map<String, Value>) -> bool {
-    if client_id == "claude-desktop" {
-        return false;
-    }
-    // A short tool-less request is either a side-channel helper call or a brief user turn.
-    // Helper calls name the job they do ("Name this chat"), so only a system prompt that
-    // asks for one of those tasks is skipped; an ordinary chat keeps the custom prompt.
-    if !is_helper_task_system_prompt(primary_system_text(root).as_deref()) {
-        return false;
-    }
-    let has_tools = root
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| !tools.is_empty());
-    if has_tools {
-        return false;
-    }
-    let max_tokens = root
-        .get("max_tokens")
-        .or_else(|| root.get("max_completion_tokens"))
-        .or_else(|| root.get("max_output_tokens"))
-        .and_then(Value::as_u64);
-    max_tokens.is_some_and(|limit| limit > 0 && limit <= 256)
 }
 
 fn primary_system_text(root: &Map<String, Value>) -> Option<String> {
-    // Responses puts the instructions in a top-level string rather than in a message list.
-    if let Some(instructions) = root.get("instructions").and_then(Value::as_str) {
-        return Some(instructions.to_string());
+    if let Some(s) = root.get("instructions").and_then(Value::as_str) { return Some(s.to_string()); }
+    if let Some(sys) = root.get("system") {
+        return match sys {
+            Value::String(t) => Some(t.clone()),
+            Value::Array(items) => Some(items.iter().filter_map(|i| i.get("text").and_then(Value::as_str).or_else(|| i.as_str())).collect::<Vec<_>>().join("\n\n")),
+            _ => None,
+        };
     }
-    if let Some(system) = root.get("system") {
-        if let Some(text) = system.as_str() {
-            return Some(text.to_string());
-        }
-        if let Some(items) = system.as_array() {
-            return Some(
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        item.get("text")
-                            .and_then(Value::as_str)
-                            .or_else(|| item.as_str())
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            );
-        }
-        return None;
-    }
-    let collect = |items: &Vec<Value>| -> Option<String> {
-        let mut parts = Vec::new();
-        for item in items {
-            let role = item.get("role").and_then(Value::as_str).unwrap_or("");
-            let is_system = matches!(role, "system" | "developer");
-            if !is_system {
-                break;
-            }
-            parts.push(extract_message_content_text(
-                item.get("content").unwrap_or(&Value::Null),
-            ));
-        }
+    ["messages", "input"].into_iter().find_map(|key| {
+        let parts: Vec<_> = root.get(key)?.as_array()?.iter().take_while(|i| is_system_role(i))
+            .map(|i| extract_message_content_text(i.get("content").unwrap_or(&Value::Null))).collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
-    };
-    if let Some(messages) = root.get("messages").and_then(Value::as_array) {
-        if let Some(text) = collect(messages) {
-            return Some(text);
-        }
-    }
-    root.get("input")
-        .and_then(Value::as_array)
-        .and_then(collect)
+    })
 }
 
-fn rewrite_anthropic_messages_json(
-    client_id: &str,
-    cfg: &SavedClientPromptConfig,
-    root: &mut Map<String, Value>,
-) -> Option<Option<String>> {
-    if is_short_toolless_helper_call(client_id, root) {
-        return None;
+fn is_short_toolless_helper_call(client_id: &str, root: &Map<String, Value>) -> bool {
+    if client_id == "claude-desktop" || root.get("tools").and_then(Value::as_array).is_some_and(|t| !t.is_empty()) {
+        return false;
     }
-    let model = root
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let small_limit = ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+        .into_iter().find_map(|k| root.get(k).and_then(Value::as_u64)).is_some_and(|l| l > 0 && l <= 256);
+    if !small_limit { return false; }
+    let Some(lower) = primary_system_text(root).map(|t| t.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s.len() <= 2048) else {
+        return false;
+    };
+    UTILITY_PROMPT_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || HELPER_PROMPT_PREFIXES.iter().any(|p| lower.starts_with(p))
+        || HELPER_PROMPT_SUBSTRINGS.iter().any(|s| lower.contains(s))
+}
 
-    let mut static_parts: Vec<String> = Vec::new();
-    let mut dynamic_blocks: Vec<Value> = Vec::new();
-    let mut saw_dynamic = false;
-    let mut preserved_cache_control: Option<Value> = None;
-    let mut was_array = false;
+fn rewrite_single_text(client_id: &str, existing: &str, rule: &AgentSystemPromptRule) -> Option<(String, Option<String>)> {
+    if is_utility_system_prompt(existing) { return None; }
+    let (base, tail) = split_client_inline_dynamic(client_id, existing);
+    let mut rewritten = apply_rule_text(&base, rule);
+    if keeps_dynamic_context(rule) {
+        if let Some(tail) = tail { rewritten.push_str("\n\n"); rewritten.push_str(&tail); }
+    }
+    Some((rewritten, (!base.trim().is_empty()).then_some(base)))
+}
 
-    match root.get("system") {
+fn split_system_blocks<'a>(
+    client_id: &str,
+    items: &'a [Value],
+    extract_text: impl Fn(&'a Value) -> Cow<'a, str>,
+    split_single_tail: bool,
+    mut on_static: impl FnMut(&'a Value),
+) -> Option<(String, Option<String>, Vec<Value>)> {
+    let (mut static_parts, mut dynamic_items, mut inline_tail, mut saw_dynamic) = (Vec::new(), Vec::new(), None, false);
+    for (idx, item) in items.iter().enumerate() {
+        let text = extract_text(item);
+        if idx == 0 && is_utility_system_prompt(&text) { return None; }
+        if !saw_dynamic && idx >= 1 && is_dynamic_context_text(&text) { saw_dynamic = true; }
+        if saw_dynamic {
+            dynamic_items.push(item.clone());
+        } else {
+            on_static(item);
+            if split_single_tail && idx == 0 && items.len() == 1 {
+                let (base, tail) = split_client_inline_dynamic(client_id, &text);
+                static_parts.push(base);
+                inline_tail = tail;
+            } else if !text.is_empty() {
+                static_parts.push(text.into_owned());
+            }
+        }
+    }
+    Some((static_parts.join("\n\n"), inline_tail, dynamic_items))
+}
+
+fn rewrite_anthropic_messages_json(client_id: &str, rule: &AgentSystemPromptRule, root: &mut Map<String, Value>) -> Option<Option<String>> {
+    let mut preserved_cc: Option<Value> = None;
+    let (observed_base, dynamic_blocks, was_array) = match root.get("system") {
         Some(Value::String(s)) => {
-            if is_utility_system_prompt(s) {
-                return None;
-            }
+            if is_utility_system_prompt(s) { return None; }
             let (base, tail) = split_client_inline_dynamic(client_id, s);
-            static_parts.push(base);
-            if let Some(tail_text) = tail {
-                dynamic_blocks.push(json!({ "type": "text", "text": tail_text }));
-            }
+            (base, tail.map(|t| vec![json!({ "type": "text", "text": t })]).unwrap_or_default(), false)
         }
         Some(Value::Array(items)) => {
-            was_array = true;
-            for (index, item) in items.iter().enumerate() {
-                let text = item
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .or_else(|| item.as_str())
-                    .unwrap_or("");
-                if index == 0 && is_utility_system_prompt(text) {
-                    return None;
-                }
-                if !saw_dynamic && index >= 1 && is_dynamic_context_text(text) {
-                    saw_dynamic = true;
-                }
-                if saw_dynamic {
-                    dynamic_blocks.push(item.clone());
-                } else {
-                    if preserved_cache_control.is_none() {
-                        if let Some(cc) = item
-                            .get("cache_control")
-                            .or_else(|| item.get("cacheControl"))
-                        {
-                            preserved_cache_control = Some(cc.clone());
-                        }
-                    }
-                    if !text.is_empty() {
-                        static_parts.push(text.to_string());
-                    }
-                }
-            }
+            let (base, _, dyn_items) = split_system_blocks(
+                client_id,
+                items,
+                |i| Cow::Borrowed(i.get("text").and_then(Value::as_str).or_else(|| i.as_str()).unwrap_or("")),
+                false,
+                |i| if preserved_cc.is_none() {
+                    preserved_cc = i.get("cache_control").or_else(|| i.get("cacheControl")).cloned();
+                },
+            )?;
+            (base, dyn_items, true)
         }
-        _ => {}
-    }
-
-    let observed_base = static_parts.join("\n\n");
-    let rule = cfg.resolve_rule(model.as_deref())?;
-    let rewritten_base = apply_rule_text(&observed_base, rule);
-
-    let keep_dynamic = match rule.mode {
-        PromptRewriteMode::Replace => rule.preserve_dynamic_context,
-        PromptRewriteMode::Prepend | PromptRewriteMode::Append => true,
+        _ => (String::new(), Vec::new(), false),
     };
-
+    let rewritten_base = apply_rule_text(&observed_base, rule);
+    let keep_dynamic = keeps_dynamic_context(rule);
     if was_array || (keep_dynamic && !dynamic_blocks.is_empty()) {
-        let mut base_block = Map::new();
-        base_block.insert("type".to_string(), Value::String("text".to_string()));
-        base_block.insert("text".to_string(), Value::String(rewritten_base));
-        // Only carry a cache breakpoint that the client already declared. Adding one
-        // unconditionally creates a fresh ephemeral breakpoint on every request and can
-        // exceed Anthropic's per-request breakpoint limit.
-        if let Some(cache_control) = preserved_cache_control {
-            base_block.insert("cache_control".to_string(), cache_control);
-        }
-        let mut new_blocks = vec![Value::Object(base_block)];
-        if keep_dynamic {
-            new_blocks.extend(dynamic_blocks);
-        }
-        root.insert("system".to_string(), Value::Array(new_blocks));
+        let mut base_block = Map::from_iter([
+            ("type".to_string(), Value::String("text".to_string())),
+            ("text".to_string(), Value::String(rewritten_base)),
+        ]);
+        // Only carry a cache breakpoint the client already declared.
+        if let Some(cc) = preserved_cc { base_block.insert("cache_control".to_string(), cc); }
+        let mut blocks = vec![Value::Object(base_block)];
+        if keep_dynamic { blocks.extend(dynamic_blocks); }
+        root.insert("system".to_string(), Value::Array(blocks));
     } else {
         root.insert("system".to_string(), Value::String(rewritten_base));
     }
-
     Some((!observed_base.trim().is_empty()).then_some(observed_base))
 }
 
-fn extract_message_content_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
-fn rewrite_openai_chat_json(
-    client_id: &str,
-    cfg: &SavedClientPromptConfig,
-    root: &mut Map<String, Value>,
-) -> Option<Option<String>> {
-    if is_short_toolless_helper_call(client_id, root) {
-        return None;
-    }
-    let model = root
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+fn rewrite_openai_chat_json(client_id: &str, rule: &AgentSystemPromptRule, root: &mut Map<String, Value>) -> Option<Option<String>> {
     let messages = root.get_mut("messages")?.as_array_mut()?;
-
-    let mut sys_indices: Vec<usize> = Vec::new();
-    let mut primary_role = "system".to_string();
-    for (idx, msg) in messages.iter().enumerate() {
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
-        if role == "system" || role == "developer" {
-            if sys_indices.is_empty() {
-                primary_role = role.to_string();
-            }
-            sys_indices.push(idx);
-        } else {
-            break;
-        }
-    }
-
-    let mut static_parts = Vec::new();
-    let mut dynamic_messages = Vec::new();
-    let mut inline_dynamic_tail: Option<String> = None;
-    let mut saw_dynamic = false;
-
-    for (pos, &msg_idx) in sys_indices.iter().enumerate() {
-        let text = messages[msg_idx]
-            .get("content")
-            .map(extract_message_content_text)
-            .unwrap_or_default();
-        if pos == 0 && is_utility_system_prompt(&text) {
-            return None;
-        }
-        if !saw_dynamic && pos >= 1 && is_dynamic_context_text(&text) {
-            saw_dynamic = true;
-        }
-        if saw_dynamic {
-            dynamic_messages.push(messages[msg_idx].clone());
-        } else if pos == 0 && sys_indices.len() == 1 {
-            let (base, tail) = split_client_inline_dynamic(client_id, &text);
-            static_parts.push(base);
-            if let Some(t) = tail {
-                inline_dynamic_tail = Some(t);
-            }
-        } else if !text.is_empty() {
-            static_parts.push(text);
-        }
-    }
-
-    let observed_base = static_parts.join("\n\n");
-    let rule = cfg.resolve_rule(model.as_deref())?;
+    let sys_count = messages.iter().take_while(|m| is_system_role(m)).count();
+    let primary_role = messages.first().filter(|_| sys_count > 0)
+        .and_then(|m| m.get("role").and_then(Value::as_str)).unwrap_or("system").to_string();
+    let (observed_base, inline_tail, dynamic_items) = split_system_blocks(
+        client_id,
+        &messages[..sys_count],
+        |m| extract_message_content_text(m.get("content").unwrap_or(&Value::Null)),
+        true,
+        |_| {},
+    )?;
     let mut rewritten = apply_rule_text(&observed_base, rule);
-
-    let keep_dynamic = match rule.mode {
-        PromptRewriteMode::Replace => rule.preserve_dynamic_context,
-        PromptRewriteMode::Prepend | PromptRewriteMode::Append => true,
-    };
-
-    if keep_dynamic {
-        if let Some(tail) = inline_dynamic_tail {
-            rewritten = format!("{rewritten}\n\n{tail}");
-        }
-    }
-
-    for &idx in sys_indices.iter().rev() {
-        messages.remove(idx);
-    }
-
-    let mut inserted = vec![json!({
-        "role": primary_role,
-        "content": rewritten,
-    })];
-    if keep_dynamic {
-        inserted.extend(dynamic_messages);
-    }
-    for (offset, item) in inserted.into_iter().enumerate() {
-        messages.insert(offset, item);
-    }
-
+    let keep_dynamic = keeps_dynamic_context(rule);
+    if keep_dynamic { if let Some(tail) = inline_tail { rewritten.push_str("\n\n"); rewritten.push_str(&tail); } }
+    let mut inserted = vec![json!({ "role": primary_role, "content": rewritten })];
+    if keep_dynamic { inserted.extend(dynamic_items); }
+    messages.splice(0..sys_count, inserted);
     Some((!observed_base.trim().is_empty()).then_some(observed_base))
 }
 
-fn rewrite_openai_responses_json(
-    client_id: &str,
-    cfg: &SavedClientPromptConfig,
-    root: &mut Map<String, Value>,
-) -> Option<Option<String>> {
-    if is_short_toolless_helper_call(client_id, root) {
-        return None;
-    }
-    let model = root
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
+fn rewrite_openai_responses_json(client_id: &str, rule: &AgentSystemPromptRule, root: &mut Map<String, Value>) -> Option<Option<String>> {
     if root.contains_key("instructions") || !root.contains_key("input") {
-        let existing = root
-            .get("instructions")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        if is_utility_system_prompt(&existing) {
-            return None;
-        }
-        let rule = cfg.resolve_rule(model.as_deref())?;
-        let (base, tail) = split_client_inline_dynamic(client_id, &existing);
-        let mut rewritten = apply_rule_text(&base, rule);
-        if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context)
-            && tail.is_some()
-        {
-            rewritten = format!("{rewritten}\n\n{}", tail.unwrap());
-        }
+        let (rewritten, observed) = rewrite_single_text(client_id, root.get("instructions").and_then(Value::as_str).unwrap_or(""), rule)?;
         root.insert("instructions".to_string(), Value::String(rewritten));
-        return Some((!base.trim().is_empty()).then_some(base));
+        return Some(observed);
     }
-
-    let rule = cfg.resolve_rule(model.as_deref())?;
-    if let Some(Value::Array(items)) = root.get_mut("input") {
-        if let Some(first) = items.first_mut() {
-            let role = first.get("role").and_then(Value::as_str).unwrap_or("");
-            if role == "developer" || role == "system" {
-                let existing = first
-                    .get("content")
-                    .map(extract_message_content_text)
-                    .unwrap_or_default();
-                if is_utility_system_prompt(&existing) {
-                    return None;
-                }
-                let (base, tail) = split_client_inline_dynamic(client_id, &existing);
-                let mut rewritten = apply_rule_text(&base, rule);
-                if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context)
-                    && tail.is_some()
-                {
-                    rewritten = format!("{rewritten}\n\n{}", tail.unwrap());
-                }
-                if let Some(obj) = first.as_object_mut() {
-                    obj.insert("content".to_string(), Value::String(rewritten));
-                }
-                return Some((!base.trim().is_empty()).then_some(base));
-            }
-        }
+    if let Some(first) = root.get_mut("input").and_then(Value::as_array_mut).and_then(|a| a.first_mut()).filter(|f| is_system_role(f)) {
+        let existing = extract_message_content_text(first.get("content").unwrap_or(&Value::Null));
+        let (rewritten, observed) = rewrite_single_text(client_id, &existing, rule)?;
+        if let Some(obj) = first.as_object_mut() { obj.insert("content".to_string(), Value::String(rewritten)); }
+        return Some(observed);
     }
-
-    root.insert(
-        "instructions".to_string(),
-        Value::String(rule.prompt.trim().to_string()),
-    );
+    root.insert("instructions".to_string(), Value::String(rule.prompt.trim().to_string()));
     Some(None)
 }
 
-fn extract_gemini_model_from_path(path: &str) -> Option<String> {
-    let marker = "/models/";
-    let idx = path.find(marker)?;
-    let rest = &path[idx + marker.len()..];
-    let model = rest.split([':', '/']).next()?.trim();
-    (!model.is_empty()).then(|| model.to_string())
-}
-
-fn rewrite_gemini_json(
-    path: &str,
-    cfg: &SavedClientPromptConfig,
-    root: &mut Map<String, Value>,
-) -> Option<Option<String>> {
-    let model = root
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| extract_gemini_model_from_path(path));
-
-    let field_key = if root.contains_key("system_instruction") {
-        "system_instruction"
-    } else {
-        "systemInstruction"
-    };
-
-    let existing = root
-        .get(field_key)
-        .and_then(|si| si.get("parts"))
-        .and_then(Value::as_array)
-        .map(|parts| {
-            parts
-                .iter()
-                .filter_map(|p| p.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        })
+fn rewrite_gemini_json(client_id: &str, rule: &AgentSystemPromptRule, root: &mut Map<String, Value>) -> Option<Option<String>> {
+    let key = if root.contains_key("system_instruction") { "system_instruction" } else { "systemInstruction" };
+    let existing = root.get(key).and_then(|s| s.get("parts")).and_then(Value::as_array)
+        .map(|parts| parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n\n"))
         .unwrap_or_default();
-
-    if is_utility_system_prompt(&existing) {
-        return None;
-    }
-
-    let rule = cfg.resolve_rule(model.as_deref())?;
-    let normalized_existing = normalize_line_endings(&existing);
-    let (base, tail) = split_inline_dynamic_tail(&normalized_existing);
-    let mut rewritten = apply_rule_text(base, rule);
-    if (rule.mode != PromptRewriteMode::Replace || rule.preserve_dynamic_context) && tail.is_some()
-    {
-        rewritten = format!("{rewritten}\n\n{}", tail.unwrap());
-    }
-
-    root.insert(
-        field_key.to_string(),
-        json!({
-            "parts": [{ "text": rewritten }]
-        }),
-    );
-
-    Some((!base.trim().is_empty()).then_some(base.to_string()))
+    let (rewritten, observed) = rewrite_single_text(client_id, &existing, rule)?;
+    root.insert(key.to_string(), json!({ "parts": [{ "text": rewritten }] }));
+    Some(observed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InferenceWireKind {
-    AnthropicMessages,
-    OpenAiChatCompletions,
-    OpenAiResponses,
-    GeminiGenerateContent,
-}
+enum InferenceWireKind { AnthropicMessages, OpenAiChatCompletions, OpenAiResponses, GeminiGenerateContent }
 
 fn detect_inference_wire_kind(path: &str) -> Option<InferenceWireKind> {
     let clean = path.trim_end_matches('/');
-    if clean.ends_with("/v1/messages") || clean == "/messages" {
-        return Some(InferenceWireKind::AnthropicMessages);
-    }
-    if clean.ends_with("/v1/chat/completions") || clean.ends_with("/chat/completions") {
-        return Some(InferenceWireKind::OpenAiChatCompletions);
-    }
-    if clean.ends_with("/v1/responses") || clean == "/responses" {
-        return Some(InferenceWireKind::OpenAiResponses);
-    }
-    if clean.contains(":generateContent") || clean.contains(":streamGenerateContent") {
-        return Some(InferenceWireKind::GeminiGenerateContent);
-    }
-    None
-}
-
-pub(crate) fn rewrite_inference_body_bytes(
-    client_id: &str,
-    path: &str,
-    body: &[u8],
-) -> Option<Vec<u8>> {
-    let kind = detect_inference_wire_kind(path)?;
-    let cfg = {
-        let guard = PROMPT_STATE.lock().ok()?;
-        guard.clients.get(client_id)?.clone()
-    };
-    if !cfg.has_active_rules() {
-        return None;
-    }
-    rewrite_inference_body_with_config(client_id, kind, path, &cfg, body).map(
-        |(rewritten, observed)| {
-            if let Some(obs) = observed {
-                record_observed_prompt(client_id, &obs);
-            }
-            rewritten
-        },
-    )
+    if clean.ends_with("/v1/messages") || clean == "/messages" { Some(InferenceWireKind::AnthropicMessages) }
+    else if clean.ends_with("/v1/chat/completions") || clean.ends_with("/chat/completions") { Some(InferenceWireKind::OpenAiChatCompletions) }
+    else if clean.ends_with("/v1/responses") || clean == "/responses" { Some(InferenceWireKind::OpenAiResponses) }
+    else if clean.contains(":generateContent") || clean.contains(":streamGenerateContent") { Some(InferenceWireKind::GeminiGenerateContent) }
+    else { None }
 }
 
 fn rewrite_inference_body_with_config(
-    client_id: &str,
-    kind: InferenceWireKind,
-    path: &str,
-    cfg: &SavedClientPromptConfig,
-    body: &[u8],
+    client_id: &str, kind: InferenceWireKind, path: &str, cfg: &SavedClientPromptConfig, body: &[u8],
 ) -> Option<(Vec<u8>, Option<String>)> {
     let mut value: Value = serde_json::from_slice(body).ok()?;
     let root = value.as_object_mut()?;
+    if kind != InferenceWireKind::GeminiGenerateContent && is_short_toolless_helper_call(client_id, root) { return None; }
+    let model = root.get("model").and_then(Value::as_str).or_else(|| {
+        (kind == InferenceWireKind::GeminiGenerateContent)
+            .then(|| Some(path.split_once("/models/")?.1.split([':', '/']).next()?.trim()))
+            .flatten().filter(|m| !m.is_empty())
+    });
+    let rule = cfg.resolve_rule(model)?;
     let observed = match kind {
-        InferenceWireKind::AnthropicMessages => {
-            rewrite_anthropic_messages_json(client_id, cfg, root)
-        }
-        InferenceWireKind::OpenAiChatCompletions => rewrite_openai_chat_json(client_id, cfg, root),
-        InferenceWireKind::OpenAiResponses => rewrite_openai_responses_json(client_id, cfg, root),
-        InferenceWireKind::GeminiGenerateContent => rewrite_gemini_json(path, cfg, root),
+        InferenceWireKind::AnthropicMessages => rewrite_anthropic_messages_json(client_id, rule, root),
+        InferenceWireKind::OpenAiChatCompletions => rewrite_openai_chat_json(client_id, rule, root),
+        InferenceWireKind::OpenAiResponses => rewrite_openai_responses_json(client_id, rule, root),
+        InferenceWireKind::GeminiGenerateContent => rewrite_gemini_json(client_id, rule, root),
     }?;
-    let encoded = serde_json::to_vec(&value).ok()?;
-    Some((encoded, observed))
+    Some((serde_json::to_vec(&value).ok()?, observed))
 }
 
-fn resolve_upstream_core_target(
-    app: Option<&crate::runtime::AppHandle>,
-) -> Result<(UpstreamClient, bool, u16), String> {
+fn build_upstream_client(tls_enabled: bool, cert_path: Option<&Path>) -> UpstreamClient {
     let mut roots = rustls::RootCertStore::empty();
-    let mut tls_enabled = false;
-    let mut core_port = app
-        .and_then(|handle| handle.try_state::<GuiConfigState>())
-        .and_then(|state| state.snapshot().ok())
-        .map(|cfg| cfg.port)
-        .filter(|p| *p > 0);
-
-    if let Ok(_guard) = lock_core_config_file() {
-        if let Ok(install_dir) = crate::core_runtime::core_install_dir() {
-            if install_dir.join(crate::CORE_CONFIG_FILE).is_file() {
-                if let Ok((_, document)) = read_core_config_document() {
-                    if core_port.is_none() {
-                        let port_val = if core_config_uses_v8(&document) {
-                            document.get("server").and_then(|s| s.get("port"))
-                        } else {
-                            document.get("port")
-                        };
-                        core_port = port_val
-                            .and_then(|v| v.as_u64())
-                            .and_then(|p| u16::try_from(p).ok())
-                            .filter(|p| *p > 0);
-                    }
-                    if let Ok(tls) = core_tls_settings_from_value(&document) {
-                        tls_enabled = tls.enabled;
-                        if tls_enabled {
-                            let cert_path = install_dir.join(&tls.cert);
-                            if let Ok(file) = File::open(&cert_path) {
-                                for cert in
-                                    rustls_pemfile::certs(&mut BufReader::new(file)).flatten()
-                                {
-                                    let _ = roots.add(cert);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    if tls_enabled {
+        if let Some(file) = cert_path.and_then(|p| File::open(p).ok()) {
+            for cert in rustls_pemfile::certs(&mut BufReader::new(file)).flatten() { let _ = roots.add(cert); }
         }
     }
-
-    let port = core_port.unwrap_or(8317);
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls_cfg = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let tls_cfg = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let mut http = HttpConnector::new();
+    http.set_nodelay(true);
+    http.enforce_http(false);
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_tls_config(tls_cfg)
-        .https_or_http()
-        .enable_http1()
-        .build();
-    Ok((
-        Client::builder(TokioExecutor::new()).build(connector),
+        .with_tls_config(tls_cfg).https_or_http().enable_http1().wrap_connector(http);
+    Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(90)).pool_max_idle_per_host(64).build(connector)
+}
+
+fn resolve_upstream_core_target_with_meta(
+    gui_port: Option<u16>, install_dir: Option<&Path>, meta: Option<Arc<CoreConfigMeta>>,
+) -> Result<Arc<UpstreamTarget>, String> {
+    let config_port = meta.as_deref().map(|m| m.port).filter(|&p| p > 0);
+    let tls = meta.as_deref().and_then(|m| m.tls_result.as_ref().ok()).filter(|t| t.enabled);
+    let tls_enabled = tls.is_some();
+    let cert_path = tls.map(|t| t.cert.as_str()).filter(|c| !c.is_empty()).and_then(|c| install_dir.map(|d| d.join(c)));
+    let key: UpstreamTargetKey = (gui_port.or(config_port).unwrap_or(8317), tls_enabled, cert_path.as_deref().and_then(file_stamp));
+    if let Ok(guard) = UPSTREAM_TARGET_CACHE.read() {
+        if let Some((cached_key, target)) = guard.as_ref() {
+            if *cached_key == key { return Ok(Arc::clone(target)); }
+        }
+    }
+    let target = Arc::new(UpstreamTarget {
+        client: build_upstream_client(tls_enabled, cert_path.as_deref()),
         tls_enabled,
-        port,
-    ))
+        port: key.0,
+    });
+    if let Ok(mut guard) = UPSTREAM_TARGET_CACHE.write() { *guard = Some((key, Arc::clone(&target))); }
+    Ok(target)
+}
+
+fn resolve_upstream_core_target(app: Option<&crate::runtime::AppHandle>) -> Result<Arc<UpstreamTarget>, String> {
+    let gui_port = app.and_then(|h| h.try_state::<GuiConfigState>())
+        .and_then(|s| s.snapshot().ok()).map(|cfg| cfg.port).filter(|&p| p > 0);
+    let install_dir = crate::core_runtime::core_install_dir().ok();
+    let meta = install_dir.as_ref()
+        .filter(|dir| dir.join(crate::CORE_CONFIG_FILE).is_file())
+        .and_then(|_| cached_core_config_meta().ok());
+    resolve_upstream_core_target_with_meta(gui_port, install_dir.as_deref(), meta)
 }
 
 fn prepare_proxy_request_headers(
-    original: &hyper::HeaderMap,
-    target_port: u16,
-    body_rewritten: bool,
-    new_len: Option<usize>,
+    original: &hyper::HeaderMap, target_port: u16, body_rewritten: bool, new_len: Option<usize>,
 ) -> hyper::HeaderMap {
-    let mut out = hyper::HeaderMap::new();
+    let mut out = hyper::HeaderMap::with_capacity(original.len() + 2);
     for (name, value) in original.iter() {
-        let lower = name.as_str().to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "connection"
-                | "keep-alive"
-                | "expect"
-                | "proxy-authenticate"
-                | "proxy-authorization"
-                | "te"
-                | "trailer"
-                | "upgrade"
-        ) {
-            continue;
-        }
-        if body_rewritten
-            && matches!(
-                name.as_str(),
-                "content-length" | "transfer-encoding" | "content-encoding"
-            )
+        let s = name.as_str();
+        if matches!(s, "host" | "connection" | "keep-alive" | "expect" | "proxy-authenticate"
+            | "proxy-authorization" | "te" | "trailer" | "upgrade")
+            || (body_rewritten && matches!(s, "content-length" | "transfer-encoding" | "content-encoding"))
         {
-            continue;
-        }
-        if name.as_str() == "host" {
             continue;
         }
         out.append(name.clone(), value.clone());
     }
-    if let Ok(host_val) = hyper::header::HeaderValue::from_str(&format!("127.0.0.1:{target_port}"))
-    {
-        out.insert(HOST, host_val);
-    }
+    if let Ok(v) = hyper::header::HeaderValue::from_str(&format!("127.0.0.1:{target_port}")) { out.insert(HOST, v); }
     if body_rewritten {
-        if let Some(len) = new_len {
-            if let Ok(len_val) = hyper::header::HeaderValue::from_str(&len.to_string()) {
-                out.insert(CONTENT_LENGTH, len_val);
-            }
+        if let Some(v) = new_len.and_then(|l| hyper::header::HeaderValue::from_str(&l.to_string()).ok()) {
+            out.insert(CONTENT_LENGTH, v);
         }
     }
     out
 }
 
-fn maybe_gunzip(bytes: &[u8], headers: &hyper::HeaderMap) -> Option<Vec<u8>> {
-    let is_gzip = headers
-        .get(CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|enc| enc.trim().eq_ignore_ascii_case("gzip"));
-    if !is_gzip {
-        return Some(bytes.to_vec());
+fn prepare_response_headers(headers: &hyper::HeaderMap) -> hyper::HeaderMap {
+    let conn_tokens: Vec<String> = headers.get_all(hyper::header::CONNECTION).iter()
+        .filter_map(|v| v.to_str().ok()).flat_map(|s| s.split(','))
+        .map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty()).collect();
+    let mut out = hyper::HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers.iter() {
+        let s = name.as_str();
+        if matches!(s, "connection" | "keep-alive" | "transfer-encoding" | "upgrade")
+            || s.starts_with("proxy-") || conn_tokens.iter().any(|t| t == s) { continue; }
+        out.append(name.clone(), value.clone());
     }
-    let mut decoder = GzDecoder::new(bytes);
+    out
+}
+
+fn maybe_gunzip<'a>(bytes: &'a [u8], headers: &hyper::HeaderMap) -> Option<Cow<'a, [u8]>> {
+    if !headers.get(CONTENT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|e| e.trim().eq_ignore_ascii_case("gzip")) {
+        return Some(Cow::Borrowed(bytes));
+    }
     let mut decoded = Vec::new();
-    decoder.read_to_end(&mut decoded).ok()?;
-    if decoded.len() > MAX_REWRITE_BODY_BYTES {
-        return None;
-    }
-    Some(decoded)
+    GzDecoder::new(bytes).take((MAX_REWRITE_BODY_BYTES + 1) as u64).read_to_end(&mut decoded).ok()?;
+    (decoded.len() <= MAX_REWRITE_BODY_BYTES).then_some(Cow::Owned(decoded))
+}
+
+fn plain_error_response(status: StatusCode, message: &str) -> Response<BoxBody<Bytes, hyper::Error>> {
+    Response::builder().status(status).header(CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Full::new(Bytes::from(message.to_string())).map_err(|e| match e {}).boxed()).unwrap()
 }
 
 async fn handle_prompt_proxy_request(
-    client_id: String,
-    req: Request<Incoming>,
-    upstream_override: Option<u16>,
-    app: Option<crate::runtime::AppHandle>,
+    client_id: String, req: Request<Incoming>, upstream_override: Option<u16>, app: Option<crate::runtime::AppHandle>,
 ) -> Result<Response<BoxBody<Bytes, hyper::Error>>, Infallible> {
-    let (upstream_client, target_tls, detected_port) =
-        match resolve_upstream_core_target(app.as_ref()) {
-            Ok(tuple) => tuple,
-            Err(error) => {
-                return Ok(plain_error_response(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("Prompt proxy failed to resolve kernel target: {error}"),
-                ));
-            }
-        };
-    let target_port = upstream_override.unwrap_or(detected_port);
-    let scheme = if target_tls && upstream_override.is_none() {
-        "https"
-    } else {
-        "http"
+    let upstream = match resolve_upstream_core_target(app.as_ref()) {
+        Ok(target) => target,
+        Err(error) => return Ok(plain_error_response(StatusCode::BAD_GATEWAY, &format!("Prompt proxy failed to resolve kernel target: {error}"))),
     };
+    forward_prompt_proxy_request(&client_id, req, upstream_override, &upstream).await
+}
 
+async fn forward_prompt_proxy_request(
+    client_id: &str, req: Request<Incoming>, upstream_override: Option<u16>, upstream: &UpstreamTarget,
+) -> Result<Response<BoxBody<Bytes, hyper::Error>>, Infallible> {
+    let target_port = upstream_override.unwrap_or(upstream.port);
+    let scheme = if upstream.tls_enabled && upstream_override.is_none() { "https" } else { "http" };
     let (parts, incoming_body) = req.into_parts();
-    let path = parts.uri.path().to_string();
-    let path_and_query = parts
-        .uri
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or("/");
-    let target_uri_str = if path_and_query.starts_with('/') {
-        format!("{scheme}://127.0.0.1:{target_port}{path_and_query}")
-    } else {
-        format!("{scheme}://127.0.0.1:{target_port}/{path_and_query}")
-    };
-    let Ok(target_uri) = target_uri_str.parse::<hyper::Uri>() else {
-        return Ok(plain_error_response(
-            StatusCode::BAD_REQUEST,
-            "Invalid request URI",
-        ));
+    let path = parts.uri.path();
+    let pq = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+    let sep = if pq.starts_with('/') { "" } else { "/" };
+    let Ok(target_uri) = format!("{scheme}://127.0.0.1:{target_port}{sep}{pq}").parse::<hyper::Uri>() else {
+        return Ok(plain_error_response(StatusCode::BAD_REQUEST, "Invalid request URI"));
     };
 
-    // Existing keep-alive connections can outlive a listener shutdown. For paused
-    // Claude clients, stream even those bodies unchanged rather than buffering them.
-    let rewrite_enabled = !supports_override_switch(&client_id)
-        || PROMPT_STATE.lock().is_ok_and(|state| {
-            state
-                .clients
-                .get(&client_id)
-                .is_some_and(SavedClientPromptConfig::has_active_rules)
-        });
-    let should_inspect_json = rewrite_enabled
-        && parts.method == Method::POST
-        && detect_inference_wire_kind(&path).is_some()
-        && parts
-            .headers
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|ct| ct.to_ascii_lowercase().contains("json"))
-            .unwrap_or(true);
+    let active_rewrite = (parts.method == Method::POST
+        && parts.headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok())
+            .is_none_or(|ct| ct.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"json"))))
+        .then(|| {
+            let kind = detect_inference_wire_kind(path)?;
+            let cfg = PROMPT_STATE.lock().ok()?.clients.get(client_id).cloned().filter(|c| c.has_active_rules())?;
+            Some((kind, cfg))
+        }).flatten();
 
-    let (outbound_body, rewritten_len) = if should_inspect_json {
-        match Limited::new(incoming_body, MAX_REWRITE_BODY_BYTES)
-            .collect()
-            .await
-        {
-            Ok(collected) => {
-                let raw_bytes = collected.to_bytes();
-                if let Some(plain_bytes) = maybe_gunzip(&raw_bytes, &parts.headers) {
-                    if let Some(rewritten) =
-                        rewrite_inference_body_bytes(&client_id, &path, &plain_bytes)
-                    {
-                        let len = rewritten.len();
-                        (
-                            Full::new(Bytes::from(rewritten))
-                                .map_err(|e| match e {})
-                                .boxed(),
-                            Some(len),
-                        )
-                    } else {
-                        (Full::new(raw_bytes).map_err(|e| match e {}).boxed(), None)
-                    }
-                } else {
-                    (Full::new(raw_bytes).map_err(|e| match e {}).boxed(), None)
+    let (outbound_body, rewritten_len) = if let Some((kind, cfg)) = active_rewrite {
+        let Ok(collected) = Limited::new(incoming_body, MAX_REWRITE_BODY_BYTES).collect().await else {
+            return Ok(plain_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Request payload exceeds 32 MiB prompt proxy limit"));
+        };
+        let raw = collected.to_bytes();
+        let rewritten = maybe_gunzip(&raw, &parts.headers).and_then(|plain| {
+            rewrite_inference_body_with_config(client_id, kind, path, &cfg, &plain).map(|(body, obs)| {
+                if let Some(obs) = obs.filter(|o| cfg.observed_default_prompt.as_deref() != Some(o.trim())) {
+                    record_observed_prompt(client_id, &obs);
                 }
-            }
-            Err(_) => {
-                return Ok(plain_error_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request payload exceeds 32 MiB prompt proxy limit",
-                ));
-            }
+                body
+            })
+        });
+        match rewritten {
+            Some(bytes) => { let len = bytes.len(); (Full::new(Bytes::from(bytes)).map_err(|e| match e {}).boxed(), Some(len)) }
+            None => (Full::new(raw).map_err(|e| match e {}).boxed(), None),
         }
     } else {
         (incoming_body.boxed(), None)
     };
 
-    let forwarded_headers = prepare_proxy_request_headers(
-        &parts.headers,
-        target_port,
-        rewritten_len.is_some(),
-        rewritten_len,
-    );
-
     let mut builder = Request::builder().method(parts.method).uri(target_uri);
-    if let Some(headers_mut) = builder.headers_mut() {
-        *headers_mut = forwarded_headers;
+    if let Some(h) = builder.headers_mut() {
+        *h = prepare_proxy_request_headers(&parts.headers, target_port, rewritten_len.is_some(), rewritten_len);
     }
     let Ok(forwarded_req) = builder.body(outbound_body) else {
-        return Ok(plain_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to construct forwarded request",
-        ));
+        return Ok(plain_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to construct forwarded request"));
     };
-
-    match upstream_client.request(forwarded_req).await {
-        Ok(upstream_resp) => {
-            let (resp_parts, resp_body) = upstream_resp.into_parts();
-            let mut resp_builder = Response::builder().status(resp_parts.status);
-            if let Some(headers_mut) = resp_builder.headers_mut() {
-                *headers_mut = prepare_response_headers(&resp_parts.headers);
-            }
-            Ok(resp_builder.body(resp_body.boxed()).unwrap())
+    match upstream.client.request(forwarded_req).await {
+        Ok(resp) => {
+            let (resp_parts, resp_body) = resp.into_parts();
+            let mut rb = Response::builder().status(resp_parts.status);
+            if let Some(h) = rb.headers_mut() { *h = prepare_response_headers(&resp_parts.headers); }
+            Ok(rb.body(resp_body.boxed()).unwrap())
         }
-        Err(error) => Ok(plain_error_response(
-            StatusCode::BAD_GATEWAY,
-            &format!("Upstream CPA kernel connection failed: {error}"),
-        )),
+        Err(error) => Ok(plain_error_response(StatusCode::BAD_GATEWAY, &format!("Upstream CPA kernel connection failed: {error}"))),
     }
-}
-
-fn is_hop_by_hop_header(name: &hyper::header::HeaderName) -> bool {
-    let s = name.as_str();
-    s.eq_ignore_ascii_case("connection")
-        || s.eq_ignore_ascii_case("keep-alive")
-        || s.eq_ignore_ascii_case("transfer-encoding")
-        || s.eq_ignore_ascii_case("upgrade")
-        || s.to_ascii_lowercase().starts_with("proxy-")
-}
-
-fn prepare_response_headers(headers: &hyper::HeaderMap) -> hyper::HeaderMap {
-    let mut response_headers = hyper::HeaderMap::new();
-    let mut connection_tokens = Vec::new();
-    for val in headers.get_all(hyper::header::CONNECTION) {
-        if let Ok(s) = val.to_str() {
-            for part in s.split(',') {
-                let trimmed = part.trim();
-                if !trimmed.is_empty() {
-                    connection_tokens.push(trimmed.to_ascii_lowercase());
-                }
-            }
-        }
-    }
-    for (name, value) in headers.iter() {
-        let name_str = name.as_str();
-        if is_hop_by_hop_header(name)
-            || connection_tokens
-                .iter()
-                .any(|token| token.eq_ignore_ascii_case(name_str))
-        {
-            continue;
-        }
-        response_headers.append(name.clone(), value.clone());
-    }
-    response_headers
-}
-
-fn plain_error_response(
-    status: StatusCode,
-    message: &str,
-) -> Response<BoxBody<Bytes, hyper::Error>> {
-    Response::builder()
-        .status(status)
-        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(
-            Full::new(Bytes::from(message.to_string()))
-                .map_err(|e| match e {})
-                .boxed(),
-        )
-        .unwrap()
 }
 
 async fn spawn_listener_for_client(
-    client_id: &str,
-    preferred_port: u16,
-    upstream_override: Option<u16>,
-    app: Option<crate::runtime::AppHandle>,
+    client_id: &str, preferred_port: u16, upstream_override: Option<u16>, app: Option<crate::runtime::AppHandle>,
 ) -> Result<(u16, RunningClientListener), String> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", preferred_port)).await {
         Ok(bound) => bound,
-        Err(_) if preferred_port != 0 => tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|error| format!("Failed to bind local prompt proxy listener: {error}"))?,
-        Err(error) => {
-            return Err(format!(
-                "Failed to bind local prompt proxy listener: {error}"
-            ));
-        }
+        Err(_) if preferred_port != 0 => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await
+            .map_err(|e| format!("Failed to bind local prompt proxy listener: {e}"))?,
+        Err(e) => return Err(format!("Failed to bind local prompt proxy listener: {e}")),
     };
-    let bound_port = listener
-        .local_addr()
-        .map_err(|error| format!("Failed to inspect local prompt proxy port: {error}"))?
-        .port();
-
+    let bound_port = listener.local_addr().map_err(|e| format!("Failed to inspect local prompt proxy port: {e}"))?.port();
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let client_owned = client_id.to_string();
-
     let task = tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = &mut shutdown_rx => {
-                    break;
-                }
+                _ = &mut shutdown_rx => break,
                 accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        continue;
-                    };
+                    let Ok((stream, _)) = accepted else { tokio::time::sleep(Duration::from_millis(50)).await; continue; };
                     let _ = stream.set_nodelay(true);
-                    let cid = client_owned.clone();
-                    let app_clone = app.clone();
+                    let (cid, app_clone) = (client_owned.clone(), app.clone());
                     tokio::spawn(async move {
-                        let io = TokioIo::new(stream);
                         let service = hyper::service::service_fn(move |req| {
-                            handle_prompt_proxy_request(
-                                cid.clone(),
-                                req,
-                                upstream_override,
-                                app_clone.clone(),
-                            )
+                            handle_prompt_proxy_request(cid.clone(), req, upstream_override, app_clone.clone())
                         });
                         let _ = hyper::server::conn::http1::Builder::new()
-                            .preserve_header_case(true)
-                            .title_case_headers(true)
-                            .serve_connection(io, service)
-                            .await;
+                            .preserve_header_case(true).title_case_headers(true)
+                            .serve_connection(TokioIo::new(stream), service).await;
                     });
                 }
             }
         }
     });
-
-    Ok((
-        bound_port,
-        RunningClientListener {
-            port: bound_port,
-            shutdown_tx: Some(shutdown_tx),
-            task,
-        },
-    ))
+    Ok((bound_port, RunningClientListener { port: bound_port, shutdown_tx: Some(shutdown_tx), task }))
 }
 
-async fn ensure_client_proxy_listener(
-    client_id: &str,
-    preferred_port: u16,
-    app: Option<&crate::runtime::AppHandle>,
-) -> Result<u16, String> {
-    {
-        let mut listeners = PROMPT_LISTENERS
-            .lock()
-            .map_err(|_| "Prompt proxy listener lock is poisoned".to_string())?;
-        if let Some(existing) = listeners.get(client_id) {
-            if existing.is_alive() {
-                let port = existing.port;
-                drop(listeners);
-                update_bound_port_in_state(client_id, port)?;
-                return Ok(port);
-            }
-        }
-        if let Some(dead) = listeners.remove(client_id) {
-            dead.stop();
+async fn acquire_or_spawn_listener(
+    client_id: &str, preferred_port: u16, app: Option<&crate::runtime::AppHandle>,
+) -> Result<(u16, Option<RunningClientListener>), String> {
+    let existing = {
+        let mut listeners = lock_prompt_listeners()?;
+        if let Some(port) = listeners.get(client_id).filter(|l| l.is_alive()).map(|l| l.port) { Some(port) }
+        else { if let Some(dead) = listeners.remove(client_id) { dead.stop(); } None }
+    };
+    match existing {
+        Some(port) => Ok((port, None)),
+        None => {
+            let (port, listener) = spawn_listener_for_client(client_id, preferred_port, None, app.cloned()).await?;
+            Ok((port, Some(listener)))
         }
     }
-
-    let (bound_port, running) =
-        spawn_listener_for_client(client_id, preferred_port, None, app.cloned()).await?;
-    {
-        let mut listeners = PROMPT_LISTENERS
-            .lock()
-            .map_err(|_| "Prompt proxy listener lock is poisoned".to_string())?;
-        listeners.insert(client_id.to_string(), running);
-    }
-    update_bound_port_in_state(client_id, bound_port)?;
-    Ok(bound_port)
-}
-
-fn update_bound_port_in_state(client_id: &str, bound_port: u16) -> Result<(), String> {
-    let mut guard = PROMPT_STATE
-        .lock()
-        .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
-    let entry = guard.clients.entry(client_id.to_string()).or_default();
-    let port_changed = entry.port != Some(bound_port);
-    entry.port = Some(bound_port);
-    if entry.has_active_rules() {
-        guard.active_ports.insert(client_id.to_string(), bound_port);
-    }
-    if port_changed {
-        persist_prompt_state_locked(&guard)?;
-    }
-    Ok(())
 }
 
 fn stop_client_proxy_listener(client_id: &str) {
     if let Ok(mut listeners) = PROMPT_LISTENERS.lock() {
-        if let Some(running) = listeners.remove(client_id) {
-            running.stop();
-        }
+        if let Some(running) = listeners.remove(client_id) { running.stop(); }
     }
-    if let Ok(mut guard) = PROMPT_STATE.lock() {
-        guard.active_ports.remove(client_id);
-    }
+    if let Ok(mut guard) = PROMPT_STATE.lock() { guard.active_ports.remove(client_id); }
 }
 
 fn replace_exact_or_v1_url(current: &str, old_origin: &str, new_origin: &str) -> Option<String> {
     let trimmed = current.trim().trim_end_matches('/');
-    let old_clean = old_origin.trim_end_matches('/');
-    let new_clean = new_origin.trim_end_matches('/');
-    if trimmed == old_clean {
-        return Some(new_clean.to_string());
-    }
-    if trimmed == format!("{old_clean}/v1") {
-        return Some(format!("{new_clean}/v1"));
-    }
-    if trimmed == format!("{old_clean}/v1/chat/completions") {
-        return Some(format!("{new_clean}/v1/chat/completions"));
-    }
-    None
+    let (old_clean, new_clean) = (old_origin.trim_end_matches('/'), new_origin.trim_end_matches('/'));
+    ["", "/v1", "/v1/chat/completions"].into_iter()
+        .find(|&suffix| trimmed.strip_prefix(old_clean) == Some(suffix))
+        .map(|suffix| format!("{new_clean}{suffix}"))
 }
 
-fn sync_configured_agent_origin(
-    client_id: &str,
-    home: &Path,
-    old_origin: &str,
-    new_origin: &str,
-) -> Result<bool, String> {
-    if old_origin == new_origin {
-        return Ok(false);
-    }
+enum OriginSyncStrategy {
+    JsonPath { file_idx: usize, json5: bool, path: &'static [&'static str] },
+    ZCode,
+    VscodeCopilot,
+    WorkBuddy,
+    StepCode,
+    Text { fallback_bare_origin: bool },
+}
 
-    if client_id == PI_AGENT_ID {
-        let paths = config_paths(PI_AGENT_ID, home)?;
-        if !paths[0].is_file() {
-            return Ok(false);
-        }
-        let before = config_images(&paths)?;
-        let Some(raw) = before[0]
-            .1
-            .as_deref()
-            .and_then(|b| std::str::from_utf8(b).ok())
-        else {
-            return Ok(false);
-        };
-        let Ok(mut doc) = serde_json::from_str::<Value>(raw) else {
-            return Ok(false);
-        };
-        let Some(base_str) = doc.get("baseUrl").and_then(Value::as_str) else {
-            return Ok(false);
-        };
-        let Some(updated_url) = replace_exact_or_v1_url(base_str, old_origin, new_origin) else {
-            return Ok(false);
-        };
-        doc["baseUrl"] = Value::String(updated_url);
-        let mut rendered = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        rendered.push('\n');
-        let mut after = before.clone();
-        after[0].1 = Some(rendered.into_bytes());
-        commit_config(PI_AGENT_ID, &paths, &before, &after, "update", None)?;
+fn origin_sync_strategy(client: AgentClient) -> Option<OriginSyncStrategy> {
+    use OriginSyncStrategy::*;
+    Some(match client {
+        AgentClient::ClaudeCode => JsonPath { file_idx: 0, json5: false, path: &["env", "ANTHROPIC_BASE_URL"] },
+        AgentClient::ClaudeDesktop => JsonPath { file_idx: 2, json5: false, path: &["inferenceGatewayBaseUrl"] },
+        AgentClient::OpenCode => JsonPath { file_idx: 0, json5: true, path: &["provider", MANAGED_AGENT_PROVIDER_ID, "options", "baseURL"] },
+        AgentClient::OpenClaw => JsonPath { file_idx: 0, json5: true, path: &["models", "providers", MANAGED_AGENT_PROVIDER_ID, "baseUrl"] },
+        AgentClient::AntigravityCli => JsonPath { file_idx: 1, json5: false, path: &["baseUrl"] },
+        AgentClient::CopilotCli => JsonPath { file_idx: 0, json5: false, path: &["baseUrl"] },
+        AgentClient::ZCode => ZCode,
+        AgentClient::VscodeCopilot => VscodeCopilot,
+        AgentClient::WorkBuddy => WorkBuddy,
+        AgentClient::StepCode => StepCode,
+        AgentClient::Hermes | AgentClient::DeepSeekHarness | AgentClient::Omp => Text { fallback_bare_origin: true },
+        AgentClient::KimiCode | AgentClient::GrokBuild => Text { fallback_bare_origin: false },
+        AgentClient::Codex => return None,
+    })
+}
+
+fn update_json_file(
+    slot: &mut (PathBuf, Option<Vec<u8>>), json5: bool, mutate: impl FnOnce(&mut Value) -> bool,
+) -> Result<bool, String> {
+    let Some(bytes) = slot.1.as_deref() else { return Ok(false); };
+    let parsed = if json5 { std::str::from_utf8(bytes).ok().and_then(|t| parse_json_or_json5(t).ok()) }
+    else { serde_json::from_slice::<Value>(bytes).ok() };
+    let Some(mut root) = parsed else { return Ok(false); };
+    if !mutate(&mut root) { return Ok(false); }
+    let mut out = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    out.push('\n');
+    slot.1 = Some(out.into_bytes());
+    Ok(true)
+}
+
+fn replace_json_url_at(root: &mut Value, path: &[&str], old_origin: &str, new_origin: &str) -> bool {
+    let Some(slot) = path.iter().try_fold(root, |cur, seg| cur.get_mut(*seg)) else { return false; };
+    let Some(next) = slot.as_str().and_then(|cur| replace_exact_or_v1_url(cur, old_origin, new_origin)) else { return false; };
+    *slot = Value::String(next);
+    true
+}
+
+fn apply_origin_sync_strategy(
+    strategy: OriginSyncStrategy, after: &mut [(PathBuf, Option<Vec<u8>>)], old_origin: &str, new_origin: &str,
+) -> Result<bool, String> {
+    let (old_clean, new_clean) = (old_origin.trim_end_matches('/'), new_origin.trim_end_matches('/'));
+    if let OriginSyncStrategy::Text { fallback_bare_origin } = strategy {
+        let Some(slot) = after.first_mut() else { return Ok(false); };
+        let Some(text) = slot.1.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else { return Ok(false); };
+        let (old_v1, new_v1) = (format!("{old_clean}/v1"), format!("{new_clean}/v1"));
+        let replaced = if text.contains(&old_v1) { text.replace(&old_v1, &new_v1) }
+        else if fallback_bare_origin && text.contains(old_origin) { text.replace(old_origin, new_origin) }
+        else { return Ok(false); };
+        if replaced == text { return Ok(false); }
+        slot.1 = Some(replaced.into_bytes());
         return Ok(true);
     }
-
-    let parsed = AgentClient::parse(client_id)?;
-    if !parsed.supported_platform() {
+    if let OriginSyncStrategy::StepCode = strategy {
+        let Some(slot) = after.get_mut(1) else { return Ok(false); };
+        let Some(text) = slot.1.as_deref().and_then(|b| std::str::from_utf8(b).ok()) else { return Ok(false); };
+        if let Ok(Some(rendered)) = sync_stepcode_managed_origin(text, old_origin, new_origin) {
+            slot.1 = Some(rendered.into_bytes());
+            return Ok(true);
+        }
         return Ok(false);
     }
-    let raw_paths = agent_config_paths(parsed, home);
-    if !agent_has_managed_marker(parsed, &raw_paths).unwrap_or(false) {
-        return Ok(false);
-    }
+    let (file_idx, json5) = match strategy {
+        OriginSyncStrategy::JsonPath { file_idx, json5, .. } => (file_idx, json5),
+        _ => (0, false),
+    };
+    let Some(slot) = after.get_mut(file_idx) else { return Ok(false); };
+    update_json_file(slot, json5, |root| match strategy {
+        OriginSyncStrategy::JsonPath { path, .. } => replace_json_url_at(root, path, old_origin, new_origin),
+        OriginSyncStrategy::ZCode => root.pointer_mut("/config/providerConfigRules/providerRules")
+            .and_then(Value::as_array_mut).into_iter().flatten()
+            .filter(|r| r.get("providerId").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID))
+            .fold(false, |acc, rule| {
+                let matches = rule.pointer("/config/api/baseUrl").and_then(Value::as_str)
+                    .map(|c| c.trim().trim_end_matches('/'))
+                    .is_some_and(|t| t == old_clean || t.strip_prefix(old_clean) == Some("/v1"));
+                if matches { rule["config"]["api"]["baseUrl"] = Value::String(format!("{new_clean}/v1")); true } else { acc }
+            }),
+        OriginSyncStrategy::VscodeCopilot => {
+            let (old_v1, new_v1) = (format!("{old_clean}/v1/"), format!("{new_clean}/v1/"));
+            root.as_array_mut().into_iter().flatten()
+                .filter(|g| g.get("vendor").and_then(Value::as_str) == Some("customendpoint")
+                    && g.get("name").and_then(Value::as_str) == Some("CPA (EasyCLIProxyAPI)"))
+                .flat_map(|g| g.get_mut("models").and_then(Value::as_array_mut).into_iter().flatten())
+                .fold(false, |acc, m| match m.get("url").and_then(Value::as_str).and_then(|u| u.strip_prefix(&old_v1)) {
+                    Some(suffix) => { m["url"] = Value::String(format!("{new_v1}{suffix}")); true }
+                    None => acc,
+                })
+        }
+        OriginSyncStrategy::WorkBuddy => {
+            let arr = if root.is_array() { root.as_array_mut() } else { root.get_mut("models").and_then(Value::as_array_mut) };
+            arr.into_iter().flatten().filter(|e| workbuddy_managed_model(e))
+                .fold(false, |acc, e| acc | replace_json_url_at(e, &["url"], old_origin, new_origin))
+        }
+        OriginSyncStrategy::Text { .. } | OriginSyncStrategy::StepCode => unreachable!(),
+    })
+}
 
-    let record_paths = config_paths(client_id, home)?;
+fn sync_configured_agent_origin(client_id: &str, home: &Path, old_origin: &str, new_origin: &str) -> Result<bool, String> {
+    if old_origin == new_origin { return Ok(false); }
+    let (record_paths, strategy) = if client_id == PI_AGENT_ID {
+        let paths = config_paths(PI_AGENT_ID, home)?;
+        if !paths[0].is_file() { return Ok(false); }
+        (paths, OriginSyncStrategy::JsonPath { file_idx: 0, json5: false, path: &["baseUrl"] })
+    } else {
+        let parsed = AgentClient::parse(client_id)?;
+        if !parsed.supported_platform() || !agent_has_managed_marker(parsed, &agent_config_paths(parsed, home)).unwrap_or(false) {
+            return Ok(false);
+        }
+        let Some(strategy) = origin_sync_strategy(parsed) else { return Ok(false); };
+        (config_paths(client_id, home)?, strategy)
+    };
     let before = config_images(&record_paths)?;
     let mut after = before.clone();
-    let mut any_changed = false;
-
-    match parsed {
-        AgentClient::ClaudeCode => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                    if let Some(cur) = root
-                        .pointer("/env/ANTHROPIC_BASE_URL")
-                        .and_then(Value::as_str)
-                    {
-                        if let Some(next_url) = replace_exact_or_v1_url(cur, old_origin, new_origin)
-                        {
-                            root["env"]["ANTHROPIC_BASE_URL"] = Value::String(next_url);
-                            let mut out =
-                                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-                            out.push('\n');
-                            after[0].1 = Some(out.into_bytes());
-                            any_changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::ClaudeDesktop => {
-            if after.len() >= 3 {
-                if let Some(bytes) = before.get(2).and_then(|(_, b)| b.as_deref()) {
-                    if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                        if let Some(cur) =
-                            root.get("inferenceGatewayBaseUrl").and_then(Value::as_str)
-                        {
-                            if let Some(next_url) =
-                                replace_exact_or_v1_url(cur, old_origin, new_origin)
-                            {
-                                root["inferenceGatewayBaseUrl"] = Value::String(next_url);
-                                let mut out = serde_json::to_string_pretty(&root)
-                                    .map_err(|e| e.to_string())?;
-                                out.push('\n');
-                                after[2].1 = Some(out.into_bytes());
-                                any_changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::ZCode => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                    if let Some(rules) = root
-                        .pointer_mut("/config/providerConfigRules/providerRules")
-                        .and_then(Value::as_array_mut)
-                    {
-                        for rule in rules {
-                            if rule.get("providerId").and_then(Value::as_str)
-                                == Some(MANAGED_AGENT_PROVIDER_ID)
-                            {
-                                if let Some(cur) =
-                                    rule.pointer("/config/api/baseUrl").and_then(Value::as_str)
-                                {
-                                    let trimmed = cur.trim().trim_end_matches('/');
-                                    let old_clean = old_origin.trim_end_matches('/');
-                                    if trimmed == old_clean || trimmed == format!("{old_clean}/v1")
-                                    {
-                                        rule["config"]["api"]["baseUrl"] = Value::String(format!(
-                                            "{}/v1",
-                                            new_origin.trim_end_matches('/')
-                                        ));
-                                        any_changed = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if any_changed {
-                        let mut out =
-                            serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-                        out.push('\n');
-                        after[0].1 = Some(out.into_bytes());
-                    }
-                }
-            }
-        }
-        AgentClient::OpenCode => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    if let Ok(mut root) = parse_json_or_json5(text) {
-                        if let Some(cur) = root
-                            .pointer(&format!(
-                                "/provider/{MANAGED_AGENT_PROVIDER_ID}/options/baseURL"
-                            ))
-                            .and_then(Value::as_str)
-                        {
-                            if let Some(next_url) =
-                                replace_exact_or_v1_url(cur, old_origin, new_origin)
-                            {
-                                root["provider"][MANAGED_AGENT_PROVIDER_ID]["options"]["baseURL"] =
-                                    Value::String(next_url);
-                                let mut out = serde_json::to_string_pretty(&root)
-                                    .map_err(|e| e.to_string())?;
-                                out.push('\n');
-                                after[0].1 = Some(out.into_bytes());
-                                any_changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::OpenClaw => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    if let Ok(mut root) = parse_json_or_json5(text) {
-                        if let Some(cur) = root
-                            .pointer(&format!(
-                                "/models/providers/{MANAGED_AGENT_PROVIDER_ID}/baseUrl"
-                            ))
-                            .and_then(Value::as_str)
-                        {
-                            if let Some(next_url) =
-                                replace_exact_or_v1_url(cur, old_origin, new_origin)
-                            {
-                                root["models"]["providers"][MANAGED_AGENT_PROVIDER_ID]["baseUrl"] =
-                                    Value::String(next_url);
-                                let mut out = serde_json::to_string_pretty(&root)
-                                    .map_err(|e| e.to_string())?;
-                                out.push('\n');
-                                after[0].1 = Some(out.into_bytes());
-                                any_changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::AntigravityCli => {
-            if after.len() >= 2 {
-                if let Some(bytes) = before.get(1).and_then(|(_, b)| b.as_deref()) {
-                    if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                        if let Some(cur) = root.get("baseUrl").and_then(Value::as_str) {
-                            if let Some(next_url) =
-                                replace_exact_or_v1_url(cur, old_origin, new_origin)
-                            {
-                                root["baseUrl"] = Value::String(next_url);
-                                let mut out = serde_json::to_string_pretty(&root)
-                                    .map_err(|e| e.to_string())?;
-                                out.push('\n');
-                                after[1].1 = Some(out.into_bytes());
-                                any_changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::CopilotCli => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                    if let Some(cur) = root.get("baseUrl").and_then(Value::as_str) {
-                        if let Some(next_url) = replace_exact_or_v1_url(cur, old_origin, new_origin)
-                        {
-                            root["baseUrl"] = Value::String(next_url);
-                            let mut out =
-                                serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-                            out.push('\n');
-                            after[0].1 = Some(out.into_bytes());
-                            any_changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::VscodeCopilot => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                    let old_v1 = format!("{}/v1/", old_origin.trim_end_matches('/'));
-                    let new_v1 = format!("{}/v1/", new_origin.trim_end_matches('/'));
-                    if let Some(groups) = root.as_array_mut() {
-                        for group in groups {
-                            if group.get("vendor").and_then(Value::as_str) == Some("customendpoint")
-                                && group.get("name").and_then(Value::as_str)
-                                    == Some("CPA (EasyCLIProxyAPI)")
-                            {
-                                if let Some(models) =
-                                    group.get_mut("models").and_then(Value::as_array_mut)
-                                {
-                                    for m in models {
-                                        if let Some(url) = m.get("url").and_then(Value::as_str) {
-                                            if let Some(suffix) = url.strip_prefix(&old_v1) {
-                                                m["url"] =
-                                                    Value::String(format!("{new_v1}{suffix}"));
-                                                any_changed = true;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if any_changed {
-                        let mut out =
-                            serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-                        out.push('\n');
-                        after[0].1 = Some(out.into_bytes());
-                    }
-                }
-            }
-        }
-        AgentClient::WorkBuddy => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(mut root) = serde_json::from_slice::<Value>(bytes) {
-                    let mut update_list = |arr: &mut Vec<Value>| {
-                        for entry in arr {
-                            if workbuddy_managed_model(entry) {
-                                if let Some(cur) = entry.get("url").and_then(Value::as_str) {
-                                    if let Some(next_url) =
-                                        replace_exact_or_v1_url(cur, old_origin, new_origin)
-                                    {
-                                        entry["url"] = Value::String(next_url);
-                                        any_changed = true;
-                                    }
-                                }
-                            }
-                        }
-                    };
-                    if let Some(arr) = root.as_array_mut() {
-                        update_list(arr);
-                    } else if let Some(arr) = root.get_mut("models").and_then(Value::as_array_mut) {
-                        update_list(arr);
-                    }
-                    if any_changed {
-                        let mut out =
-                            serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-                        out.push('\n');
-                        after[0].1 = Some(out.into_bytes());
-                    }
-                }
-            }
-        }
-        AgentClient::Hermes | AgentClient::DeepSeekHarness | AgentClient::Omp => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    let old_v1 = format!("{}/v1", old_origin.trim_end_matches('/'));
-                    let new_v1 = format!("{}/v1", new_origin.trim_end_matches('/'));
-                    let replaced = if text.contains(&old_v1) {
-                        text.replace(&old_v1, &new_v1)
-                    } else if text.contains(old_origin) {
-                        text.replace(old_origin, new_origin)
-                    } else {
-                        text.to_string()
-                    };
-                    if replaced != text {
-                        after[0].1 = Some(replaced.into_bytes());
-                        any_changed = true;
-                    }
-                }
-            }
-        }
-        AgentClient::KimiCode | AgentClient::GrokBuild => {
-            if let Some(bytes) = before.first().and_then(|(_, b)| b.as_deref()) {
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    let old_v1 = format!("{}/v1", old_origin.trim_end_matches('/'));
-                    let new_v1 = format!("{}/v1", new_origin.trim_end_matches('/'));
-                    if text.contains(&old_v1) {
-                        let replaced = text.replace(&old_v1, &new_v1);
-                        if replaced != text {
-                            after[0].1 = Some(replaced.into_bytes());
-                            any_changed = true;
-                        }
-                    }
-                }
-            }
-        }
-        AgentClient::StepCode => {
-            if after.len() >= 2 {
-                if let Some(text) = before
-                    .get(1)
-                    .and_then(|(_, b)| b.as_deref())
-                    .and_then(|b| std::str::from_utf8(b).ok())
-                {
-                    if let Ok(Some(rendered)) =
-                        sync_stepcode_managed_origin(text, old_origin, new_origin)
-                    {
-                        after[1].1 = Some(rendered.into_bytes());
-                        any_changed = true;
-                    }
-                }
-            }
-        }
-        AgentClient::Codex => {}
-    }
-
-    if !any_changed {
-        return Ok(false);
-    }
+    if !apply_origin_sync_strategy(strategy, &mut after, old_origin, new_origin)? { return Ok(false); }
     commit_config(client_id, &record_paths, &before, &after, "update", None)?;
     Ok(true)
 }
 
-async fn fetch_models_for_prompt_editor(
-    client_id: &str,
-    gui_config: &crate::GuiConfigFile,
-) -> Vec<AgentModelOption> {
-    if client_id == PI_AGENT_ID {
-        let api_key = effective_agent_api_key(gui_config);
-        return fetch_agent_models(gui_config.port, api_key)
-            .await
-            .unwrap_or_default();
+/// Unified transactional prompt save & proxy lifecycle controller (caller holds `PROMPT_PROXY_OP_LOCK`).
+async fn apply_client_prompt_config(
+    app: &crate::runtime::AppHandle, client_id: &str, home: &Path,
+    directories: Option<AgentConfigDirectories>, core_port: u16, mut next: SavedClientPromptConfig,
+) -> Result<(), String> {
+    {
+        let mut guard = lock_prompt_state()?;
+        if guard.storage_path.is_none() { guard.storage_path = Some(agent_system_prompts_path(app)?); }
     }
-    let Ok(parsed) = AgentClient::parse(client_id) else {
-        return Vec::new();
-    };
-    fetch_prepared_agent_models(parsed, gui_config)
-        .await
-        .map(|prepared| prepared.models)
-        .unwrap_or_default()
+    let old_origin = agent_effective_loopback_origin(client_id, core_port);
+    let (new_port, pending_listener) = if next.has_active_rules() {
+        let (port, pending) = acquire_or_spawn_listener(client_id, next.preferred_port(client_id), Some(app)).await?;
+        (Some(port), pending)
+    } else { (None, None) };
+    if let Some(port) = new_port { next.port = Some(port); }
+    let new_origin = new_port.map(|p| format!("http://127.0.0.1:{p}"))
+        .unwrap_or_else(|| managed_core_loopback_origin(core_port));
+
+    let apply_result: Result<(), String> = async {
+        let moved = sync_origin_locked(client_id, home, directories.clone(), &old_origin, &new_origin, new_port.is_some())?;
+        let (prev_cfg, prev_port) = {
+            let mut guard = lock_prompt_state()?;
+            if let Some(cur) = guard.clients.get(client_id) { next.observed_default_prompt = cur.observed_default_prompt.clone(); }
+            let prev_cfg = guard.clients.insert(client_id.to_string(), Arc::new(next));
+            let prev_port = match new_port {
+                Some(p) => guard.active_ports.insert(client_id.to_string(), p),
+                None => guard.active_ports.remove(client_id),
+            };
+            (prev_cfg, prev_port)
+        };
+        if let Err(error) = persist_prompt_state_async().await {
+            if let Ok(mut guard) = lock_prompt_state() {
+                if let Some(p) = prev_cfg { guard.clients.insert(client_id.to_string(), p); } else { guard.clients.remove(client_id); }
+                if let Some(p) = prev_port { guard.active_ports.insert(client_id.to_string(), p); } else { guard.active_ports.remove(client_id); }
+            }
+            if moved {
+                sync_origin_locked(client_id, home, directories, &new_origin, &old_origin, false)
+                    .map_err(|rb| format!("{error}; failed to restore previous agent route: {rb}"))?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }.await;
+
+    finish_listener_transition(client_id, pending_listener, new_port.is_some(), apply_result.is_ok())?;
+    apply_result
+}
+
+pub(crate) async fn sync_zcode_catalog_model_prompts(
+    app: &crate::runtime::AppHandle, home: &Path, core_port: u16, model_prompts: Vec<(String, Option<String>)>,
+) -> Result<(), String> {
+    let _op = PROMPT_PROXY_OP_LOCK.lock().await;
+    let (effective_default, _) = zcode_model_system_prompts_for_editor(home);
+    if model_prompts.iter().any(|(_, p)| p.as_deref().is_some_and(|s| !s.trim().is_empty())) && managed_core_tls_enabled() {
+        return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
+    }
+    let mut next = lock_prompt_state()?.clients.get("zcode").map(|c| (**c).clone()).unwrap_or_default();
+    for (model_id, maybe_prompt) in model_prompts {
+        let model_id = validate_model_id(&model_id)?;
+        match maybe_prompt {
+            Some(prompt) => {
+                let normalized = validate_prompt_text(&prompt)?;
+                if normalized.trim() == effective_default.trim() { next.models.remove(&model_id); }
+                else {
+                    let prev = next.models.get(&model_id);
+                    next.models.insert(model_id, AgentSystemPromptRule {
+                        prompt: normalized,
+                        mode: prev.map(|r| r.mode).unwrap_or(PromptRewriteMode::Replace),
+                        preserve_dynamic_context: prev.map(|r| r.preserve_dynamic_context).unwrap_or(true),
+                    });
+                }
+            }
+            None => { next.models.remove(&model_id); }
+        }
+    }
+    if next.has_active_rules() && managed_core_tls_enabled() { return Err(TLS_LOOPBACK_UNSUPPORTED.to_string()); }
+    apply_client_prompt_config(app, "zcode", home, None, core_port, next).await
+}
+
+async fn load_editor_snapshot(
+    client_id: &str, home: &Path, gui_config: &crate::GuiConfigFile, directories: AgentConfigDirectories,
+) -> Result<AgentSystemPromptEditorSnapshot, String> {
+    let available = if client_id == PI_AGENT_ID {
+        fetch_agent_models(gui_config.port, effective_agent_api_key(gui_config)).await.unwrap_or_default()
+    } else if let Ok(parsed) = AgentClient::parse(client_id) {
+        fetch_prepared_agent_models(parsed, gui_config).await.map(|p| p.models).unwrap_or_default()
+    } else { Vec::new() };
+    AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || build_editor_snapshot(client_id, home, &available))
 }
 
 fn build_editor_snapshot(
-    client_id: &str,
-    home: &Path,
-    available_models: &[AgentModelOption],
+    client_id: &str, home: &Path, available_models: &[AgentModelOption],
 ) -> Result<AgentSystemPromptEditorSnapshot, String> {
     let (cfg, active_port) = {
-        let guard = PROMPT_STATE
-            .lock()
-            .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
-        let cfg = guard.clients.get(client_id).cloned().unwrap_or_default();
-        let active_port = guard.active_ports.get(client_id).copied();
-        (cfg, active_port)
+        let guard = lock_prompt_state()?;
+        (guard.clients.get(client_id).cloned().unwrap_or_default(), guard.active_ports.get(client_id).copied())
     };
-
     let (builtin_default_prompt, default_source) =
         resolve_builtin_default_prompt(client_id, home, cfg.observed_default_prompt.as_deref());
-
     let (default_customized, default_prompt, default_mode, default_preserve_dynamic_context) =
-        if let Some(ref rule) = cfg
-            .default_rule
-            .as_ref()
-            .filter(|r| !r.prompt.trim().is_empty())
-        {
-            (
-                true,
-                rule.prompt.clone(),
-                rule.mode,
-                rule.preserve_dynamic_context,
-            )
-        } else {
-            (
-                false,
-                builtin_default_prompt.clone(),
-                PromptRewriteMode::Replace,
-                true,
-            )
+        match cfg.default_rule.as_ref().filter(|r| !r.prompt.trim().is_empty()) {
+            Some(r) => (true, r.prompt.clone(), r.mode, r.preserve_dynamic_context),
+            None => (false, builtin_default_prompt.clone(), PromptRewriteMode::Replace, true),
         };
-
-    let mut seen = std::collections::HashSet::new();
-    let mut models = Vec::new();
-
-    // ZCode can also edit managed manual models that are no longer in the core's list.
-    let zcode_catalog = (client_id == "zcode")
-        .then(|| zcode_editor_snapshot(home, available_models).ok())
-        .flatten();
-    let ids: Vec<_> = match &zcode_catalog {
-        Some(catalog) => catalog.models.iter().map(|model| &model.id).collect(),
-        None => available_models.iter().map(|model| &model.name).collect(),
+    let zcode_catalog = (client_id == "zcode").then(|| zcode_editor_snapshot(home, available_models).ok()).flatten();
+    let base_ids: Vec<&str> = match &zcode_catalog {
+        Some(catalog) => catalog.models.iter().map(|m| m.id.as_str()).collect(),
+        None => available_models.iter().map(|m| m.name.as_str()).collect(),
     };
-    for id in ids {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        if let Some(rule) = cfg
-            .models
-            .get(id)
-            .filter(|r| !r.prompt.trim().is_empty())
-        {
-            models.push(AgentSystemPromptEditorModel {
-                id: id.clone(),
-                customized: true,
-                prompt: rule.prompt.clone(),
-                default_prompt: default_prompt.clone(),
-                mode: rule.mode,
-                preserve_dynamic_context: rule.preserve_dynamic_context,
-            });
-        } else {
-            models.push(AgentSystemPromptEditorModel {
-                id: id.clone(),
-                customized: false,
-                prompt: default_prompt.clone(),
-                default_prompt: default_prompt.clone(),
-                mode: PromptRewriteMode::Replace,
-                preserve_dynamic_context: true,
-            });
-        }
+    let saved_ids = cfg.models.iter().filter(|(_, r)| !r.prompt.trim().is_empty()).map(|(id, _)| id.as_str());
+    let (mut seen, mut models) = (HashSet::new(), Vec::new());
+    for id in base_ids.into_iter().chain(saved_ids) {
+        if !seen.insert(id.to_string()) { continue; }
+        let rule = cfg.models.get(id).filter(|r| !r.prompt.trim().is_empty());
+        models.push(AgentSystemPromptEditorModel {
+            id: id.to_string(),
+            customized: rule.is_some(),
+            prompt: rule.map(|r| r.prompt.clone()).unwrap_or_else(|| default_prompt.clone()),
+            default_prompt: default_prompt.clone(),
+            mode: rule.map(|r| r.mode).unwrap_or(PromptRewriteMode::Replace),
+            preserve_dynamic_context: rule.map(|r| r.preserve_dynamic_context).unwrap_or(true),
+        });
     }
-
-    for (saved_id, rule) in &cfg.models {
-        if !rule.prompt.trim().is_empty() && seen.insert(saved_id.clone()) {
-            models.push(AgentSystemPromptEditorModel {
-                id: saved_id.clone(),
-                customized: true,
-                prompt: rule.prompt.clone(),
-                default_prompt: default_prompt.clone(),
-                mode: rule.mode,
-                preserve_dynamic_context: rule.preserve_dynamic_context,
-            });
-        }
-    }
-
     Ok(AgentSystemPromptEditorSnapshot {
-        client: client_id.to_string(),
-        default_prompt,
-        builtin_default_prompt,
-        default_source: default_source.to_string(),
-        default_customized,
-        default_mode,
-        default_preserve_dynamic_context,
-        overrides_enabled: cfg.overrides_enabled,
-        proxy_active: active_port.is_some(),
-        proxy_port: active_port,
-        core_tls_enabled: managed_core_tls_enabled(),
-        models,
+        client: client_id.to_string(), default_prompt, builtin_default_prompt,
+        default_source: default_source.to_string(), default_customized, default_mode,
+        default_preserve_dynamic_context, overrides_enabled: cfg.overrides_enabled,
+        proxy_active: active_port.is_some(), proxy_port: active_port,
+        core_tls_enabled: managed_core_tls_enabled(), models,
     })
 }
 
@@ -2433,115 +1432,8 @@ pub(crate) async fn get_agent_system_prompt_editor(
     let client_id = normalize_prompt_client_id(&client)?;
     let directories = validate_agent_config_directories(config_directories)?;
     let gui_config = gui_config_state.snapshot()?;
-    let models = fetch_models_for_prompt_editor(client_id, &gui_config).await;
-    let home = app
-        .path()
-        .home_dir()
-        .map_err(|_| "Failed to get user directory".to_string())?;
-    AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || {
-        build_editor_snapshot(client_id, &home, &models)
-    })
-}
-
-// The caller holds PROMPT_PROXY_OP_LOCK. Keep the old listener available until
-// the managed route and persisted settings both succeed. A new listener is bound
-// before moving the route, but does not rewrite until the state is published.
-async fn save_claude_prompt_config(
-    app: &crate::runtime::AppHandle,
-    client_id: &str,
-    home: &Path,
-    directories: AgentConfigDirectories,
-    core_port: u16,
-    mut next: SavedClientPromptConfig,
-) -> Result<(), String> {
-    let old_origin = agent_effective_loopback_origin(client_id, core_port);
-    let (new_port, pending_listener) = if next.has_active_rules() {
-        let existing_port = PROMPT_LISTENERS
-            .lock()
-            .map_err(|_| "Prompt proxy listener lock is poisoned".to_string())?
-            .get(client_id)
-            .filter(|listener| listener.is_alive())
-            .map(|listener| listener.port);
-        if let Some(port) = existing_port {
-            (Some(port), None)
-        } else {
-            let preferred = next
-                .port
-                .filter(|port| *port > 0)
-                .unwrap_or_else(|| preferred_proxy_port(client_id));
-            let (port, listener) =
-                spawn_listener_for_client(client_id, preferred, None, Some(app.clone())).await?;
-            (Some(port), Some(listener))
-        }
-    } else {
-        (None, None)
-    };
-    if let Some(port) = new_port {
-        next.port = Some(port);
-    }
-    let new_origin = new_port
-        .map(|port| format!("http://127.0.0.1:{port}"))
-        .unwrap_or_else(|| managed_core_loopback_origin(core_port));
-
-    let result = AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || -> Result<(), String> {
-        let _file_guard = crate::AGENT_CONFIG_FILE_LOCK
-            .lock()
-            .map_err(|_| "Agent configuration file lock is poisoned".to_string())?;
-        if new_port.is_some() && managed_core_tls_enabled() {
-            return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
-        }
-        let moved = sync_configured_agent_origin(client_id, home, &old_origin, &new_origin)?;
-        let persisted = (|| {
-            let mut guard = PROMPT_STATE
-                .lock()
-                .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
-            if let Some(current) = guard.clients.get(client_id) {
-                next.observed_default_prompt = current.observed_default_prompt.clone();
-            }
-            let previous = guard.clients.insert(client_id.to_string(), next);
-            if let Err(error) = persist_prompt_state_locked(&guard) {
-                if let Some(previous) = previous {
-                    guard.clients.insert(client_id.to_string(), previous);
-                } else {
-                    guard.clients.remove(client_id);
-                }
-                return Err(error);
-            }
-            if let Some(port) = new_port {
-                guard.active_ports.insert(client_id.to_string(), port);
-            } else {
-                guard.active_ports.remove(client_id);
-            }
-            Ok(())
-        })();
-        if let Err(error) = persisted {
-            if moved {
-                sync_configured_agent_origin(client_id, home, &new_origin, &old_origin).map_err(
-                    |rollback| {
-                        format!("{error}; failed to restore previous agent route: {rollback}")
-                    },
-                )?;
-            }
-            return Err(error);
-        }
-        Ok(())
-    });
-    if let Some(listener) = pending_listener {
-        if result.is_ok() {
-            if let Some(previous) = PROMPT_LISTENERS
-                .lock()
-                .map_err(|_| "Prompt proxy listener lock is poisoned".to_string())?
-                .insert(client_id.to_string(), listener)
-            {
-                previous.stop();
-            }
-        } else {
-            listener.stop();
-        }
-    } else if result.is_ok() && new_port.is_none() {
-        stop_client_proxy_listener(client_id);
-    }
-    result
+    let home = app.path().home_dir().map_err(|_| "Failed to get user directory".to_string())?;
+    load_editor_snapshot(client_id, &home, &gui_config, directories).await
 }
 
 #[ecpa_macros::ecpa_command]
@@ -2555,164 +1447,40 @@ pub(crate) async fn save_agent_system_prompt_editor(
     let client_id = normalize_prompt_client_id(&request.client)?;
     let directories = validate_agent_config_directories(config_directories)?;
     let gui_config = gui_config_state.snapshot()?;
-    let home = app
-        .path()
-        .home_dir()
-        .map_err(|_| "Failed to get user directory".to_string())?;
+    let home = app.path().home_dir().map_err(|_| "Failed to get user directory".to_string())?;
 
-    let validated_default = if request.default_customized {
-        Some(AgentSystemPromptRule {
-            prompt: validate_prompt_text(&request.default_prompt)?,
-            mode: request.default_mode,
-            preserve_dynamic_context: request.default_preserve_dynamic_context,
-        })
-    } else {
-        None
-    };
-
+    let validated_default = request.default_customized
+        .then(|| validate_rule(&request.default_prompt, request.default_mode, request.default_preserve_dynamic_context))
+        .transpose()?;
     let mut validated_models = BTreeMap::new();
-    for item in &request.models {
-        if !item.customized {
-            continue;
-        }
+    for item in request.models.iter().filter(|m| m.customized) {
         let id = validate_model_id(&item.id)?;
-        if validated_models.contains_key(&id) {
-            return Err(format!("Duplicate model system prompt rule: {id}"));
-        }
-        validated_models.insert(
-            id,
-            AgentSystemPromptRule {
-                prompt: validate_prompt_text(&item.prompt)?,
-                mode: item.mode,
-                preserve_dynamic_context: item.preserve_dynamic_context,
-            },
-        );
+        if validated_models.contains_key(&id) { return Err(format!("Duplicate model system prompt rule: {id}")); }
+        validated_models.insert(id, validate_rule(&item.prompt, item.mode, item.preserve_dynamic_context)?);
     }
 
     let _op = PROMPT_PROXY_OP_LOCK.lock().await;
-    if supports_override_switch(client_id) {
-        let previous = {
-            let mut guard = PROMPT_STATE
-                .lock()
-                .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
-            if guard.storage_path.is_none() {
-                guard.storage_path = Some(agent_system_prompts_path(&app)?);
-            }
-            guard.clients.get(client_id).cloned().unwrap_or_default()
-        };
-        let previously_active = previous.has_active_rules();
-        let next = SavedClientPromptConfig {
-            default_rule: validated_default,
-            models: validated_models,
-            // Older callers cannot accidentally resume an explicitly paused client.
-            overrides_enabled: request.overrides_enabled.or(previous.overrides_enabled),
-            ..previous
-        };
-        if next.has_active_rules() && managed_core_tls_enabled() {
-            if previously_active {
-                AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || {
-                    deactivate_prompt_overrides_for_tls(&app, client_id)
-                })?;
-            }
-            return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
-        }
-        save_claude_prompt_config(
-            &app,
-            client_id,
-            &home,
-            directories.clone(),
-            gui_config.port,
-            next,
-        )
-        .await?;
-        let _ = status_cache.clear();
-        let models = fetch_models_for_prompt_editor(client_id, &gui_config).await;
-        return AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || {
-            build_editor_snapshot(client_id, &home, &models)
-        });
-    }
-    // Refuse before touching the stored rules: a rejected save must not leave changed rules
-    // armed behind a plaintext proxy the caller was told does not exist.
-    let wants_active = validated_default.is_some() || !validated_models.is_empty();
-    if managed_core_tls_enabled() {
-        let already_active = PROMPT_STATE
-            .lock()
-            .map(|guard| {
-                guard
-                    .clients
-                    .get(client_id)
-                    .is_some_and(|cfg| cfg.has_active_rules())
-            })
-            .unwrap_or(true);
-        // A rejected save must not leave changed rules armed. When overrides were already
-        // active, shut the plaintext proxy down instead of keeping it running.
-        if already_active {
-            // Scoped so the (non-Send) lock guard never lives across an await point.
-            {
-                let _file_guard = crate::AGENT_CONFIG_FILE_LOCK
-                    .lock()
-                    .map_err(|_| "Agent configuration file lock is poisoned".to_string())?;
-            }
-            deactivate_prompt_overrides_for_tls(&app, client_id)?;
-        }
-        if wants_active {
-            return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
-        }
-        let models = fetch_models_for_prompt_editor(client_id, &gui_config).await;
-        return AGENT_CONFIG_DIRECTORIES
-            .sync_scope(directories, || build_editor_snapshot(client_id, &home, &models));
-    }
-    let old_origin = agent_effective_loopback_origin(client_id, gui_config.port);
-
-    let (has_active, preferred_port) = {
-        let mut guard = PROMPT_STATE
-            .lock()
-            .map_err(|_| "Agent system prompt state lock is poisoned".to_string())?;
-        if guard.storage_path.is_none() {
-            guard.storage_path = Some(agent_system_prompts_path(&app)?);
-        }
-        let entry = guard.clients.entry(client_id.to_string()).or_default();
-        entry.default_rule = validated_default;
-        entry.models = validated_models;
-        let has_active = entry.has_active_rules();
-        let port = entry
-            .port
-            .filter(|p| *p > 0)
-            .unwrap_or_else(|| preferred_proxy_port(client_id));
-        if !has_active {
-            guard.active_ports.remove(client_id);
-        }
-        persist_prompt_state_locked(&guard)?;
-        (has_active, port)
+    let previous = lock_prompt_state()?.clients.get(client_id).map(|c| (**c).clone()).unwrap_or_default();
+    let previously_active = previous.has_active_rules();
+    let next = SavedClientPromptConfig {
+        default_rule: validated_default,
+        models: validated_models,
+        overrides_enabled: supports_override_switch(client_id)
+            .then(|| request.overrides_enabled.or(previous.overrides_enabled)).flatten(),
+        ..previous
     };
-
-    if has_active && managed_core_tls_enabled() {
-        return Err(TLS_LOOPBACK_UNSUPPORTED.to_string());
+    if managed_core_tls_enabled() {
+        if previously_active && (next.has_active_rules() || !supports_override_switch(client_id)) {
+            deactivate_prompt_overrides_for_tls(&app, client_id, Some(directories.clone())).await?;
+        }
+        if next.has_active_rules() { return Err(TLS_LOOPBACK_UNSUPPORTED.to_string()); }
+        if !supports_override_switch(client_id) {
+            return load_editor_snapshot(client_id, &home, &gui_config, directories).await;
+        }
     }
-
-    if has_active {
-        ensure_client_proxy_listener(client_id, preferred_port, Some(&app)).await?;
-    } else {
-        stop_client_proxy_listener(client_id);
-    }
-
-    let new_origin = agent_effective_loopback_origin(client_id, gui_config.port);
-    let dirs_for_sync = directories.clone();
-    let home_for_sync = home.clone();
-    AGENT_CONFIG_DIRECTORIES.sync_scope(dirs_for_sync, || -> Result<(), String> {
-        let _file_guard = crate::AGENT_CONFIG_FILE_LOCK
-            .lock()
-            .map_err(|_| "Agent configuration file lock is poisoned".to_string())?;
-        sync_configured_agent_origin(client_id, &home_for_sync, &old_origin, &new_origin)?;
-        Ok(())
-    })?;
-
+    apply_client_prompt_config(&app, client_id, &home, Some(directories.clone()), gui_config.port, next).await?;
     let _ = status_cache.clear();
-
-    let models = fetch_models_for_prompt_editor(client_id, &gui_config).await;
-    AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || {
-        build_editor_snapshot(client_id, &home, &models)
-    })
+    load_editor_snapshot(client_id, &home, &gui_config, directories).await
 }
 
 #[cfg(test)]
