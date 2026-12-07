@@ -127,7 +127,7 @@ fn detect_system_proxy() -> Result<String, String> {
     if let Ok(url) = desktop_setting("/usr/sbin/scutil", &["--proxy"]).and_then(|o| parse_macos_proxy(&o)) {
         return Ok(if url.is_empty() { env_proxy().unwrap_or_default() } else { url });
     }
-    if let Ok(url) = macos_networksetup_proxy().filter(|u| !u.is_empty()) { return Ok(url); }
+    if let Some(url) = macos_networksetup_proxy().ok().filter(|u| !u.is_empty()) { return Ok(url); }
     Ok(env_proxy().unwrap_or_default())
 }
 
