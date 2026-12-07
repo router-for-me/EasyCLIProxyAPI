@@ -1,6 +1,5 @@
 mod antigravity;
 mod claude;
-mod codebuddy;
 mod codex;
 mod copilot;
 mod dsh;
@@ -20,9 +19,11 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::Arc;
 
 use crate::agent_usage_store::{
     self, AgentUsageQuery, AgentUsageReport, AgentUsageStorage, AgentUsageSyncResult,
@@ -43,22 +44,8 @@ const BACKGROUND_SYNC_STARTUP_DELAY_SECS: u64 = 20;
 const BACKGROUND_SYNC_TICK_SECS: u64 = 60;
 
 pub(crate) const SOURCE_NAMES: &[&str] = &[
-    "claude",
-    "codex",
-    "mcode",
-    "opencode",
-    "omp",
-    "pi",
-    "copilot",
-    "gemini",
-    "antigravity",
-    "kimi",
-    "workbuddy",
-    "codebuddy",
-    "dsh",
-    "grokbuild",
-    "zcode",
-    "stepcode",
+    "claude", "codex", "mcode", "opencode", "omp", "pi", "copilot", "gemini",
+    "antigravity", "kimi", "workbuddy", "codebuddy", "dsh", "grokbuild", "zcode", "stepcode",
 ];
 
 #[derive(Debug, Default, Clone)]
@@ -74,6 +61,45 @@ pub(crate) struct UsageCounter {
     pub(crate) reported_cost_usd: f64,
     pub(crate) reported_samples: u64,
     pub(crate) samples: u64,
+}
+
+impl UsageCounter {
+    pub(super) fn new(
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_creation: u64,
+        reasoning: u64,
+    ) -> Option<Self> {
+        let total = input
+            .saturating_add(output)
+            .saturating_add(cache_read)
+            .saturating_add(cache_creation);
+        (total > 0).then_some(Self {
+            input_tokens: input,
+            output_tokens: output,
+            cache_creation_tokens: cache_creation,
+            cache_read_tokens: cache_read,
+            reasoning_tokens: reasoning,
+            total_tokens: total,
+            samples: 1,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn with_cost(mut self, cost: Option<f64>) -> Self {
+        if let Some(c) = cost.filter(|c| c.is_finite() && *c > 0.0) {
+            self.cost_usd = c;
+            self.reported_cost_usd = c;
+            self.reported_samples = 1;
+        }
+        self
+    }
+
+    pub(super) fn with_1h(mut self, cc_1h: u64) -> Self {
+        self.cache_creation_1h_tokens = cc_1h.min(self.cache_creation_tokens);
+        self
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -97,13 +123,11 @@ pub struct AgentUsageState {
 }
 
 struct SyncGuard<'a>(&'a AtomicBool);
-
 impl<'a> SyncGuard<'a> {
     fn acquire(flag: &'a AtomicBool) -> Option<Self> {
         (!flag.swap(true, Ordering::SeqCst)).then_some(Self(flag))
     }
 }
-
 impl Drop for SyncGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
@@ -113,8 +137,8 @@ impl Drop for SyncGuard<'_> {
 fn background_interval_millis(preferences: &BTreeMap<String, String>) -> i64 {
     preferences
         .get(SYNC_INTERVAL_PREFERENCE)
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|value| BACKGROUND_SYNC_INTERVALS.contains(value))
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| BACKGROUND_SYNC_INTERVALS.contains(v))
         .unwrap_or(DEFAULT_BACKGROUND_SYNC_INTERVAL)
 }
 
@@ -130,10 +154,7 @@ fn now_millis() -> i64 {
 fn run_sync(app: &ecpa_core::runtime::AppHandle) -> Result<AgentUsageSyncResult, String> {
     let state = app.state::<AgentUsageState>();
     let Some(_guard) = SyncGuard::acquire(&state.syncing) else {
-        return Ok(AgentUsageSyncResult {
-            skipped: true,
-            ..AgentUsageSyncResult::default()
-        });
+        return Ok(AgentUsageSyncResult { skipped: true, ..Default::default() });
     };
     let outcome = sync_store(app);
     if outcome.is_ok() {
@@ -144,37 +165,24 @@ fn run_sync(app: &ecpa_core::runtime::AppHandle) -> Result<AgentUsageSyncResult,
 }
 
 fn sync_store(app: &ecpa_core::runtime::AppHandle) -> Result<AgentUsageSyncResult, String> {
-    let home = app
-        .path()
-        .home_dir()
-        .map_err(|error| format!("Failed to get user directory: {error}"))?;
+    let home = app.path().home_dir().map_err(|e| format!("Failed to get user directory: {e}"))?;
     let proxy_database = ecpa_usage::usage_database_path().ok();
     let mut connection = agent_usage_store::open_store()?;
-    agent_usage_store::sync(
-        &mut connection,
-        &home,
-        proxy_database.as_deref(),
-        |progress| {
-            if app.host().is_ui_active() {
-                let _ = app.emit_to("main", SYNC_PROGRESS_EVENT, progress);
-            }
-        },
-    )
+    agent_usage_store::sync(&mut connection, &home, proxy_database.as_deref(), |progress| {
+        if app.host().is_ui_active() {
+            let _ = app.emit_to("main", SYNC_PROGRESS_EVENT, progress);
+        }
+    })
 }
 
 pub fn start_background_sync(app: ecpa_core::runtime::AppHandle) {
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(
-            BACKGROUND_SYNC_STARTUP_DELAY_SECS,
-        ));
+        std::thread::sleep(std::time::Duration::from_secs(BACKGROUND_SYNC_STARTUP_DELAY_SECS));
         loop {
             let interval = ecpa_core::app_settings::get_usage_view_preferences()
-                .map(|preferences| background_interval_millis(&preferences))
+                .map(|p| background_interval_millis(&p))
                 .unwrap_or(DEFAULT_BACKGROUND_SYNC_INTERVAL);
-            let last = app
-                .state::<AgentUsageState>()
-                .last_sync_millis
-                .load(Ordering::SeqCst);
+            let last = app.state::<AgentUsageState>().last_sync_millis.load(Ordering::SeqCst);
             if sync_due(last, interval, now_millis()) {
                 if let Err(error) = run_sync(&app) {
                     eprintln!("Background Agent usage sync failed: {error}");
@@ -185,67 +193,54 @@ pub fn start_background_sync(app: ecpa_core::runtime::AppHandle) {
     });
 }
 
-#[ecpa_macros::ecpa_command]
-pub(crate) async fn get_agent_usage(
-    app: ecpa_core::runtime::AppHandle,
-    query: Option<AgentUsageQuery>,
-) -> Result<AgentUsageReport, String> {
-    let syncing = app
-        .state::<AgentUsageState>()
-        .syncing
-        .load(Ordering::SeqCst);
-    let query = query.unwrap_or_default();
-    ecpa_core::runtime::async_runtime::spawn_blocking(move || {
-        let connection = agent_usage_store::open_store()?;
-        let mut report = agent_usage_store::report(&connection, &query)?;
-        report.syncing = syncing;
-        Ok(report)
-    })
-    .await
-    .map_err(|error| format!("Failed to read local Agent usage: {error}"))?
+async fn run_blocking<T: Send + 'static>(
+    label: &str,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    ecpa_core::runtime::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("{label}: {e}"))?
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn sync_agent_usage(
-    app: ecpa_core::runtime::AppHandle,
-) -> Result<AgentUsageSyncResult, String> {
-    ecpa_core::runtime::async_runtime::spawn_blocking(move || run_sync(&app))
-        .await
-        .map_err(|error| format!("Failed to sync local Agent usage: {error}"))?
+pub(crate) async fn get_agent_usage(app: ecpa_core::runtime::AppHandle, query: Option<AgentUsageQuery>) -> Result<AgentUsageReport, String> {
+    let (syncing, query) = (app.state::<AgentUsageState>().syncing.load(Ordering::SeqCst), query.unwrap_or_default());
+    run_blocking("Failed to read local Agent usage", move || {
+        let mut report = agent_usage_store::report(&agent_usage_store::open_store()?, &query)?;
+        report.syncing = syncing;
+        Ok(report)
+    }).await
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn sync_agent_usage(app: ecpa_core::runtime::AppHandle) -> Result<AgentUsageSyncResult, String> {
+    run_blocking("Failed to sync local Agent usage", move || run_sync(&app)).await
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn get_agent_usage_storage() -> Result<AgentUsageStorage, String> {
-    ecpa_core::runtime::async_runtime::spawn_blocking(move || {
+    run_blocking("Failed to read Agent usage storage", move || {
         let path = agent_usage_store::store_path()?;
-        if !path.is_file() {
-            return Ok(agent_usage_store::empty_storage());
-        }
-        let connection = agent_usage_store::open_store_at(&path)?;
-        agent_usage_store::storage(&connection, &path)
-    })
-    .await
-    .map_err(|error| format!("Failed to read Agent usage storage: {error}"))?
+        if !path.is_file() { return Ok(agent_usage_store::empty_storage()); }
+        agent_usage_store::storage(&agent_usage_store::open_store_at(&path)?, &path)
+    }).await
 }
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn clear_agent_usage_history(app: ecpa_core::runtime::AppHandle) -> Result<(), String> {
-    ecpa_core::runtime::async_runtime::spawn_blocking(move || {
+    run_blocking("Failed to clear Agent usage history", move || {
         let state = app.state::<AgentUsageState>();
         let Some(_guard) = SyncGuard::acquire(&state.syncing) else {
             return Err("Agent usage sync is running; try again when it finishes".to_string());
         };
-        let connection = agent_usage_store::open_store()?;
-        agent_usage_store::clear(&connection)?;
+        agent_usage_store::clear(&agent_usage_store::open_store()?)?;
         state.last_sync_millis.store(0, Ordering::SeqCst);
         Ok(())
-    })
-    .await
-    .map_err(|error| format!("Failed to clear Agent usage history: {error}"))?
+    }).await
 }
 
 // ---------------------------------------------------------------------------
-// Source dispatch & context hooks used by agent_usage_store
+// Source dispatch & context hooks
 // ---------------------------------------------------------------------------
 
 pub(crate) fn source_files(home: &Path, source: &str) -> Vec<PathBuf> {
@@ -260,8 +255,8 @@ pub(crate) fn source_files(home: &Path, source: &str) -> Vec<PathBuf> {
         "gemini" => gemini::discover_files(home),
         "antigravity" => antigravity::discover_files(home),
         "kimi" => kimi::discover_files(home),
-        "workbuddy" => workbuddy::discover_files(home),
-        "codebuddy" => codebuddy::discover_files(home),
+        "workbuddy" => workbuddy::discover_workbuddy_files(home),
+        "codebuddy" => workbuddy::discover_codebuddy_files(home),
         "dsh" => dsh::discover_files(home),
         "grokbuild" => grokbuild::discover_files(home),
         "zcode" => zcode::discover_files(home),
@@ -276,16 +271,16 @@ pub(crate) fn source_uses_cross_file_dedup(source: &str) -> bool {
     matches!(source, "claude" | "kimi" | "dsh" | "stepcode")
 }
 
+pub(crate) fn source_supports_parallel_files(source: &str) -> bool {
+    !source_uses_cross_file_dedup(source) && source != "codex"
+}
+
 fn normalized_path_key(path: &Path) -> String {
     let raw = path.to_string_lossy();
     #[cfg(windows)]
-    {
-        raw.replace('/', "\\")
-    }
+    { raw.replace('/', "\\") }
     #[cfg(not(windows))]
-    {
-        raw.into_owned()
-    }
+    { raw.into_owned() }
 }
 
 pub(crate) fn logical_file_key(source: &str, path: &Path) -> String {
@@ -330,6 +325,20 @@ pub(crate) fn read_usage_file_with_context(
     match source {
         "claude" => claude::read_file(path, ctx, delta),
         "codex" => codex::read_file(path, ctx, delta),
+        "kimi" => kimi::read_file(path, ctx, delta),
+        "dsh" => dsh::read_file(path, ctx, delta),
+        "stepcode" => stepcode::read_file(path, ctx, delta),
+        _ => read_usage_file_parallel(path, source, ctx, delta),
+    }
+}
+
+fn read_usage_file_parallel(
+    path: &Path,
+    source: &str,
+    ctx: &SourceSyncContext,
+    delta: &mut FileDelta,
+) -> Result<(), ()> {
+    match source {
         "mcode" => mcode::read_file(path, delta),
         "opencode" => opencode::read_file(path, delta),
         "omp" => pi::read_omp_file(path, delta),
@@ -337,31 +346,115 @@ pub(crate) fn read_usage_file_with_context(
         "copilot" => copilot::read_file(path, delta),
         "gemini" => gemini::read_file(path, delta),
         "antigravity" => antigravity::read_file(path, delta),
-        "kimi" => kimi::read_file(path, ctx, delta),
-        "workbuddy" => workbuddy::read_file(path, delta),
-        "codebuddy" => codebuddy::read_file(path, delta),
-        "dsh" => dsh::read_file(path, ctx, delta),
+        "workbuddy" => workbuddy::read_workbuddy_file(path, delta),
+        "codebuddy" => workbuddy::read_codebuddy_file(path, delta),
         "grokbuild" => grokbuild::read_file(path, delta),
         "zcode" => zcode::read_file(path, delta),
-        "stepcode" => stepcode::read_file(path, ctx, delta),
         _ => Ok(()),
     }
+}
+
+fn with_owner_dedup(
+    key: &str,
+    cross_file_dedup: bool,
+    ctx: &mut SourceSyncContext,
+    seen_by_owner: &mut HashMap<String, Vec<String>>,
+    f: impl FnOnce(&mut SourceSyncContext) -> Result<FileDelta, ()>,
+) -> Result<FileDelta, ()> {
+    let prev = if cross_file_dedup {
+        let owned = seen_by_owner.remove(key).unwrap_or_default();
+        for id in &owned { ctx.seen_ids.remove(id); }
+        owned
+    } else {
+        Vec::new()
+    };
+    match f(ctx) {
+        Ok(delta) => {
+            if cross_file_dedup {
+                seen_by_owner.insert(key.to_string(), delta.claimed_ids.clone());
+            }
+            Ok(delta)
+        }
+        Err(()) => {
+            if cross_file_dedup && !prev.is_empty() {
+                ctx.seen_ids.extend(prev.iter().cloned());
+                seen_by_owner.insert(key.to_string(), prev);
+            }
+            Err(())
+        }
+    }
+}
+
+pub(crate) fn parse_source_changed_files(
+    source: &str,
+    files: &[(PathBuf, (i64, i64), String)],
+    changed_indices: &[usize],
+    ctx: &mut SourceSyncContext,
+    seen_by_owner: &mut HashMap<String, Vec<String>>,
+) -> HashMap<usize, Result<FileDelta, ()>> {
+    if changed_indices.is_empty() { return HashMap::new(); }
+    if source == "claude" && changed_indices.len() >= 4 {
+        return par_map(changed_indices, 4, |&idx| (idx, claude::parse_file_candidates(&files[idx].0)))
+            .into_iter()
+            .map(|(idx, res)| (idx, with_owner_dedup(&files[idx].2, true, ctx, seen_by_owner, |ctx| {
+                let mut delta = FileDelta::default();
+                claude::apply_candidates(res?, ctx, &mut delta);
+                Ok(delta)
+            })))
+            .collect();
+    }
+    if source == "codex" && changed_indices.len() >= 4 {
+        return par_map(changed_indices, 4, |&idx| (idx, codex::parse_rollout_events(&files[idx].0)))
+            .into_iter()
+            .map(|(idx, res)| (idx, res.map(|events| {
+                let mut delta = FileDelta::default();
+                codex::apply_parsed_events(&files[idx].0, events, ctx, &mut delta);
+                delta
+            })))
+            .collect();
+    }
+    if source_supports_parallel_files(source) && changed_indices.len() >= 4 {
+        let ctx_ref = &*ctx;
+        return par_map(changed_indices, 4, |&idx| {
+            let mut delta = FileDelta::default();
+            (idx, read_usage_file_parallel(&files[idx].0, source, ctx_ref, &mut delta).map(|()| delta))
+        }).into_iter().collect();
+    }
+    let dedup = source_uses_cross_file_dedup(source);
+    changed_indices.iter().map(|&idx| {
+        let (path, _, key) = &files[idx];
+        (idx, with_owner_dedup(key, dedup, ctx, seen_by_owner, |ctx| {
+            let mut delta = FileDelta::default();
+            read_usage_file_with_context(path, source, ctx, &mut delta)?;
+            Ok(delta)
+        }))
+    }).collect()
+}
+
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], min_par: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+    if items.len() < min_par || workers <= 1 { return items.iter().map(f).collect(); }
+    let chunk_size = items.len().div_ceil(workers);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items.chunks(chunk_size).map(|c| { let f = &f; s.spawn(move || c.iter().map(f).collect::<Vec<_>>()) }).collect();
+        let mut out = Vec::with_capacity(items.len());
+        for h in handles { out.extend(h.join().expect("usage parallel worker panicked")); }
+        out
+    })
 }
 
 pub(crate) fn antigravity_session_id(path: &Path) -> Option<String> {
     antigravity::session_id(path)
 }
-
 pub(crate) fn antigravity_session_database(path: &Path) -> Option<PathBuf> {
     antigravity::session_database(path)
 }
-
-pub(crate) fn antigravity_covered_steps(path: &Path) -> Option<BTreeSet<u64>> {
+pub(crate) fn antigravity_covered_steps(path: &Path) -> Option<Arc<BTreeSet<u64>>> {
     antigravity::covered_steps(path)
 }
 
 // ---------------------------------------------------------------------------
-// Proxy Codex fallback (used when no local Codex rollouts exist)
+// Proxy Codex fallback
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
@@ -376,157 +469,298 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
     if !path.is_file() {
         return None;
     }
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let _ = connection.busy_timeout(std::time::Duration::from_secs(2));
-    let prices = load_proxy_model_prices(&connection);
-    let mut statement = connection
+    let conn = open_sqlite_readonly(path).ok()?;
+    let prices = load_proxy_model_prices(&conn);
+    let mut stmt = conn
         .prepare(
             "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex') OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC",
         )
         .ok()?;
-    let rows = statement
+    let rows = stmt
         .query_map([], |row| {
-            let timestamp: String = row.get(0)?;
-            let model: String = row.get(1)?;
-            let response_model: String = row.get(2)?;
-            let input_tokens: u64 = row.get(3)?;
-            let output_tokens: u64 = row.get(4)?;
-            let reasoning_tokens: u64 = row.get(5)?;
-            let cache_read_tokens: u64 = row.get(6)?;
-            let cache_creation_tokens: u64 = row.get(7)?;
-            let total_tokens: u64 = row.get(8)?;
+            let (ts, model, resp_model): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let (input, output, reasoning, cache_read, cache_creation, total): (u64, u64, u64, u64, u64, u64) =
+                (row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?);
             Ok((
-                timestamp,
-                if model.trim().is_empty() {
-                    response_model
-                } else {
-                    model
-                },
+                ts,
+                if model.trim().is_empty() { resp_model } else { model },
                 UsageCounter {
-                    input_tokens: input_tokens
-                        .saturating_sub(cache_read_tokens.saturating_add(cache_creation_tokens)),
-                    output_tokens,
-                    reasoning_tokens,
-                    cache_read_tokens,
-                    cache_creation_tokens,
-                    cache_creation_1h_tokens: 0,
-                    total_tokens: if total_tokens == 0 {
-                        input_tokens.saturating_add(output_tokens)
-                    } else {
-                        total_tokens
-                    },
-                    cost_usd: 0.0,
-                    reported_cost_usd: 0.0,
-                    reported_samples: 0,
+                    input_tokens: input.saturating_sub(cache_read.saturating_add(cache_creation)),
+                    output_tokens: output,
+                    reasoning_tokens: reasoning,
+                    cache_read_tokens: cache_read,
+                    cache_creation_tokens: cache_creation,
+                    total_tokens: if total == 0 { input.saturating_add(output) } else { total },
                     samples: 1,
+                    ..Default::default()
                 },
             ))
         })
         .ok()?;
-
     let mut delta = FileDelta::default();
-    for row in rows.flatten() {
-        let (timestamp, model, mut counter) = row;
-        let Some(time) = DateTime::parse_from_rfc3339(&timestamp)
-            .ok()
-            .map(|time| time.with_timezone(&Local))
-        else {
+    for (ts, model, mut counter) in rows.flatten() {
+        let Some(time) = DateTime::parse_from_rfc3339(&ts).ok().map(|t| t.with_timezone(&Local)) else {
             continue;
         };
-        if let Some(price) = prices.get(&model.to_ascii_lowercase()) {
-            counter.cost_usd = proxy_cost(&counter, price);
+        if let Some(p) = prices.get(&model.to_ascii_lowercase()) {
+            counter.cost_usd = (counter.input_tokens as f64 * p.prompt
+                + counter.output_tokens as f64 * p.completion
+                + counter.cache_read_tokens as f64 * p.cache_read
+                + counter.cache_creation_tokens as f64 * p.cache_creation)
+                / 1_000_000.0;
         }
-        let day = time.format("%Y-%m-%d").to_string();
-        let hour = time.hour() as u8;
-        add_counter(
-            delta.daily.entry((day.clone(), model.clone())).or_default(),
-            &counter,
-        );
-        add_counter(
-            delta.hourly.entry((day, hour, model)).or_default(),
-            &counter,
-        );
+        record_sample(&mut delta, time, Some(model), counter);
     }
     (!delta.daily.is_empty()).then_some(delta)
 }
 
-fn load_proxy_model_prices(connection: &Connection) -> HashMap<String, ProxyModelPrice> {
-    let Ok(mut statement) = connection.prepare(
+fn load_proxy_model_prices(conn: &Connection) -> HashMap<String, ProxyModelPrice> {
+    let Ok(mut stmt) = conn.prepare(
         "SELECT model, source_model_id, prompt_per_1m, completion_per_1m, cache_read_per_1m, cache_creation_per_1m FROM model_prices",
     ) else {
         return HashMap::new();
     };
-    let Ok(rows) = statement.query_map([], |row| {
-        let model: String = row.get(0)?;
-        let source_model_id: String = row.get(1)?;
-        let price = ProxyModelPrice {
-            prompt: row.get(2)?,
-            completion: row.get(3)?,
-            cache_read: row.get(4)?,
-            cache_creation: row.get(5)?,
-        };
-        Ok((model, source_model_id, price))
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            ProxyModelPrice { prompt: r.get(2)?, completion: r.get(3)?, cache_read: r.get(4)?, cache_creation: r.get(5)? },
+        ))
     }) else {
         return HashMap::new();
     };
     let mut prices = HashMap::new();
-    for row in rows.flatten() {
-        let (model, source_model_id, price) = row;
+    for (model, source_id, price) in rows.flatten() {
         prices.insert(model.to_ascii_lowercase(), price);
-        if !source_model_id.trim().is_empty() {
-            prices.insert(source_model_id.to_ascii_lowercase(), price);
+        if !source_id.trim().is_empty() {
+            prices.insert(source_id.to_ascii_lowercase(), price);
         }
     }
     prices
 }
 
-fn proxy_cost(counter: &UsageCounter, price: &ProxyModelPrice) -> f64 {
-    (counter.input_tokens as f64 * price.prompt
-        + counter.output_tokens as f64 * price.completion
-        + counter.cache_read_tokens as f64 * price.cache_read
-        + counter.cache_creation_tokens as f64 * price.cache_creation)
-        / 1_000_000.0
+// ---------------------------------------------------------------------------
+// Shared streaming JSONL, SQLite, discovery & counter framework
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn find_byte(haystack: &[u8], needle: u8) -> Option<usize> {
+    const W: usize = std::mem::size_of::<usize>();
+    const LO: usize = usize::MAX / 0xFF;
+    const HI: usize = LO << 7;
+    let (splat, mut i) = (LO * (needle as usize), 0);
+    while i + W <= haystack.len() {
+        let xor = usize::from_ne_bytes(haystack[i..i + W].try_into().unwrap()) ^ splat;
+        let mask = xor.wrapping_sub(LO) & !xor & HI;
+        if mask != 0 {
+            let off = if cfg!(target_endian = "little") { mask.trailing_zeros() } else { mask.leading_zeros() } as usize >> 3;
+            return Some(i + off);
+        }
+        i += W;
+    }
+    haystack[i..].iter().position(|&b| b == needle).map(|p| i + p)
 }
 
-// ---------------------------------------------------------------------------
-// Shared parser utilities
-// ---------------------------------------------------------------------------
-
-pub(super) fn contains_any_str(haystack: &[u8], needles: &[&str]) -> bool {
-    if let Ok(text) = std::str::from_utf8(haystack) {
-        return needles.iter().any(|needle| text.contains(needle));
+#[inline]
+pub(super) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else { return true };
+    if needle.len() > haystack.len() { return false; }
+    let (end, mut i) = (haystack.len() - rest.len(), 0);
+    while i < end {
+        let Some(rel) = find_byte(&haystack[i..end], first) else { return false };
+        let pos = i + rel;
+        if &haystack[pos + 1..pos + 1 + rest.len()] == rest { return true; }
+        i = pos + 1;
     }
-    needles.iter().any(|needle| {
-        let b = needle.as_bytes();
-        !b.is_empty() && b.len() <= haystack.len() && haystack.windows(b.len()).any(|w| w == b)
+    false
+}
+
+#[inline]
+pub(super) fn contains_any_bytes(haystack: &[u8], needles: &[&[u8]]) -> bool {
+    needles.is_empty() || needles.iter().any(|n| bytes_contains(haystack, n))
+}
+
+/// Streams a JSONL (or `.zst`/`.zstd`) file line-by-line with a 64KB `BufReader`,
+/// discarding lines that do not contain any byte-substring needle BEFORE deserialization.
+pub(super) fn for_each_jsonl_bytes(
+    path: &Path,
+    needles: &[&[u8]],
+    mut on_line: impl FnMut(usize, &[u8]),
+) -> Result<(), ()> {
+    let mut reader: Box<dyn BufRead> = if zstd_frames::is_zstd_path(path) {
+        zstd_frames::open_jsonl_reader(path)?
+    } else {
+        Box::new(BufReader::with_capacity(zstd_frames::BUF_CAP, File::open(path).map_err(|_| ())?))
+    };
+    let mut buffer = Vec::with_capacity(4096);
+    let mut line_index = 0usize;
+    loop {
+        buffer.clear();
+        if reader.read_until(b'\n', &mut buffer).map_err(|_| ())? == 0 {
+            break;
+        }
+        line_index += 1;
+        if buffer.len() > MAX_JSON_LINE_BYTES || !contains_any_bytes(&buffer, needles) {
+            continue;
+        }
+        on_line(line_index, &buffer);
+    }
+    Ok(())
+}
+
+pub(super) fn for_each_jsonl_value(
+    path: &Path,
+    needles: &[&[u8]],
+    mut on_value: impl FnMut(usize, Value),
+) -> Result<(), ()> {
+    for_each_jsonl_bytes(path, needles, |idx, bytes| {
+        if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
+            on_value(idx, value);
+        }
     })
 }
 
-pub(super) fn add_counter(target: &mut UsageCounter, delta: &UsageCounter) {
+pub(super) fn parse_timestamp_value(field: &Value) -> Option<DateTime<Local>> {
+    if let Some(text) = field.as_str() {
+        if let Ok(time) = DateTime::parse_from_rfc3339(text) {
+            return Some(time.with_timezone(&Local));
+        }
+        if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+            return date.and_hms_opt(0, 0, 0).and_then(|n| {
+                Local.from_local_datetime(&n).single().or_else(|| Local.from_local_datetime(&n).earliest())
+            });
+        }
+    }
+    let inner = field.get("completed").or_else(|| field.get("created")).unwrap_or(field);
+    if let Some(n) = inner.as_f64().filter(|n| n.is_finite()) {
+        let ms = if n.abs() > 10_000_000_000.0 { n } else { n * 1000.0 };
+        if ms > 0.0 && ms <= i64::MAX as f64 {
+            return DateTime::from_timestamp_millis(ms as i64).map(|t| t.with_timezone(&Local));
+        }
+    }
+    None
+}
+
+pub(super) fn open_sqlite_readonly(path: &Path) -> Result<Connection, rusqlite::Error> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
+    Ok(conn)
+}
+
+/// Runs `f` on a read-only SQLite connection, automatically retrying on a temp snapshot copy
+/// if a transient lock/IO error (`Err(())`) occurs.
+pub(super) fn with_sqlite_readonly<T>(
+    path: &Path,
+    snapshot_prefix: &str,
+    mut f: impl FnMut(&Connection) -> Result<T, ()>,
+) -> Result<T, ()> {
+    let attempt = |db: &Path, f: &mut dyn FnMut(&Connection) -> Result<T, ()>| -> Result<T, ()> {
+        let conn = open_sqlite_readonly(db).map_err(|_| ())?;
+        f(&conn)
+    };
+    match attempt(path, &mut f) {
+        Ok(v) => Ok(v),
+        Err(()) => {
+            let snapshot = copy_sqlite_snapshot(path, snapshot_prefix).ok_or(())?;
+            let outcome = attempt(&snapshot, &mut f);
+            if let Some(dir) = snapshot.parent() {
+                let _ = fs::remove_dir_all(dir);
+            }
+            outcome
+        }
+    }
+}
+
+pub(super) fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
+pub(super) fn sqlite_has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else { return false };
+    let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else { return false };
+    let found = rows.flatten().any(|name| name.eq_ignore_ascii_case(column));
+    found
+}
+
+pub(crate) fn is_sqlite_ext(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        e.eq_ignore_ascii_case("db") || e.eq_ignore_ascii_case("sqlite") || e.eq_ignore_ascii_case("sqlite3")
+    })
+}
+
+pub(super) fn has_ext(path: &Path, ext: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+pub(super) fn has_file_name(path: &Path, name: &str) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+}
+
+fn collect_from_roots(roots: impl IntoIterator<Item = PathBuf>, accept: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for root in roots.into_iter().collect::<BTreeSet<_>>() {
+        collect_files_under(&root, &mut files, accept);
+    }
+    files
+}
+pub(super) fn collect_ext_from_roots(roots: impl IntoIterator<Item = PathBuf>, ext: &str) -> Vec<PathBuf> {
+    collect_from_roots(roots, &|p| has_ext(p, ext))
+}
+pub(super) fn collect_named_from_roots(roots: impl IntoIterator<Item = PathBuf>, name: &str) -> Vec<PathBuf> {
+    collect_from_roots(roots, &|p| has_file_name(p, name))
+}
+
+pub(super) fn model_opt(raw: Option<String>) -> Option<String> {
+    raw.map(|m| sanitize_model_name(&m)).filter(|m| !m.is_empty())
+}
+
+/// Shared flat JSONL usage extractor (used by legacy `mcode`, `zcode`, `copilot` JSONL records).
+pub(super) fn record_flat_usage(
+    value: &Value, path: &Path, delta: &mut FileDelta,
+    add_reasoning_to_output: bool, strip_slash_model: bool, read_cost: bool,
+) {
+    let Some(object) = value.as_object() else { return };
+    let container = object.get("message").and_then(Value::as_object).unwrap_or(object);
+    let Some(usage) = container.get("usage").and_then(Value::as_object) else { return };
+    let input = first_counter(usage, &["input_tokens", "inputTokens", "input"]).unwrap_or(0);
+    let output = first_counter(usage, &["output_tokens", "outputTokens", "output"]).unwrap_or(0);
+    let reasoning = first_counter(usage, &["reasoning_tokens", "reasoningTokens"]).unwrap_or(0);
+    let cache_read = first_counter(usage, &["cache_read_input_tokens", "cache_read_tokens", "cacheReadTokens", "cacheRead"]).unwrap_or(0);
+    let cache_write = first_counter(usage, &["cache_creation_input_tokens", "cache_write_tokens", "cache_creation_tokens", "cacheWriteTokens", "cacheWrite"]).unwrap_or(0);
+    let output_total = if add_reasoning_to_output { output.saturating_add(reasoning) } else { output };
+    let Some(mut counter) = UsageCounter::new(input, output_total, cache_read, cache_write, reasoning) else { return };
+    let Some(time) = sample_time(value, path) else { return };
+    if read_cost {
+        let cost = first_cost(container, &["costUSD", "cost_usd", "cost"])
+            .or_else(|| usage.get("cost").and_then(Value::as_object).and_then(|c| first_cost(c, &["total"])));
+        counter = counter.with_cost(cost);
+    }
+    let model = string_field(container, &["model", "modelName", "model_id"])
+        .or_else(|| string_field(usage, &["model", "modelName"]))
+        .map(|m| sanitize_model_name(if strip_slash_model { m.split_once('/').map_or(m.as_str(), |(_, r)| r) } else { &m }))
+        .filter(|m| !m.is_empty());
+    record_sample(delta, time, model, counter);
+}
+
+pub(crate) fn add_counter(target: &mut UsageCounter, delta: &UsageCounter) {
     target.input_tokens = target.input_tokens.saturating_add(delta.input_tokens);
     target.output_tokens = target.output_tokens.saturating_add(delta.output_tokens);
-    target.cache_creation_tokens = target
-        .cache_creation_tokens
-        .saturating_add(delta.cache_creation_tokens);
-    target.cache_creation_1h_tokens = target
-        .cache_creation_1h_tokens
-        .saturating_add(delta.cache_creation_1h_tokens);
-    target.cache_read_tokens = target
-        .cache_read_tokens
-        .saturating_add(delta.cache_read_tokens);
-    target.reasoning_tokens = target
-        .reasoning_tokens
-        .saturating_add(delta.reasoning_tokens);
+    target.cache_creation_tokens = target.cache_creation_tokens.saturating_add(delta.cache_creation_tokens);
+    target.cache_creation_1h_tokens = target.cache_creation_1h_tokens.saturating_add(delta.cache_creation_1h_tokens);
+    target.cache_read_tokens = target.cache_read_tokens.saturating_add(delta.cache_read_tokens);
+    target.reasoning_tokens = target.reasoning_tokens.saturating_add(delta.reasoning_tokens);
     target.total_tokens = target.total_tokens.saturating_add(delta.total_tokens);
     target.cost_usd += delta.cost_usd;
     target.reported_cost_usd += delta.reported_cost_usd;
-    target.reported_samples = target
-        .reported_samples
-        .saturating_add(delta.reported_samples);
+    target.reported_samples = target.reported_samples.saturating_add(delta.reported_samples);
     target.samples = target.samples.saturating_add(delta.samples);
 }
 
@@ -542,14 +776,8 @@ pub(super) fn record_sample(
     if counter.samples == 0 {
         counter.samples = 1;
     }
-    add_counter(
-        delta.daily.entry((day.clone(), model.clone())).or_default(),
-        &counter,
-    );
-    add_counter(
-        delta.hourly.entry((day, hour, model)).or_default(),
-        &counter,
-    );
+    add_counter(delta.daily.entry((day.clone(), model.clone())).or_default(), &counter);
+    add_counter(delta.hourly.entry((day, hour, model)).or_default(), &counter);
 }
 
 pub(super) fn sanitize_model_name(raw: &str) -> String {
@@ -571,15 +799,11 @@ pub(super) fn sanitize_model_name(raw: &str) -> String {
 }
 
 pub(super) fn env_path(key: &str) -> Option<PathBuf> {
-    env::var_os(key)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 pub(super) fn is_non_empty_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .map(|meta| meta.file_type().is_file() && meta.len() > 0)
-        .unwrap_or(false)
+    fs::symlink_metadata(path).map(|m| m.file_type().is_file() && m.len() > 0).unwrap_or(false)
 }
 
 pub(super) fn is_transient_sqlite_error(error: &rusqlite::Error) -> bool {
@@ -596,63 +820,45 @@ pub(super) fn is_transient_sqlite_error(error: &rusqlite::Error) -> bool {
 }
 
 pub(super) fn copy_sqlite_snapshot(database: &Path, prefix: &str) -> Option<PathBuf> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    let directory =
-        std::env::temp_dir().join(format!("{prefix}-{}-{stamp}", std::process::id()));
-    fs::create_dir_all(&directory).ok()?;
-    let target = directory.join(database.file_name()?);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&dir).ok()?;
+    let target = dir.join(database.file_name()?);
     fs::copy(database, &target).ok()?;
     for suffix in ["-wal", "-shm"] {
-        let source = PathBuf::from(format!("{}{suffix}", database.display()));
-        if source.is_file() {
-            let destination = PathBuf::from(format!("{}{suffix}", target.display()));
-            let _ = fs::copy(source, destination);
+        let src = PathBuf::from(format!("{}{suffix}", database.display()));
+        if src.is_file() {
+            let _ = fs::copy(src, PathBuf::from(format!("{}{suffix}", target.display())));
         }
     }
     Some(target)
 }
 
-pub(super) fn collect_files_under(
-    root: &Path,
-    files: &mut Vec<PathBuf>,
-    accept: &dyn Fn(&Path) -> bool,
-) {
-    if !root.is_dir() {
-        return;
+pub(super) fn collect_files_under(root: &Path, files: &mut Vec<PathBuf>, accept: &dyn Fn(&Path) -> bool) {
+    if root.is_dir() {
+        walk_directory(root, files, accept, 0);
     }
-    walk_directory(root, files, accept, 0);
 }
 
-fn walk_directory(
-    dir: &Path,
-    files: &mut Vec<PathBuf>,
-    accept: &dyn Fn(&Path) -> bool,
-    depth: usize,
-) {
+fn walk_directory(dir: &Path, files: &mut Vec<PathBuf>, accept: &dyn Fn(&Path) -> bool, depth: usize) {
     if depth > MAX_WALK_DEPTH || files.len() >= MAX_SCAN_FILES {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
+    let Ok(entries) = fs::read_dir(dir) else { return };
     let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     children.sort();
     for path in children {
         if files.len() >= MAX_SCAN_FILES {
             return;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let ft = meta.file_type();
+        if ft.is_symlink() {
             continue;
         }
-        if meta.file_type().is_dir() {
+        if ft.is_dir() {
             walk_directory(&path, files, accept, depth + 1);
-        } else if meta.file_type().is_file() && accept(&path) {
+        } else if ft.is_file() && accept(&path) {
             files.push(path);
         }
     }
@@ -662,124 +868,47 @@ pub(super) fn local_from_epoch_ms(ms: i64) -> Option<DateTime<Local>> {
     if ms <= 0 {
         return None;
     }
-    let adjusted = if ms < 10_000_000_000 {
-        ms.saturating_mul(1000)
-    } else {
-        ms
-    };
+    let adjusted = if ms < 10_000_000_000 { ms.saturating_mul(1000) } else { ms };
     DateTime::from_timestamp_millis(adjusted).map(|dt| dt.with_timezone(&Local))
 }
 
 pub(super) fn sample_time(value: &Value, path: &Path) -> Option<DateTime<Local>> {
-    if let Some(time) = extract_local_timestamp(value) {
-        return Some(time);
-    }
-    fs::metadata(path)
-        .ok()?
-        .modified()
-        .ok()
-        .map(DateTime::<Local>::from)
+    extract_local_timestamp(value)
+        .or_else(|| fs::metadata(path).ok()?.modified().ok().map(DateTime::<Local>::from))
 }
 
 pub(super) fn extract_local_timestamp(value: &Value) -> Option<DateTime<Local>> {
     let object = value.as_object()?;
     for key in ["timestamp", "time", "created_at", "createdAt", "date"] {
-        let Some(field) = object.get(key) else {
-            continue;
-        };
-        if let Some(text) = field.as_str() {
-            if let Ok(time) = DateTime::parse_from_rfc3339(text) {
-                return Some(time.with_timezone(&Local));
-            }
-            if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-                return local_midnight(date);
-            }
-        }
-        let inner = field
-            .get("completed")
-            .or_else(|| field.get("created"))
-            .unwrap_or(field);
-        if let Some(number) = inner.as_f64().filter(|number| number.is_finite()) {
-            let millis = if number.abs() > 10_000_000_000.0 {
-                number
-            } else {
-                number * 1000.0
-            };
-            if millis > 0.0 && millis <= i64::MAX as f64 {
-                return DateTime::from_timestamp_millis(millis as i64)
-                    .map(|time| time.with_timezone(&Local));
-            }
-        }
-    }
-    for key in ["message", "payload", "data"] {
-        if let Some(time) = object.get(key).and_then(extract_local_timestamp) {
+        if let Some(time) = object.get(key).and_then(parse_timestamp_value) {
             return Some(time);
         }
     }
-    None
-}
-
-fn local_midnight(date: NaiveDate) -> Option<DateTime<Local>> {
-    let naive = date.and_hms_opt(0, 0, 0)?;
-    Local
-        .from_local_datetime(&naive)
-        .single()
-        .or_else(|| Local.from_local_datetime(&naive).earliest())
+    ["message", "payload", "data"].iter().find_map(|k| object.get(*k).and_then(extract_local_timestamp))
 }
 
 pub(super) fn string_field(object: &Map<String, Value>, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        let Some(value) = object.get(*key) else {
-            continue;
-        };
-        if let Some(text) = value.as_str() {
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+    keys.iter()
+        .filter_map(|k| object.get(*k)?.as_str())
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 pub(super) fn first_counter(map: &Map<String, Value>, keys: &[&str]) -> Option<u64> {
-    for key in keys {
-        let Some(value) = map.get(*key) else {
-            continue;
-        };
-        if let Some(number) = value.as_u64() {
-            return Some(number);
-        }
-        if let Some(number) = value.as_i64().filter(|n| *n >= 0) {
-            return Some(number as u64);
-        }
-        if let Some(number) = value
-            .as_f64()
-            .filter(|n| n.is_finite() && *n >= 0.0 && *n <= u64::MAX as f64)
-        {
-            return Some(number.round() as u64);
-        }
-    }
-    None
+    keys.iter().filter_map(|k| map.get(*k)).find_map(|v| {
+        v.as_u64()
+            .or_else(|| v.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
+            .or_else(|| v.as_f64().filter(|n| n.is_finite() && *n >= 0.0 && *n <= u64::MAX as f64).map(|n| n.round() as u64))
+    })
 }
 
 pub(super) fn first_cost(map: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
-    for key in keys {
-        let Some(value) = map.get(*key) else {
-            continue;
-        };
-        if let Some(number) = value.as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
-            return Some(number);
-        }
-        if let Some(text) = value.as_str() {
-            if let Ok(number) = text.trim().parse::<f64>() {
-                if number.is_finite() && number >= 0.0 {
-                    return Some(number);
-                }
-            }
-        }
-    }
-    None
+    keys.iter().filter_map(|k| map.get(*k)).find_map(|v| {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            .filter(|n| n.is_finite() && *n >= 0.0)
+    })
 }
 
 #[cfg(test)]

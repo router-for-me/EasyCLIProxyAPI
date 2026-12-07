@@ -1,204 +1,182 @@
+use chrono::{DateTime, Local};
+use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{
-    collect_files_under, env_path, first_counter, record_sample, sample_time, sanitize_model_name,
-    string_field, FileDelta, UsageCounter, MAX_JSON_DOCUMENT_BYTES, MAX_JSON_LINE_BYTES,
+    collect_files_under, env_path, for_each_jsonl_bytes, has_ext, model_opt,
+    parse_timestamp_value, record_sample, FileDelta, UsageCounter, MAX_JSON_DOCUMENT_BYTES,
 };
 
-pub(super) fn discover_files(home: &Path) -> Vec<PathBuf> {
-    let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
-    if let Some(custom) = env_path("GEMINI_CLI_HOME") {
-        roots.insert(custom.join(".gemini").join("tmp"));
+#[derive(Default, Deserialize)]
+struct GeminiTokens {
+    #[serde(default, alias = "promptTokenCount", alias = "input_tokens")]
+    input: Option<f64>,
+    #[serde(default, alias = "candidatesTokenCount", alias = "output_tokens")]
+    output: Option<f64>,
+    #[serde(default, alias = "cachedContentTokenCount", alias = "cache_read_tokens")]
+    cached: Option<f64>,
+    #[serde(default, alias = "thoughtsTokenCount", alias = "reasoning_tokens")]
+    thoughts: Option<f64>,
+}
+
+fn opt_u64(v: Option<f64>) -> u64 {
+    v.filter(|n| n.is_finite() && *n >= 0.0 && *n <= u64::MAX as f64)
+        .map_or(0, |n| n.round() as u64)
+}
+
+#[derive(Deserialize)]
+struct GeminiSetPayload {
+    #[serde(default)]
+    messages: Option<Vec<GeminiMsg>>,
+}
+
+/// Typed Gemini message/event line that skips large `"content"` / `"parts"` fields with zero allocations.
+#[derive(Deserialize)]
+struct GeminiMsg {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default, alias = "modelName")]
+    model: Option<String>,
+    #[serde(default)]
+    tokens: Option<GeminiTokens>,
+    #[serde(rename = "usageMetadata", default)]
+    usage_metadata: Option<GeminiTokens>,
+    #[serde(default)]
+    timestamp: Option<Value>,
+    #[serde(default)]
+    time: Option<Value>,
+    #[serde(default)]
+    created_at: Option<Value>,
+    #[serde(rename = "createdAt", default)]
+    created_at_camel: Option<Value>,
+    #[serde(default)]
+    date: Option<Value>,
+    #[serde(rename = "$rewindTo", default)]
+    rewind_to: Option<Value>,
+    #[serde(rename = "$set", default)]
+    set: Option<GeminiSetPayload>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GeminiJsonDoc {
+    Wrapped { messages: Vec<GeminiMsg> },
+    Array(Vec<GeminiMsg>),
+    Single(Box<GeminiMsg>),
+}
+
+impl GeminiMsg {
+    fn extract(&self, file_mtime: Option<DateTime<Local>>) -> Option<(UsageCounter, Option<String>, DateTime<Local>)> {
+        if self.kind.as_deref().is_some_and(|k| !k.eq_ignore_ascii_case("gemini")) {
+            return None;
+        }
+        let tokens = self.tokens.as_ref().or(self.usage_metadata.as_ref())?;
+        let raw_input = opt_u64(tokens.input);
+        let output = opt_u64(tokens.output);
+        let cached = opt_u64(tokens.cached).min(raw_input);
+        let thoughts = opt_u64(tokens.thoughts);
+        let counter = UsageCounter::new(raw_input.saturating_sub(cached), output.saturating_add(thoughts), cached, 0, thoughts)?;
+        let time = [&self.timestamp, &self.time, &self.created_at, &self.created_at_camel, &self.date]
+            .into_iter()
+            .flatten()
+            .find_map(parse_timestamp_value)
+            .or(file_mtime)?;
+        Some((counter, model_opt(self.model.clone()), time))
     }
-    roots.insert(home.join(".gemini").join("tmp"));
+}
+
+pub(super) fn discover_files(home: &Path) -> Vec<PathBuf> {
+    let mut roots = BTreeSet::new();
+    if let Some(custom) = env_path("GEMINI_CLI_HOME") {
+        roots.insert(custom.join(".gemini/tmp"));
+    }
+    roots.insert(home.join(".gemini/tmp"));
 
     let mut raw = Vec::new();
     for root in roots {
-        collect_files_under(&root, &mut raw, &|path| is_gemini_session_file(path));
+        collect_files_under(&root, &mut raw, &|path| {
+            path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("chats"))
+                && path.file_name().and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("session-") && (n.ends_with(".jsonl") || n.ends_with(".json")))
+        });
     }
-
-    // When both `session-foo.jsonl` and `session-foo.json` exist in the same chats
-    // directory, skip the `.json` mirror so the session is counted once.
-    let jsonl_stems: HashSet<PathBuf> = raw
-        .iter()
-        .filter(|path| {
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
-        })
-        .map(|path| path.with_extension(""))
-        .collect();
-
-    raw.into_iter()
-        .filter(|path| {
-            if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-            {
-                !jsonl_stems.contains(&path.with_extension(""))
-            } else {
-                true
-            }
-        })
-        .collect()
-}
-
-fn is_gemini_session_file(path: &Path) -> bool {
-    let in_chats = path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("chats"));
-    if !in_chats {
-        return false;
-    }
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    name.starts_with("session-") && (name.ends_with(".jsonl") || name.ends_with(".json"))
+    let jsonl_stems: HashSet<PathBuf> = raw.iter().filter(|p| has_ext(p, "jsonl")).map(|p| p.with_extension("")).collect();
+    raw.into_iter().filter(|p| !has_ext(p, "json") || !jsonl_stems.contains(&p.with_extension(""))).collect()
 }
 
 pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let messages = if ext == "jsonl" {
+    let messages = if has_ext(path, "jsonl") {
         replay_gemini_jsonl(path)?
-    } else if ext == "json" {
+    } else if has_ext(path, "json") {
         read_gemini_json(path)?
     } else {
         return Ok(());
     };
-
+    let file_mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok()).map(DateTime::<Local>::from);
     for msg in &messages {
-        if let Some((counter, model)) = extract_gemini_message(msg) {
-            if let Some(time) = sample_time(msg, path) {
-                record_sample(delta, time, model, counter);
-            }
+        if let Some((counter, model, time)) = msg.extract(file_mtime) {
+            record_sample(delta, time, model, counter);
         }
     }
     Ok(())
 }
 
-fn read_gemini_json(path: &Path) -> Result<Vec<Value>, ()> {
-    let meta = fs::metadata(path).map_err(|_| ())?;
-    if meta.len() > MAX_JSON_DOCUMENT_BYTES {
+fn read_gemini_json(path: &Path) -> Result<Vec<GeminiMsg>, ()> {
+    if fs::metadata(path).map_err(|_| ())?.len() > MAX_JSON_DOCUMENT_BYTES {
         return Ok(Vec::new());
     }
-    let content = fs::read_to_string(path).map_err(|_| ())?;
-    let Ok(value) = serde_json::from_str::<Value>(&content) else {
-        return Ok(Vec::new());
-    };
-    if let Some(messages) = value.get("messages").and_then(Value::as_array) {
-        return Ok(messages.clone());
-    }
-    if let Some(array) = value.as_array() {
-        return Ok(array.clone());
-    }
-    Ok(vec![value])
+    let content = fs::read(path).map_err(|_| ())?;
+    Ok(match serde_json::from_slice::<GeminiJsonDoc>(&content) {
+        Ok(GeminiJsonDoc::Wrapped { messages }) | Ok(GeminiJsonDoc::Array(messages)) => messages,
+        Ok(GeminiJsonDoc::Single(msg)) => vec![*msg],
+        Err(_) => Vec::new(),
+    })
 }
 
-fn replay_gemini_jsonl(path: &Path) -> Result<Vec<Value>, ()> {
-    let file = File::open(path).map_err(|_| ())?;
-    let mut reader = BufReader::new(file);
-    let mut buffer = Vec::new();
-    let mut messages: Vec<Value> = Vec::new();
-    loop {
-        buffer.clear();
-        let bytes = reader.read_until(b'\n', &mut buffer).map_err(|_| ())?;
-        if bytes == 0 {
-            break;
+fn rebuild_id_index(messages: &[GeminiMsg], index: &mut HashMap<String, usize>) {
+    index.clear();
+    for (i, msg) in messages.iter().enumerate() {
+        if let Some(id) = msg.id.as_deref().filter(|s| !s.is_empty()) {
+            index.insert(id.to_string(), i);
         }
-        if buffer.len() > MAX_JSON_LINE_BYTES {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
-            continue;
-        };
-        if let Some(rewind) = value.get("$rewindTo") {
-            if let Some(index) = rewind.as_u64() {
-                messages.truncate(index as usize);
+    }
+}
+
+fn replay_gemini_jsonl(path: &Path) -> Result<Vec<GeminiMsg>, ()> {
+    let mut messages: Vec<GeminiMsg> = Vec::new();
+    let mut id_index: HashMap<String, usize> = HashMap::new();
+    for_each_jsonl_bytes(path, &[], |_, bytes| {
+        let Ok(mut msg) = serde_json::from_slice::<GeminiMsg>(bytes) else { return };
+        if let Some(rewind) = msg.rewind_to.take() {
+            if let Some(idx) = rewind.as_u64() {
+                messages.truncate(idx as usize);
+                rebuild_id_index(&messages, &mut id_index);
             } else if let Some(target_id) = rewind.as_str() {
-                if let Some(pos) = messages
-                    .iter()
-                    .position(|m| m.get("id").and_then(Value::as_str) == Some(target_id))
-                {
+                if let Some(&pos) = id_index.get(target_id) {
                     messages.truncate(pos + 1);
+                    rebuild_id_index(&messages, &mut id_index);
                 }
             }
-            continue;
+            return;
         }
-        if let Some(set_messages) = value.pointer("/$set/messages").and_then(Value::as_array) {
-            messages = set_messages.clone();
-            continue;
+        if let Some(set_msgs) = msg.set.take().and_then(|s| s.messages) {
+            messages = set_msgs;
+            rebuild_id_index(&messages, &mut id_index);
+            return;
         }
-        if let Some(id) = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            if let Some(existing) = messages
-                .iter_mut()
-                .find(|m| m.get("id").and_then(Value::as_str) == Some(id))
-            {
-                *existing = value;
-                continue;
+        if let Some(id) = msg.id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(&pos) = id_index.get(id) {
+                messages[pos] = msg;
+                return;
             }
+            id_index.insert(id.to_string(), messages.len());
         }
-        messages.push(value);
-    }
+        messages.push(msg);
+    })?;
     Ok(messages)
-}
-
-fn extract_gemini_message(msg: &Value) -> Option<(UsageCounter, Option<String>)> {
-    let object = msg.as_object()?;
-    if let Some(kind) = object.get("type").and_then(Value::as_str) {
-        if !kind.eq_ignore_ascii_case("gemini") {
-            return None;
-        }
-    }
-    let tokens = object
-        .get("tokens")
-        .or_else(|| object.get("usageMetadata"))
-        .and_then(Value::as_object)?;
-
-    let raw_input = first_counter(tokens, &["input", "promptTokenCount", "input_tokens"]).unwrap_or(0);
-    let output = first_counter(tokens, &["output", "candidatesTokenCount", "output_tokens"]).unwrap_or(0);
-    let cached = first_counter(tokens, &["cached", "cachedContentTokenCount", "cache_read_tokens"]).unwrap_or(0);
-    let thoughts = first_counter(tokens, &["thoughts", "thoughtsTokenCount", "reasoning_tokens"]).unwrap_or(0);
-
-    if raw_input == 0 && output == 0 && cached == 0 && thoughts == 0 {
-        return None;
-    }
-
-    let cached_clamped = cached.min(raw_input);
-    let fresh_input = raw_input.saturating_sub(cached_clamped);
-    let output_total = output.saturating_add(thoughts);
-    let total_tokens = fresh_input
-        .saturating_add(output_total)
-        .saturating_add(cached_clamped);
-
-    let model = string_field(object, &["model", "modelName"])
-        .map(|m| sanitize_model_name(&m))
-        .filter(|m| !m.is_empty());
-
-    Some((
-        UsageCounter {
-            input_tokens: fresh_input,
-            output_tokens: output_total,
-            cache_creation_tokens: 0,
-            cache_creation_1h_tokens: 0,
-            cache_read_tokens: cached_clamped,
-            reasoning_tokens: thoughts,
-            total_tokens,
-            cost_usd: 0.0,
-            reported_cost_usd: 0.0,
-            reported_samples: 0,
-            samples: 1,
-        },
-        model,
-    ))
 }

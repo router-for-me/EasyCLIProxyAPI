@@ -5,8 +5,8 @@ use std::fs::File;
 use std::io::Write;
 
 fn test_directory(name: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/test-tmp")
+    let path = std::env::temp_dir()
+        .join("ecpa-agent-usage-tests")
         .join(format!("cpa-agent-usage-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();

@@ -19,8 +19,8 @@ impl Drop for TestRoot {
 }
 
 fn test_root(name: &str) -> TestRoot {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target/test-tmp")
+    let path = std::env::temp_dir()
+        .join("ecpa-agent-usage-store-tests")
         .join(format!("cpa-agent-store-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
