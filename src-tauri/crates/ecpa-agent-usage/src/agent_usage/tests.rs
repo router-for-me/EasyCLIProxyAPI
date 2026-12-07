@@ -505,3 +505,139 @@ fn schedules_background_sync_and_sync_guard_exclusivity() {
     drop(guard);
     assert!(SyncGuard::acquire(&flag).is_some());
 }
+
+// ---------------------------------------------------------------------------
+// TPS / speed guards, estimated_latency_ms, add_counter, proxy_codex_delta
+// ---------------------------------------------------------------------------
+
+#[test]
+fn usage_counter_speed_guards_and_latency_helpers() {
+    // Exact generation speed guards
+    let c_exact_ok = UsageCounter::new(10, SPEED_MIN_OUTPUT_TOKENS, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(SPEED_MIN_GENERATION_MS));
+    assert_eq!((c_exact_ok.speed_output_tokens, c_exact_ok.speed_generation_ms), (100, 100));
+    assert_eq!((c_exact_ok.est_speed_output_tokens, c_exact_ok.est_speed_duration_ms), (0, 0));
+
+    let c_exact_low_tok = UsageCounter::new(10, SPEED_MIN_OUTPUT_TOKENS - 1, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(500));
+    assert_eq!((c_exact_low_tok.speed_output_tokens, c_exact_low_tok.speed_generation_ms), (0, 0));
+
+    let c_exact_low_ms = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(SPEED_MIN_GENERATION_MS - 1));
+    assert_eq!((c_exact_low_ms.speed_output_tokens, c_exact_low_ms.speed_generation_ms), (0, 0));
+
+    let c_exact_max_ms_ok = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(SPEED_ESTIMATE_MAX_DURATION_MS));
+    assert_eq!((c_exact_max_ms_ok.speed_output_tokens, c_exact_max_ms_ok.speed_generation_ms), (500, SPEED_ESTIMATE_MAX_DURATION_MS));
+
+    let c_exact_over_max_ms = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(SPEED_ESTIMATE_MAX_DURATION_MS + 1));
+    assert_eq!((c_exact_over_max_ms.speed_output_tokens, c_exact_over_max_ms.speed_generation_ms), (0, 0));
+
+    // Max TPS = 10,000: 1000 tok / 100ms = 10,000 TPS (ok), 1001 tok / 100ms = 10,010 TPS (excluded)
+    let c_exact_max_tps_ok = UsageCounter::new(10, 1000, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(100));
+    assert_eq!((c_exact_max_tps_ok.speed_output_tokens, c_exact_max_tps_ok.speed_generation_ms), (1000, 100));
+
+    let c_exact_over_max_tps = UsageCounter::new(10, 1001, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(Some(100));
+    assert_eq!((c_exact_over_max_tps.speed_output_tokens, c_exact_over_max_tps.speed_generation_ms), (0, 0));
+
+    let c_exact_none = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_exact_generation_ms(None);
+    assert_eq!((c_exact_none.speed_output_tokens, c_exact_none.speed_generation_ms), (0, 0));
+
+    // Estimated latency speed guards
+    let c_est_ok = UsageCounter::new(10, SPEED_ESTIMATE_MIN_OUTPUT_TOKENS, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(SPEED_ESTIMATE_MIN_DURATION_MS));
+    assert_eq!((c_est_ok.est_speed_output_tokens, c_est_ok.est_speed_duration_ms), (200, 1000));
+    assert_eq!((c_est_ok.speed_output_tokens, c_est_ok.speed_generation_ms), (0, 0));
+
+    let c_est_low_tok = UsageCounter::new(10, SPEED_ESTIMATE_MIN_OUTPUT_TOKENS - 1, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(2000));
+    assert_eq!((c_est_low_tok.est_speed_output_tokens, c_est_low_tok.est_speed_duration_ms), (0, 0));
+
+    let c_est_low_ms = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(SPEED_ESTIMATE_MIN_DURATION_MS - 1));
+    assert_eq!((c_est_low_ms.est_speed_output_tokens, c_est_low_ms.est_speed_duration_ms), (0, 0));
+
+    let c_est_max_ms_ok = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(SPEED_ESTIMATE_MAX_DURATION_MS));
+    assert_eq!((c_est_max_ms_ok.est_speed_output_tokens, c_est_max_ms_ok.est_speed_duration_ms), (500, SPEED_ESTIMATE_MAX_DURATION_MS));
+
+    let c_est_over_max_ms = UsageCounter::new(10, 500, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(SPEED_ESTIMATE_MAX_DURATION_MS + 1));
+    assert_eq!((c_est_over_max_ms.est_speed_output_tokens, c_est_over_max_ms.est_speed_duration_ms), (0, 0));
+
+    let c_est_max_tps_ok = UsageCounter::new(10, 10_000, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(1000));
+    assert_eq!((c_est_max_tps_ok.est_speed_output_tokens, c_est_max_tps_ok.est_speed_duration_ms), (10_000, 1000));
+
+    let c_est_over_max_tps = UsageCounter::new(10, 10_001, 0, 0, 0)
+        .unwrap()
+        .with_estimated_latency_ms(Some(1000));
+    assert_eq!((c_est_over_max_tps.est_speed_output_tokens, c_est_over_max_tps.est_speed_duration_ms), (0, 0));
+
+    // estimated_latency_ms bounds
+    assert_eq!(estimated_latency_ms(1000, 1000), None);
+    assert_eq!(estimated_latency_ms(1000, 900), None);
+    assert_eq!(estimated_latency_ms(1000, 1099), None);
+    assert_eq!(estimated_latency_ms(1000, 1100), Some(100));
+    assert_eq!(estimated_latency_ms(1000, 1000 + SPEED_ESTIMATE_MAX_DURATION_MS as i64), Some(SPEED_ESTIMATE_MAX_DURATION_MS));
+    assert_eq!(estimated_latency_ms(1000, 1001 + SPEED_ESTIMATE_MAX_DURATION_MS as i64), None);
+    assert_eq!(estimated_latency_ms(i64::MIN, 100), None);
+
+    // add_counter sums all 4 speed fields
+    let mut combined = UsageCounter::default();
+    add_counter(&mut combined, &c_exact_ok);
+    add_counter(&mut combined, &c_est_ok);
+    assert_eq!(
+        (combined.speed_output_tokens, combined.speed_generation_ms, combined.est_speed_output_tokens, combined.est_speed_duration_ms),
+        (100, 100, 200, 1000)
+    );
+}
+
+#[test]
+fn proxy_codex_delta_extracts_exact_and_estimated_speed() {
+    let fx = TestUsageSource::new("proxy-speed");
+    let (ts_str, ts_ms) = (local_ts(2026, 10, 29, 12), local_ms(2026, 10, 29, 12));
+    let proxy_db = fx.write_sqlite(
+        "proxy.db",
+        "CREATE TABLE usage_events (
+            timestamp TEXT NOT NULL, timestamp_ms INTEGER NOT NULL,
+            model TEXT NOT NULL, response_model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+            reasoning_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL,
+            cache_creation_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
+            latency_ms INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER,
+            source TEXT NOT NULL DEFAULT 'codex', executor_type TEXT NOT NULL DEFAULT 'CodexExecutor'
+        );
+        CREATE TABLE model_prices (model TEXT PRIMARY KEY, source_model_id TEXT NOT NULL, prompt_per_1m REAL NOT NULL, completion_per_1m REAL NOT NULL, cache_read_per_1m REAL NOT NULL, cache_creation_per_1m REAL NOT NULL);",
+        |c| {
+            // 1. Exact generation: latency=2500, ttft=500 -> gen=2000ms, output=400
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 400, 0, 0, 0, 500, 2500, 500, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms]).unwrap();
+            // 2. Estimated (no TTFT): latency=3000, ttft=NULL, output=300
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 300, 0, 0, 0, 400, 3000, NULL, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 1]).unwrap();
+            // 3. Buffered burst with TTFT (gen=50ms < 100ms): excluded from exact AND does not fall back to estimated
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 300, 0, 0, 0, 400, 1000, 950, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 2]).unwrap();
+        },
+    );
+    let tot = delta_total(&proxy_codex_delta(&proxy_db).unwrap());
+    assert_eq!(tot.output_tokens, 1000);
+    assert_eq!((tot.speed_output_tokens, tot.speed_generation_ms), (400, 2000));
+    assert_eq!((tot.est_speed_output_tokens, tot.est_speed_duration_ms), (300, 3000));
+}

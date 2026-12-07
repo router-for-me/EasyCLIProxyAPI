@@ -25,10 +25,12 @@ import {
   axisLabelWidth,
   axisScale,
   cacheHitRate,
+  formatAgentTpsNumber,
   heatLevel,
   heatThresholds,
   labelStep,
   periodChange,
+  resolveAgentTps,
   slotIndexAt,
   sparklinePoints,
 } from '../src/services/agentUsageCharts';
@@ -47,6 +49,13 @@ import {
 import { usagePreferences } from '../src/services/usagePreferences';
 import { createBrowserMockRuntime } from '../src/mocks/browserMockRuntime';
 
+const ZERO_SPEED = {
+  speedOutputTokens: 0,
+  speedGenerationMs: 0,
+  estSpeedOutputTokens: 0,
+  estSpeedDurationMs: 0,
+};
+
 const bucket = (name: string, totalTokens: number, costUSD = 0): AgentUsageBucketRow => ({
   bucket: name,
   inputTokens: totalTokens / 2,
@@ -56,6 +65,7 @@ const bucket = (name: string, totalTokens: number, costUSD = 0): AgentUsageBucke
   reasoningTokens: 0,
   totalTokens,
   costUSD,
+  ...ZERO_SPEED,
   samples: 1,
 });
 
@@ -67,6 +77,7 @@ const totals = (totalTokens: number, costUSD = 0) => ({
   reasoningTokens: 0,
   totalTokens,
   costUSD,
+  ...ZERO_SPEED,
   samples: 2,
   days: 1,
 });
@@ -136,11 +147,20 @@ describe('Agent usage report normalization', () => {
 
   it('normalizes negative and non-finite counters to zero', () => {
     const parsed = report({
-      totals: { inputTokens: -5, outputTokens: Infinity, cacheReadTokens: 3, totalTokens: 3, costUSD: Infinity },
+      totals: {
+        inputTokens: -5, outputTokens: Infinity, cacheReadTokens: 3, totalTokens: 3, costUSD: Infinity,
+        speedOutputTokens: -10, speedGenerationMs: Number.NaN, estSpeedOutputTokens: 500, estSpeedDurationMs: 12_500,
+      },
     });
     expect(parsed.totals.inputTokens).toBe(0);
     expect(parsed.totals.outputTokens).toBe(0);
     expect(parsed.totals.costUSD).toBe(0);
+    expect(parsed.totals.speedOutputTokens).toBe(0);
+    expect(parsed.totals.speedGenerationMs).toBe(0);
+    expect(parsed.totals.estSpeedOutputTokens).toBe(500);
+    expect(parsed.totals.estSpeedDurationMs).toBe(12_500);
+    expect(parsed.sources[0].models[0].speedOutputTokens).toBe(0);
+    expect(parsed.sources[0].models[0].estSpeedDurationMs).toBe(0);
   });
 
   it('formats full token counts with separators', () => {
@@ -214,22 +234,84 @@ describe('Agent usage chart helpers', () => {
       reasoningTokens: 0,
       totalTokens: 150,
       costUSD: 0,
+      ...ZERO_SPEED,
       samples: 1,
     }]);
     expect(structure[0].cacheHitRate).toBeCloseTo(50 / 125);
   });
 
-  it('ranks models across sources', () => {
-    const parsed: AgentUsageReport = report({
-      sources: [
-        source('codex', 'ok', [bucket('2026-11-01', 100)]),
-        source('pi', 'archived', [bucket('2026-11-01', 50)], '2026-10-20T00:00:00Z'),
-      ],
-    });
+  it('ranks models across sources and aggregates speed metrics', () => {
+    const codexSource = source('codex', 'ok', [bucket('2026-11-01', 100)]);
+    codexSource.models = [{
+      ...codexSource.models[0],
+      model: 'shared-model',
+      speedOutputTokens: 1200,
+      speedGenerationMs: 20_000,
+      estSpeedOutputTokens: 800,
+      estSpeedDurationMs: 16_000,
+    }];
+    const claudeSource = source('claude', 'ok', [bucket('2026-11-01', 80)]);
+    claudeSource.models = [{
+      ...claudeSource.models[0],
+      model: 'shared-model',
+      speedOutputTokens: 800,
+      speedGenerationMs: 30_000,
+      estSpeedOutputTokens: 400,
+      estSpeedDurationMs: 14_000,
+    }];
+    const piSource = source('pi', 'archived', [bucket('2026-11-01', 50)], '2026-10-20T00:00:00Z');
+    const parsed: AgentUsageReport = report({ sources: [codexSource, claudeSource, piSource] });
     const ranking = buildModelRanking(parsed.sources);
-    expect(ranking.map((row) => row.model)).toEqual(['codex-model', 'pi-model']);
-    expect(ranking[0].sources).toEqual(['codex']);
+    expect(ranking.map((row) => row.model)).toEqual(['shared-model', 'pi-model']);
+    expect(ranking[0].sources).toEqual(['codex', 'claude']);
     expect(ranking[0].priced).toBe(true);
+    expect(ranking[0].speedOutputTokens).toBe(2000);
+    expect(ranking[0].speedGenerationMs).toBe(50_000);
+    expect(ranking[0].estSpeedOutputTokens).toBe(1200);
+    expect(ranking[0].estSpeedDurationMs).toBe(30_000);
+    expect(resolveAgentTps(ranking[0])).toEqual({
+      tps: 40,
+      estimated: false,
+      outputTokens: 2000,
+      durationMs: 50_000,
+    });
+    expect(resolveAgentTps(ranking[1])).toBeNull();
+  });
+
+  it('resolves exact vs estimated TPS without blending and formats numbers', () => {
+    expect(resolveAgentTps({
+      speedOutputTokens: 3000,
+      speedGenerationMs: 60_000,
+      estSpeedOutputTokens: 1000,
+      estSpeedDurationMs: 50_000,
+    })).toEqual({
+      tps: 50,
+      estimated: false,
+      outputTokens: 3000,
+      durationMs: 60_000,
+    });
+    expect(resolveAgentTps({
+      speedOutputTokens: 0,
+      speedGenerationMs: 0,
+      estSpeedOutputTokens: 500,
+      estSpeedDurationMs: 1_000_000,
+    })).toEqual({
+      tps: 0.5,
+      estimated: true,
+      outputTokens: 500,
+      durationMs: 1_000_000,
+    });
+    expect(resolveAgentTps({
+      speedOutputTokens: 0,
+      speedGenerationMs: 1000,
+      estSpeedOutputTokens: 0,
+      estSpeedDurationMs: 0,
+    })).toBeNull();
+    expect(resolveAgentTps(null)).toBeNull();
+    expect(formatAgentTpsNumber(45.6)).toBe('46');
+    expect(formatAgentTpsNumber(1)).toBe('1');
+    expect(formatAgentTpsNumber(0.54)).toBe('0.5');
+    expect(formatAgentTpsNumber(0)).toBe('0');
   });
 
   it('computes period change and cache hit rate', () => {
