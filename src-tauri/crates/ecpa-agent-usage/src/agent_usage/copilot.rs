@@ -3,22 +3,18 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::{
-    collect_named_from_roots, env_path, first_counter, for_each_jsonl_value, has_ext, model_opt,
-    record_flat_usage, record_sample, sample_time, string_field, FileDelta, UsageCounter,
+    collect_named_from_roots, env_path, extract_standard_tokens, for_each_jsonl_value, has_ext,
+    model_opt, record_flat_usage, record_sample, sample_time, string_field, FileDelta, UsageCounter,
 };
 
 pub(super) fn discover_files(home: &Path) -> Vec<PathBuf> {
     let mut roots = vec![env_path("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")).join("session-state")];
-    if let Some(app_data) = env_path("APPDATA") {
-        roots.push(app_data.join("GitHub Copilot/session-state"));
-    }
+    if let Some(app_data) = env_path("APPDATA") { roots.push(app_data.join("GitHub Copilot/session-state")); }
     collect_named_from_roots(roots, "events.jsonl")
 }
 
 pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
-    if !has_ext(path, "jsonl") {
-        return Ok(());
-    }
+    if !has_ext(path, "jsonl") { return Ok(()); }
     let (mut seen_ids, mut seen_seqs) = (HashSet::new(), HashSet::new());
     for_each_jsonl_value(path, &[b"usage"], |_, event| {
         let Some(obj) = event.as_object() else { return };
@@ -34,32 +30,23 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
                     let details = usage.get("copilotUsage")?.get("tokenDetails")?.as_array()?;
                     let (mut sum, mut found) = (0u64, false);
                     for item in details {
-                        if item.get("tokenType").and_then(Value::as_str) == Some(kind) {
-                            if let Some(c) = item.get("tokenCount").and_then(Value::as_u64) {
-                                sum = sum.saturating_add(c);
-                                found = true;
-                            }
+                        if item["tokenType"] == kind {
+                            if let Some(c) = item["tokenCount"].as_u64() { sum = sum.saturating_add(c); found = true; }
                         }
                     }
                     found.then_some(sum)
                 };
-                let raw_in = first_counter(usage, &["inputTokens", "input_tokens"]).unwrap_or(0);
-                let cache_read = detail("cache_read").unwrap_or_else(|| first_counter(usage, &["cacheReadTokens", "cache_read_tokens"]).unwrap_or(0));
-                let cache_write = detail("cache_write").unwrap_or_else(|| {
-                    first_counter(usage, &["cacheWriteTokens", "cache_write_tokens", "cacheCreationTokens", "cache_creation_tokens"]).unwrap_or(0)
-                });
+                let (raw_in, raw_out, raw_cr, raw_cw, _) = extract_standard_tokens(usage);
+                let cache_read = detail("cache_read").unwrap_or(raw_cr);
+                let cache_write = detail("cache_write").unwrap_or(raw_cw);
                 let fresh_in = detail("input").unwrap_or_else(|| {
                     let cr = cache_read.min(raw_in);
-                    let cw = cache_write.min(raw_in.saturating_sub(cr));
-                    raw_in.saturating_sub(cr).saturating_sub(cw)
+                    raw_in.saturating_sub(cr).saturating_sub(cache_write.min(raw_in.saturating_sub(cr)))
                 });
-                let output = detail("output").unwrap_or_else(|| first_counter(usage, &["outputTokens", "output_tokens"]).unwrap_or(0));
-                let Some(counter) = UsageCounter::new(fresh_in, output, cache_read, cache_write, 0) else { return };
+                let Some(counter) = UsageCounter::new(fresh_in, detail("output").unwrap_or(raw_out), cache_read, cache_write, 0) else { return };
                 let Some(time) = sample_time(&event, path) else { return };
-                let model = model_opt(
-                    string_field(usage, &["model", "modelName"])
-                        .or_else(|| event.get("data").and_then(Value::as_object).and_then(|d| string_field(d, &["model", "modelName"]))),
-                );
+                let model = model_opt(string_field(usage, &["model", "modelName"])
+                    .or_else(|| event.get("data").and_then(Value::as_object).and_then(|d| string_field(d, &["model", "modelName"]))));
                 record_sample(delta, time, model, counter);
             }
             None => record_flat_usage(&event, path, delta, false, false, false),

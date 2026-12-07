@@ -1,376 +1,175 @@
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TokenValues {
-    pub(super) input: u64,
-    pub(super) output: u64,
-    pub(super) reasoning: u64,
-    pub(super) cached: u64,
-    pub(super) cache_read: u64,
-    pub(super) cache_read_present: bool,
-    pub(super) cache_creation: u64,
-    pub(super) total: u64,
-    pub(super) clamped: ClampedTokenFields,
+    pub(super) input: u64, pub(super) output: u64, pub(super) reasoning: u64, pub(super) cached: u64,
+    pub(super) cache_read: u64, pub(super) cache_read_present: bool, pub(super) cache_creation: u64,
+    pub(super) total: u64, pub(super) clamped: ClampedTokenFields,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct ClampedTokenFields {
-    pub(super) input: bool,
-    pub(super) output: bool,
-    pub(super) reasoning: bool,
-    pub(super) cached: bool,
-    pub(super) cache_read: bool,
-    pub(super) cache_creation: bool,
-    pub(super) total: bool,
+    pub(super) input: bool, pub(super) output: bool, pub(super) reasoning: bool, pub(super) cached: bool,
+    pub(super) cache_read: bool, pub(super) cache_creation: bool, pub(super) total: bool,
 }
 
 impl ClampedTokenFields {
-    fn blocks_parent_contract(self) -> bool {
-        self.input || self.output || self.reasoning || self.cache_read || self.cache_creation
-    }
-
-    fn blocks_zero_total(self) -> bool {
-        self.input || self.output || self.total
-    }
-
-    fn blocks_reasoning_evidence(self) -> bool {
-        self.blocks_zero_total() || self.reasoning
-    }
-
-    fn any(self) -> bool {
-        self.blocks_parent_contract() || self.cached || self.total
-    }
+    fn blocks_parent_contract(self) -> bool { self.input || self.output || self.reasoning || self.cache_read || self.cache_creation }
+    fn blocks_zero_total(self) -> bool { self.input || self.output || self.total }
+    fn blocks_reasoning_evidence(self) -> bool { self.blocks_zero_total() || self.reasoning }
+    fn any(self) -> bool { self.blocks_parent_contract() || self.cached || self.total }
 }
 
-/// The schema-v2 token split from the core record, carried next to the flat
-/// `tokens` fields. Its buckets do not overlap, whereas the vendor counts beside
-/// them do, which is why this split is used whenever the core declared it usable.
-///
-/// The fields follow the core's own partition: `input.uncached` stays because
-/// the bucket sums must be checkable, and `unclassified` holds tokens no bucket
-/// accounted for.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TokenBreakdownValues {
-    pub(super) input_total: u64,
-    pub(super) uncached: u64,
-    pub(super) cache_read: u64,
-    pub(super) cache_write: u64,
-    pub(super) output_total: u64,
-    pub(super) non_reasoning: u64,
-    pub(super) reasoning: u64,
-    pub(super) total: u64,
-    pub(super) unclassified: u64,
-    /// `quality` as reported, lowercased. Only `complete` is taken at face
-    /// value; `unclassified` still yields correct totals but its split is
-    /// acknowledged to be partial.
-    pub(super) quality: TokenQuality,
+    pub(super) input_total: u64, pub(super) uncached: u64, pub(super) cache_read: u64, pub(super) cache_write: u64,
+    pub(super) output_total: u64, pub(super) non_reasoning: u64, pub(super) reasoning: u64,
+    pub(super) total: u64, pub(super) unclassified: u64, pub(super) quality: TokenQuality,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum TokenQuality {
-    Complete,
-    /// Not every token could be attributed, so the buckets do not add up to the
-    /// record total.
-    Unclassified,
-    /// Missing or unrecognized, as with records written before schema v2 or a
-    /// value this version does not handle.
-    #[default]
-    Unknown,
-}
+pub(super) enum TokenQuality { Complete, Unclassified, #[default] Unknown }
 
 impl TokenQuality {
     pub(super) fn parse(value: Option<&str>) -> Self {
         match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-            Some("complete") => TokenQuality::Complete,
-            Some("unclassified") => TokenQuality::Unclassified,
-            _ => TokenQuality::Unknown,
+            Some("complete") => Self::Complete,
+            Some("unclassified") => Self::Unclassified,
+            _ => Self::Unknown,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TokenHandler {
-    Claude,
-    Gemini,
-    ResponsesInclusive,
-    Strict,
-    OpenAiCompatibility,
-}
+enum TokenHandler { Claude, Gemini, ResponsesInclusive, Strict, OpenAiCompatibility }
 
 pub(super) fn normalize(
-    executor_type: &str,
-    provider: &str,
-    auth_type: &str,
-    breakdown: Option<TokenBreakdownValues>,
-    mut tokens: TokenValues,
+    executor_type: &str, provider: &str, auth_type: &str,
+    breakdown: Option<TokenBreakdownValues>, mut tokens: TokenValues,
 ) -> TokenValues {
-    if let Some(breakdown) = breakdown {
-        if let Some(normalized) = normalize_from_breakdown(breakdown) {
-            return normalized;
-        }
-    }
-    let (handler, parser_contract) = resolve_handler(executor_type, provider, auth_type);
-    let raw_tokens = tokens;
-    if handler != TokenHandler::Claude
-        && !tokens.clamped.cached
-        && !tokens.clamped.cache_read
-        && tokens.cache_read == 0
-        && tokens.cached > 0
-        && (!tokens.cache_read_present || !parser_contract)
+    if let Some(normalized) = breakdown.and_then(normalize_from_breakdown) { return normalized; }
+    let (handler, contract) = resolve_handler(executor_type, provider, auth_type);
+    let raw = tokens;
+    if handler != TokenHandler::Claude && !tokens.clamped.cached && !tokens.clamped.cache_read
+        && tokens.cache_read == 0 && tokens.cached > 0 && (!tokens.cache_read_present || !contract)
     {
         tokens.cache_read = tokens.cached;
     }
-
     match handler {
-        TokenHandler::Claude => normalize_claude(tokens, parser_contract),
-        TokenHandler::Gemini => normalize_gemini(tokens, parser_contract),
-        TokenHandler::ResponsesInclusive => {
-            normalize_responses(tokens, parser_contract, executor_type, raw_tokens)
-        }
+        TokenHandler::Claude => normalize_claude(tokens, contract),
+        TokenHandler::Gemini => normalize_gemini(tokens, contract),
+        TokenHandler::ResponsesInclusive => normalize_responses(tokens, contract, executor_type, raw),
         TokenHandler::OpenAiCompatibility => normalize_openai_compatibility(tokens),
         TokenHandler::Strict => reconcile_zero_total(tokens),
     }
 }
 
-/// Converts a core-normalized `token_breakdown` into the usage page convention:
-/// input includes cache reads and cache writes, output includes reasoning.
-///
-/// The breakdown is only accepted when it is a verifiable partition. A record
-/// whose buckets do not sum is exactly the case this function exists to avoid
-/// guessing at, so it is rejected and the caller falls back to the legacy
-/// per-executor heuristics rather than trusting a malformed split.
-fn normalize_from_breakdown(breakdown: TokenBreakdownValues) -> Option<TokenValues> {
-    if breakdown.quality == TokenQuality::Unknown {
-        return None;
-    }
-    if breakdown.quality == TokenQuality::Unclassified && breakdown.unclassified == 0 {
-        return None;
-    }
-    // Partition identities: each parent must equal the sum of its own buckets,
-    // and the grand total must cover input + output + unclassified.
-    if !is_token_sum(
-        breakdown.input_total,
-        &[breakdown.uncached, breakdown.cache_read, breakdown.cache_write],
-    ) {
-        return None;
-    }
-    if !is_token_sum(
-        breakdown.output_total,
-        &[breakdown.non_reasoning, breakdown.reasoning],
-    ) {
-        return None;
-    }
-    if !is_token_sum(
-        breakdown.total,
-        &[breakdown.input_total, breakdown.output_total, breakdown.unclassified],
-    ) {
-        return None;
-    }
-    // A complete partition attributes every token; an unclassified one must not
-    // claim it does.
-    if breakdown.quality == TokenQuality::Complete && breakdown.unclassified != 0 {
-        return None;
-    }
-    if breakdown.input_total == 0 && breakdown.output_total == 0 && breakdown.total == 0 {
+fn normalize_from_breakdown(b: TokenBreakdownValues) -> Option<TokenValues> {
+    if b.quality == TokenQuality::Unknown
+        || (b.quality == TokenQuality::Unclassified && b.unclassified == 0)
+        || (b.quality == TokenQuality::Complete && b.unclassified != 0)
+        || (b.input_total == 0 && b.output_total == 0 && b.total == 0)
+        || checked_sum(&[b.uncached, b.cache_read, b.cache_write]) != Some(b.input_total)
+        || checked_sum(&[b.non_reasoning, b.reasoning]) != Some(b.output_total)
+        || checked_sum(&[b.input_total, b.output_total, b.unclassified]) != Some(b.total)
+    {
         return None;
     }
     Some(TokenValues {
-        input: breakdown.input_total,
-        output: breakdown.output_total,
-        reasoning: breakdown.reasoning,
-        cached: checked_sum(&[breakdown.cache_read, breakdown.cache_write])?,
-        cache_read: breakdown.cache_read,
-        cache_read_present: true,
-        cache_creation: breakdown.cache_write,
-        total: breakdown.total,
-        clamped: ClampedTokenFields::default(),
+        input: b.input_total, output: b.output_total, reasoning: b.reasoning,
+        cached: checked_sum(&[b.cache_read, b.cache_write])?,
+        cache_read: b.cache_read, cache_read_present: true, cache_creation: b.cache_write,
+        total: b.total, clamped: ClampedTokenFields::default(),
     })
 }
 
-fn is_token_sum(total: u64, parts: &[u64]) -> bool {
-    parts
-        .iter()
-        .try_fold(0_u64, |sum, part| sum.checked_add(*part))
-        .is_some_and(|sum| sum == total)
-}
-
 fn resolve_handler(executor_type: &str, provider: &str, auth_type: &str) -> (TokenHandler, bool) {
-    let executor = executor_type.trim().to_ascii_lowercase();
-    let handler = match executor.as_str() {
+    let handler = match executor_type.trim().to_ascii_lowercase().as_str() {
         "claudeexecutor" => Some(TokenHandler::Claude),
-        "geminiexecutor"
-        | "geminivertexexecutor"
-        | "geminicliexecutor"
-        | "aistudioexecutor"
-        | "antigravityexecutor" => Some(TokenHandler::Gemini),
-        "codexexecutor"
-        | "codexwebsocketsexecutor"
-        | "codexautoexecutor"
-        | "xaiexecutor"
-        | "xaiwebsocketsexecutor"
-        | "xaiautoexecutor" => Some(TokenHandler::ResponsesInclusive),
+        "geminiexecutor" | "geminivertexexecutor" | "geminicliexecutor" | "aistudioexecutor" | "antigravityexecutor" => Some(TokenHandler::Gemini),
+        "codexexecutor" | "codexwebsocketsexecutor" | "codexautoexecutor" | "xaiexecutor" | "xaiwebsocketsexecutor" | "xaiautoexecutor" => Some(TokenHandler::ResponsesInclusive),
         "kimiexecutor" => Some(TokenHandler::Strict),
         "openaicompatexecutor" => Some(TokenHandler::OpenAiCompatibility),
         _ => None,
     };
-    if let Some(handler) = handler {
-        return (handler, true);
-    }
-
-    if !auth_type.trim().eq_ignore_ascii_case("oauth") {
-        return (TokenHandler::Strict, false);
-    }
-    let identity = provider.trim().to_ascii_lowercase();
-    let handler = match identity.as_str() {
+    if let Some(h) = handler { return (h, true); }
+    if !auth_type.trim().eq_ignore_ascii_case("oauth") { return (TokenHandler::Strict, false); }
+    let h = match provider.trim().to_ascii_lowercase().as_str() {
         "claude" | "anthropic" => TokenHandler::Claude,
-        "gemini"
-        | "vertex"
-        | "gemini-cli"
-        | "gemini-cli-code-assist"
-        | "gemini-interactions"
-        | "aistudio"
-        | "ai-studio"
-        | "antigravity" => TokenHandler::Gemini,
+        "gemini" | "vertex" | "gemini-cli" | "gemini-cli-code-assist" | "gemini-interactions" | "aistudio" | "ai-studio" | "antigravity" => TokenHandler::Gemini,
         "codex" | "xai" => TokenHandler::ResponsesInclusive,
         "kimi" | "moonshot" => TokenHandler::Strict,
-        "openai" | "openai-compatible" | "openai_compatibility" | "openai-compatibility" => {
-            TokenHandler::OpenAiCompatibility
-        }
-        value if value.starts_with("openai-compatible-") => TokenHandler::OpenAiCompatibility,
+        "openai" | "openai-compatible" | "openai_compatibility" | "openai-compatibility" => TokenHandler::OpenAiCompatibility,
+        v if v.starts_with("openai-compatible-") => TokenHandler::OpenAiCompatibility,
         _ => TokenHandler::Strict,
     };
-    (handler, false)
+    (h, false)
 }
 
-fn normalize_claude(mut tokens: TokenValues, parser_contract: bool) -> TokenValues {
-    tokens.cached = tokens.cache_read;
-    if tokens.clamped.input || tokens.clamped.cache_read || tokens.clamped.cache_creation {
-        return reconcile_zero_total(tokens);
-    }
-    let raw_input = tokens.input;
-    let raw_total = tokens.total;
-    let Some(canonical_input) =
-        checked_sum(&[tokens.input, tokens.cache_read, tokens.cache_creation])
-    else {
-        return tokens;
-    };
-    tokens.input = canonical_input;
-
-    let cache_total = checked_sum(&[tokens.cache_read, tokens.cache_creation]);
-    let raw_expected = checked_sum(&[raw_input, tokens.output]);
-    let canonical_expected = checked_sum(&[tokens.input, tokens.output]);
-    let legacy_missing_cache = !tokens.clamped.blocks_zero_total()
-        && cache_total.is_some_and(|value| value > 0)
-        && raw_expected == Some(raw_total)
-        && canonical_expected.is_some_and(|value| value != raw_total);
-    if parser_contract || legacy_missing_cache {
-        reconcile_canonical_total(tokens)
-    } else {
-        reconcile_zero_total(tokens)
-    }
+fn normalize_claude(mut t: TokenValues, contract: bool) -> TokenValues {
+    t.cached = t.cache_read;
+    if t.clamped.input || t.clamped.cache_read || t.clamped.cache_creation { return reconcile_zero_total(t); }
+    let (raw_in, raw_tot) = (t.input, t.total);
+    let Some(canon_in) = checked_sum(&[t.input, t.cache_read, t.cache_creation]) else { return t; };
+    t.input = canon_in;
+    let legacy_missing_cache = !t.clamped.blocks_zero_total()
+        && checked_sum(&[t.cache_read, t.cache_creation]).is_some_and(|v| v > 0)
+        && checked_sum(&[raw_in, t.output]) == Some(raw_tot)
+        && checked_sum(&[t.input, t.output]).is_some_and(|v| v != raw_tot);
+    if contract || legacy_missing_cache { reconcile_canonical_total(t) } else { reconcile_zero_total(t) }
 }
 
-fn normalize_gemini(mut tokens: TokenValues, parser_contract: bool) -> TokenValues {
-    let should_fold = if tokens.clamped.output || tokens.clamped.reasoning {
-        false
-    } else if parser_contract {
-        tokens.reasoning > 0
-    } else if tokens.clamped.blocks_reasoning_evidence() || tokens.reasoning == 0 {
-        false
-    } else if tokens.total == 0 {
-        true
-    } else if checked_sum(&[tokens.input, tokens.output]) == Some(tokens.total) {
+fn normalize_gemini(mut t: TokenValues, contract: bool) -> TokenValues {
+    let should_fold = !t.clamped.output && !t.clamped.reasoning && if contract {
+        t.reasoning > 0
+    } else if t.clamped.blocks_reasoning_evidence() || t.reasoning == 0 {
         false
     } else {
-        checked_sum(&[tokens.input, tokens.output, tokens.reasoning]) == Some(tokens.total)
+        t.total == 0 || (checked_sum(&[t.input, t.output]) != Some(t.total)
+            && checked_sum(&[t.input, t.output, t.reasoning]) == Some(t.total))
     };
     if should_fold {
-        let Some(output) = checked_sum(&[tokens.output, tokens.reasoning]) else {
-            return tokens;
-        };
-        tokens.output = output;
+        let Some(out) = checked_sum(&[t.output, t.reasoning]) else { return t; };
+        t.output = out;
     }
-    if parser_contract && !tokens.clamped.blocks_parent_contract() {
-        reconcile_canonical_total(tokens)
-    } else {
-        reconcile_zero_total(tokens)
-    }
+    if contract && !t.clamped.blocks_parent_contract() { reconcile_canonical_total(t) } else { reconcile_zero_total(t) }
 }
 
-fn normalize_responses(
-    tokens: TokenValues,
-    parser_contract: bool,
-    executor_type: &str,
-    raw_tokens: TokenValues,
-) -> TokenValues {
-    let legacy_codex_cached_only = parser_contract
-        && executor_type.trim().eq_ignore_ascii_case("CodexExecutor")
-        && !raw_tokens.clamped.any()
-        && raw_tokens.input == 0
-        && raw_tokens.output == 0
-        && raw_tokens.reasoning == 0
-        && raw_tokens.cached > 0
-        && raw_tokens.cache_read == 0
-        && raw_tokens.cache_creation == 0
-        && raw_tokens.total == raw_tokens.cached;
-    if legacy_codex_cached_only {
-        return tokens;
-    }
-    if parser_contract && !tokens.clamped.blocks_parent_contract() {
-        reconcile_canonical_total(tokens)
-    } else {
-        reconcile_zero_total(tokens)
-    }
-}
-
-fn normalize_openai_compatibility(mut tokens: TokenValues) -> TokenValues {
-    if !tokens.clamped.blocks_reasoning_evidence()
-        && tokens.reasoning > 0
-        && tokens.total > 0
-        && checked_sum(&[tokens.input, tokens.output]) != Some(tokens.total)
-        && checked_sum(&[tokens.input, tokens.output, tokens.reasoning]) == Some(tokens.total)
+fn normalize_responses(t: TokenValues, contract: bool, executor_type: &str, raw: TokenValues) -> TokenValues {
+    if contract && executor_type.trim().eq_ignore_ascii_case("CodexExecutor") && !raw.clamped.any()
+        && raw.input == 0 && raw.output == 0 && raw.reasoning == 0 && raw.cached > 0
+        && raw.cache_read == 0 && raw.cache_creation == 0 && raw.total == raw.cached
     {
-        if let Some(output) = checked_sum(&[tokens.output, tokens.reasoning]) {
-            tokens.output = output;
-        }
+        return t;
     }
-    reconcile_zero_total(tokens)
+    if contract && !t.clamped.blocks_parent_contract() { reconcile_canonical_total(t) } else { reconcile_zero_total(t) }
 }
 
-fn reconcile_canonical_total(mut tokens: TokenValues) -> TokenValues {
-    if tokens.clamped.blocks_parent_contract() || tokens.clamped.total {
-        return tokens;
+fn normalize_openai_compatibility(mut t: TokenValues) -> TokenValues {
+    if !t.clamped.blocks_reasoning_evidence() && t.reasoning > 0 && t.total > 0
+        && checked_sum(&[t.input, t.output]) != Some(t.total)
+        && checked_sum(&[t.input, t.output, t.reasoning]) == Some(t.total)
+    {
+        if let Some(out) = checked_sum(&[t.output, t.reasoning]) { t.output = out; }
     }
-    let Some(cache_total) = checked_sum(&[tokens.cache_read, tokens.cache_creation]) else {
-        return reconcile_zero_total(tokens);
-    };
-    if tokens.input < cache_total || tokens.output < tokens.reasoning {
-        return reconcile_zero_total(tokens);
-    }
-    if let Some(total) = checked_sum(&[tokens.input, tokens.output]) {
-        tokens.total = total;
-    }
-    tokens
+    reconcile_zero_total(t)
 }
 
-fn reconcile_zero_total(mut tokens: TokenValues) -> TokenValues {
-    if tokens.total != 0 || tokens.clamped.blocks_zero_total() {
-        return tokens;
-    }
-    if let Some(total) = checked_sum(&[tokens.input, tokens.output]) {
-        if total > 0 {
-            tokens.total = total;
-            return tokens;
-        }
-    }
-    if tokens.cache_read > 0 {
-        tokens.total = tokens.cache_read;
-    }
-    tokens
+fn reconcile_canonical_total(mut t: TokenValues) -> TokenValues {
+    if t.clamped.blocks_parent_contract() || t.clamped.total { return t; }
+    let Some(cache) = checked_sum(&[t.cache_read, t.cache_creation]) else { return reconcile_zero_total(t); };
+    if t.input < cache || t.output < t.reasoning { return reconcile_zero_total(t); }
+    if let Some(total) = checked_sum(&[t.input, t.output]) { t.total = total; }
+    t
+}
+
+fn reconcile_zero_total(mut t: TokenValues) -> TokenValues {
+    if t.total != 0 || t.clamped.blocks_zero_total() { return t; }
+    if let Some(total) = checked_sum(&[t.input, t.output]).filter(|&v| v > 0) { t.total = total; return t; }
+    if t.cache_read > 0 { t.total = t.cache_read; }
+    t
 }
 
 fn checked_sum(values: &[u64]) -> Option<u64> {
-    values
-        .iter()
-        .try_fold(0_u64, |total, value| total.checked_add(*value))
+    values.iter().try_fold(0_u64, |sum, &v| sum.checked_add(v))
 }
 
 #[cfg(test)]
