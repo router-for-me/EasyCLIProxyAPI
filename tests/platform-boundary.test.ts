@@ -63,7 +63,7 @@ test('service IPC commands are registered and have browser mock contracts', () =
       let forwards = false;
       walk(body, inner => {
         if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)
-          && invokers.has(inner.expression.text)
+          && (invokers.has(inner.expression.text) || wrapperNames.has(inner.expression.text))
           && inner.arguments[0] && ts.isIdentifier(inner.arguments[0])
           && inner.arguments[0].text === firstParam.text) {
           forwards = true;
@@ -100,7 +100,7 @@ test('service IPC commands are registered and have browser mock contracts', () =
       const command = node.arguments[0];
       if (command && ts.isStringLiteral(command)) {
         commands.add(command.text);
-      } else if (isDirectInvoke && command && ts.isIdentifier(command) && wrapperNames.size > 0) {
+      } else if ((isDirectInvoke || isWrapperInvoke) && command && ts.isIdentifier(command) && wrapperNames.size > 0) {
         // Forwarding parameter inside a recognized thin wrapper; callers are checked via `isWrapperInvoke`.
       } else {
         dynamic.push(relative(root, path));
@@ -113,11 +113,14 @@ test('service IPC commands are registered and have browser mock contracts', () =
 
   const desktopBackend = readFileSync(join(root, 'src-tauri/crates/ecpa-desktop/src/lib.rs'), 'utf8');
   const coreRpc = readFileSync(join(root, 'src-tauri/crates/ecpa-app/src/rpc.rs'), 'utf8');
+  const coreRpcRoutes = coreRpc.match(/rpc_routes!\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
   const registered = new Set([
     ...[...desktopBackend.matchAll(/generate_handler!\[([\s\S]*?)\]/g)]
       .flatMap(match => match[1].match(/\b\w+\b/g) ?? []),
     ...[...desktopBackend.matchAll(/"([a-z0-9_]+)"\s*=>/g)].map(match => match[1]),
     ...[...coreRpc.matchAll(/"([a-z0-9_]+)"\s*=>/g)].map(match => match[1]),
+    ...[...coreRpcRoutes.matchAll(/=>\s*\[([\s\S]*?)\]/g)]
+      .flatMap(match => match[1].match(/\b[a-z][a-z0-9_]*\b/g) ?? []),
   ]);
   const mocked = new Set<string>();
   for (const path of files(join(root, 'src/mocks'))) {
