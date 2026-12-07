@@ -1,5 +1,5 @@
 import './styles/layers.css';
-import { StrictMode, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   getWebAuthSnapshot,
@@ -11,13 +11,16 @@ import {
 import { getCpaConnection, type CpaConnection } from './services/remoteCpa';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import App from './App';
-import { I18nProvider } from './i18n';
+import { detectInitialLocale, ensureLocaleLoaded, I18nProvider } from './i18n';
 import { initializeTheme, initializeThemePreferences, reloadCustomThemes } from './theme';
 import { initializeUsagePreferences } from './services/usagePreferences';
 import { initializePrivacyMode } from './privacy';
 import './styles/index.css';
 import { initializeWindowActivity } from './services/windowActivity';
-import { WebLoginScreen } from './components/WebLoginScreen';
+
+const WebLoginScreen = lazy(() =>
+  import('./components/WebLoginScreen').then((m) => ({ default: m.WebLoginScreen })),
+);
 
 type ReadyPayload = {
   connection: CpaConnection | undefined;
@@ -25,14 +28,13 @@ type ReadyPayload = {
 };
 
 async function loadAuthenticatedAppState(browserMockEnabled: boolean): Promise<ReadyPayload> {
-  const connection = await getCpaConnection().catch(() => undefined);
-  await initializeWindowActivity();
-  await Promise.all([
+  const [connection] = await Promise.all([
+    getCpaConnection().catch(() => undefined),
+    initializeWindowActivity(),
     initializeUsagePreferences(),
     initializeThemePreferences().then(() => initializeTheme()),
     initializePrivacyMode(),
   ]);
-  initializeTheme();
   return { connection, browserMockEnabled };
 }
 
@@ -73,7 +75,9 @@ function WebAuthGate({
     return (
       <I18nProvider syncNativeLocale={false}>
         <AppErrorBoundary>
-          <WebLoginScreen version={auth.version} />
+          <Suspense fallback={null}>
+            <WebLoginScreen version={auth.version} />
+          </Suspense>
         </AppErrorBoundary>
       </I18nProvider>
     );
@@ -93,6 +97,7 @@ function WebAuthGate({
 }
 
 async function bootstrap() {
+  const localeReady = ensureLocaleLoaded(detectInitialLocale());
   let auth = await initializeRuntimeTransport();
   let browserMockEnabled = false;
   if (import.meta.env.DEV && !hasBackend()) {
@@ -102,9 +107,11 @@ async function bootstrap() {
     void reloadCustomThemes();
   }
 
-  const initialReady = (isWebUi() || auth.mode === 'webui') && !auth.authenticated
-    ? null
-    : await loadAuthenticatedAppState(browserMockEnabled);
+  const needsLogin = (isWebUi() || auth.mode === 'webui') && !auth.authenticated;
+  const [initialReady] = await Promise.all([
+    needsLogin ? Promise.resolve(null) : loadAuthenticatedAppState(browserMockEnabled),
+    localeReady,
+  ]);
 
   if (initialReady === null) {
     initializeTheme();

@@ -1,6 +1,8 @@
 import { setAppLocale } from '../services/appSettings';
+import { formatCachedDate, formatCachedNumber } from '../services/intlCache';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { en, ja, ptBR, ru, zhCN, zhTW, type MessageKey, type MessageVariables } from './resources';
+import type { MessageKey, MessageVariables } from './resources';
+import { getSyncLocaleDictionary, loadLocaleDictionary } from './localeLoader';
 
 export type AppLocale = 'zh-CN' | 'zh-TW' | 'ja' | 'en' | 'ru' | 'pt-BR';
 
@@ -17,7 +19,6 @@ export const languageOptions: ReadonlyArray<{
 ];
 
 const STORAGE_KEY = 'easy-cli-proxy-api.locale';
-const resources = { 'zh-CN': zhCN, 'zh-TW': zhTW, ja, en, ru, 'pt-BR': ptBR } as const;
 let currentLocale: AppLocale = 'en';
 
 export const supportedLocales: readonly AppLocale[] = ['zh-CN', 'zh-TW', 'ja', 'en', 'ru', 'pt-BR'];
@@ -45,7 +46,7 @@ export function normalizeLocale(value: string | null | undefined): AppLocale {
   return 'en';
 }
 
-function detectInitialLocale(): AppLocale {
+export function detectInitialLocale(): AppLocale {
   if (typeof window === 'undefined') return 'en';
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
@@ -53,6 +54,20 @@ function detectInitialLocale(): AppLocale {
   } catch {
   }
   return normalizeLocale(window.navigator.languages?.[0] ?? window.navigator.language);
+}
+
+export async function ensureLocaleLoaded(locale: AppLocale): Promise<void> {
+  const normalized = normalizeLocale(locale);
+  const needsDevEnglishFallback =
+    import.meta.env?.DEV
+    && normalized !== 'en'
+    && normalized !== 'zh-CN'
+    && normalized !== 'zh-TW';
+  if (needsDevEnglishFallback) {
+    await Promise.all([loadLocaleDictionary(normalized), loadLocaleDictionary('en')]);
+  } else {
+    await loadLocaleDictionary(normalized);
+  }
 }
 
 function interpolate(template: string, variables?: MessageVariables): string {
@@ -63,7 +78,9 @@ function interpolate(template: string, variables?: MessageVariables): string {
 }
 
 export function translate(locale: AppLocale, key: MessageKey, variables?: MessageVariables): string {
-  return interpolate(resources[locale][key] ?? en[key], variables);
+  const primary = getSyncLocaleDictionary(locale)?.[key];
+  const resolved = primary ?? getSyncLocaleDictionary('en')?.[key] ?? key;
+  return interpolate(resolved, variables);
 }
 
 type I18nContextValue = {
@@ -78,10 +95,34 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children, syncNativeLocale = true }: { children: ReactNode; syncNativeLocale?: boolean }) {
   const [locale, updateLocale] = useState<AppLocale>(detectInitialLocale);
+  const [readyLocale, setReadyLocale] = useState<AppLocale | null>(() =>
+    getSyncLocaleDictionary(locale) ? locale : null,
+  );
   setCurrentLocale(locale);
 
+  useEffect(() => {
+    if (getSyncLocaleDictionary(locale)) {
+      if (readyLocale !== locale) setReadyLocale(locale);
+      return;
+    }
+    let cancelled = false;
+    void ensureLocaleLoaded(locale).then(() => {
+      if (!cancelled) setReadyLocale(locale);
+    });
+    return () => { cancelled = true; };
+  }, [locale, readyLocale]);
+
   const setLocale = useCallback((nextLocale: AppLocale) => {
-    updateLocale(normalizeLocale(nextLocale));
+    const normalized = normalizeLocale(nextLocale);
+    if (getSyncLocaleDictionary(normalized)) {
+      updateLocale(normalized);
+      setReadyLocale(normalized);
+      return;
+    }
+    void ensureLocaleLoaded(normalized).then(() => {
+      updateLocale(normalized);
+      setReadyLocale(normalized);
+    });
   }, []);
 
   useEffect(() => {
@@ -96,27 +137,26 @@ export function I18nProvider({ children, syncNativeLocale = true }: { children: 
     });
   }, [locale, syncNativeLocale]);
 
+  const activeLocale = readyLocale ?? locale;
   const t = useCallback(
-    (key: MessageKey, variables?: MessageVariables) => translate(locale, key, variables),
-    [locale],
+    (key: MessageKey, variables?: MessageVariables) => translate(activeLocale, key, variables),
+    [activeLocale],
   );
   const formatNumber = useCallback(
-    (value: number, options?: Intl.NumberFormatOptions) =>
-      new Intl.NumberFormat(locale, options).format(value),
-    [locale],
+    (value: number, options?: Intl.NumberFormatOptions) => formatCachedNumber(activeLocale, value, options),
+    [activeLocale],
   );
   const formatDate = useCallback(
-    (value: Date | number | string, options?: Intl.DateTimeFormatOptions) => {
-      const date = value instanceof Date ? value : new Date(value);
-      return new Intl.DateTimeFormat(locale, options).format(date);
-    },
-    [locale],
+    (value: Date | number | string, options?: Intl.DateTimeFormatOptions) => formatCachedDate(activeLocale, value, options),
+    [activeLocale],
   );
 
   const context = useMemo<I18nContextValue>(
-    () => ({ locale, setLocale, t, formatNumber, formatDate }),
-    [formatDate, formatNumber, locale, setLocale, t],
+    () => ({ locale: activeLocale, setLocale, t, formatNumber, formatDate }),
+    [activeLocale, formatDate, formatNumber, setLocale, t],
   );
+
+  if (readyLocale === null) return null;
 
   return <I18nContext.Provider value={context}>{children}</I18nContext.Provider>;
 }
