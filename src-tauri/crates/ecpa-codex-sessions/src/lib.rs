@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 macro_rules! camel_dto {
     ($($(#[derive($($d:ident),+)])? $vis:vis struct $name:ident { $($(#[$fa:meta])* $fv:vis $f:ident: $t:ty),* $(,)? })+) => {
@@ -26,6 +26,17 @@ macro_rules! camel_dto {
 }
 
 pub mod context;
+mod repair;
+mod rollout;
+
+use repair::{
+    repair_backup_file_name, repair_codex_session_metadata_from_home,
+    resolve_current_codex_provider,
+};
+use rollout::{
+    is_rollout_file_path, resolve_rollout_candidate, rollout_file_ids_from_file_name,
+    stream_rollout_lines,
+};
 
 const DEFAULT_PAGE_SIZE: usize = 50;
 const MAX_PAGE_SIZE: usize = 100;
@@ -119,27 +130,11 @@ camel_dto! {
 #[derive(Debug)]
 struct DatabaseDeletePlan { path: PathBuf, tables: Map<String, Value>, rollout_paths: Vec<PathBuf>, has_thread_row: bool, has_automation_rows: bool }
 
-#[derive(Debug, Clone)]
-struct RolloutRepair {
-    path: PathBuf, original_mtime: Option<SystemTime>, thread_id: Option<String>, cwd: Option<String>,
-    has_user_event: bool, providers: Vec<String>, encrypted_content: bool, changed: bool,
-}
-
 #[derive(Debug)]
 struct SessionIndexPlan { path: PathBuf, original: Vec<u8>, original_text: String, snapshot_sha256: String, candidates: Vec<SessionIndexCleanupCandidate> }
 
 #[derive(Debug, Clone)]
 struct SessionIndexMetadata { title: String, updated_at_ms: Option<i64> }
-
-pub(crate) fn stream_file_lines(file: File, err_ctx: &str, mut on_line: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-    let (mut reader, mut buf) = (BufReader::with_capacity(BUF_READ_CAP, file), Vec::with_capacity(4096));
-    loop {
-        buf.clear();
-        if reader.read_until(b'\n', &mut buf).map_err(|e| format!("{err_ctx}: {e}"))? == 0 { break; }
-        on_line(&buf)?;
-    }
-    Ok(())
-}
 
 #[inline]
 fn find_byte(haystack: &[u8], needle: u8) -> Option<usize> {
@@ -310,17 +305,41 @@ pub(crate) fn walk_sqlite_files(dir: &Path, mut filter: impl FnMut(&Path) -> boo
     }
 }
 
-fn candidate_database_paths(codex_home: &Path) -> Vec<PathBuf> {
+fn is_thread_history_db_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|n| n.to_ascii_lowercase().starts_with("thread_history"))
+}
+
+pub(crate) fn discover_thread_history_databases(codex_home: &Path) -> Vec<PathBuf> {
     let sqlite_home = resolve_sqlite_home(codex_home);
     let mut candidates = Vec::new();
-    walk_sqlite_files(&sqlite_home.join("sqlite"), |_| true, &mut candidates);
-    let legacy = sqlite_home.join("state_5.sqlite");
-    if legacy.is_file() && !candidates.contains(&legacy) { candidates.push(legacy.clone()); }
-    candidates.sort_by_key(|p| (
-        usize::from(p == &legacy),
-        usize::from(p.file_name().and_then(OsStr::to_str) != Some("codex-dev.db")),
-        p.file_name().map(OsStr::to_os_string),
-    ));
+    for dir in [codex_home.to_path_buf(), sqlite_home.clone(), sqlite_home.join("sqlite")] {
+        walk_sqlite_files(&dir, is_thread_history_db_file, &mut candidates);
+    }
+    candidates.sort();
+    candidates
+}
+
+fn candidate_database_paths(codex_home: &Path) -> Vec<PathBuf> {
+    let sqlite_home = resolve_sqlite_home(codex_home);
+    let sqlite_subdir = sqlite_home.join("sqlite");
+    let mut candidates = Vec::new();
+    walk_sqlite_files(&sqlite_subdir, |p| !is_thread_history_db_file(p), &mut candidates);
+    walk_sqlite_files(&sqlite_home, |p| !is_thread_history_db_file(p), &mut candidates);
+    if codex_home != sqlite_home {
+        walk_sqlite_files(codex_home, |p| !is_thread_history_db_file(p), &mut candidates);
+    }
+    candidates.sort_by_key(|p| {
+        let in_sqlite_dir = p.parent().is_some_and(|parent| parent == sqlite_subdir);
+        let name = p.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        (
+            usize::from(!in_sqlite_dir),
+            usize::from(name != "codex-dev.db"),
+            usize::from(name != "codex.db"),
+            p.file_name().map(OsStr::to_os_string),
+        )
+    });
     candidates
 }
 
@@ -350,7 +369,7 @@ fn discover_database_paths(codex_home: &Path, reference_only: bool) -> (Vec<Path
     let wanted: HashSet<&str> = if reference_only {
         REFERENCE_TABLE_COLUMNS.iter().map(|(t, _)| *t).collect()
     } else {
-        ["threads", "automation_runs", "inbox_items"].into_iter().collect()
+        ["threads", "local_thread_catalog", "automation_runs", "inbox_items"].into_iter().collect()
     };
     let (mut discovered, mut warnings) = (Vec::new(), Vec::new());
     for path in candidate_database_paths(codex_home) {
@@ -840,7 +859,7 @@ fn create_delete_backup(codex_home: &Path, session_id: &str, plans: &[DatabaseDe
 }
 
 fn rollout_candidate(codex_home: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() { path.to_path_buf() } else { codex_home.join(path) }
+    resolve_rollout_candidate(codex_home, path)
 }
 
 fn validated_rollout_path(codex_home: &Path, path: &Path) -> Result<Option<PathBuf>, String> {
@@ -850,7 +869,7 @@ fn validated_rollout_path(codex_home: &Path, path: &Path) -> Result<Option<PathB
     let canonical = fs::canonicalize(&candidate).map_err(|e| format!("Failed to resolve rollout path {}: {e}", candidate.display()))?;
     for dir in SESSION_DIRS {
         if let Ok(root) = fs::canonicalize(codex_home.join(dir)) {
-            if root.starts_with(&home) && canonical.starts_with(&root) && canonical.extension().and_then(OsStr::to_str) == Some("jsonl") {
+            if root.starts_with(&home) && canonical.starts_with(&root) && is_rollout_file_path(&canonical) {
                 return Ok(Some(canonical));
             }
         }
@@ -891,14 +910,6 @@ fn write_json_atomically(path: &Path, value: &Value) -> Result<(), String> {
     ecpa_runtime::write_bytes_atomically(path, &bytes)
 }
 
-fn resolve_current_codex_provider(codex_home: &Path) -> Result<String, String> {
-    let path = codex_home.join("config.toml");
-    if !path.is_file() { return Ok("openai".to_string()); }
-    let text = fs::read_to_string(&path).map_err(|e| format!("Failed to read Codex configuration {}: {e}", path.display()))?;
-    let doc = text.parse::<toml::Value>().map_err(|e| format!("Failed to parse Codex configuration: {e}"))?;
-    Ok(doc.get("model_provider").and_then(toml::Value::as_str).map(str::trim).filter(|p| !p.is_empty()).unwrap_or("openai").to_string())
-}
-
 fn par_map<T: Sync, R: Send>(items: &[T], min_par: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let workers = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
     if items.len() < min_par || workers <= 1 { return items.iter().map(f).collect(); }
@@ -911,103 +922,6 @@ fn par_map<T: Sync, R: Send>(items: &[T], min_par: usize, f: impl Fn(&T) -> R + 
     })
 }
 
-fn repair_backup_file_name(index: usize, path: &Path) -> String {
-    format!("{index}-{}", path.file_name().and_then(OsStr::to_str).unwrap_or("rollout.jsonl"))
-}
-
-fn repair_codex_session_metadata_from_home<F>(codex_home: &Path, target_provider: &str, mut progress: F) -> Result<CodexSessionRepairResult, String>
-where
-    F: FnMut(CodexSessionRepairProgress),
-{
-    let target_provider = target_provider.trim();
-    if target_provider.is_empty() { return Err("Current Codex provider cannot be empty".to_string()); }
-    let _guard = lock_codex_writes()?;
-    let mut emit = |phase: &str, percent: u8, processed: usize, total: usize| {
-        progress(CodexSessionRepairProgress { phase: phase.to_string(), percent, processed, total });
-    };
-    emit("scanning", 10, 0, 0);
-    let rollout_paths = collect_rollout_files(codex_home)?;
-    let total = rollout_paths.len();
-    let scan_results = par_map(&rollout_paths, 8, |p| process_rollout_provider(p, target_provider, false));
-    let (mut repairs, mut skipped_locked_files, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    for (idx, (path, result)) in rollout_paths.iter().zip(scan_results).enumerate() {
-        match result {
-            Ok(Some(repair)) => repairs.push(repair),
-            Ok(None) => {}
-            Err(e) if is_locked_error_message(&e) => skipped_locked_files.push(path.to_string_lossy().to_string()),
-            Err(e) => warnings.push(e),
-        }
-        if idx % 25 == 0 || idx + 1 == total {
-            emit("scanning", 10 + (((idx + 1) * 25 / total.max(1)) as u8), idx + 1, total);
-        }
-    }
-    let projectless = load_projectless_thread_ids(codex_home)?;
-    let (database_paths, db_warnings) = discover_database_paths(codex_home, false);
-    warnings.extend(db_warnings);
-    let (sqlite_updates_needed, count_warnings) = run_sqlite_repairs(&database_paths, &repairs, &projectless, target_provider, true)?;
-    let sqlite_scan_incomplete = !count_warnings.is_empty();
-    warnings.extend(count_warnings);
-    let changed_repairs: Vec<&RolloutRepair> = repairs.iter().filter(|r| r.changed).collect();
-
-    let backup_path = if changed_repairs.is_empty() && sqlite_updates_needed == 0 && !sqlite_scan_incomplete {
-        None
-    } else {
-        emit("backingUp", 45, 0, changed_repairs.len());
-        Some(create_repair_backup(codex_home, &database_paths, &changed_repairs, "provider-repair", target_provider)?)
-    };
-    emit("rewriting", 60, 0, changed_repairs.len());
-    let mut written: Vec<(&RolloutRepair, PathBuf)> = Vec::new();
-    let rollback_written = |written: &[(&RolloutRepair, PathBuf)]| {
-        for (repair, backup_file) in written.iter().rev() {
-            if let Ok(bytes) = fs::read(backup_file) {
-                let _ = ecpa_runtime::write_bytes_atomically(&repair.path, &bytes);
-                restore_modified_time(&repair.path, repair.original_mtime);
-            }
-        }
-    };
-    let rewrite_results = par_map(&changed_repairs, 4, |repair| {
-        process_rollout_provider(&repair.path, target_provider, true).map(|_| restore_modified_time(&repair.path, repair.original_mtime))
-    });
-    let mut first_fatal = None;
-    for (idx, (&repair, res)) in changed_repairs.iter().zip(rewrite_results).enumerate() {
-        let backup_file = backup_path.as_ref().map(|dir| dir.join("rollouts").join(repair_backup_file_name(idx, &repair.path))).unwrap_or_default();
-        match res {
-            Ok(()) => written.push((repair, backup_file)),
-            Err(e) if is_locked_error_message(&e) => {
-                let p = repair.path.to_string_lossy().to_string();
-                if !skipped_locked_files.contains(&p) { skipped_locked_files.push(p); }
-            }
-            Err(e) if first_fatal.is_none() => first_fatal = Some(e),
-            Err(_) => {}
-        }
-        emit("rewriting", 60 + (((idx + 1) * 20 / changed_repairs.len().max(1)) as u8), idx + 1, changed_repairs.len());
-    }
-    if let Some(e) = first_fatal {
-        rollback_written(&written);
-        return Err(format!("Failed to write historical session; rollback attempted: {e}"));
-    }
-    emit("updatingDatabase", 85, 0, database_paths.len());
-    let sqlite_rows_updated = match run_sqlite_repairs(&database_paths, &repairs, &projectless, target_provider, false) {
-        Ok((updated, lock_warnings)) => { warnings.extend(lock_warnings); updated }
-        Err(e) => {
-            rollback_written(&written);
-            return Err(format!("Failed to update session database; rollout rollback attempted and backup retained: {e}"));
-        }
-    };
-    if backup_path.is_some() { prune_repair_backups(codex_home)?; }
-    let encrypted_content_warning = encrypted_content_warning(&repairs, target_provider);
-    emit("complete", 100, total, total);
-    Ok(CodexSessionRepairResult {
-        target_provider: target_provider.to_string(),
-        changed_rollout_files: written.len(),
-        sqlite_rows_updated,
-        skipped_locked_files,
-        backup_path: backup_path.map(|p| p.to_string_lossy().to_string()),
-        encrypted_content_warning,
-        warnings,
-    })
-}
-
 fn collect_rollout_files(codex_home: &Path) -> Result<Vec<PathBuf>, String> {
     let (mut files, mut stack) = (Vec::new(), SESSION_DIRS.iter().map(|d| codex_home.join(d)).collect::<Vec<_>>());
     while let Some(dir) = stack.pop() {
@@ -1017,225 +931,25 @@ fn collect_rollout_files(codex_home: &Path) -> Result<Vec<PathBuf>, String> {
             let ft = entry.file_type().map_err(|e| format!("Failed to read session directory entry type: {e}"))?;
             if ft.is_symlink() { continue; }
             let path = entry.path();
-            if ft.is_dir() { stack.push(path); } else if ft.is_file() && path.extension().and_then(OsStr::to_str) == Some("jsonl") { files.push(path); }
+            if ft.is_dir() { stack.push(path); } else if ft.is_file() && is_rollout_file_path(&path) { files.push(path); }
         }
     }
     files.sort();
     Ok(files)
 }
 
-/// Streaming, byte-prefiltered rollout scanner & optional rewriter. When `rewrite == false`,
-/// never buffers the file in memory; when `rewrite == true`, streams untouched lines verbatim.
-fn process_rollout_provider(path: &Path, target_provider: &str, rewrite: bool) -> Result<Option<RolloutRepair>, String> {
-    let err_ctx = format!("Failed to read rollout {}", path.display());
-    let file = File::open(path).map_err(|e| format!("{err_ctx}: {e}"))?;
-    let meta = file.metadata().ok();
-    let original_mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let mut next = Vec::with_capacity(if rewrite { meta.map_or(0, |m| m.len() as usize).saturating_add(256) } else { 0 });
-    let (mut changed, mut session_meta_count, mut has_user_event, mut encrypted_content) = (false, 0usize, false, false);
-    let (mut thread_id, mut cwd, mut providers) = (None, None, Vec::new());
-
-    stream_file_lines(file, &err_ctx, |buf| {
-        let text = std::str::from_utf8(buf).map_err(|e| format!("Rollout is not UTF-8 {}: {e}", path.display()))?;
-        if !rewrite {
-            if !has_user_event && (bytes_contains(buf, b"\"user_message\"") || bytes_contains(buf, b"\"user_input\"")) { has_user_event = true; }
-            if !encrypted_content && bytes_contains(buf, b"encrypted_content") { encrypted_content = true; }
-        }
-        if !bytes_contains(buf, b"session_meta") && !bytes_contains(buf, b"thread_settings_applied") {
-            if rewrite { next.extend_from_slice(buf); }
-            return Ok(());
-        }
-        let (body, ending) = split_line_ending(text);
-        let mut rewritten = None;
-        if let Ok(mut record) = serde_json::from_str::<Value>(body) {
-            let rec_type = record.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
-            let mut mutate_label = None;
-            if let Some(p) = record.get_mut("payload").and_then(Value::as_object_mut) {
-                let mut check_provider = |map: &mut Map<String, Value>, key: &str, label: &'static str, allow_missing: bool| {
-                    let cur = map.get(key).and_then(Value::as_str);
-                    if let Some(pr) = cur { providers.push(pr.to_string()); }
-                    if (allow_missing || cur.is_some()) && cur != Some(target_provider) {
-                        changed = true;
-                        if rewrite { map.insert(key.to_string(), json!(target_provider)); mutate_label = Some(label); }
-                    }
-                };
-                match rec_type.as_str() {
-                    "session_meta" => {
-                        session_meta_count += 1;
-                        if thread_id.is_none() { thread_id = p.get("id").and_then(Value::as_str).filter(|v| !v.trim().is_empty()).map(ToString::to_string); }
-                        if cwd.is_none() { cwd = p.get("cwd").and_then(Value::as_str).and_then(normalize_workspace_path); }
-                        check_provider(p, "model_provider", "session_meta", true);
-                    }
-                    "event_msg" if p.get("type").and_then(Value::as_str) == Some("thread_settings_applied") => {
-                        if let Some(s) = p.get_mut("thread_settings").and_then(Value::as_object_mut) {
-                            check_provider(s, "model_provider_id", "thread_settings_applied", false);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(label) = mutate_label {
-                rewritten = Some(serde_json::to_string(&record).map_err(|e| format!("Failed to serialize {label}: {e}"))?);
-            }
-        }
-        if rewrite {
-            if let Some(out) = rewritten { next.extend_from_slice(out.as_bytes()); next.extend_from_slice(ending.as_bytes()); }
-            else { next.extend_from_slice(buf); }
-        }
-        Ok(())
-    })?;
-    if rewrite { ecpa_runtime::write_bytes_atomically(path, &next)?; return Ok(None); }
-    Ok((session_meta_count > 0).then(|| RolloutRepair {
-        path: path.to_path_buf(), original_mtime, thread_id, cwd, has_user_event, providers, encrypted_content, changed,
-    }))
-}
-
-fn normalize_workspace_path(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() { return None; }
-    if value.to_ascii_lowercase().starts_with(r"\\?\unc\") { return Some(format!(r"\\{}", value[8..].replace('/', r"\"))); }
-    Some(value.strip_prefix(r"\\?\").map_or_else(|| value.to_string(), |s| s.replace('\\', "/")))
-}
-
-fn is_locked_error_message(message: &str) -> bool {
+pub(crate) fn is_locked_error_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     ["os error 32", "os error 33", "database is locked", "database is busy", "sharing violation", "being used by another process", "permission denied", "access is denied"]
         .iter()
         .any(|needle| lower.contains(needle))
 }
 
-fn load_projectless_thread_ids(codex_home: &Path) -> Result<HashSet<String>, String> {
-    let path = codex_home.join(".codex-global-state.json");
-    if !path.is_file() { return Ok(HashSet::new()); }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("Failed to read Codex global state: {e}"))?;
-    let value: Value = serde_json::from_str(&raw).map_err(|e| format!("Failed to parse Codex global state: {e}"))?;
-    Ok(value.get("projectless-thread-ids").and_then(Value::as_array).into_iter().flatten()
-        .filter_map(Value::as_str).filter(|id| !id.trim().is_empty()).map(ToString::to_string).collect())
-}
-
-fn local_catalog_scope(conn: &Connection) -> Result<Option<&'static str>, String> {
-    if !has_columns(conn, "local_thread_catalog", &["model_provider", "host_id"])? { return Ok(None); }
-    Ok(Some(if table_exists(conn, "local_thread_catalog_hosts")? {
-        "host_id IN (SELECT host_id FROM local_thread_catalog_hosts WHERE host_kind = 'local')"
-    } else {
-        "host_id = 'local'"
-    }))
-}
-
-fn repair_sql(dry_run: bool, table: &str, set: &str, cond: &str) -> String {
-    if dry_run { format!("SELECT COUNT(*) FROM {table} WHERE {cond}") } else { format!("UPDATE {table} SET {set} WHERE {cond}") }
-}
-
-fn stmt_step(stmt: &mut rusqlite::Statement<'_>, dry_run: bool, params: impl rusqlite::Params, ctx: &str) -> Result<usize, String> {
-    (if dry_run { stmt.query_row(params, |r| r.get::<_, i64>(0)).map(|v| v as usize) } else { stmt.execute(params) })
-        .map_err(|e| format!("Failed to {ctx}: {e}"))
-}
-
-fn run_sqlite_repairs_on(
-    conn: &Connection, cols: &HashSet<String>, catalog_scope: Option<&str>,
-    user_event_ids: &HashSet<&str>, cwd_by_id: &HashMap<&str, &str>, target_provider: &str, dry_run: bool,
-) -> Result<usize, String> {
-    let mut n = 0usize;
-    if cols.contains("model_provider") {
-        let mut stmt = conn.prepare(&repair_sql(dry_run, "threads", "model_provider = ?1", "COALESCE(model_provider, '') <> ?1"))
-            .map_err(|e| format!("Failed to update session provider: {e}"))?;
-        n += stmt_step(&mut stmt, dry_run, [target_provider], "update session provider")?;
-    }
-    if cols.contains("has_user_event") && !user_event_ids.is_empty() {
-        let mut stmt = conn.prepare(&repair_sql(dry_run, "threads", "has_user_event = 1", "id = ?1 AND COALESCE(has_user_event, 0) <> 1"))
-            .map_err(|e| format!("Failed to prepare user-event repair: {e}"))?;
-        for id in user_event_ids { n += stmt_step(&mut stmt, dry_run, [id], "update session user-event flag")?; }
-    }
-    if cols.contains("cwd") && !cwd_by_id.is_empty() {
-        let mut stmt = conn.prepare(&repair_sql(dry_run, "threads", "cwd = ?1", "id = ?2 AND COALESCE(cwd, '') <> ?1"))
-            .map_err(|e| format!("Failed to prepare project path repair: {e}"))?;
-        for (id, cwd) in cwd_by_id { n += stmt_step(&mut stmt, dry_run, (cwd, id), "update session project path")?; }
-    }
-    if let Some(scope) = catalog_scope {
-        let mut stmt = conn.prepare(&repair_sql(dry_run, "local_thread_catalog", "model_provider = ?1", &format!("COALESCE(model_provider, '') <> ?1 AND {scope}")))
-            .map_err(|e| format!("Failed to update session catalog provider: {e}"))?;
-        n += stmt_step(&mut stmt, dry_run, [target_provider], "update session catalog provider")?;
-    }
-    Ok(n)
-}
-
-fn run_sqlite_repairs(paths: &[PathBuf], repairs: &[RolloutRepair], projectless: &HashSet<String>, target_provider: &str, dry_run: bool) -> Result<(usize, Vec<String>), String> {
-    let user_event_ids: HashSet<&str> = repairs.iter().filter(|r| r.has_user_event).filter_map(|r| r.thread_id.as_deref()).collect();
-    let cwd_by_id: HashMap<&str, &str> = repairs.iter()
-        .filter_map(|r| Some((r.thread_id.as_deref()?, r.cwd.as_deref()?)))
-        .filter(|(id, _)| !projectless.contains(*id))
-        .collect();
-    let run_on = |c: &Connection| -> Result<usize, String> {
-        let (cols, scope) = (table_columns(c, "threads")?, local_catalog_scope(c)?);
-        if cols.is_empty() && scope.is_none() { return Ok(0); }
-        run_sqlite_repairs_on(c, &cols, scope, &user_event_ids, &cwd_by_id, target_provider, dry_run)
-    };
-    let (mut total, mut warnings) = (0usize, Vec::new());
-    for path in paths {
-        let res = if dry_run { open_db(path, false).and_then(|c| run_on(&c)) } else { in_tx(path, "historical session restoration transaction", |tx| run_on(tx)) };
-        match res {
-            Ok(n) => total += n,
-            Err(e) if is_locked_error_message(&e) => {
-                let prefix = if dry_run { "cannot pre-count synchronization rows" } else { "skipped this synchronization" };
-                warnings.push(format!("Database is in use; {prefix} {}: {e}", path.display()));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok((total, warnings))
-}
-
-fn create_repair_backup(codex_home: &Path, database_paths: &[PathBuf], repairs: &[&RolloutRepair], label: &str, target_provider: &str) -> Result<PathBuf, String> {
-    let dir = create_operation_directory(codex_home, "session-repair", label)?;
-    for name in ["config.toml", ".codex-global-state.json", ".codex-global-state.json.bak"] {
-        let source = codex_home.join(name);
-        if source.is_file() { fs::copy(&source, dir.join(name)).map_err(|e| format!("Failed to back up {name}: {e}"))?; }
-    }
-    let sqlite_home = resolve_sqlite_home(codex_home);
-    let mut database_files = Vec::new();
-    for db_path in database_paths {
-        for suffix in ["", "-wal", "-shm"] {
-            let source = if suffix.is_empty() { db_path.clone() } else { PathBuf::from(format!("{}{suffix}", db_path.to_string_lossy())) };
-            if !source.is_file() { continue; }
-            let relative = source.strip_prefix(&sqlite_home).unwrap_or(source.as_path()).to_path_buf();
-            copy_backup_file(&source, &dir.join("databases").join(&relative), "database")?;
-            database_files.push(relative.to_string_lossy().replace('\\', "/"));
-        }
-    }
-    let mut rollout_files = Vec::with_capacity(repairs.len());
-    let rollouts_dir = dir.join("rollouts");
-    if !repairs.is_empty() {
-        fs::create_dir_all(&rollouts_dir).map_err(|e| format!("Failed to create rollout backup directory: {e}"))?;
-        let jobs: Vec<_> = repairs.iter().enumerate().map(|(idx, r)| {
-            let name = repair_backup_file_name(idx, &r.path);
-            (r.path.clone(), rollouts_dir.join(&name), name)
-        }).collect();
-        for res in par_map(&jobs, 4, |(src, dst, _)| fs::copy(src, dst).map(|_| ()).map_err(|e| format!("Failed to back up rollout {}: {e}", src.display()))) {
-            res?;
-        }
-        rollout_files.extend(jobs.into_iter().map(|(src, _, name)| json!({ "originalPath": src.to_string_lossy(), "backupPath": format!("rollouts/{name}") })));
-    }
-    write_backup_metadata(&dir, label, json!({
-        "targetProvider": target_provider, "databaseFiles": database_files, "rolloutFiles": rollout_files
-    }))?;
-    Ok(dir)
-}
-
-fn restore_modified_time(path: &Path, modified: Option<SystemTime>) {
-    if let (Some(modified), Ok(file)) = (modified, File::options().write(true).open(path)) {
-        let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
-    }
-}
-
-fn encrypted_content_warning(repairs: &[RolloutRepair], target_provider: &str) -> Option<String> {
-    let mut providers: Vec<String> = repairs.iter().filter(|r| r.encrypted_content)
-        .flat_map(|r| r.providers.iter().cloned()).filter(|p| p != target_provider).collect();
-    providers.sort();
-    providers.dedup();
-    (!providers.is_empty()).then(|| format!(
-        "Some historical sessions contain encrypted_content from {}; metadata was synchronized to {}, but continuing or compacting these sessions may fail.",
-        providers.join("、"), target_provider
-    ))
+pub(crate) fn is_unusable_sqlite_error_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    ["not a database", "disk image is malformed", "database is malformed", "malformed", "corrupt", "file is encrypted"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 pub(crate) fn prune_operation_backups(codex_home: &Path, category: &str, keep_count: usize, ignore_remove_errors: bool) -> Result<(), String> {
@@ -1259,10 +973,6 @@ pub(crate) fn prune_operation_backups(codex_home: &Path, category: &str, keep_co
     Ok(())
 }
 
-fn prune_repair_backups(codex_home: &Path) -> Result<(), String> {
-    prune_operation_backups(codex_home, "session-repair", REPAIR_BACKUP_KEEP_COUNT, false)
-}
-
 fn preview_session_index_cleanup_from_home(codex_home: &Path) -> Result<SessionIndexCleanupPreview, String> {
     let live_ids = collect_live_thread_ids(codex_home)?;
     Ok(match build_session_index_plan(&codex_home.join("session_index.jsonl"), &live_ids)? {
@@ -1272,30 +982,28 @@ fn preview_session_index_cleanup_from_home(codex_home: &Path) -> Result<SessionI
 }
 
 fn scan_live_ids_in_rollout(path: &Path) -> Result<Vec<String>, String> {
-    let mut found: Vec<String> = rollout_thread_id_from_file_name(path).into_iter().collect();
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if is_locked_io_error(&e) => return Ok(found),
-        Err(e) => return Err(format!("Failed to read rollout {}: {e}", path.display())),
-    };
-    let (mut reader, mut buf) = (BufReader::with_capacity(BUF_READ_CAP, file), Vec::with_capacity(4096));
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e) if is_locked_io_error(&e) => break,
-            Err(e) => return Err(format!("Failed to read rollout {}: {e}", path.display())),
+    let mut found = Vec::new();
+    if let Some((logical, physical)) = rollout_file_ids_from_file_name(path) {
+        found.push(logical);
+        if !found.contains(&physical) {
+            found.push(physical);
         }
-        if !bytes_contains(&buf, b"session_meta") { continue; }
-        let Ok(record) = serde_json::from_slice::<Value>(&buf) else { continue };
+    }
+    let err_ctx = format!("Failed to read rollout {}", path.display());
+    match stream_rollout_lines(path, &err_ctx, |buf| {
+        if !bytes_contains(buf, b"session_meta") { return Ok(()); }
+        let Ok(record) = serde_json::from_slice::<Value>(buf) else { return Ok(()) };
         if record.get("type").and_then(Value::as_str) == Some("session_meta") {
             if let Some(id) = record.pointer("/payload/id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
                 found.extend([id.to_string(), normalize_thread_id(id)]);
             }
         }
+        Ok(())
+    }) {
+        Ok(_) => Ok(found),
+        Err(e) if is_locked_error_message(&e) => Ok(found),
+        Err(e) => Err(e),
     }
-    Ok(found)
 }
 
 fn collect_live_thread_ids(codex_home: &Path) -> Result<HashSet<String>, String> {
@@ -1319,11 +1027,7 @@ fn collect_live_thread_ids(codex_home: &Path) -> Result<HashSet<String>, String>
 }
 
 fn rollout_thread_id_from_file_name(path: &Path) -> Option<String> {
-    let stem = path.file_name()?.to_str()?.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-    let candidate = stem.get(stem.len().checked_sub(36)?..)?;
-    candidate.bytes().enumerate()
-        .all(|(i, b)| match i { 8 | 13 | 18 | 23 => b == b'-', _ => b.is_ascii_hexdigit() })
-        .then(|| candidate.to_string())
+    rollout_file_ids_from_file_name(path).map(|(_, physical)| physical)
 }
 
 fn build_session_index_plan(path: &Path, live_ids: &HashSet<String>) -> Result<Option<SessionIndexPlan>, String> {
