@@ -74,10 +74,8 @@ use zip::ZipArchive;
 
 const RELEASE_PAGE_URL: &str = "https://github.com/router-for-me/CLIProxyAPI/releases/latest";
 const RELEASE_ATOM_URL: &str = "https://github.com/router-for-me/CLIProxyAPI/releases.atom";
-const RELEASE_DOWNLOAD_PREFIX: &str =
-    "https://github.com/router-for-me/CLIProxyAPI/releases/download/";
-const CORE_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/router-for-me/CLIProxyAPI/releases?per_page=100";
+const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/router-for-me/CLIProxyAPI/releases/download/";
+const CORE_RELEASES_API_URL: &str = "https://api.github.com/repos/router-for-me/CLIProxyAPI/releases?per_page=100";
 pub const CODEX_MODEL_CATALOG_URL: &str = "https://raw.githubusercontent.com/router-for-me/EasyCLIProxyAPI/main/src-tauri/resources/codex_models/model-catalog.json";
 pub const CODEX_MODEL_CATALOG_OVERRIDE_DIR: &str = "codex_models";
 pub const CODEX_MODEL_CATALOG_SOURCE_FILE: &str = "model-catalog.json";
@@ -125,30 +123,53 @@ pub const CLAUDE_DESKTOP_HAIKU_MODEL_ID: &str = "claude-haiku-4-5";
 pub const LEGACY_CLAUDE_DESKTOP_MODEL_IDS: [&str; 3] =
     ["claude-opus-5-cpa", "claude-sonnet-5-cpa", "claude-haiku-4-5-cpa"];
 pub const MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME: &str = "EasyCLIProxyAPI managed Claude Opus mapping";
-pub const MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME: &str =
-    "EasyCLIProxyAPI managed Claude Sonnet mapping";
-pub const MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME: &str =
-    "EasyCLIProxyAPI managed Claude Haiku mapping";
+pub const MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME: &str = "EasyCLIProxyAPI managed Claude Sonnet mapping";
+pub const MANAGED_CLAUDE_HAIKU_ALIAS_DISPLAY_NAME: &str = "EasyCLIProxyAPI managed Claude Haiku mapping";
 pub const DEFAULT_CLAUDE_CONTEXT_WINDOW: u64 = 200_000;
 pub const CLAUDE_DESKTOP_EXTENDED_CONTEXT_WINDOW: u64 = 1_000_000;
 pub const DEFAULT_CLAUDE_AUTO_COMPACT_PCT: u8 = 90;
 pub static CORE_CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 
+#[macro_export]
+#[doc(hidden)]
+macro_rules! copy_shared_core_fields {
+    ($dst:expr, $src:expr) => {{
+        $dst.debug = $src.debug;
+        $dst.commercial_mode = $src.commercial_mode;
+        $dst.logging_to_file = $src.logging_to_file;
+        $dst.logs_max_total_size_mb = $src.logs_max_total_size_mb;
+        $dst.error_logs_max_files = $src.error_logs_max_files;
+        $dst.usage_statistics_enabled = $src.usage_statistics_enabled;
+        $dst.redis_usage_queue_retention_seconds = $src.redis_usage_queue_retention_seconds;
+        $dst.request_log = $src.request_log;
+        $dst.plugins_enabled = $src.plugins_enabled;
+        $dst.routing_strategy = $src.routing_strategy.clone();
+        $dst.routing_session_affinity = $src.routing_session_affinity;
+        $dst.routing_session_affinity_ttl = $src.routing_session_affinity_ttl.clone();
+        $dst.disable_cooling = $src.disable_cooling;
+        $dst.request_retry = $src.request_retry;
+        $dst.max_retry_credentials = $src.max_retry_credentials;
+        $dst.max_retry_interval = $src.max_retry_interval;
+        $dst.transient_error_cooldown_seconds = $src.transient_error_cooldown_seconds;
+        $dst.streaming_bootstrap_retries = $src.streaming_bootstrap_retries;
+    }};
+}
+
+fn lock_mutex<'a, T>(mutex: &'a Mutex<T>, label: &str) -> Result<std::sync::MutexGuard<'a, T>, String> {
+    mutex.lock().map_err(|_| format!("{label} lock is poisoned"))
+}
+
 pub fn normalize_app_locale(locale: &str) -> &'static str {
-    let normalized = locale.trim().to_ascii_lowercase();
-    if normalized.starts_with("ja") {
+    let norm = locale.trim().to_ascii_lowercase();
+    if norm.starts_with("ja") {
         "ja"
-    } else if normalized.starts_with("ru") {
+    } else if norm.starts_with("ru") {
         "ru"
-    } else if matches!(normalized.as_str(), "pt" | "pt-br" | "pt_br") {
+    } else if matches!(norm.as_str(), "pt" | "pt-br" | "pt_br") {
         "pt-BR"
-    } else if normalized == "zh-tw"
-        || normalized == "zh-hk"
-        || normalized == "zh-mo"
-        || normalized.starts_with("zh-hant")
-    {
+    } else if matches!(norm.as_str(), "zh-tw" | "zh-hk" | "zh-mo") || norm.starts_with("zh-hant") {
         "zh-TW"
-    } else if normalized.starts_with("zh") {
+    } else if norm.starts_with("zh") {
         "zh-CN"
     } else {
         "en"
@@ -219,29 +240,15 @@ pub struct ConfigFilesChangedPayload {
 
 impl AgentConfigStatusCache {
     pub fn get(&self, port: u16, api_key: &str) -> Result<Option<Vec<AgentConfigStatus>>, String> {
-        let api_key_sha256 = sha256_bytes(api_key.as_bytes());
-        self.entry
-            .lock()
-            .map(|entry| {
-                entry
-                    .as_ref()
-                    .filter(|entry| entry.port == port && entry.api_key_sha256 == api_key_sha256)
-                    .map(|entry| entry.statuses.clone())
-            })
-            .map_err(|_| "Agent configuration status cache lock is poisoned".to_string())
+        let hash = sha256_bytes(api_key.as_bytes());
+        Ok(lock_mutex(&self.entry, "Agent configuration status cache")?
+            .as_ref()
+            .filter(|e| e.port == port && e.api_key_sha256 == hash)
+            .map(|e| e.statuses.clone()))
     }
 
-    pub fn replace(
-        &self,
-        port: u16,
-        api_key: &str,
-        statuses: Vec<AgentConfigStatus>,
-    ) -> Result<(), String> {
-        let mut current = self
-            .entry
-            .lock()
-            .map_err(|_| "Agent configuration status cache lock is poisoned".to_string())?;
-        *current = Some(AgentConfigStatusCacheEntry {
+    pub fn replace(&self, port: u16, api_key: &str, statuses: Vec<AgentConfigStatus>) -> Result<(), String> {
+        *lock_mutex(&self.entry, "Agent configuration status cache")? = Some(AgentConfigStatusCacheEntry {
             port,
             api_key_sha256: sha256_bytes(api_key.as_bytes()),
             statuses,
@@ -250,11 +257,7 @@ impl AgentConfigStatusCache {
     }
 
     pub fn clear(&self) -> Result<(), String> {
-        let mut current = self
-            .entry
-            .lock()
-            .map_err(|_| "Agent configuration status cache lock is poisoned".to_string())?;
-        *current = None;
+        *lock_mutex(&self.entry, "Agent configuration status cache")? = None;
         Ok(())
     }
 }
@@ -372,11 +375,7 @@ pub struct GuiConfigFile {
     pub max_retry_interval: i64,
     pub transient_error_cooldown_seconds: i64,
     pub streaming_bootstrap_retries: u32,
-    #[serde(
-        default,
-        rename = "reverse-proxy",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, rename = "reverse-proxy", skip_serializing_if = "Option::is_none")]
     pub reverse_proxy: Option<crate::reverse_proxy::ReverseProxyConfig>,
 }
 
@@ -391,46 +390,25 @@ pub enum VersionDownloadSource {
     Custom,
 }
 
+const DOWNLOAD_SOURCE_SPECS: [(VersionDownloadSource, &str, &str, Option<&str>); 5] = [
+    (VersionDownloadSource::Github, "github", "GitHub", None),
+    (VersionDownloadSource::Gitcode, "gitcode", "GitCode", None),
+    (VersionDownloadSource::GhProxy, "gh-proxy", "gh-proxy.com", Some("https://gh-proxy.com/")),
+    (VersionDownloadSource::GhFast, "gh-fast", "ghfast.top", Some("https://ghfast.top/")),
+    (VersionDownloadSource::Custom, "custom", "Custom mirror", None),
+];
+
 impl VersionDownloadSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Github => "github",
-            Self::Gitcode => "gitcode",
-            Self::GhProxy => "gh-proxy",
-            Self::GhFast => "gh-fast",
-            Self::Custom => "custom",
-        }
+    fn spec(self) -> &'static (Self, &'static str, &'static str, Option<&'static str>) {
+        DOWNLOAD_SOURCE_SPECS.iter().find(|(s, ..)| *s == self).expect("all VersionDownloadSource variants listed")
     }
-
+    pub fn as_str(self) -> &'static str { self.spec().1 }
     pub fn from_str(value: &str) -> Option<Self> {
-        match value.trim() {
-            "github" => Some(Self::Github),
-            "gitcode" => Some(Self::Gitcode),
-            "gh-proxy" => Some(Self::GhProxy),
-            "gh-fast" => Some(Self::GhFast),
-            "custom" => Some(Self::Custom),
-            _ => None,
-        }
+        let v = value.trim();
+        DOWNLOAD_SOURCE_SPECS.iter().find(|(_, id, ..)| *id == v).map(|(s, ..)| *s)
     }
-
-    fn display_name(self) -> &'static str {
-        match self {
-            Self::Github => "GitHub",
-            Self::Gitcode => "GitCode",
-            Self::GhProxy => "gh-proxy.com",
-            Self::GhFast => "ghfast.top",
-            Self::Custom => "Custom mirror",
-        }
-    }
-
-    pub fn github_proxy_prefix(self) -> Option<&'static str> {
-        match self {
-            Self::GhProxy => Some("https://gh-proxy.com/"),
-            Self::GhFast => Some("https://ghfast.top/"),
-            Self::Custom => None,
-            _ => None,
-        }
-    }
+    fn display_name(self) -> &'static str { self.spec().2 }
+    pub fn github_proxy_prefix(self) -> Option<&'static str> { self.spec().3 }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -440,76 +418,41 @@ pub struct VersionDownloadCandidate {
 }
 
 impl VersionDownloadCandidate {
-    pub fn builtin(source: VersionDownloadSource) -> Self {
-        Self {
-            source,
-            custom_url: None,
-        }
-    }
-
-    pub fn custom(url: &str) -> Self {
-        Self {
-            source: VersionDownloadSource::Custom,
-            custom_url: Some(url.to_string()),
-        }
-    }
-
+    pub fn builtin(source: VersionDownloadSource) -> Self { Self { source, custom_url: None } }
+    pub fn custom(url: &str) -> Self { Self { source: VersionDownloadSource::Custom, custom_url: Some(url.to_string()) } }
     pub fn key(&self) -> String {
-        self.custom_url
-            .as_ref()
-            .map(|url| format!("custom:{url}"))
-            .unwrap_or_else(|| self.source.as_str().to_string())
+        self.custom_url.as_ref().map(|u| format!("custom:{u}")).unwrap_or_else(|| self.source.as_str().to_string())
     }
-
     pub fn display_name(&self) -> String {
         self.custom_url
             .as_ref()
-            .and_then(|url| reqwest::Url::parse(url).ok())
-            .and_then(|url| url.host_str().map(str::to_string))
+            .and_then(|u| reqwest::Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_else(|| self.source.display_name().to_string())
     }
-
     pub fn proxy_prefix(&self) -> Option<&str> {
-        self.custom_url
-            .as_deref()
-            .or_else(|| self.source.github_proxy_prefix())
+        self.custom_url.as_deref().or_else(|| self.source.github_proxy_prefix())
     }
 }
 
 pub fn version_source_url(source: &VersionDownloadCandidate, github_url: &str) -> String {
-    source
-        .proxy_prefix()
-        .map(|prefix| format!("{prefix}{github_url}"))
-        .unwrap_or_else(|| github_url.to_string())
+    source.proxy_prefix().map(|p| format!("{p}{github_url}")).unwrap_or_else(|| github_url.to_string())
 }
 
-pub fn validate_version_download_source(
-    source: &VersionDownloadCandidate,
-    gitcode_available: bool,
-) -> Result<(), String> {
+pub fn validate_version_download_source(source: &VersionDownloadCandidate, gitcode_available: bool) -> Result<(), String> {
     if source.source == VersionDownloadSource::Gitcode && !gitcode_available {
         return Err("The selected GitCode source is not available for this operation".to_string());
     }
     if source.source == VersionDownloadSource::Custom {
-        let url = source
-            .custom_url
-            .as_deref()
-            .ok_or("No custom mirror is selected")?;
-        normalize_custom_download_mirror_url(url)?;
+        normalize_custom_download_mirror_url(source.custom_url.as_deref().ok_or("No custom mirror is selected")?)?;
     }
     Ok(())
 }
 
 pub fn normalize_custom_download_mirror_url(value: &str) -> Result<String, String> {
-    let mut url =
-        reqwest::Url::parse(value.trim()).map_err(|error| format!("Invalid mirror URL: {error}"))?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
+    let mut url = reqwest::Url::parse(value.trim()).map_err(|e| format!("Invalid mirror URL: {e}"))?;
+    if url.scheme() != "https" || url.host_str().is_none() || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
     {
         return Err("Mirror URL must be an HTTPS URL without authentication, port, query parameters, or fragment".to_string());
     }
@@ -522,24 +465,24 @@ pub fn normalize_custom_download_mirror_url(value: &str) -> Result<String, Strin
 
 impl GuiConfigFile {
     pub fn selected_download_candidate(&self) -> VersionDownloadCandidate {
-        if self.download_source == VersionDownloadSource::Custom
-            && self
-                .custom_download_mirrors
-                .contains(&self.active_custom_download_mirror)
-        {
+        if self.download_source == VersionDownloadSource::Custom && self.custom_download_mirrors.contains(&self.active_custom_download_mirror) {
             VersionDownloadCandidate::custom(&self.active_custom_download_mirror)
         } else {
             VersionDownloadCandidate::builtin(self.download_source)
         }
     }
+
+    pub(crate) fn fresh_with_random_secrets() -> Result<Self, String> {
+        let mut config = Self::default();
+        config.api_keys = vec![random_default_api_key_entry()?];
+        config.management_secret_key = generate_management_secret_key()?;
+        Ok(config)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum WindowsCloseAction {
-    Exit,
-    MinimizeToTray,
-}
+pub enum WindowsCloseAction { Exit, MinimizeToTray }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -552,11 +495,7 @@ pub enum WindowsCloseBehavior {
 
 impl WindowsCloseBehavior {
     fn as_str(self) -> &'static str {
-        match self {
-            Self::Ask => "ask",
-            Self::Exit => "exit",
-            Self::MinimizeToTray => "minimize-to-tray",
-        }
+        match self { Self::Ask => "ask", Self::Exit => "exit", Self::MinimizeToTray => "minimize-to-tray" }
     }
 }
 
@@ -612,30 +551,14 @@ enum GuiApiKeyInput {
     Entry(GuiApiKeyEntry),
 }
 
-fn deserialize_gui_api_keys<'de, D>(deserializer: D) -> Result<Vec<GuiApiKeyEntry>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let entries = Vec::<GuiApiKeyInput>::deserialize(deserializer)?;
-    Ok(entries
+fn deserialize_gui_api_keys<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<GuiApiKeyEntry>, D::Error> {
+    Ok(Vec::<GuiApiKeyInput>::deserialize(deserializer)?
         .into_iter()
         .map(|entry| match entry {
-            GuiApiKeyInput::Legacy(key) => GuiApiKeyEntry {
-                remark: String::new(),
-                key,
-            },
+            GuiApiKeyInput::Legacy(key) => GuiApiKeyEntry { remark: String::new(), key },
             GuiApiKeyInput::Entry(entry) => entry,
         })
         .collect())
-}
-
-impl GuiConfigFile {
-    pub(crate) fn fresh_with_random_secrets() -> Result<Self, String> {
-        let mut config = Self::default();
-        config.api_keys = vec![random_default_api_key_entry()?];
-        config.management_secret_key = generate_management_secret_key()?;
-        Ok(config)
-    }
 }
 
 impl Default for GuiConfigFile {
@@ -663,8 +586,8 @@ impl Default for GuiConfigFile {
             management_secret_key_unmanaged: false,
             debug: false,
             update_channel: default_update_channel(),
-            auto_update: AutoUpdateSettings::default(),
             commercial_mode: false,
+            auto_update: AutoUpdateSettings::default(),
             logging_to_file: false,
             logs_max_total_size_mb: DEFAULT_LOGS_MAX_TOTAL_SIZE_MB,
             error_logs_max_files: DEFAULT_ERROR_LOGS_MAX_FILES,
@@ -736,9 +659,8 @@ struct GuiConfigPresence {
 }
 
 pub fn parse_gui_config_host_presence(content: &str) -> Result<(bool, bool), String> {
-    let presence = toml::from_str::<GuiConfigPresence>(content)
-        .map_err(|error| format!("Failed to parse GUI configuration field: {error}"))?;
-    Ok((presence.host.is_some(), presence.allow_lan.is_some()))
+    let p: GuiConfigPresence = toml::from_str(content).map_err(|e| format!("Failed to parse GUI configuration field: {e}"))?;
+    Ok((p.host.is_some(), p.allow_lan.is_some()))
 }
 
 #[derive(Clone, Serialize)]
@@ -851,18 +773,12 @@ pub struct ClaudeDesktopModelMappings {
     pub auto_compact_pct: u8,
     #[serde(default)]
     pub disable_auto_compact: bool,
-    /// Keep Claude Code's session/default model selection under CPA control.
-    /// Defaults to true for backwards compatibility with existing profiles.
     #[serde(default = "default_true")]
     pub manage_default_model: bool,
-    /// Set CLAUDE_CODE_SUBAGENT_MODEL when enabled; otherwise allow inheritance.
-    /// Defaults to true for backwards compatibility with existing profiles.
     #[serde(default = "default_true")]
     pub manage_subagent_model: bool,
-    /// Optional explicit model written to the root Claude Code `model` setting.
     #[serde(default)]
     pub startup_model: Option<String>,
-    /// Optional explicit model written to CLAUDE_CODE_SUBAGENT_MODEL.
     #[serde(default)]
     pub subagent_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,52 +798,28 @@ pub struct ClaudeDesktopModelMapping {
 
 impl ClaudeDesktopModelMapping {
     pub fn model_id(&self) -> &str {
-        if self.alias.trim().is_empty() {
-            self.model.trim()
-        } else {
-            self.alias.trim()
-        }
+        if self.alias.trim().is_empty() { self.model.trim() } else { self.alias.trim() }
     }
-
     pub fn source_or_alias(&self) -> &str {
-        if self.model.trim().is_empty() {
-            self.alias.trim()
-        } else {
-            self.model.trim()
-        }
+        if self.model.trim().is_empty() { self.alias.trim() } else { self.model.trim() }
     }
-
     pub fn has_mapping(&self) -> bool {
-        !self.model.trim().is_empty()
-            && !self.alias.trim().is_empty()
-            && !self.model.trim().eq_ignore_ascii_case(self.alias.trim())
+        let (m, a) = (self.model.trim(), self.alias.trim());
+        !m.is_empty() && !a.is_empty() && !m.eq_ignore_ascii_case(a)
     }
 }
 
-pub fn default_claude_code_max_context_tokens() -> u64 {
-    DEFAULT_CLAUDE_CONTEXT_WINDOW
-}
-
-pub fn default_claude_auto_compact_pct() -> u8 {
-    DEFAULT_CLAUDE_AUTO_COMPACT_PCT
-}
-
-pub fn default_true() -> bool {
-    true
-}
+pub fn default_claude_code_max_context_tokens() -> u64 { DEFAULT_CLAUDE_CONTEXT_WINDOW }
+pub fn default_claude_auto_compact_pct() -> u8 { DEFAULT_CLAUDE_AUTO_COMPACT_PCT }
+pub fn default_true() -> bool { true }
 
 fn default_update_channel() -> String {
-    // Official packages use their explicit family; retain the historic default for older builds.
     let info = build_info();
-    let preview = match info.release_family {
-        Some(family) => family == "preview",
-        None => app_version_series::is_preview_package(info.app_version),
-    };
-    if preview {
-        "preview".to_string()
-    } else {
-        "stable".to_string()
-    }
+    let preview = info.release_family.map_or_else(
+        || app_version_series::is_preview_package(info.app_version),
+        |f| f == "preview",
+    );
+    if preview { "preview" } else { "stable" }.to_string()
 }
 
 impl ClaudeDesktopModelMappings {
@@ -964,7 +856,6 @@ pub struct CodexModelDefinition {
     pub supports_tools: Option<bool>,
 }
 
-// Coordinates in the configuration arrays; never persisted into CPA configuration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelAliasPosition {
@@ -1011,15 +902,8 @@ pub struct ThinkingAliasSource {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThinkingAliasSourceLocation {
-    Oauth {
-        channel: String,
-        force_mapping: bool,
-    },
-    ConfigModel {
-        section: &'static str,
-        provider_index: usize,
-        model_index: usize,
-    },
+    Oauth { channel: String, force_mapping: bool },
+    ConfigModel { section: &'static str, provider_index: usize, model_index: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1030,22 +914,8 @@ pub struct ResolvedThinkingAliasSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentClient {
-    ClaudeCode,
-    ClaudeDesktop,
-    Codex,
-    OpenCode,
-    OpenClaw,
-    Hermes,
-    DeepSeekHarness,
-    ZCode,
-    WorkBuddy,
-    StepCode,
-    AntigravityCli,
-    CopilotCli,
-    VscodeCopilot,
-    KimiCode,
-    GrokBuild,
-    Omp,
+    ClaudeCode, ClaudeDesktop, Codex, OpenCode, OpenClaw, Hermes, DeepSeekHarness, ZCode,
+    WorkBuddy, StepCode, AntigravityCli, CopilotCli, VscodeCopilot, KimiCode, GrokBuild, Omp,
 }
 
 const AGENT_CLIENT_SPECS: [(AgentClient, &str, &str, &[&str]); 16] = [
@@ -1069,42 +939,24 @@ const AGENT_CLIENT_SPECS: [(AgentClient, &str, &str, &[&str]); 16] = [
 
 impl AgentClient {
     fn spec(self) -> &'static (AgentClient, &'static str, &'static str, &'static [&'static str]) {
-        AGENT_CLIENT_SPECS.iter().find(|(client, ..)| *client == self).expect("all AgentClient variants listed")
+        AGENT_CLIENT_SPECS.iter().find(|(c, ..)| *c == self).expect("all AgentClient variants listed")
     }
-
     pub fn parse(value: &str) -> Result<Self, String> {
         let key = value.trim().to_ascii_lowercase();
-        AGENT_CLIENT_SPECS
-            .iter()
-            .find(|(_, id, ..)| *id == key)
-            .map(|(client, ..)| *client)
+        AGENT_CLIENT_SPECS.iter().find(|(_, id, ..)| *id == key).map(|(c, ..)| *c)
             .ok_or_else(|| format!("Unsupported agent client: {value}"))
     }
-
-    pub fn id(self) -> &'static str {
-        self.spec().1
-    }
-
-    pub fn name(self) -> &'static str {
-        self.spec().2
-    }
-
+    pub fn id(self) -> &'static str { self.spec().1 }
+    pub fn name(self) -> &'static str { self.spec().2 }
     pub fn supported_platform(self) -> bool {
-        self != Self::ClaudeDesktop
-            || cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+        self != Self::ClaudeDesktop || cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
     }
-
-    pub fn executable_names(self) -> &'static [&'static str] {
-        self.spec().3
-    }
+    pub fn executable_names(self) -> &'static [&'static str] { self.spec().3 }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GuiNetworkSettings {
-    port: u16,
-    allow_lan: bool,
-}
+struct GuiNetworkSettings { port: u16, allow_lan: bool }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1146,9 +998,7 @@ struct GuiRetrySettings {
     streaming_bootstrap_retries: u32,
 }
 
-fn default_transient_error_cooldown_seconds() -> i64 {
-    DEFAULT_TRANSIENT_ERROR_COOLDOWN_SECONDS
-}
+fn default_transient_error_cooldown_seconds() -> i64 { DEFAULT_TRANSIENT_ERROR_COOLDOWN_SECONDS }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1198,10 +1048,8 @@ pub struct CoreConfigSettings {
     #[serde(skip_serializing)]
     auth_dir: String,
     api_keys: Vec<String>,
-    /// Whether the kernel configuration sets `auth-dir`; otherwise `auth_dir` is the kernel default.
     #[serde(skip_serializing)]
     auth_dir_configured: bool,
-    /// Whether the kernel configuration declares API keys other than the example placeholders.
     #[serde(skip_serializing)]
     api_keys_configured: bool,
     management_secret_configured: bool,
@@ -1270,16 +1118,7 @@ struct CoreConfigView {
 
 impl Default for CoreInstallTask {
     fn default() -> Self {
-        Self {
-            running: false,
-            cancellable: false,
-            phase: "Idle".to_string(),
-            downloaded: 0,
-            total: None,
-            percent: None,
-            message: None,
-            result: None,
-        }
+        Self { running: false, cancellable: false, phase: "Idle".to_string(), downloaded: 0, total: None, percent: None, message: None, result: None }
     }
 }
 
@@ -1297,159 +1136,97 @@ struct DownloadedArchive {
 }
 
 impl CoreDownloadState {
-    fn silent() -> Self {
-        Self { silent: true, ..Self::default() }
-    }
-    fn start(&self, token: CancellationToken, version: Option<String>) -> Result<(), String> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "Kernel installation status lock is poisoned".to_string())?;
+    fn silent() -> Self { Self { silent: true, ..Self::default() } }
 
+    fn start(&self, token: CancellationToken, version: Option<String>) -> Result<(), String> {
+        let mut inner = lock_mutex(&self.inner, "Kernel installation status")?;
         if inner.running {
             return Err("A kernel installation task is already running".to_string());
         }
-
         inner.running = true;
         inner.token = Some(token);
         inner.task = CoreInstallTask {
             running: true,
             cancellable: true,
-            phase: version
-                .map(|version| format!("Preparing to install {version}"))
-                .unwrap_or_else(|| "Preparing to install the latest version".to_string()),
-            downloaded: 0,
-            total: None,
-            percent: None,
-            message: None,
-            result: None,
+            phase: version.map_or_else(|| "Preparing to install the latest version".to_string(), |v| format!("Preparing to install {v}")),
+            ..CoreInstallTask::default()
         };
-
         Ok(())
     }
 
     pub fn cancel(&self) {
         if let Ok(inner) = self.inner.lock() {
-            if let Some(token) = &inner.token {
-                token.cancel();
-            }
+            if let Some(token) = &inner.token { token.cancel(); }
         }
     }
 
     fn snapshot(&self) -> CoreInstallTask {
-        self.inner
-            .lock()
-            .map(|inner| inner.task.clone())
-            .unwrap_or_default()
+        self.inner.lock().map(|i| i.task.clone()).unwrap_or_default()
     }
 
-    fn progress(
-        &self,
-        app: &crate::runtime::AppHandle,
-        phase: &str,
-        downloaded: u64,
-        total: Option<u64>,
-        cancellable: bool,
-    ) {
-        if self.silent {
-            return;
-        }
-        let percent = total
-            .filter(|total| *total > 0)
-            .map(|total| downloaded as f64 * 100.0 / total as f64);
-
+    fn progress(&self, app: &AppHandle, phase: &str, downloaded: u64, total: Option<u64>, cancellable: bool) {
+        if self.silent { return; }
+        let percent = total.filter(|&t| t > 0).map(|t| downloaded as f64 * 100.0 / t as f64);
         let task = {
-            let Ok(mut inner) = self.inner.lock() else {
-                return;
+            let Ok(mut inner) = self.inner.lock() else { return; };
+            inner.task = CoreInstallTask {
+                running: inner.running,
+                cancellable,
+                phase: phase.to_string(),
+                downloaded,
+                total,
+                percent,
+                message: inner.task.message.clone(),
+                result: inner.task.result.clone(),
             };
-
-            inner.task.running = inner.running;
-            inner.task.cancellable = cancellable;
-            inner.task.phase = phase.to_string();
-            inner.task.downloaded = downloaded;
-            inner.task.total = total;
-            inner.task.percent = percent;
             inner.task.clone()
         };
-
         let _ = app.emit(CORE_INSTALL_PROGRESS_EVENT, task);
     }
 
-    fn finish(&self, app: &crate::runtime::AppHandle, result: Result<CoreInstallResult, String>) {
+    fn finish(&self, app: &AppHandle, result: Result<CoreInstallResult, String>) {
         let task = {
-            let Ok(mut inner) = self.inner.lock() else {
-                return;
-            };
-
+            let Ok(mut inner) = self.inner.lock() else { return; };
             inner.running = false;
             inner.token = None;
             inner.task.running = false;
             inner.task.cancellable = false;
-
             match result {
-                Ok(result) => {
+                Ok(res) => {
                     inner.task.phase = "Installation complete".to_string();
                     inner.task.downloaded = 1;
                     inner.task.total = Some(1);
                     inner.task.percent = Some(100.0);
-                    inner.task.message = Some(format!("{} installation complete", result.version));
-                    inner.task.result = Some(result);
+                    inner.task.message = Some(format!("{} installation complete", res.version));
+                    inner.task.result = Some(res);
                 }
                 Err(error) => {
-                    inner.task.phase = if error.to_ascii_lowercase().contains("cancel") {
-                        "Canceled".to_string()
-                    } else {
-                        "Installation failed".to_string()
-                    };
+                    inner.task.phase = if error.to_ascii_lowercase().contains("cancel") { "Canceled" } else { "Installation failed" }.to_string();
                     inner.task.message = Some(error);
                     inner.task.result = None;
                 }
             }
-
             inner.task.clone()
         };
-
         let _ = app.emit(CORE_INSTALL_PROGRESS_EVENT, task);
     }
 }
 
 impl CoreProcessState {
     pub fn new(starting: bool) -> Self {
-        Self {
-            remote_selected: AtomicBool::new(false),
-            recovery: core_recovery::CoreRecovery::default(),
-            child: Mutex::new(None),
-            adopted_processes: Mutex::new(Vec::new()),
-            active_endpoint: Mutex::new(None),
-            starting: AtomicBool::new(starting),
-            shutting_down: AtomicBool::new(false),
-            shutdown_complete: AtomicBool::new(false),
-            preserve_on_exit: AtomicBool::new(false),
-        }
+        Self { starting: AtomicBool::new(starting), ..Self::default() }
     }
 
     fn set_active_endpoint(&self, host: String, port: u16) {
-        if let Ok(mut endpoint) = self.active_endpoint.lock() {
-            *endpoint = Some((host, port));
-        }
+        if let Ok(mut ep) = self.active_endpoint.lock() { *ep = Some((host, port)); }
     }
-
     pub fn active_endpoint(&self) -> Option<(String, u16)> {
-        self.active_endpoint
-            .lock()
-            .ok()
-            .and_then(|endpoint| endpoint.clone())
+        self.active_endpoint.lock().ok().and_then(|ep| ep.clone())
     }
-
     fn clear_active_endpoint(&self) {
-        if let Ok(mut endpoint) = self.active_endpoint.lock() {
-            *endpoint = None;
-        }
+        if let Ok(mut ep) = self.active_endpoint.lock() { *ep = None; }
     }
-
-    pub fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::Acquire)
-    }
+    pub fn is_shutting_down(&self) -> bool { self.shutting_down.load(Ordering::Acquire) }
 
     pub fn ensure_active(&self) -> Result<(), String> {
         if self.remote_selected.load(Ordering::Acquire) { return Err("Remote CPA selected".into()); }
@@ -1460,134 +1237,82 @@ impl CoreProcessState {
         }
     }
 
-    fn is_starting(&self) -> bool {
-        self.starting.load(Ordering::Acquire)
-    }
-
-    fn set_starting(&self, starting: bool) {
-        self.starting.store(starting, Ordering::Release);
-    }
+    fn is_starting(&self) -> bool { self.starting.load(Ordering::Acquire) }
+    fn set_starting(&self, starting: bool) { self.starting.store(starting, Ordering::Release); }
 
     pub fn managed_pid(&self) -> Option<u32> {
         if let Ok(mut child) = self.child.lock() {
             if let Some(process) = child.as_mut() {
                 match process.try_wait() {
-                    Ok(None) => return Some(process.id()),
+                    Ok(None) | Err(_) => return Some(process.id()),
                     Ok(Some(exit)) => {
                         self.recovery.exited(format!("PID {}: {exit}", process.id()));
                         *child = None;
                         self.clear_active_endpoint();
                     }
-                    // A status-check error is not proof of exit. Dropping a live
-                    // CoreChild would terminate its Windows job and create an outage.
-                    Err(_) => return Some(process.id()),
                 }
             }
         }
-
-        self.adopted_processes
-            .lock()
-            .ok()
-            .and_then(|mut processes| {
-                let had_processes = !processes.is_empty();
-                processes.retain(|process| {
-                    process_executable_path(process.process_id)
-                        .as_deref()
-                        .is_some_and(|path| executable_paths_match(&process.binary_path, path))
-                });
-                if had_processes && processes.is_empty() {
-                    self.recovery.exited("Adopted kernel process exited".into());
-                    self.clear_active_endpoint();
-                }
-                processes.first().map(|process| process.process_id)
-            })
+        self.adopted_processes.lock().ok().and_then(|mut processes| {
+            let had = !processes.is_empty();
+            processes.retain(|p| process_executable_path(p.process_id).as_deref().is_some_and(|path| executable_paths_match(&p.binary_path, path)));
+            if had && processes.is_empty() {
+                self.recovery.exited("Adopted kernel process exited".into());
+                self.clear_active_endpoint();
+            }
+            processes.first().map(|p| p.process_id)
+        })
     }
 
-    fn take_child(&self) -> Option<CoreChild> {
-        self.child.lock().ok().and_then(|mut child| child.take())
-    }
+    fn take_child(&self) -> Option<CoreChild> { self.child.lock().ok().and_then(|mut c| c.take()) }
 
     fn adopt_process_ids(&self, binary_path: &Path, process_ids: Vec<u32>) -> Result<(), String> {
-        let mut adopted = self
-            .adopted_processes
-            .lock()
-            .map_err(|_| "Adopted kernel process status lock is poisoned".to_string())?;
+        let mut adopted = lock_mutex(&self.adopted_processes, "Adopted kernel process status")?;
         *adopted = process_ids
             .into_iter()
-            .filter(|process_id| is_process_alive(*process_id))
-            .map(|process_id| AdoptedCoreProcess {
-                process_id,
-                binary_path: binary_path.to_path_buf(),
-            })
+            .filter(|pid| is_process_alive(*pid))
+            .map(|process_id| AdoptedCoreProcess { process_id, binary_path: binary_path.to_path_buf() })
             .collect();
-        adopted.sort_unstable_by_key(|process| process.process_id);
-        adopted.dedup_by_key(|process| process.process_id);
-        if !adopted.is_empty() {
-            self.recovery.running();
-        }
+        adopted.sort_unstable_by_key(|p| p.process_id);
+        adopted.dedup_by_key(|p| p.process_id);
+        if !adopted.is_empty() { self.recovery.running(); }
         Ok(())
     }
 
     fn clear_adopted_processes(&self) -> Result<(), String> {
-        self.adopted_processes
-            .lock()
-            .map(|mut processes| processes.clear())
-            .map_err(|_| "Adopted kernel process status lock is poisoned".to_string())
+        lock_mutex(&self.adopted_processes, "Adopted kernel process status")?.clear();
+        Ok(())
     }
 
     fn take_adopted_processes(&self) -> Vec<AdoptedCoreProcess> {
-        self.adopted_processes
-            .lock()
-            .map(|mut processes| std::mem::take(&mut *processes))
-            .unwrap_or_default()
+        self.adopted_processes.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
     }
 
     fn store_child(&self, child: CoreChild) -> Result<u32, String> {
         self.ensure_active()?;
         let pid = child.id();
         self.clear_adopted_processes()?;
-        let mut managed_child = self
-            .child
-            .lock()
-            .map_err(|_| "Kernel process status lock is poisoned".to_string())?;
-        *managed_child = Some(child);
+        *lock_mutex(&self.child, "Kernel process status")? = Some(child);
         self.recovery.running();
         Ok(pid)
     }
 }
 
 impl GuiConfigState {
-    pub fn new(config: GuiConfigFile) -> Self {
-        Self {
-            inner: Mutex::new(config),
-        }
-    }
+    pub fn new(config: GuiConfigFile) -> Self { Self { inner: Mutex::new(config) } }
 
     pub fn snapshot(&self) -> Result<GuiConfigFile, String> {
         if let Ok(config) = remote_cpa::AGENT_CONFIG.try_with(Clone::clone) { return Ok(config); }
-        self.inner
-            .lock()
-            .map(|config| config.clone())
-            .map_err(|_| "GUI configuration status lock is poisoned".to_string())
+        Ok(lock_mutex(&self.inner, "GUI configuration status")?.clone())
     }
 
     pub fn replace_external(&self, config: GuiConfigFile) -> Result<(), String> {
-        let mut current = self
-            .inner
-            .lock()
-            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
-        *current = config;
+        *lock_mutex(&self.inner, "GUI configuration status")? = config;
         Ok(())
     }
 
-    pub fn replace_core_settings_external(
-        &self,
-        settings: &CoreConfigSettings,
-    ) -> Result<GuiConfigFile, String> {
-        let mut current = self
-            .inner
-            .lock()
-            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
+    pub fn replace_core_settings_external(&self, settings: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
+        let mut current = lock_mutex(&self.inner, "GUI configuration status")?;
         let mut config = current.clone();
         apply_core_settings_to_gui_config(&mut config, settings);
         apply_external_core_proxy_override(&mut config, settings)?;
@@ -1598,59 +1323,59 @@ impl GuiConfigState {
     }
 
     fn update_network(&self, port: u16, allow_lan: bool) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.port = port;
-            config.allow_lan = allow_lan;
-            config.host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" }.to_string();
+        self.update(|c| {
+            c.port = port;
+            c.allow_lan = allow_lan;
+            c.host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" }.to_string();
             Ok(())
         })
     }
 
-    fn update_network_routing(&self, settings: &GuiConfigFile) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.port = settings.port;
-            config.allow_lan = settings.allow_lan;
-            config.host = settings.host.clone();
-            config.proxy_url = settings.proxy_url.clone();
-            config.routing_session_affinity = settings.routing_session_affinity;
-            config.routing_session_affinity_ttl = settings.routing_session_affinity_ttl.clone();
-            config.disable_cooling = settings.disable_cooling;
-            config.request_retry = settings.request_retry;
-            config.max_retry_credentials = settings.max_retry_credentials;
-            config.max_retry_interval = settings.max_retry_interval;
-            config.transient_error_cooldown_seconds = settings.transient_error_cooldown_seconds;
-            config.streaming_bootstrap_retries = settings.streaming_bootstrap_retries;
+    fn update_network_routing(&self, s: &GuiConfigFile) -> Result<GuiConfigFile, String> {
+        self.update(|c| {
+            c.port = s.port;
+            c.allow_lan = s.allow_lan;
+            c.host = s.host.clone();
+            c.proxy_url = s.proxy_url.clone();
+            c.routing_session_affinity = s.routing_session_affinity;
+            c.routing_session_affinity_ttl = s.routing_session_affinity_ttl.clone();
+            c.disable_cooling = s.disable_cooling;
+            c.request_retry = s.request_retry;
+            c.max_retry_credentials = s.max_retry_credentials;
+            c.max_retry_interval = s.max_retry_interval;
+            c.transient_error_cooldown_seconds = s.transient_error_cooldown_seconds;
+            c.streaming_bootstrap_retries = s.streaming_bootstrap_retries;
             Ok(())
         })
     }
 
-    fn update_network_endpoint(&self, settings: &GuiConfigFile) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.host = settings.host.clone();
-            config.allow_lan = settings.allow_lan;
-            config.port = settings.port;
-            config.proxy_url = settings.proxy_url.clone();
-            config.proxy_override = settings.proxy_override;
+    fn update_network_endpoint(&self, s: &GuiConfigFile) -> Result<GuiConfigFile, String> {
+        self.update(|c| {
+            c.host = s.host.clone();
+            c.allow_lan = s.allow_lan;
+            c.port = s.port;
+            c.proxy_url = s.proxy_url.clone();
+            c.proxy_override = s.proxy_override;
             Ok(())
         })
     }
 
-    fn update_retry_settings(&self, settings: &GuiConfigFile) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.disable_cooling = settings.disable_cooling;
-            config.request_retry = settings.request_retry;
-            config.max_retry_credentials = settings.max_retry_credentials;
-            config.max_retry_interval = settings.max_retry_interval;
-            config.transient_error_cooldown_seconds = settings.transient_error_cooldown_seconds;
-            config.streaming_bootstrap_retries = settings.streaming_bootstrap_retries;
+    fn update_retry_settings(&self, s: &GuiConfigFile) -> Result<GuiConfigFile, String> {
+        self.update(|c| {
+            c.disable_cooling = s.disable_cooling;
+            c.request_retry = s.request_retry;
+            c.max_retry_credentials = s.max_retry_credentials;
+            c.max_retry_interval = s.max_retry_interval;
+            c.transient_error_cooldown_seconds = s.transient_error_cooldown_seconds;
+            c.streaming_bootstrap_retries = s.streaming_bootstrap_retries;
             Ok(())
         })
     }
 
-    fn update_session_routing(&self, settings: &GuiConfigFile) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.routing_session_affinity = settings.routing_session_affinity;
-            config.routing_session_affinity_ttl = settings.routing_session_affinity_ttl.clone();
+    fn update_session_routing(&self, s: &GuiConfigFile) -> Result<GuiConfigFile, String> {
+        self.update(|c| {
+            c.routing_session_affinity = s.routing_session_affinity;
+            c.routing_session_affinity_ttl = s.routing_session_affinity_ttl.clone();
             Ok(())
         })
     }
@@ -1660,10 +1385,7 @@ impl GuiConfigState {
         mutate: impl FnOnce(&mut GuiConfigFile) -> bool,
         patch_disk: impl FnOnce(&GuiConfigFile, &mut toml_edit::Table),
     ) -> Result<GuiConfigFile, String> {
-        let mut current = self
-            .inner
-            .lock()
-            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
+        let mut current = lock_mutex(&self.inner, "GUI configuration status")?;
         let mut config = current.clone();
         if !mutate(&mut config) {
             return Ok(current.clone());
@@ -1676,27 +1398,13 @@ impl GuiConfigState {
 
     pub fn set_run_on_startup(&self, run_on_startup: bool) -> Result<GuiConfigFile, String> {
         self.patch_disk_fields(
-            |config| {
-                if config.run_on_startup == run_on_startup {
-                    return false;
-                }
-                config.run_on_startup = run_on_startup;
-                true
-            },
-            |config, root| {
-                set_codex_table_item(root, "run-on-startup", toml_edit::value(config.run_on_startup));
-            },
+            |c| if c.run_on_startup == run_on_startup { false } else { c.run_on_startup = run_on_startup; true },
+            |c, root| set_codex_table_item(root, "run-on-startup", toml_edit::value(c.run_on_startup)),
         )
     }
 
-    pub fn set_close_behavior(
-        &self,
-        close_behavior: WindowsCloseBehavior,
-    ) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.close_behavior = close_behavior;
-            Ok(())
-        })
+    pub fn set_close_behavior(&self, close_behavior: WindowsCloseBehavior) -> Result<GuiConfigFile, String> {
+        self.update(|c| { c.close_behavior = close_behavior; Ok(()) })
     }
 
     fn set_software_preferences(
@@ -1706,83 +1414,58 @@ impl GuiConfigState {
         silent_start: bool,
         default_terminal: String,
     ) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.close_behavior = close_behavior;
-            config.start_core_on_launch = start_core_on_launch;
-            config.silent_start = silent_start;
-            config.default_terminal = normalize_agent_terminal(&default_terminal);
+        self.update(|c| {
+            c.close_behavior = close_behavior;
+            c.start_core_on_launch = start_core_on_launch;
+            c.silent_start = silent_start;
+            c.default_terminal = normalize_agent_terminal(&default_terminal);
             Ok(())
         })
     }
 
     fn set_locale(&self, locale: String) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.locale = normalize_app_locale(&locale).to_string();
-            Ok(())
-        })
+        self.update(|c| { c.locale = normalize_app_locale(&locale).to_string(); Ok(()) })
     }
 
-    pub fn set_download_source(
-        &self,
-        download_source: VersionDownloadSource,
-    ) -> Result<GuiConfigFile, String> {
-        self.set_download_candidate(VersionDownloadCandidate::builtin(download_source))
+    pub fn set_download_source(&self, source: VersionDownloadSource) -> Result<GuiConfigFile, String> {
+        self.set_download_candidate(VersionDownloadCandidate::builtin(source))
     }
 
     pub fn set_update_channel(&self, update_channel: &str) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.update_channel = update_channel.to_string();
-            Ok(())
-        })
+        self.update(|c| { c.update_channel = update_channel.to_string(); Ok(()) })
     }
 
-    pub fn set_download_candidate(
-        &self,
-        candidate: VersionDownloadCandidate,
-    ) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
+    pub fn set_download_candidate(&self, candidate: VersionDownloadCandidate) -> Result<GuiConfigFile, String> {
+        self.update(|c| {
             if let Some(url) = &candidate.custom_url {
-                if !config.custom_download_mirrors.contains(url) {
-                    return Err("Custom mirror does not exist".to_string());
-                }
-                config.active_custom_download_mirror = url.clone();
+                if !c.custom_download_mirrors.contains(url) { return Err("Custom mirror does not exist".to_string()); }
+                c.active_custom_download_mirror = url.clone();
             }
-            config.download_source = candidate.source;
-            config.prefer_gitcode_downloads = candidate.source == VersionDownloadSource::Gitcode;
+            c.download_source = candidate.source;
+            c.prefer_gitcode_downloads = candidate.source == VersionDownloadSource::Gitcode;
             Ok(())
         })
     }
 
-    pub fn set_window_geometry(
-        &self,
-        size: SavedWindowSize,
-        position: Option<(i32, i32)>,
-    ) -> Result<GuiConfigFile, String> {
-        let (next_w, next_h) = (Some(size.width), Some(size.height));
-        let (next_x, next_y) = (position.map(|(x, _)| x), position.map(|(_, y)| y));
+    pub fn set_window_geometry(&self, size: SavedWindowSize, position: Option<(i32, i32)>) -> Result<GuiConfigFile, String> {
+        let (nw, nh) = (Some(size.width), Some(size.height));
+        let (nx, ny) = (position.map(|(x, _)| x), position.map(|(_, y)| y));
         self.patch_disk_fields(
-            |config| {
-                if (config.window_width, config.window_height, config.window_x, config.window_y)
-                    == (next_w, next_h, next_x, next_y)
-                {
-                    return false;
-                }
-                config.window_width = next_w;
-                config.window_height = next_h;
-                config.window_x = next_x;
-                config.window_y = next_y;
+            |c| {
+                if (c.window_width, c.window_height, c.window_x, c.window_y) == (nw, nh, nx, ny) { return false; }
+                (c.window_width, c.window_height, c.window_x, c.window_y) = (nw, nh, nx, ny);
                 true
             },
-            |config, root| {
-                for (key, value) in [
-                    ("window-width", config.window_width.map(i64::from)),
-                    ("window-height", config.window_height.map(i64::from)),
-                    ("window-x", config.window_x.map(i64::from)),
-                    ("window-y", config.window_y.map(i64::from)),
+            |c, root| {
+                for (k, val) in [
+                    ("window-width", c.window_width.map(i64::from)),
+                    ("window-height", c.window_height.map(i64::from)),
+                    ("window-x", c.window_x.map(i64::from)),
+                    ("window-y", c.window_y.map(i64::from)),
                 ] {
-                    match value {
-                        Some(v) => set_codex_table_item(root, key, toml_edit::value(v)),
-                        None => { root.remove(key); }
+                    match val {
+                        Some(v) => set_codex_table_item(root, k, toml_edit::value(v)),
+                        None => { root.remove(k); }
                     }
                 }
             },
@@ -1790,34 +1473,20 @@ impl GuiConfigState {
     }
 
     fn set_management_secret_key(&self, secret_key: String) -> Result<GuiConfigFile, String> {
-        self.update(|config| {
-            config.management_secret_key = secret_key;
-            config.management_secret_key_unmanaged = false;
-            Ok(())
-        })
+        self.update(|c| { c.management_secret_key = secret_key; c.management_secret_key_unmanaged = false; Ok(()) })
     }
 
-    fn sync_core_settings(&self, settings: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
-        self.sync_core_settings_internal(settings, None, false, false, None)
+    fn sync_core_settings(&self, s: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
+        self.sync_core_settings_internal(s, None, false, false, None)
     }
-
-    fn sync_core_logging_settings(&self, settings: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
-        self.sync_core_settings_internal(settings, None, false, true, None)
+    fn sync_core_logging_settings(&self, s: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
+        self.sync_core_settings_internal(s, None, false, true, None)
     }
-
-    pub fn sync_core_settings_external(
-        &self,
-        settings: &CoreConfigSettings,
-    ) -> Result<GuiConfigFile, String> {
-        self.sync_core_settings_internal(settings, None, true, false, None)
+    pub fn sync_core_settings_external(&self, s: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
+        self.sync_core_settings_internal(s, None, true, false, None)
     }
-
-    fn sync_core_settings_with_api_key(
-        &self,
-        settings: &CoreConfigSettings,
-        added_api_key: Option<GuiApiKeyEntry>,
-    ) -> Result<GuiConfigFile, String> {
-        self.sync_core_settings_internal(settings, added_api_key, false, false, None)
+    fn sync_core_settings_with_api_key(&self, s: &CoreConfigSettings, added: Option<GuiApiKeyEntry>) -> Result<GuiConfigFile, String> {
+        self.sync_core_settings_internal(s, added, false, false, None)
     }
 
     fn sync_core_settings_internal(
@@ -1829,20 +1498,16 @@ impl GuiConfigState {
         management_key_override: Option<&str>,
     ) -> Result<GuiConfigFile, String> {
         self.update(|config| {
-            let merged_keys = merge_core_api_keys_with_gui_metadata(
-                &config.api_keys,
-                &settings.api_keys,
-                added_api_key.as_ref(),
-            );
+            let merged_keys = merge_core_api_keys_with_gui_metadata(&config.api_keys, &settings.api_keys, added_api_key.as_ref());
             apply_core_settings_to_gui_config(config, settings);
             config.api_keys = merged_keys;
             config.auth_dir = settings.auth_dir.clone();
             if save_usage_preference {
                 config.usage_statistics_disabled = (!settings.usage_statistics_enabled).then_some(true);
             }
-            if let Some(secret_key) = management_key_override {
-                config.management_secret_key = secret_key.to_string();
-                config.management_secret_key_unmanaged = secret_key.is_empty();
+            if let Some(key) = management_key_override {
+                config.management_secret_key = key.to_string();
+                config.management_secret_key_unmanaged = key.is_empty();
             }
             if apply_external_proxy {
                 apply_external_core_proxy_override(config, settings)?;
@@ -1851,14 +1516,8 @@ impl GuiConfigState {
         })
     }
 
-    pub fn update<F>(&self, update: F) -> Result<GuiConfigFile, String>
-    where
-        F: FnOnce(&mut GuiConfigFile) -> Result<(), String>,
-    {
-        let mut current = self
-            .inner
-            .lock()
-            .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
+    pub fn update<F: FnOnce(&mut GuiConfigFile) -> Result<(), String>>(&self, update: F) -> Result<GuiConfigFile, String> {
+        let mut current = lock_mutex(&self.inner, "GUI configuration status")?;
         let mut config = current.clone();
         update(&mut config)?;
         sanitize_gui_config(&mut config)?;
@@ -1869,91 +1528,75 @@ impl GuiConfigState {
 }
 
 impl From<&GuiConfigFile> for GuiSettings {
-    fn from(config: &GuiConfigFile) -> Self {
-        Self {
-            host: config.host.clone(),
-            port: config.port,
-            allow_lan: config.allow_lan,
-            run_on_startup: config.run_on_startup,
-            close_behavior: config.close_behavior,
-        }
+    fn from(c: &GuiConfigFile) -> Self {
+        Self { host: c.host.clone(), port: c.port, allow_lan: c.allow_lan, run_on_startup: c.run_on_startup, close_behavior: c.close_behavior }
     }
 }
 
 impl From<&GuiConfigFile> for CoreConfigSettings {
-    fn from(config: &GuiConfigFile) -> Self {
+    fn from(c: &GuiConfigFile) -> Self {
         Self {
-            host: config.host.clone(),
-            port: config.port,
-            auth_dir: config.auth_dir.clone(),
-            api_keys: gui_api_key_values(&config.api_keys),
+            host: c.host.clone(),
+            port: c.port,
+            auth_dir: c.auth_dir.clone(),
+            api_keys: gui_api_key_values(&c.api_keys),
             auth_dir_configured: true,
             api_keys_configured: true,
-            management_secret_configured: !config.management_secret_key.is_empty(),
-            debug: config.debug,
-            commercial_mode: config.commercial_mode,
-            logging_to_file: config.logging_to_file,
-            logs_max_total_size_mb: config.logs_max_total_size_mb,
-            error_logs_max_files: config.error_logs_max_files,
-            usage_statistics_enabled: config.usage_statistics_enabled,
-            redis_usage_queue_retention_seconds: config.redis_usage_queue_retention_seconds,
-            request_log: config.request_log,
-            plugins_enabled: config.plugins_enabled,
-            routing_strategy: config.routing_strategy.clone(),
-            proxy_url: config.proxy_url.clone(),
-            routing_session_affinity: config.routing_session_affinity,
-            routing_session_affinity_ttl: config.routing_session_affinity_ttl.clone(),
-            disable_cooling: config.disable_cooling,
-            request_retry: config.request_retry,
-            max_retry_credentials: config.max_retry_credentials,
-            max_retry_interval: config.max_retry_interval,
-            transient_error_cooldown_seconds: config.transient_error_cooldown_seconds,
-            streaming_bootstrap_retries: config.streaming_bootstrap_retries,
-            management_secret_key: Some(config.management_secret_key.clone()),
+            management_secret_configured: !c.management_secret_key.is_empty(),
+            debug: c.debug,
+            commercial_mode: c.commercial_mode,
+            logging_to_file: c.logging_to_file,
+            logs_max_total_size_mb: c.logs_max_total_size_mb,
+            error_logs_max_files: c.error_logs_max_files,
+            usage_statistics_enabled: c.usage_statistics_enabled,
+            redis_usage_queue_retention_seconds: c.redis_usage_queue_retention_seconds,
+            request_log: c.request_log,
+            plugins_enabled: c.plugins_enabled,
+            routing_strategy: c.routing_strategy.clone(),
+            proxy_url: c.proxy_url.clone(),
+            routing_session_affinity: c.routing_session_affinity,
+            routing_session_affinity_ttl: c.routing_session_affinity_ttl.clone(),
+            disable_cooling: c.disable_cooling,
+            request_retry: c.request_retry,
+            max_retry_credentials: c.max_retry_credentials,
+            max_retry_interval: c.max_retry_interval,
+            transient_error_cooldown_seconds: c.transient_error_cooldown_seconds,
+            streaming_bootstrap_retries: c.streaming_bootstrap_retries,
+            management_secret_key: Some(c.management_secret_key.clone()),
         }
     }
 }
 
 impl From<&GuiConfigFile> for CoreConfigView {
-    fn from(config: &GuiConfigFile) -> Self {
+    fn from(c: &GuiConfigFile) -> Self {
         Self {
-            host: config.host.clone(),
-            api_keys: config
-                .api_keys
-                .iter()
-                .map(|entry| CoreApiKeyView {
-                    api_key: entry.key.clone(),
-                    remark: entry.remark.clone(),
-                })
-                .collect(),
-            management_secret_configured: !config.management_secret_key.is_empty(),
-            management_secret_is_legacy_default: is_legacy_default_secret(
-                &config.management_secret_key,
-            ),
-            management_secret_readable: !config.management_secret_key.trim().is_empty()
-                && !is_hashed_management_secret_key(&config.management_secret_key),
-            management_secret_masked: mask_management_secret_key(&config.management_secret_key),
-            port: config.port,
-            allow_lan: config.allow_lan,
-            debug: config.debug,
-            commercial_mode: config.commercial_mode,
-            logging_to_file: config.logging_to_file,
-            logs_max_total_size_mb: config.logs_max_total_size_mb,
-            error_logs_max_files: config.error_logs_max_files,
-            usage_statistics_enabled: config.usage_statistics_enabled,
-            redis_usage_queue_retention_seconds: config.redis_usage_queue_retention_seconds,
-            request_log: config.request_log,
-            plugins_enabled: config.plugins_enabled,
-            routing_strategy: config.routing_strategy.clone(),
-            proxy_url: config.proxy_url.clone(),
-            proxy_override: config.proxy_override,
-            routing_session_affinity: config.routing_session_affinity,
-            routing_session_affinity_ttl: config.routing_session_affinity_ttl.clone(),
-            disable_cooling: config.disable_cooling,
-            request_retry: config.request_retry,
-            max_retry_credentials: config.max_retry_credentials,
-            max_retry_interval: config.max_retry_interval,
-            streaming_bootstrap_retries: config.streaming_bootstrap_retries,
+            host: c.host.clone(),
+            api_keys: c.api_keys.iter().map(|e| CoreApiKeyView { api_key: e.key.clone(), remark: e.remark.clone() }).collect(),
+            management_secret_configured: !c.management_secret_key.is_empty(),
+            management_secret_is_legacy_default: is_legacy_default_secret(&c.management_secret_key),
+            management_secret_readable: !c.management_secret_key.trim().is_empty() && !is_hashed_management_secret_key(&c.management_secret_key),
+            management_secret_masked: mask_management_secret_key(&c.management_secret_key),
+            port: c.port,
+            allow_lan: c.allow_lan,
+            debug: c.debug,
+            commercial_mode: c.commercial_mode,
+            logging_to_file: c.logging_to_file,
+            logs_max_total_size_mb: c.logs_max_total_size_mb,
+            error_logs_max_files: c.error_logs_max_files,
+            usage_statistics_enabled: c.usage_statistics_enabled,
+            redis_usage_queue_retention_seconds: c.redis_usage_queue_retention_seconds,
+            request_log: c.request_log,
+            plugins_enabled: c.plugins_enabled,
+            routing_strategy: c.routing_strategy.clone(),
+            proxy_url: c.proxy_url.clone(),
+            proxy_override: c.proxy_override,
+            routing_session_affinity: c.routing_session_affinity,
+            routing_session_affinity_ttl: c.routing_session_affinity_ttl.clone(),
+            disable_cooling: c.disable_cooling,
+            request_retry: c.request_retry,
+            max_retry_credentials: c.max_retry_credentials,
+            max_retry_interval: c.max_retry_interval,
+            streaming_bootstrap_retries: c.streaming_bootstrap_retries,
         }
     }
 }
@@ -1981,42 +1624,30 @@ pub struct CoreBootstrap {
     pub generated_management_secret: Option<String>,
 }
 
-/// Loads `RemoteCpaState` + `GuiConfigFile`, registers all core states into `app`,
-/// and returns bootstrap metadata for either desktop or headless startup.
-pub fn bootstrap_core_states(
-    app: &AppHandle,
-    instance_guard: AppInstanceGuard,
-) -> Result<CoreBootstrap, String> {
+pub fn bootstrap_core_states(app: &AppHandle, instance_guard: AppInstanceGuard) -> Result<CoreBootstrap, String> {
     let portable_update_ack = portable_update_ack_argument();
     let in_place_update_finalize = in_place_update_finalize_argument();
     let mut remote_cpa = remote_cpa::RemoteCpaState::load();
-    let switch_start = remote_cpa.take_builtin_start().unwrap_or_else(|error| {
-        eprintln!("Failed to clear built-in CPA start request: {error:?}");
+    let switch_start = remote_cpa.take_builtin_start().unwrap_or_else(|e| {
+        eprintln!("Failed to clear built-in CPA start request: {e:?}");
         true
     });
     let remote_launch = remote_cpa.remote_launch;
     let (gui_config, generated_management_secret) = if remote_launch {
-        (
-            app_settings::desktop_preferences_only().unwrap_or_default(),
-            None,
-        )
+        (app_settings::desktop_preferences_only().unwrap_or_default(), None)
     } else {
         match load_or_create_gui_config_with_bootstrap() {
-            Ok((config, generated)) => (config, generated),
+            Ok(pair) => pair,
             Err(error) => {
                 eprintln!("{error}");
                 if portable_update_ack.is_some() || in_place_update_finalize.is_some() {
                     return Err(error);
                 }
-                let (mut config, generated) = match GuiConfigFile::fresh_with_random_secrets() {
-                    Ok(fresh) => {
-                        let secret = fresh.management_secret_key.clone();
-                        (fresh, Some(secret))
-                    }
-                    Err(_) => (GuiConfigFile::default(), None),
-                };
-                if let Err(sanitize_error) = sanitize_gui_config(&mut config) {
-                    eprintln!("Failed to initialize fixed credentials directory: {sanitize_error}");
+                let (mut config, generated) = GuiConfigFile::fresh_with_random_secrets()
+                    .map(|f| { let s = f.management_secret_key.clone(); (f, Some(s)) })
+                    .unwrap_or_else(|_| (GuiConfigFile::default(), None));
+                if let Err(e) = sanitize_gui_config(&mut config) {
+                    eprintln!("Failed to initialize fixed credentials directory: {e}");
                 }
                 (config, generated)
             }
@@ -2027,57 +1658,32 @@ pub fn bootstrap_core_states(
     app.manage(remote_cpa);
     app.manage(CoreDownloadState::default());
     app.manage(AutoUpdateOperationLock::default());
-    app.manage(CoreProcessState::new(
-        !remote_launch && (switch_start || should_start_core_on_launch(&gui_config)),
-    ));
+    app.manage(CoreProcessState::new(!remote_launch && (switch_start || should_start_core_on_launch(&gui_config))));
     app.manage(GuiConfigState::new(gui_config.clone()));
     app.manage(AgentConfigStatusCache::default());
 
-    Ok(CoreBootstrap {
-        remote_launch,
-        switch_start,
-        portable_update_ack,
-        in_place_update_finalize,
-        gui_config,
-        generated_management_secret,
-    })
+    Ok(CoreBootstrap { remote_launch, switch_start, portable_update_ack, in_place_update_finalize, gui_config, generated_management_secret })
 }
 
-/// Starts background services for local mode (proxy monitor, config watcher,
-/// core recovery, usage collectors, bundled core auto-install & core start,
-/// ACP & reverse proxy restore, auto-update scheduler).
-pub fn start_local_background_services(
-    app: &AppHandle,
-    switch_start: bool,
-    portable_update_ack: Option<PathBuf>,
-) {
-    if let Err(error) = network_proxy::refresh(app.state::<GuiConfigState>().inner()) {
-        eprintln!("Failed to read startup proxy settings: {error}");
+pub fn start_local_background_services(app: &AppHandle, switch_start: bool, portable_update_ack: Option<PathBuf>) {
+    if let Err(e) = network_proxy::refresh(app.state::<GuiConfigState>().inner()) {
+        eprintln!("Failed to read startup proxy settings: {e}");
     }
-
     network_proxy::start_monitor(app.clone());
     core_recovery::start(app.clone());
 
     let usage_app = app.clone();
     runtime::async_runtime::spawn_blocking(move || {
-        if let Some(hooks) = usage_app.try_state::<runtime::RegisteredUsageHooks>() {
-            hooks.0.start_collector(usage_app.clone());
-        }
+        if let Some(h) = usage_app.try_state::<runtime::RegisteredUsageHooks>() { h.0.start_collector(usage_app.clone()); }
     });
 
-    let agent_status_app = app.clone();
+    let agent_app = app.clone();
     runtime::async_runtime::spawn_blocking(move || {
-        if let Some(hooks) = agent_status_app.try_state::<runtime::RegisteredAgentHooks>() {
-            let gui_config_state = agent_status_app.state::<GuiConfigState>();
-            let cache = agent_status_app.state::<AgentConfigStatusCache>();
-            if let Err(error) = hooks.0.refresh_config_status_cache(
-                &agent_status_app,
-                gui_config_state.inner(),
-                cache.inner(),
-            ) {
-                eprintln!(
-                    "Failed to refresh agent configuration status in the background: {error}"
-                );
+        if let Some(h) = agent_app.try_state::<runtime::RegisteredAgentHooks>() {
+            let gui = agent_app.state::<GuiConfigState>();
+            let cache = agent_app.state::<AgentConfigStatusCache>();
+            if let Err(e) = h.0.refresh_config_status_cache(&agent_app, gui.inner(), cache.inner()) {
+                eprintln!("Failed to refresh agent configuration status in the background: {e}");
             }
         }
     });
@@ -2087,213 +1693,124 @@ pub fn start_local_background_services(
     let in_place_finalize = in_place_update_finalize_argument();
     let can_self_update = app.capabilities().can_self_update;
     runtime::async_runtime::spawn_blocking(move || {
-        let Ok(_guard) = CORE_OPERATION_LOCK.lock() else {
-            return;
-        };
-        let gui_config_state = core_app.state::<GuiConfigState>();
-        let process_state = core_app.state::<CoreProcessState>();
-        if process_state.ensure_active().is_err() {
-            process_state.set_starting(false);
-            return;
-        }
-        let Ok(config) = gui_config_state.snapshot() else {
-            process_state.set_starting(false);
-            return;
+        let Ok(_guard) = CORE_OPERATION_LOCK.lock() else { return; };
+        let gui_state = core_app.state::<GuiConfigState>();
+        let proc_state = core_app.state::<CoreProcessState>();
+        if proc_state.ensure_active().is_err() { proc_state.set_starting(false); return; }
+        let Ok(config) = gui_state.snapshot() else { proc_state.set_starting(false); return; };
+
+        let abort_for_update = |error: &str| -> bool {
+            if runtime_update_ack.is_some() { proc_state.set_starting(false); return true; }
+            if let Some(fin) = in_place_finalize.as_ref() {
+                proc_state.set_starting(false);
+                if let Some(h) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
+                    h.0.rollback_in_place_update(&core_app, fin, error);
+                }
+                return true;
+            }
+            false
         };
 
         if switch_start || should_start_core_on_launch(&config) {
-            if let Ok(status) =
-                current_core_status(Some(process_state.inner()), Some(config.port))
-            {
-                emit_core_status(&core_app, &status);
+            if let Ok(s) = current_core_status(Some(proc_state.inner()), Some(config.port)) {
+                emit_core_status(&core_app, &s);
             }
         }
-
-        let preserve_core = env::args_os().any(|arg| arg == "--preserve-core");
+        let preserve_core = env::args_os().any(|a| a == "--preserve-core");
         match auto_install_bundled_core_if_needed(&core_app, preserve_core) {
             Ok(true) => eprintln!("Automatically installed or upgraded to the CPA kernel version bundled with the application"),
             Ok(false) => {}
-            Err(error) => {
-                eprintln!("Failed to automatically install CPA offline kernel: {error}");
-                if runtime_update_ack.is_some() {
-                    process_state.set_starting(false);
-                    return;
-                }
-                if let Some(finalize_path) = in_place_finalize.as_ref() {
-                    process_state.set_starting(false);
-                    if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
-                        hooks.0.rollback_in_place_update(&core_app, finalize_path, &error);
-                    }
-                    return;
-                }
+            Err(e) => {
+                eprintln!("Failed to automatically install CPA offline kernel: {e}");
+                if abort_for_update(&e) { return; }
             }
         }
-
-        let adopted_process_ids = match adopt_existing_core_processes(
-            process_state.inner(),
-            &config,
-            preserve_core,
-        ) {
-            Ok(process_ids) => process_ids,
-            Err(error) => {
-                eprintln!("Failed to scan for and adopt the CPA kernel in the current directory: {error}");
-                Vec::new()
-            }
-        };
-        if !adopted_process_ids.is_empty() {
-            eprintln!(
-                "Adopted running CPA kernel in the current directory: PID {}",
-                adopted_process_ids
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
+        let adopted_pids = adopt_existing_core_processes(proc_state.inner(), &config, preserve_core).unwrap_or_else(|e| {
+            eprintln!("Failed to scan for and adopt the CPA kernel in the current directory: {e}");
+            Vec::new()
+        });
+        if !adopted_pids.is_empty() {
+            eprintln!("Adopted running CPA kernel in the current directory: PID {}", adopted_pids.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
         }
         drop(_guard);
-        if can_self_update
-            && runtime_update_ack.is_none()
-            && in_place_finalize.is_none()
-            && core_app
-                .try_state::<runtime::RegisteredUpdaterHooks>()
-                .is_some_and(|hooks| hooks.0.startup(&core_app))
+
+        if can_self_update && runtime_update_ack.is_none() && in_place_finalize.is_none()
+            && core_app.try_state::<runtime::RegisteredUpdaterHooks>().is_some_and(|h| h.0.startup(&core_app))
         {
             return;
         }
-        let Ok(_guard) = CORE_OPERATION_LOCK.lock() else {
-            return;
-        };
-        let Ok(config) = gui_config_state.snapshot() else {
-            process_state.set_starting(false);
-            return;
-        };
-        if process_state.managed_pid().is_none() && (switch_start || should_start_core_on_launch(&config)) {
-            let start_result = retry_core_operation(3, Duration::from_millis(400), || {
-                process_state.ensure_active()?;
-                start_core_process_inner(process_state.inner(), &config)
+        let Ok(_guard) = CORE_OPERATION_LOCK.lock() else { return; };
+        let Ok(config) = gui_state.snapshot() else { proc_state.set_starting(false); return; };
+        if proc_state.managed_pid().is_none() && (switch_start || should_start_core_on_launch(&config)) {
+            let start_res = retry_core_operation(3, Duration::from_millis(400), || {
+                proc_state.ensure_active()?;
+                start_core_process_inner(proc_state.inner(), &config)
             });
-            if let Err(error) = start_result {
-                eprintln!("Failed to automatically start CPA kernel: {error}");
-                if switch_start {
-                    process_state.recovery.halt(error.clone());
+            match start_res {
+                Err(e) => {
+                    eprintln!("Failed to automatically start CPA kernel: {e}");
+                    if switch_start { proc_state.recovery.halt(e.clone()); }
+                    if abort_for_update(&e) { return; }
                 }
-                if runtime_update_ack.is_some() {
-                    process_state.set_starting(false);
-                    return;
-                }
-                if let Some(finalize_path) = in_place_finalize.as_ref() {
-                    process_state.set_starting(false);
-                    if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
-                        hooks.0.rollback_in_place_update(&core_app, finalize_path, &error);
-                    }
-                    return;
-                }
-            } else if let Err(error) = gui_config_state.set_run_on_startup(true) {
-                eprintln!("Failed to save automatically started kernel state: {error}");
+                Ok(_) => if let Err(e) = gui_state.set_run_on_startup(true) {
+                    eprintln!("Failed to save automatically started kernel state: {e}");
+                },
             }
         }
-
-        process_state.set_starting(false);
-
-        if let Some(hooks) = core_app.try_state::<runtime::RegisteredLocalBridgeHooks>() {
-            hooks.0.restore(core_app.clone());
+        proc_state.set_starting(false);
+        if let Some(h) = core_app.try_state::<runtime::RegisteredLocalBridgeHooks>() { h.0.restore(core_app.clone()); }
+        if let Some(h) = core_app.try_state::<runtime::RegisteredReverseProxyHooks>() { h.0.restore(core_app.clone()); }
+        if let Ok(s) = current_core_status(Some(proc_state.inner()), Some(config.port)) {
+            emit_core_status(&core_app, &s);
         }
-
-        if let Some(hooks) = core_app.try_state::<runtime::RegisteredReverseProxyHooks>() {
-            hooks.0.restore(core_app.clone());
-        }
-
-        if let Ok(status) =
-            current_core_status(Some(process_state.inner()), Some(config.port))
-        {
-            emit_core_status(&core_app, &status);
-        }
-        if let Some(ack_path) = runtime_update_ack.as_ref() {
-            let core_expected =
-                !adopted_process_ids.is_empty() || should_start_core_on_launch(&config);
-            if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
-                if let Err(error) = hooks.0.acknowledge_runtime(
-                    ack_path,
-                    process_state.inner(),
-                    &config,
-                    core_expected,
-                ) {
-                    eprintln!("Application update runtime acceptance failed: {error}");
+        let core_expected = !adopted_pids.is_empty() || should_start_core_on_launch(&config);
+        if let Some(h) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
+            if let Some(ack) = runtime_update_ack.as_ref() {
+                if let Err(e) = h.0.acknowledge_runtime(ack, proc_state.inner(), &config, core_expected) {
+                    eprintln!("Application update runtime acceptance failed: {e}");
                     return;
                 }
             }
-        }
-        if let Some(finalize_path) = in_place_finalize.as_ref() {
-            let core_expected =
-                !adopted_process_ids.is_empty() || should_start_core_on_launch(&config);
-            if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
-                if let Err(error) = hooks.0.finalize_in_place_update(
-                    &core_app,
-                    finalize_path,
-                    process_state.inner(),
-                    &config,
-                    core_expected,
-                ) {
-                    eprintln!("Application update runtime acceptance failed: {error}");
-                    hooks.0.rollback_in_place_update(&core_app, finalize_path, &error);
+            if let Some(fin) = in_place_finalize.as_ref() {
+                if let Err(e) = h.0.finalize_in_place_update(&core_app, fin, proc_state.inner(), &config, core_expected) {
+                    eprintln!("Application update runtime acceptance failed: {e}");
+                    h.0.rollback_in_place_update(&core_app, fin, &e);
                     return;
                 }
             }
-        }
-        if can_self_update {
-            if let Some(hooks) = core_app.try_state::<runtime::RegisteredUpdaterHooks>() {
-                hooks.0.spawn_background(core_app.clone());
-            }
+            if can_self_update { h.0.spawn_background(core_app.clone()); }
         }
     });
 }
 
-/// Gracefully shuts down all managed core background services and releases the instance lock.
 pub fn shutdown_core_services(app: &AppHandle, remote_launch: bool) {
     if remote_launch {
-        if let Some(hooks) = app.try_state::<runtime::RegisteredUsageHooks>() {
-            hooks.0.stop_collector(app);
-        }
+        if let Some(h) = app.try_state::<runtime::RegisteredUsageHooks>() { h.0.stop_collector(app); }
         app.state::<AppInstanceGuardState>().release();
         return;
     }
     let process_state = app.state::<CoreProcessState>();
     process_state.shutting_down.store(true, Ordering::Release);
     process_state.recovery.cancel();
-    if let Some(hooks) = app.try_state::<runtime::RegisteredLocalBridgeHooks>() {
-        hooks.0.shutdown(app);
-    }
+    if let Some(h) = app.try_state::<runtime::RegisteredLocalBridgeHooks>() { h.0.shutdown(app); }
     app.state::<CoreDownloadState>().cancel();
-    if let Some(hooks) = app.try_state::<runtime::RegisteredUpdaterHooks>() {
-        hooks.0.shutdown(app);
-    }
-    if let Some(hooks) = app.try_state::<runtime::RegisteredUsageHooks>() {
-        hooks.0.stop_collector(app);
-    }
-    if let Some(hooks) = app.try_state::<runtime::RegisteredAgentHooks>() {
-        hooks.0.shutdown(app);
-    }
+    if let Some(h) = app.try_state::<runtime::RegisteredUpdaterHooks>() { h.0.shutdown(app); }
+    if let Some(h) = app.try_state::<runtime::RegisteredUsageHooks>() { h.0.stop_collector(app); }
+    if let Some(h) = app.try_state::<runtime::RegisteredAgentHooks>() { h.0.shutdown(app); }
     if !process_state.shutdown_complete.load(Ordering::Acquire) {
-        let _guard = CORE_OPERATION_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let gui_config_state = app.state::<GuiConfigState>();
+        let _guard = CORE_OPERATION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if !process_state.remote_selected.load(Ordering::Acquire) {
-            shutdown_managed_core(process_state.inner(), gui_config_state.inner());
+            shutdown_managed_core(process_state.inner(), app.state::<GuiConfigState>().inner());
         }
         process_state.shutdown_complete.store(true, Ordering::Release);
     }
     app.state::<AppInstanceGuardState>().release();
 }
 
-/// Returns the local CPA core origin and authorization header for same-origin
-/// WebUI plugin reverse proxying.
 pub fn local_core_proxy_target(app: &AppHandle) -> Result<(String, Option<String>, bool), String> {
     let config = app.state::<GuiConfigState>().snapshot()?;
     let tls_enabled = current_core_tls_settings()?.enabled;
-    let origin = core_origin(&config.host, config.port, tls_enabled);
-    let auth = management_authorization(&config).ok();
-    Ok((origin, auth, tls_enabled))
+    Ok((core_origin(&config.host, config.port, tls_enabled), management_authorization(&config).ok(), tls_enabled))
 }
 
 pub use ecpa_runtime::unique_test_temp_path;

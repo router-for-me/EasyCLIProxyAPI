@@ -1,10 +1,12 @@
+use super::aliases::{
+    edit_yaml_doc, ensure_oauth_channel_models_mut, for_each_provider_models,
+    oauth_channel_models_mut, parse_yaml_doc, provider_models, provider_models_mut,
+    rewrite_payload_sections, set_str, yaml_root, yaml_root_mut, yaml_str,
+};
 use super::*;
+use serde_norway::{Mapping as YamlMap, Value as Yaml};
 
-struct EditableModelAlias {
-    source: ResolvedThinkingAliasSource,
-    value: serde_norway::Value,
-    model_index: usize,
-}
+struct EditableModelAlias { source: ResolvedThinkingAliasSource, value: Yaml, model_index: usize }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,241 +17,105 @@ pub struct ModelAliasEditContext {
     pub service_tier: Option<String>,
 }
 
-// Used by backup/template comparisons, not as an alias editor version lock.
 pub fn model_alias_config_revision(content: &str) -> Result<String, String> {
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let mut value = serde_json::to_value(document).map_err(|error| error.to_string())?;
-    let root = value
-        .as_object_mut()
-        .ok_or("Kernel configuration root must be a YAML mapping")?;
-    if root
-        .get("oauth-model-alias")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|aliases| aliases.is_empty())
-    {
+    let mut value = serde_json::to_value(parse_yaml_doc(content)?).map_err(|e| e.to_string())?;
+    let root = value.as_object_mut().ok_or("Kernel configuration root must be a YAML mapping")?;
+    if root.get("oauth-model-alias").and_then(serde_json::Value::as_object).is_some_and(|a| a.is_empty()) {
         root.remove("oauth-model-alias");
     }
     value.sort_all_objects();
-    Ok(sha256_bytes(
-        serde_json::to_string(&value)
-            .map_err(|error| error.to_string())?
-            .as_bytes(),
-    ))
+    Ok(sha256_bytes(serde_json::to_string(&value).map_err(|e| e.to_string())?.as_bytes()))
 }
 
 #[cfg(test)]
-pub fn model_alias_edit_context(
-    content: &str,
-    alias: &str,
-    definitions: &[OAuthModelDefinitions],
-) -> Result<ModelAliasEditContext, String> {
+pub fn model_alias_edit_context(content: &str, alias: &str, definitions: &[OAuthModelDefinitions]) -> Result<ModelAliasEditContext, String> {
     model_alias_edit_context_for_mapping(content, alias, definitions, None)
 }
 
 pub fn model_alias_edit_context_for_mapping(
-    content: &str,
-    alias: &str,
-    definitions: &[OAuthModelDefinitions],
-    entry: Option<&ThinkingAliasEntry>,
+    content: &str, alias: &str, definitions: &[OAuthModelDefinitions], entry: Option<&ThinkingAliasEntry>,
 ) -> Result<ModelAliasEditContext, String> {
     let source = resolve_model_alias_edit_source_for_mapping(content, alias, definitions, entry)?.source;
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| error.to_string())?;
-    let root = document
-        .as_mapping()
-        .ok_or("Kernel configuration root must be a YAML mapping")?;
+    let doc = serde_norway::from_str::<Yaml>(content).map_err(|e| e.to_string())?;
+    let root = yaml_root(&doc)?;
+    let service_tier = find_speed_alias_service_tier(root, alias, &source.protocol);
     Ok(ModelAliasEditContext {
         effort: find_thinking_alias_effort(root, alias, &source.protocol),
-        fast: find_speed_alias_service_tier(root, alias, &source.protocol).as_deref()
-            == Some("priority"),
-        service_tier: find_speed_alias_service_tier(root, alias, &source.protocol),
+        fast: service_tier.as_deref() == Some("priority"),
+        service_tier,
         source,
     })
 }
 
-pub fn model_alias_edit_source_id(alias: &str) -> String {
-    format!("alias-edit:{}", alias.to_ascii_lowercase())
+pub fn model_alias_edit_source_id(alias: &str) -> String { format!("alias-edit:{}", alias.to_ascii_lowercase()) }
+
+fn editable_entry(
+    alias: &str, model: &Yaml, upstream: String, display_name: Option<String>,
+    provider: String, kind: String, protocol: String, reasoning_levels: Vec<String>,
+    location: ThinkingAliasSourceLocation, model_index: usize,
+) -> EditableModelAlias {
+    EditableModelAlias {
+        source: ResolvedThinkingAliasSource {
+            source: ThinkingAliasSource { id: model_alias_edit_source_id(alias), model: upstream, display_name, provider, kind, protocol, reasoning_levels },
+            location,
+        },
+        value: model.clone(),
+        model_index,
+    }
 }
 
-fn config_provider_models<'a>(
-    root: &'a serde_norway::Mapping,
-    section: &str,
-    provider_index: usize,
-) -> Option<&'a Vec<serde_norway::Value>> {
-    yaml_mapping_value(root, section)?
-        .as_sequence()?
-        .get(provider_index)?
-        .as_mapping()
-        .and_then(|provider| yaml_mapping_value(provider, "models"))?
-        .as_sequence()
-}
-
-fn config_provider_models_mut<'a>(
-    root: &'a mut serde_norway::Mapping,
-    section: &str,
-    provider_index: usize,
-) -> Option<&'a mut Vec<serde_norway::Value>> {
-    yaml_mapping_value_mut(root, section)?
-        .as_sequence_mut()?
-        .get_mut(provider_index)?
-        .as_mapping_mut()
-        .and_then(|provider| yaml_mapping_value_mut(provider, "models"))?
-        .as_sequence_mut()
-}
-
-fn editable_model_alias_for_mapping(
-    root: &serde_norway::Mapping,
-    alias: &str,
-    entry: Option<&ThinkingAliasEntry>,
-) -> Result<EditableModelAlias, String> {
+fn editable_model_alias_for_mapping(root: &YamlMap, alias: &str, entry: Option<&ThinkingAliasEntry>) -> Result<EditableModelAlias, String> {
     if let Some(entry) = entry {
-        let position = &entry.position;
-        let (models, location, provider, kind, protocol) = if position.section == "oauth-model-alias" {
-            let channel = entry.oauth_channel.as_deref()
-                .ok_or("Unknown OAuth alias channel")?;
+        let pos = &entry.position;
+        let (models, location, provider, kind, protocol) = if pos.section == "oauth-model-alias" {
+            let channel = entry.oauth_channel.as_deref().ok_or("Unknown OAuth alias channel")?;
             let (provider, kind, protocol) = oauth_alias_channel_details(channel);
-            let models = root.get("oauth-model-alias")
-                .and_then(|channels| channels.get(channel));
-            (models, ThinkingAliasSourceLocation::Oauth {
-                channel: channel.to_string(), force_mapping: oauth_alias_force_mapping(root, channel),
-            }, provider, kind, protocol)
+            let loc = ThinkingAliasSourceLocation::Oauth { channel: channel.into(), force_mapping: oauth_alias_force_mapping(root, channel) };
+            (root.get("oauth-model-alias").and_then(|c| c.get(channel)), loc, provider, kind, protocol)
         } else {
-            let (section, fallback, kind, protocol) = CONFIG_ALIAS_PROVIDERS
-                .into_iter()
-                .find(|(section, ..)| *section == position.section)
-                .ok_or("Unknown model alias section")?;
-            let provider_index = position.provider_index.ok_or("Missing alias provider position")?;
-            let provider = root.get(section)
-                .and_then(serde_norway::Value::as_sequence)
-                .and_then(|providers| providers.get(provider_index))
-                .and_then(serde_norway::Value::as_mapping)
-                .ok_or("Alias provider no longer exists")?;
-            (provider.get("models"), ThinkingAliasSourceLocation::ConfigModel {
-                section, provider_index, model_index: position.model_index,
-            }, thinking_alias_provider_name(provider, fallback, provider_index), kind.into(), protocol.into())
+            let (section, fallback, kind, protocol) = CONFIG_ALIAS_PROVIDERS.into_iter().find(|(s, ..)| *s == pos.section).ok_or("Unknown model alias section")?;
+            let pi = pos.provider_index.ok_or("Missing alias provider position")?;
+            let pmap = root.get(section).and_then(Yaml::as_sequence).and_then(|p| p.get(pi)).and_then(Yaml::as_mapping).ok_or("Alias provider no longer exists")?;
+            let loc = ThinkingAliasSourceLocation::ConfigModel { section, provider_index: pi, model_index: pos.model_index };
+            (pmap.get("models"), loc, thinking_alias_provider_name(pmap, fallback, pi), kind.into(), protocol.into())
         };
-        let model_list = models.and_then(serde_norway::Value::as_sequence)
-            .ok_or("Alias model list no longer exists")?;
-        let matches_entry = |model: &serde_norway::Value| {
-            configured_model_identity(model)
-                .is_some_and(|(upstream, client, _)| upstream == entry.source_model && client == entry.alias)
+        let list = models.and_then(Yaml::as_sequence).ok_or("Alias model list no longer exists")?;
+        let matches = |m: &Yaml| configured_model_identity(m).is_some_and(|(u, c, _)| u == entry.source_model && c == entry.alias);
+        let mi = if list.get(pos.model_index).is_some_and(matches) { pos.model_index } else {
+            list.iter().position(matches).ok_or("Alias row moved or changed. Refresh the list and select it again")?
         };
-        let model_index = if model_list.get(position.model_index).is_some_and(matches_entry) {
-            position.model_index
-        } else {
-            model_list.iter().position(matches_entry)
-                .ok_or("Alias row moved or changed. Refresh the list and select it again")?
-        };
-        let model = &model_list[model_index];
+        let model = &list[mi];
         let location = match location {
-            ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } =>
-                ThinkingAliasSourceLocation::ConfigModel { section, provider_index, model_index },
+            ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => ThinkingAliasSourceLocation::ConfigModel { section, provider_index, model_index: mi },
             other => other,
         };
-        let (upstream, _client, display_name) = configured_model_identity(model)
-            .ok_or("Invalid model alias record")?;
-        return Ok(EditableModelAlias {
-            source: ResolvedThinkingAliasSource {
-                source: ThinkingAliasSource {
-                    id: model_alias_edit_source_id(alias), model: upstream, display_name,
-                    provider, kind, reasoning_levels: configured_model_reasoning_levels(model, &protocol), protocol,
-                }, location,
-            }, value: model.clone(), model_index,
-        });
+        let (up, _, disp) = configured_model_identity(model).ok_or("Invalid model alias record")?;
+        let levels = configured_model_reasoning_levels(model, &protocol);
+        return Ok(editable_entry(alias, model, up, disp, provider, kind, protocol, levels, location, mi));
     }
-    let mut matches = Vec::new();
-    let mut matching_names = 0;
-    for (section, provider, kind, protocol) in CONFIG_ALIAS_PROVIDERS {
-        let Some(providers) = yaml_mapping_value(root, section) else {
-            continue;
-        };
-        let providers = providers
-            .as_sequence()
-            .ok_or_else(|| format!("{section} must be an array"))?;
-        for (provider_index, value) in providers.iter().enumerate() {
-            let Some(value) = value.as_mapping() else { continue };
-            let Some(models) = yaml_mapping_value(value, "models") else { continue };
-            let models = models
-                .as_sequence()
-                .ok_or_else(|| format!("{section}.models must be an array"))?;
-            for (model_index, model) in models.iter().enumerate() {
-                let Some((upstream, client, display_name)) = configured_model_identity(model) else {
-                    continue;
-                };
-                if !client.eq_ignore_ascii_case(alias) {
-                    continue;
-                }
-                matching_names += 1;
-                if upstream == client {
-                    continue;
-                }
-                let provider_name = thinking_alias_provider_name(value, provider, provider_index);
-                matches.push(EditableModelAlias {
-                    source: ResolvedThinkingAliasSource {
-                        source: ThinkingAliasSource {
-                            id: model_alias_edit_source_id(alias),
-                            model: upstream,
-                            display_name,
-                            provider: provider_name,
-                            kind: kind.to_string(),
-                            protocol: protocol.to_string(),
-                            reasoning_levels: configured_model_reasoning_levels(model, protocol),
-                        },
-                        location: ThinkingAliasSourceLocation::ConfigModel {
-                            section,
-                            provider_index,
-                            model_index,
-                        },
-                    },
-                    value: model.clone(),
-                    model_index,
-                });
-            }
-        }
+
+    let (mut matches, mut matching_names) = (Vec::new(), 0usize);
+    for (section, fallback, kind, protocol) in CONFIG_ALIAS_PROVIDERS {
+        for_each_provider_models(root, section, |pi, pmap, mi, model| {
+            let Some((up, cl, disp)) = configured_model_identity(model) else { return };
+            if !cl.eq_ignore_ascii_case(alias) { return; }
+            matching_names += 1;
+            if up == cl { return; }
+            let loc = ThinkingAliasSourceLocation::ConfigModel { section, provider_index: pi, model_index: mi };
+            matches.push(editable_entry(alias, model, up, disp, thinking_alias_provider_name(pmap, fallback, pi), kind.into(), protocol.into(), configured_model_reasoning_levels(model, protocol), loc, mi));
+        })?;
     }
-    if let Some(channels) = yaml_mapping_value(root, "oauth-model-alias") {
-        let channels = channels
-            .as_mapping()
-            .ok_or("oauth-model-alias must be a YAML mapping")?;
-        for (channel_name, models) in channels {
-            let models = models
-                .as_sequence()
-                .ok_or("oauth-model-alias channel configuration must be an array")?;
-            for (model_index, model) in models.iter().enumerate() {
-                let Some((upstream, client, display_name)) = configured_model_identity(model) else {
-                    continue;
-                };
-                if !client.eq_ignore_ascii_case(alias) {
-                    continue;
-                }
+    if let Some(channels) = root.get("oauth-model-alias") {
+        for (ch_name, models) in channels.as_mapping().ok_or("oauth-model-alias must be a YAML mapping")? {
+            for (mi, model) in models.as_sequence().ok_or("oauth-model-alias channel configuration must be an array")?.iter().enumerate() {
+                let Some((up, cl, disp)) = configured_model_identity(model) else { continue };
+                if !cl.eq_ignore_ascii_case(alias) { continue; }
                 matching_names += 1;
-                if upstream == client {
-                    continue;
-                }
-                let channel = channel_name
-                    .as_str()
-                    .ok_or("Editing model aliases for this OAuth channel is not supported yet")?;
-                let (provider, kind, protocol) = oauth_alias_channel_details(channel);
-                matches.push(EditableModelAlias {
-                    source: ResolvedThinkingAliasSource {
-                        source: ThinkingAliasSource {
-                            id: model_alias_edit_source_id(alias),
-                            model: upstream,
-                            display_name,
-                            provider,
-                            kind,
-                            protocol,
-                            reasoning_levels: Vec::new(),
-                        },
-                        location: ThinkingAliasSourceLocation::Oauth {
-                            channel: channel.to_string(),
-                            force_mapping: oauth_alias_force_mapping(root, channel),
-                        },
-                    },
-                    value: model.clone(),
-                    model_index,
-                });
+                if up == cl { continue; }
+                let ch = ch_name.as_str().ok_or("Editing model aliases for this OAuth channel is not supported yet")?;
+                let (provider, kind, protocol) = oauth_alias_channel_details(ch);
+                let loc = ThinkingAliasSourceLocation::Oauth { channel: ch.into(), force_mapping: oauth_alias_force_mapping(root, ch) };
+                matches.push(editable_entry(alias, model, up, disp, provider, kind, protocol, Vec::new(), loc, mi));
             }
         }
     }
@@ -260,235 +126,105 @@ fn editable_model_alias_for_mapping(
 }
 
 #[doc(hidden)]
-pub fn resolve_model_alias_edit_source(
-    content: &str,
-    alias: &str,
-    definitions: &[OAuthModelDefinitions],
-) -> Result<ResolvedThinkingAliasSource, String> {
+pub fn resolve_model_alias_edit_source(content: &str, alias: &str, definitions: &[OAuthModelDefinitions]) -> Result<ResolvedThinkingAliasSource, String> {
     resolve_model_alias_edit_source_for_mapping(content, alias, definitions, None)
 }
 
 pub fn resolve_model_alias_edit_source_for_mapping(
-    content: &str,
-    alias: &str,
-    definitions: &[OAuthModelDefinitions],
-    entry: Option<&ThinkingAliasEntry>,
+    content: &str, alias: &str, definitions: &[OAuthModelDefinitions], entry: Option<&ThinkingAliasEntry>,
 ) -> Result<ResolvedThinkingAliasSource, String> {
-    let document = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = document
-        .as_mapping()
-        .ok_or("Kernel configuration root must be a YAML mapping")?;
+    let doc = parse_yaml_doc(content)?;
+    let root = yaml_root(&doc)?;
     let mut source = editable_model_alias_for_mapping(root, alias, entry)?.source;
     if let ThinkingAliasSourceLocation::Oauth { channel, .. } = &source.location {
-        if let Some(model) = definitions
-            .iter()
-            .filter(|set| &set.channel == channel
-                && oauth_alias_channel(channel).map(|details| details.supports_reasoning).unwrap_or(true))
-            .flat_map(|set| &set.models)
-            .find(|model| model.id.eq_ignore_ascii_case(&source.source.model))
+        if let Some(m) = definitions.iter()
+            .filter(|s| &s.channel == channel && oauth_alias_channel(channel).map(|d| d.supports_reasoning).unwrap_or(true))
+            .flat_map(|s| &s.models).find(|m| m.id.eq_ignore_ascii_case(&source.source.model))
         {
-            source.source.reasoning_levels = model.reasoning_levels.clone();
+            source.source.reasoning_levels = m.reasoning_levels.clone();
         }
     }
     if let Some(effort) = find_thinking_alias_effort(root, alias, &source.source.protocol) {
-        if !source.source.reasoning_levels.contains(&effort) {
-            source.source.reasoning_levels.push(effort);
-        }
+        if !source.source.reasoning_levels.contains(&effort) { source.source.reasoning_levels.push(effort); }
     }
     Ok(source)
 }
 
 #[doc(hidden)]
-pub fn edit_model_alias_in_yaml(
-    content: &str,
-    original_alias: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-    effort: &str,
-    fast: bool,
-) -> Result<String, String> {
+pub fn edit_model_alias_in_yaml(content: &str, original_alias: &str, source: &ResolvedThinkingAliasSource, alias: &str, effort: &str, fast: bool) -> Result<String, String> {
     edit_model_alias_in_yaml_for_mapping(content, original_alias, source, alias, effort, fast, None)
 }
-
 #[doc(hidden)]
-pub fn edit_model_alias_in_yaml_for_mapping(
-    content: &str,
-    original_alias: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-    effort: &str,
-    fast: bool,
-    entry: Option<&ThinkingAliasEntry>,
-) -> Result<String, String> {
+pub fn edit_model_alias_in_yaml_for_mapping(content: &str, original_alias: &str, source: &ResolvedThinkingAliasSource, alias: &str, effort: &str, fast: bool, entry: Option<&ThinkingAliasEntry>) -> Result<String, String> {
     edit_model_alias_with_tier_in_yaml_for_mapping(content, original_alias, source, alias, effort, fast.then_some("priority"), entry)
 }
 
 pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
-    content: &str,
-    original_alias: &str,
-    source: &ResolvedThinkingAliasSource,
-    alias: &str,
-    effort: &str,
-    service_tier: Option<&str>,
-    entry: Option<&ThinkingAliasEntry>,
+    content: &str, original_alias: &str, source: &ResolvedThinkingAliasSource,
+    alias: &str, effort: &str, service_tier: Option<&str>, entry: Option<&ThinkingAliasEntry>,
 ) -> Result<String, String> {
     validate_alias_service_tier(service_tier)?;
-    let fast = service_tier.is_some();
-    if fast && !alias_source_supports_fast(source) {
+    if service_tier.is_some() && !alias_source_supports_fast(source) {
         return Err("Fast supports only OpenAI-compatible API, Codex API, or Codex OAuth model sources".to_string());
     }
-    let mut updated = serde_norway::from_str::<serde_norway::Value>(content)
-        .map_err(|error| format!("Failed to parse kernel YAML configuration: {error}"))?;
-    let root = updated
-        .as_mapping_mut()
-        .ok_or("Kernel configuration root must be a YAML mapping")?;
-    let original = editable_model_alias_for_mapping(root, original_alias, entry)?;
-    let mut replacement = match &source.location {
-        ThinkingAliasSourceLocation::ConfigModel {
-            section,
-            provider_index,
-            model_index,
-        } => {
-            let model = config_provider_models(root, section, *provider_index)
-                .and_then(|models| models.get(*model_index))
-                .ok_or("Source model configuration changed. Refresh and try again")?;
-            let (upstream, _, _) = configured_model_identity(model).ok_or("Invalid source model configuration format")?;
-            let same_model = matches!(&original.source.location,
-                ThinkingAliasSourceLocation::ConfigModel { section: old_section, provider_index: old_provider, .. }
-                if old_section == section && old_provider == provider_index)
-                && original.source.source.model == upstream;
-            let mut mapping = if same_model {
-                original.value.as_mapping().cloned()
-            } else {
-                model.as_mapping().cloned()
+    edit_yaml_doc(content, |root| {
+        let original = editable_model_alias_for_mapping(root, original_alias, entry)?;
+        let mut replacement = match &source.location {
+            ThinkingAliasSourceLocation::ConfigModel { section, provider_index, model_index } => {
+                let model = provider_models(root, section, *provider_index).and_then(|m| m.get(*model_index))
+                    .ok_or("Source model configuration changed. Refresh and try again")?;
+                let (up, _, _) = configured_model_identity(model).ok_or("Invalid source model configuration format")?;
+                let same = matches!(&original.source.location, ThinkingAliasSourceLocation::ConfigModel { section: os, provider_index: op, .. } if os == section && op == provider_index)
+                    && original.source.source.model == up;
+                let mut map = if same { original.value.as_mapping() } else { model.as_mapping() }.cloned().unwrap_or_default();
+                set_str(&mut map, "name", up);
+                map
             }
-            .unwrap_or_default();
-            mapping.insert(yaml_key("name"), serde_norway::Value::String(upstream));
-            mapping
-        }
-        ThinkingAliasSourceLocation::Oauth {
-            channel,
-            force_mapping,
-        } => {
-            let same_channel = matches!(&original.source.location,
-                ThinkingAliasSourceLocation::Oauth { channel: old_channel, .. } if old_channel == channel);
-            let mut mapping = if same_channel {
-                original.value.as_mapping().cloned().unwrap_or_default()
-            } else {
-                serde_norway::Mapping::new()
-            };
-            mapping.insert(
-                yaml_key("name"),
-                serde_norway::Value::String(source.source.model.clone()),
-            );
-            if !same_channel {
-                mapping.insert(yaml_key("fork"), serde_norway::Value::Bool(true));
-                if *force_mapping {
-                    mapping.insert(yaml_key("force-mapping"), serde_norway::Value::Bool(true));
+            ThinkingAliasSourceLocation::Oauth { channel, force_mapping } => {
+                let same = matches!(&original.source.location, ThinkingAliasSourceLocation::Oauth { channel: oc, .. } if oc == channel);
+                let mut map = if same { original.value.as_mapping().cloned().unwrap_or_default() } else { YamlMap::new() };
+                set_str(&mut map, "name", &source.source.model);
+                if !same {
+                    map.insert(yaml_key("fork"), Yaml::Bool(true));
+                    if *force_mapping { map.insert(yaml_key("force-mapping"), Yaml::Bool(true)); }
                 }
+                map
             }
-            mapping
+        };
+        set_str(&mut replacement, "alias", alias);
+        let same_group = match (&original.source.location, &source.location) {
+            (ThinkingAliasSourceLocation::ConfigModel { section: a, provider_index: ai, .. }, ThinkingAliasSourceLocation::ConfigModel { section: b, provider_index: bi, .. }) => a == b && ai == bi,
+            (ThinkingAliasSourceLocation::Oauth { channel: a, .. }, ThinkingAliasSourceLocation::Oauth { channel: b, .. }) => a == b,
+            _ => false,
+        };
+        let orig_proto = &original.source.source.protocol;
+        let payload_edit = AliasPayloadEdit {
+            source: &source.source, effort, service_tier,
+            change_effort: find_thinking_alias_effort(root, original_alias, orig_proto).as_deref().unwrap_or("") != effort,
+            change_fast: find_speed_alias_service_tier(root, original_alias, orig_proto).as_deref().filter(|t| matches!(*t, "priority" | "ultrafast")) != service_tier,
+        };
+        if same_group && original.value.as_mapping() == Some(&replacement) && orig_proto == &source.source.protocol && !payload_edit.change_effort && !payload_edit.change_fast {
+            return Ok(false);
         }
-    };
-    replacement.insert(
-        yaml_key("alias"),
-        serde_norway::Value::String(alias.to_string()),
-    );
-    let same_group = match (&original.source.location, &source.location) {
-        (
-            ThinkingAliasSourceLocation::ConfigModel {
-                section: a,
-                provider_index: ai,
-                ..
-            },
-            ThinkingAliasSourceLocation::ConfigModel {
-                section: b,
-                provider_index: bi,
-                ..
-            },
-        ) => a == b && ai == bi,
-        (
-            ThinkingAliasSourceLocation::Oauth { channel: a, .. },
-            ThinkingAliasSourceLocation::Oauth { channel: b, .. },
-        ) => a == b,
-        _ => false,
-    };
-    let payload_edit = AliasPayloadEdit {
-        source: &source.source,
-        effort,
-        service_tier,
-        change_effort: find_thinking_alias_effort(
-            root,
-            original_alias,
-            &original.source.source.protocol,
-        )
-        .as_deref()
-        .unwrap_or("")
-            != effort,
-        change_fast: find_speed_alias_service_tier(
-            root,
-            original_alias,
-            &original.source.source.protocol,
-        )
-        .as_deref()
-        .filter(|tier| matches!(*tier, "priority" | "ultrafast"))
-            != service_tier,
-    };
-    if same_group
-        && original.value.as_mapping() == Some(&replacement)
-        && original.source.source.protocol == source.source.protocol
-        && !payload_edit.change_effort
-        && !payload_edit.change_fast
-    {
-        return Ok(content.to_string());
-    }
-    if !same_group {
-        remove_editable_model_alias(root, &original)?;
-    }
-    let models = match &source.location {
-        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => {
-            config_provider_models_mut(root, section, *provider_index)
-                .ok_or("Model provider changed. Refresh and try again")?
+        if !same_group { remove_editable_model_alias(root, &original)?; }
+        let models = match &source.location {
+            ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => provider_models_mut(root, section, *provider_index).ok_or("Model provider changed. Refresh and try again")?,
+            ThinkingAliasSourceLocation::Oauth { channel, .. } => ensure_oauth_channel_models_mut(root, channel)?,
+        };
+        if same_group {
+            *models.get_mut(original.model_index).ok_or("Original alias changed. Refresh and try again")? = Yaml::Mapping(replacement);
+        } else {
+            models.push(Yaml::Mapping(replacement));
         }
-        ThinkingAliasSourceLocation::Oauth { channel, .. } => root
-            .entry(yaml_key("oauth-model-alias"))
-            .or_insert_with(|| serde_norway::Value::Mapping(Default::default()))
-            .as_mapping_mut()
-            .ok_or("oauth-model-alias must be a YAML mapping")?
-            .entry(yaml_key(channel))
-            .or_insert_with(|| serde_norway::Value::Sequence(Vec::new()))
-            .as_sequence_mut()
-            .ok_or("oauth-model-alias channel configuration must be an array")?,
-    };
-    if same_group {
-        let model = models
-            .get_mut(original.model_index)
-            .ok_or("Original alias changed. Refresh and try again")?;
-        *model = serde_norway::Value::Mapping(replacement);
-    } else {
-        models.push(serde_norway::Value::Mapping(replacement));
-    }
-    edit_alias_payload(
-        root,
-        original_alias,
-        &original.source.source.protocol,
-        alias,
-        &payload_edit,
-    )?;
-    render_updated_core_yaml(content, updated)
+        edit_alias_payload(root, original_alias, orig_proto, alias, &payload_edit)?;
+        Ok(true)
+    })
 }
 
-fn remove_editable_model_alias(root: &mut serde_norway::Mapping, original: &EditableModelAlias) -> Result<(), String> {
+fn remove_editable_model_alias(root: &mut YamlMap, original: &EditableModelAlias) -> Result<(), String> {
     let models = match &original.source.location {
-        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => {
-            config_provider_models_mut(root, section, *provider_index)
-        }
-        ThinkingAliasSourceLocation::Oauth { channel, .. } =>
-            yaml_mapping_value_mut(root, "oauth-model-alias")
-                .and_then(serde_norway::Value::as_mapping_mut)
-                .and_then(|channels| yaml_mapping_value_mut(channels, channel))
-                .and_then(serde_norway::Value::as_sequence_mut),
+        ThinkingAliasSourceLocation::ConfigModel { section, provider_index, .. } => provider_models_mut(root, section, *provider_index),
+        ThinkingAliasSourceLocation::Oauth { channel, .. } => oauth_channel_models_mut(root, channel),
     }.ok_or("Original alias changed. Refresh and try again")?;
     if original.model_index >= models.len() { return Err("Original alias changed. Refresh and try again".to_string()); }
     models.remove(original.model_index);
@@ -496,8 +232,8 @@ fn remove_editable_model_alias(root: &mut serde_norway::Mapping, original: &Edit
 }
 
 pub fn remove_model_alias_mapping_from_yaml(content: &str, alias: &str, entry: &ThinkingAliasEntry) -> Result<String, String> {
-    let mut updated = serde_norway::from_str::<serde_norway::Value>(content).map_err(|error| error.to_string())?;
-    let root = updated.as_mapping_mut().ok_or("Kernel configuration root must be a YAML mapping")?;
+    let mut updated: Yaml = serde_norway::from_str(content).map_err(|e| e.to_string())?;
+    let root = yaml_root_mut(&mut updated)?;
     let original = editable_model_alias_for_mapping(root, alias, Some(entry))?;
     remove_editable_model_alias(root, &original)?;
     let scope = AliasPayloadScope::after_removal(root, alias, None);
@@ -506,196 +242,84 @@ pub fn remove_model_alias_mapping_from_yaml(content: &str, alias: &str, entry: &
 }
 
 pub const ALIAS_EFFORT_KEYS: &[&str] = &[
-    "reasoning.effort",
-    "reasoning_effort",
-    "output_config.effort",
-    "generationConfig.thinkingConfig.thinkingLevel",
-    "thinking.effort",
-    "thinking.type",
+    "reasoning.effort", "reasoning_effort", "output_config.effort",
+    "generationConfig.thinkingConfig.thinkingLevel", "thinking.effort", "thinking.type",
 ];
 
-struct AliasPayloadEdit<'a> {
-    source: &'a ThinkingAliasSource,
-    effort: &'a str,
-    service_tier: Option<&'a str>,
-    change_effort: bool,
-    change_fast: bool,
-}
+struct AliasPayloadEdit<'a> { source: &'a ThinkingAliasSource, effort: &'a str, service_tier: Option<&'a str>, change_effort: bool, change_fast: bool }
 
-fn insert_alias_edit_params(
-    params: &mut serde_norway::Mapping,
-    replacement: serde_norway::Mapping,
-    raw: bool,
-) -> Result<(), String> {
-    for (key, value) in replacement {
-        let value = if raw {
-            serde_norway::Value::String(
-                serde_json::to_string(&value).map_err(|error| error.to_string())?,
-            )
-        } else {
-            value
-        };
-        params.insert(key, value);
+fn insert_alias_edit_params(params: &mut YamlMap, replacement: YamlMap, raw: bool) -> Result<(), String> {
+    for (k, v) in replacement {
+        params.insert(k, if raw { Yaml::String(serde_json::to_string(&v).map_err(|e| e.to_string())?) } else { v });
     }
     Ok(())
 }
 
-fn edit_alias_payload(
-    root: &mut serde_norway::Mapping,
-    original_alias: &str,
-    original_protocol: &str,
-    alias: &str,
-    edit: &AliasPayloadEdit<'_>,
-) -> Result<(), String> {
+fn edit_alias_payload(root: &mut YamlMap, original_alias: &str, original_protocol: &str, alias: &str, edit: &AliasPayloadEdit<'_>) -> Result<(), String> {
     let protocol = &edit.source.protocol;
     let remaining = AliasPayloadScope::after_removal(root, original_alias, None);
-    let mut found_effort = false;
-    let mut found_fast = false;
-    let payload = root
-        .entry(yaml_key("payload"))
-        .or_insert_with(|| serde_norway::Value::Mapping(Default::default()));
-    let payload = payload.as_mapping_mut().ok_or("payload must be a YAML mapping")?;
-    for section in [
-        "default",
-        "default-raw",
-        "override",
-        "override-raw",
-        "filter",
-    ] {
-        let Some(rules) = yaml_mapping_value_mut(payload, section) else {
-            continue;
-        };
-        let rules = rules
-            .as_sequence_mut()
-            .ok_or_else(|| format!("payload.{section} must be an array"))?;
-        let mut result = Vec::new();
-        for rule in rules.iter() {
-            let Some(mapping) = rule.as_mapping() else {
-                result.push(rule.clone());
-                continue;
-            };
-            let Some(models) = yaml_mapping_value(mapping, "models") else {
-                result.push(rule.clone());
-                continue;
-            };
-            let models = models.as_sequence().ok_or("payload.models must be an array")?;
-            let (mut target, others): (Vec<_>, Vec<_>) =
-                models.iter().cloned().partition(|model| {
-                    thinking_payload_model_matches(model, original_alias, original_protocol)
-                });
-            if target.is_empty() {
-                result.push(rule.clone());
-                continue;
-            }
-            // Rules still used by another mapping stay in their original order.
-            let retained: Vec<_> = if original_alias != alias || original_protocol != protocol {
-                target
-                    .iter()
-                    .filter(|model| !remaining.matches(model, original_alias))
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut others = others;
-            others.extend(retained.iter().cloned());
-            for model in &mut target {
-                let model = model
-                    .as_mapping_mut()
-                    .ok_or("payload.models entries must be mappings")?;
-                model.insert(
-                    yaml_key("name"),
-                    serde_norway::Value::String(alias.to_string()),
-                );
-                if (!retained.is_empty() && original_protocol != protocol)
-                    || yaml_mapping_value(model, "protocol")
-                    .and_then(serde_norway::Value::as_str)
-                    .is_some_and(|value| !value.trim().is_empty())
-                {
-                    model.insert(
-                        yaml_key("protocol"),
-                        serde_norway::Value::String(protocol.to_string()),
-                    );
-                }
-            }
-            let mut edited = mapping.clone();
-            edited.insert(yaml_key("models"), serde_norway::Value::Sequence(target));
-            let mut remove_target = false;
-            if matches!(section, "override" | "override-raw") {
-                if let Some(params) = yaml_mapping_value_mut(&mut edited, "params") {
-                    let params = params
-                        .as_mapping_mut()
-                        .ok_or("payload.override.params must be a mapping")?;
-                    let has_effort = ALIAS_EFFORT_KEYS.iter().any(|key| params.contains_key(*key));
-                    let has_fast = params.contains_key("service_tier");
-                    found_effort |= has_effort;
-                    found_fast |= has_fast;
-                    let raw = section == "override-raw";
-                    if has_effort && (edit.change_effort || original_protocol != protocol) {
-                        let effort = if edit.change_effort {
-                            edit.effort.to_string()
-                        } else {
-                            thinking_effort_from_params(params, original_protocol, raw).ok_or(
-                                "This rule's reasoning configuration cannot be converted. Adjust it in the configuration before switching model protocols",
-                            )?
-                        };
-                        for key in ALIAS_EFFORT_KEYS {
-                            params.remove(*key);
-                        }
-                        if !effort.is_empty() {
-                            let mut replacement = serde_norway::Mapping::new();
-                            insert_thinking_effort_params(&mut replacement, edit.source, &effort)?;
-                            insert_alias_edit_params(params, replacement, raw)?;
-                        }
+    let (mut found_effort, mut found_fast) = (false, false);
+    rewrite_payload_sections(root, &["default", "default-raw", "override", "override-raw", "filter"], |section, rule, result| {
+        let Some(mapping) = rule.as_mapping() else { result.push(rule.clone()); return Ok(()); };
+        let Some(models) = mapping.get("models") else { result.push(rule.clone()); return Ok(()); };
+        let (mut target, mut others): (Vec<_>, Vec<_>) = models.as_sequence().ok_or("payload.models must be an array")?.iter().cloned()
+            .partition(|m| thinking_payload_model_matches(m, original_alias, original_protocol));
+        if target.is_empty() { result.push(rule.clone()); return Ok(()); }
+        let retained: Vec<_> = if original_alias != alias || original_protocol != protocol {
+            target.iter().filter(|m| !remaining.matches(m, original_alias)).cloned().collect()
+        } else { Vec::new() };
+        others.extend(retained.iter().cloned());
+        for model in &mut target {
+            let model = model.as_mapping_mut().ok_or("payload.models entries must be mappings")?;
+            set_str(model, "name", alias);
+            if (!retained.is_empty() && original_protocol != protocol) || yaml_str(model, "protocol").is_some() { set_str(model, "protocol", protocol); }
+        }
+        let mut edited = mapping.clone();
+        edited.insert(yaml_key("models"), Yaml::Sequence(target));
+        let mut remove_target = false;
+        if matches!(section, "override" | "override-raw") {
+            if let Some(params) = edited.get_mut("params") {
+                let params = params.as_mapping_mut().ok_or("payload.override.params must be a mapping")?;
+                let (has_effort, has_fast, raw) = (ALIAS_EFFORT_KEYS.iter().any(|k| params.contains_key(*k)), params.contains_key("service_tier"), section == "override-raw");
+                found_effort |= has_effort;
+                found_fast |= has_fast;
+                if has_effort && (edit.change_effort || original_protocol != protocol) {
+                    let effort = if edit.change_effort { edit.effort.to_string() } else {
+                        thinking_effort_from_params(params, original_protocol, raw)
+                            .ok_or("This rule's reasoning configuration cannot be converted. Adjust it in the configuration before switching model protocols")?
+                    };
+                    for k in ALIAS_EFFORT_KEYS { params.remove(*k); }
+                    if !effort.is_empty() {
+                        let mut repl = YamlMap::new();
+                        insert_thinking_effort_params(&mut repl, edit.source, &effort)?;
+                        insert_alias_edit_params(params, repl, raw)?;
                     }
-                    if has_fast && edit.change_fast {
-                        params.remove("service_tier");
-                        if let Some(tier) = edit.service_tier {
-                            let replacement = serde_norway::Mapping::from_iter([(
-                                yaml_key("service_tier"),
-                                yaml_key(tier),
-                            )]);
-                            insert_alias_edit_params(params, replacement, raw)?;
-                        }
-                    }
-                    remove_target = params.is_empty();
                 }
-            }
-            let mut unchanged = mapping.clone();
-            unchanged.insert(yaml_key("models"), edited["models"].clone());
-            if !remove_target
-                && original_alias == alias
-                && original_protocol == protocol
-                && edited == unchanged
-            {
-                result.push(rule.clone());
-                continue;
-            }
-            if !others.is_empty() {
-                let mut shared = mapping.clone();
-                shared.insert(yaml_key("models"), serde_norway::Value::Sequence(others));
-                result.push(serde_norway::Value::Mapping(shared));
-            }
-            if !remove_target {
-                result.push(serde_norway::Value::Mapping(edited));
+                if has_fast && edit.change_fast {
+                    params.remove("service_tier");
+                    if let Some(tier) = edit.service_tier {
+                        insert_alias_edit_params(params, YamlMap::from_iter([(yaml_key("service_tier"), yaml_key(tier))]), raw)?;
+                    }
+                }
+                remove_target = params.is_empty();
             }
         }
-        *rules = result;
-        if rules.is_empty() {
-            payload.remove(section);
+        let mut unchanged = mapping.clone();
+        unchanged.insert(yaml_key("models"), edited["models"].clone());
+        if !remove_target && original_alias == alias && original_protocol == protocol && edited == unchanged {
+            result.push(rule.clone());
+            return Ok(());
         }
-    }
-    if payload.is_empty() {
-        root.remove("payload");
-    }
-    let mut params = serde_norway::Mapping::new();
-    if edit.change_effort && !found_effort && !edit.effort.is_empty() {
-        insert_thinking_effort_params(&mut params, edit.source, edit.effort)?;
-    }
-    if edit.change_fast && !found_fast {
-        if let Some(tier) = edit.service_tier {
-            params.insert(yaml_key("service_tier"), yaml_key(tier));
+        if !others.is_empty() {
+            let mut shared = mapping.clone();
+            shared.insert(yaml_key("models"), Yaml::Sequence(others));
+            result.push(Yaml::Mapping(shared));
         }
-    }
+        if !remove_target { result.push(Yaml::Mapping(edited)); }
+        Ok(())
+    })?;
+    let mut params = YamlMap::new();
+    if edit.change_effort && !found_effort && !edit.effort.is_empty() { insert_thinking_effort_params(&mut params, edit.source, edit.effort)?; }
+    if edit.change_fast && !found_fast { if let Some(tier) = edit.service_tier { set_str(&mut params, "service_tier", tier); } }
     append_alias_payload_override(root, alias, protocol, params)
 }

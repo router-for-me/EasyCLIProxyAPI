@@ -2,19 +2,15 @@
 // stored outside the webview so losing browser storage cannot silently turn it
 // off while the user is sharing their screen.
 
-fn read_preference(path: &std::path::Path) -> Result<Option<bool>, String> {
-    match std::fs::read(path) {
-        Ok(content) => serde_json::from_slice(&content)
-            .map(Some)
-            .map_err(|_| "Failed to parse privacy mode preference".to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("Failed to read privacy mode preference".to_string()),
-    }
+use crate::app_settings::{read_json_file_opt, write_json_file};
+use std::path::Path;
+
+fn read_preference(path: &Path) -> Result<Option<bool>, String> {
+    read_json_file_opt(path, "privacy mode preference")
 }
 
-fn write_preference(path: &std::path::Path, enabled: bool) -> Result<(), String> {
-    let content = serde_json::to_vec(&enabled).map_err(|error| error.to_string())?;
-    super::write_bytes_atomically(path, &content)
+fn write_preference(path: &Path, enabled: bool) -> Result<(), String> {
+    write_json_file(path, &enabled, false)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -33,11 +29,7 @@ mod tests {
 
     #[test]
     fn privacy_mode_survives_restart_and_rejects_invalid_values() {
-        let directory = std::env::temp_dir().join(format!(
-            "ezcpa-privacy-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let directory = crate::unique_test_temp_path("ezcpa-privacy");
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("privacy-mode.json");
         assert_eq!(read_preference(&path).unwrap(), None);
