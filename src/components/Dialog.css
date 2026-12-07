@@ -1,61 +1,17 @@
 @layer components {
-.config-dialog.config-dialog-md {
-  width: min(560px, 100%);
-}
-
-.config-dialog.config-dialog-lg {
-  width: min(720px, 100%);
-}
-
-.config-dialog.config-dialog-xl {
-  width: min(920px, 100%);
-}
-
-.config-dialog-heading-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
+.config-dialog.config-dialog-md { width: min(560px, 100%); }
+.config-dialog.config-dialog-lg { width: min(720px, 100%); }
+.config-dialog.config-dialog-xl { width: min(920px, 100%); }
+.config-dialog-heading-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .config-dialog-subtitle {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-meta);
-  font-weight: var(--font-weight-regular);
+  margin: 0; color: var(--text-tertiary); font-size: var(--font-size-meta); font-weight: var(--font-weight-regular);
   line-height: var(--line-height-body);
 }
-
-.config-dialog-heading-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.app-dialog.config-dialog-scrollable {
-  display: flex;
-  flex-direction: column;
-  max-height: min(86vh, 840px);
-  overflow: hidden;
-}
-
+.config-dialog-heading-controls { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.app-dialog.config-dialog-scrollable { display: flex; flex-direction: column; max-height: min(86vh, 840px); overflow: hidden; }
 .app-dialog.config-dialog-scrollable > .config-dialog-heading {
-  flex: none;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--dialog-divider-border, var(--color-border-subtle));
+  flex: none; padding-bottom: 12px; border-bottom: 1px solid var(--dialog-divider-border, var(--color-border-subtle));
 }
-
-.app-dialog.config-dialog-scrollable > .config-dialog-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding-block: 4px;
-}
-
-.app-dialog.config-dialog-scrollable > .config-dialog-actions {
-  flex: none;
-  padding-top: 12px;
-  border-top: 1px solid var(--dialog-divider-border, var(--color-border-subtle));
-}
+.app-dialog.config-dialog-scrollable > .config-dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-block: 4px; }
+.app-dialog.config-dialog-scrollable > .config-dialog-actions { flex: none; padding-top: 12px; border-top: 1px solid var(--dialog-divider-border, var(--color-border-subtle)); }
 }

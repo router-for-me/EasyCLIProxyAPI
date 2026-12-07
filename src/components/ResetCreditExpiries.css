@@ -1,58 +1,23 @@
 @layer components {
-.reset-credit-expiries {
-  width: 100%;
-  min-width: 0;
-  display: grid;
-  gap: 0;
-  color: var(--text-secondary);
-  font-size: var(--font-size-meta);
-}
+.reset-credit-expiries { width: 100%; min-width: 0; display: grid; gap: 0; color: var(--text-secondary); font-size: var(--font-size-meta); }
 .reset-credit-expiries ol { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.reset-credit-expiries li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 0;
-}
+.reset-credit-expiries li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 5px 0; }
 .reset-credit-expiries li:first-child { padding-top: 2px; }
 .reset-credit-expiries li:last-child { padding-bottom: 1px; }
 .reset-credit-expiries li + li { border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent); }
 .reset-credit-expiries li span { overflow-wrap: anywhere; }
-.reset-credit-expiry-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text-secondary);
-}
+.reset-credit-expiry-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-secondary); }
 .reset-credit-expiry-index {
-  display: inline-grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--border-color) 65%, var(--bg-card));
-  color: var(--text-secondary);
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  flex: none;
+  display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--border-color) 65%, var(--bg-card)); color: var(--text-secondary); font-style: normal;
+  font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; flex: none;
 }
 .reset-credit-expiry-time {
-  color: var(--text-primary);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  color: var(--text-primary); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; font-weight: 500;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .credential-quota-dense .reset-credit-expiries {
-  padding-top: 6px;
-  border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
-  font-size: 11px;
+  padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent); font-size: 11px;
   line-height: 1.4;
 }
-
 }

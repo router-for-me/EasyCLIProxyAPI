@@ -1,81 +1,20 @@
 @layer components {
-.auth-file-usage {
-  container: auth-file-usage / inline-size;
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.auth-file-usage-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 14px;
-}
-
-.auth-file-usage-metric {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  line-height: 1.3;
-}
-
-.auth-file-usage-metric small {
-  color: var(--text-tertiary);
-  font-size: 11px;
-  font-weight: 450;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.auth-file-usage-metric svg {
-  flex-shrink: 0;
-  color: var(--text-tertiary);
-}
-
-.auth-file-usage-metric.total svg {
-  color: var(--primary-color);
-}
-
-.auth-file-usage-metric.tokens svg {
-  color: var(--color-info);
-}
-
-.auth-file-usage-metric.cost svg {
-  color: var(--amber-text);
-}
-
-.auth-file-usage-metric.rate svg,
-.auth-file-usage-metric.success svg {
-  color: var(--success-color);
-}
-
-.auth-file-usage-metric.failure svg {
-  color: var(--failure-badge-text);
-}
-
+.auth-file-usage { container: auth-file-usage / inline-size; min-width: 0; color: var(--text-primary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.auth-file-usage-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.auth-file-usage-metric { display: inline-flex; align-items: center; gap: 4px; min-width: 0; line-height: 1.3; }
+.auth-file-usage-metric small { color: var(--text-tertiary); font-size: 11px; font-weight: 450; line-height: 1.2; white-space: nowrap; }
+.auth-file-usage-metric svg { flex-shrink: 0; color: var(--text-tertiary); }
+.auth-file-usage-metric.total svg { color: var(--primary-color); }
+.auth-file-usage-metric.tokens svg { color: var(--color-info); }
+.auth-file-usage-metric.cost svg { color: var(--amber-text); }
+.auth-file-usage-metric.rate svg, .auth-file-usage-metric.success svg { color: var(--success-color); }
+.auth-file-usage-metric.failure svg { color: var(--failure-badge-text); }
 .auth-file-usage-metric strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-primary);
-  font-size: 12px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: 12px;
   font-weight: 650;
 }
-
-.auth-file-usage-scope {
-  display: none;
-}
-
+.auth-file-usage-scope { display: none; }
 @container auth-file-usage (max-width: 160px) {
-  .auth-file-usage-metrics {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
+  .auth-file-usage-metrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
-
 }

@@ -1,5 +1,8 @@
 @layer components {
-.config-dialog.plugin-oauth-dialog { display: flex; flex-direction: column; gap: 0; width: min(620px, 100%); height: auto; max-height: calc(100dvh - 40px); padding: 0; overflow: hidden; color: var(--color-text-primary); }
+.config-dialog.plugin-oauth-dialog {
+  display: flex; flex-direction: column; gap: 0; width: min(620px, 100%); height: auto; max-height: calc(100dvh - 40px);
+  padding: 0; overflow: hidden; color: var(--color-text-primary);
+}
 .plugin-oauth-dialog .config-dialog-heading { flex-shrink: 0; padding: 20px 22px; border-bottom: 1px solid var(--color-border-default); }
 .plugin-oauth-dialog .config-dialog-heading > div { display: block; }
 .plugin-oauth-dialog .config-dialog-heading h2 { display: flex; align-items: center; gap: 8px; }
@@ -7,7 +10,11 @@
 .plugin-oauth-body { display: grid; gap: 16px; min-height: 0; overflow-y: auto; padding: 20px 22px; }
 .plugin-oauth-body p { margin: 0; font-size: var(--font-size-meta); line-height: 1.6; overflow-wrap: anywhere; }
 .plugin-oauth-field { display: grid; gap: 8px; font-size: var(--font-size-body); min-width: 0; }
-.plugin-oauth-field input, .plugin-oauth-field textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); padding: 10px 12px; background: var(--color-surface); color: var(--color-text-primary); font: inherit; }
+.plugin-oauth-field input, .plugin-oauth-field textarea {
+  box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md); padding: 10px 12px; background: var(--color-surface); color: var(--color-text-primary);
+  font: inherit;
+}
 .plugin-oauth-field textarea { resize: vertical; font-size: var(--font-size-caption); overflow-wrap: anywhere; }
 .plugin-oauth-field [aria-invalid='true'] { border-color: var(--color-danger-border); }
 .plugin-oauth-field small, .plugin-oauth-expiry { color: var(--color-text-tertiary); font-size: var(--font-size-caption); line-height: 1.6; }
@@ -27,13 +34,17 @@
 .plugin-oauth-field input, .plugin-oauth-field textarea { font-weight: normal; line-height: 1.7; }
 .plugin-oauth-field :is(input, textarea):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .plugin-oauth-body form { padding-top: 16px; border-top: 1px solid var(--border-color); }
-@media (max-width: 560px) { .plugin-oauth-dialog .config-dialog-heading, .plugin-oauth-body, .plugin-oauth-footer { padding: 16px; } .plugin-oauth-link-actions button { flex: 1; } }
+@media (max-width: 560px) {
+  .plugin-oauth-dialog .config-dialog-heading, .plugin-oauth-body, .plugin-oauth-footer { padding: 16px; }
+  .plugin-oauth-link-actions button { flex: 1; }
+}
 .plugin-oauth-status { gap: 9px; padding: 12px 14px; }
 .oauth-login-dialog .oauth-login-dialog-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .oauth-login-dialog .oauth-login-dialog-title > div:last-child { min-width: 0; }
-.oauth-login-dialog .oauth-login-dialog-title .oauth-provider-icon .provider-logo { width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; }
+.oauth-login-dialog .oauth-login-dialog-title .oauth-provider-icon .provider-logo {
+  width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent;
+}
 .oauth-login-dialog .oauth-auth-url-value { max-height: 96px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: var(--font-size-caption); user-select: all; }
 .oauth-login-dialog .oauth-callback-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
 .oauth-login-dialog .oauth-callback-row > button { white-space: nowrap; }
-
 }

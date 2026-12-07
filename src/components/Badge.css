@@ -1,65 +1,19 @@
 @layer components {
 .ui-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-default);
-  border-radius: var(--radius-full);
-  background: var(--color-surface-subtle);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-medium);
-  line-height: 1.35;
-  white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 22px; padding: 0 8px;
+  border: 1px solid var(--color-border-default); border-radius: var(--radius-full); background: var(--color-surface-subtle);
+  color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-medium);
+  line-height: 1.35; white-space: nowrap;
 }
-
-.ui-badge-sm {
-  min-height: 19px;
-  padding: 0 6px;
-}
-
-.ui-badge-rect {
-  border-radius: var(--radius-sm);
-}
-
+.ui-badge-sm { min-height: 19px; padding: 0 6px; }
+.ui-badge-rect { border-radius: var(--radius-sm); }
 .ui-badge-accent {
-  border-color: color-mix(in srgb, var(--color-accent) 30%, var(--color-border-default));
-  background: var(--color-accent-soft);
+  border-color: color-mix(in srgb, var(--color-accent) 30%, var(--color-border-default)); background: var(--color-accent-soft);
   color: var(--color-accent);
 }
-
-.ui-badge-success {
-  border-color: var(--color-success-border);
-  background: var(--color-success-subtle);
-  color: var(--color-success-text);
-}
-
-.ui-badge-warning {
-  border-color: var(--color-warning-border);
-  background: var(--color-warning-subtle);
-  color: var(--color-warning-text);
-}
-
-.ui-badge-danger {
-  border-color: var(--color-danger-border);
-  background: var(--color-danger-subtle);
-  color: var(--color-danger-text);
-}
-
-.ui-badge-info {
-  border-color: var(--color-info-border);
-  background: var(--color-info-subtle);
-  color: var(--color-info-text);
-}
-
-.ui-badge-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--radius-full);
-  background: currentColor;
-}
+.ui-badge-success { border-color: var(--color-success-border); background: var(--color-success-subtle); color: var(--color-success-text); }
+.ui-badge-warning { border-color: var(--color-warning-border); background: var(--color-warning-subtle); color: var(--color-warning-text); }
+.ui-badge-danger { border-color: var(--color-danger-border); background: var(--color-danger-subtle); color: var(--color-danger-text); }
+.ui-badge-info { border-color: var(--color-info-border); background: var(--color-info-subtle); color: var(--color-info-text); }
+.ui-badge-dot { width: 6px; height: 6px; flex: none; border-radius: var(--radius-full); background: currentColor; }
 }

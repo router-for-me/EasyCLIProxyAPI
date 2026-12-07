@@ -1,10 +1,13 @@
-.config-page { gap: 16px; min-width: 0; }
+.config-page { min-width: 0; }
 .config-page .config-settings-search.search-control[data-size] { flex: 0 1 210px; min-width: 148px; height: 34px; min-height: 34px; }
 .config-settings-search > svg { flex: none; }
 .config-settings-search input::-webkit-search-cancel-button { display: none; }
 .config-settings-search button { flex: none; }
-.config-settings-search > kbd { flex: none; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-tertiary); font-size: 11.5px; line-height: 1.4; }
-.config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; min-width: 0; }
+.config-settings-search > kbd {
+  flex: none; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: var(--radius-sm);
+  background: var(--bg-secondary); color: var(--text-tertiary); font-size: 11.5px; line-height: 1.4;
+}
+.config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-width: 0; }
 .config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 6; }
 .config-page .tabs-control.config-subpage-tabs { gap: 4px; }
 .config-page .tabs-control.config-subpage-tabs > button { padding-inline: 12px; font-size: var(--font-size-label); }
@@ -13,40 +16,19 @@
 }
 .config-nav-dirty { flex: none; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--primary-color); }
 .config-settings-content { min-width: 0; }
-/* Only flatten page sections. Dialogs may be rendered inside these sections. */
-.config-page .config-settings-cards > section,
-.config-page #config-template-panel > .template-config-section > .template-config-card,
+.config-page .config-settings-cards > section, .config-page #config-template-panel > .template-config-section > .template-config-card,
 .config-page #config-native-sensitive-words > .config-sensitive-words-panel,
 .config-page #config-native-aliases > .thinking-alias-page > .thinking-alias-list-panel {
-  margin: 0;
-  padding: 20px 0;
+  margin: 0; padding: 20px 0;
 }
 .config-page #config-template-panel > .template-config-section > .template-config-card {
-  border: 0;
-  border-bottom: 1px solid var(--border-color);
-  border-radius: var(--radius-none);
-  background: transparent;
+  border: 0; border-bottom: 1px solid var(--border-color); border-radius: var(--radius-none); background: transparent;
   box-shadow: none;
 }
-.config-page .config-settings-content .template-config-section,
-.config-page .config-settings-content .config-settings-cards { gap: 0; margin-top: 0; }
+.config-page .config-settings-content .template-config-section, .config-page .config-settings-content .config-settings-cards { gap: 0; margin-top: 0; }
 .config-page .config-settings-content .config-sensitive-words-panel { width: 100%; }
 .config-page .config-settings-content .thinking-alias-list-panel { height: auto; min-height: 0; }
-.config-page #config-native-aliases > .thinking-alias-page { gap: 12px; padding-top: 20px; }
-.config-page #config-native-aliases > .thinking-alias-page > .management-header { margin: 0; padding: 0; }
 .config-page #config-native-aliases > .thinking-alias-page > .thinking-alias-list-panel { padding-top: 0; }
-.config-page .config-sensitive-words-grid { gap: 16px; }
-.config-page .config-sensitive-words-grid > .config-sensitive-words-card {
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
-  box-shadow: none;
-}
-.config-page .config-sensitive-words-grid > .config-sensitive-words-card + .config-sensitive-words-card {
-  padding-top: 16px;
-  border-top: 1px solid var(--border-color);
-}
 .config-settings-cards { display: grid; gap: 16px; min-width: 0; }
 .config-settings-content > .config-load-error { margin-bottom: 16px; }
 .config-native-skeleton { display: grid; opacity: 0.75; }
@@ -59,18 +41,25 @@
 .config-settings-content .config-network-field { height: auto; min-height: 86px; gap: 10px; padding: 0; border: 0; background: transparent; }
 .config-settings-content .config-proxy-field { grid-column: 1 / -1; }
 .config-settings-content .config-network-routing-field { grid-column: 1 / -1; min-height: 0; }
-.config-settings-content .routing-segmented { grid-template-columns: repeat(3, minmax(0, 1fr)); height: auto; background: var(--bg-tertiary); border: 1px solid var(--border-color); }
+.config-settings-content .routing-segmented {
+  grid-template-columns: repeat(3, minmax(0, 1fr)); height: auto; background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+}
 .config-settings-content .routing-segmented button { min-height: 38px; padding: 8px 10px; overflow: visible; white-space: normal; text-overflow: clip; line-height: 1.5; }
-.config-settings-content .routing-segmented button.active { background: var(--bg-card); color: var(--primary-color); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color) 38%, var(--border-color)), var(--shadow-sm); }
-:root[data-theme='dark'] .config-settings-content .routing-segmented button.active { background: var(--bg-hover); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color) 48%, var(--border-hover)), var(--shadow-sm); }
+.config-settings-content .routing-segmented button.active {
+  background: var(--bg-card); color: var(--primary-color);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color) 38%, var(--border-color)), var(--shadow-sm);
+}
+:root[data-theme='dark'] .config-settings-content .routing-segmented button.active {
+  background: var(--bg-hover);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color) 48%, var(--border-hover)), var(--shadow-sm);
+}
 .config-settings-content .config-network-section { padding: 20px; }
 .config-settings-content .config-panel-heading { flex-wrap: wrap; gap: 12px; }
 .config-settings-content .config-network-section-heading { flex-wrap: wrap; gap: 10px; }
 .config-card-status { margin-left: auto; color: var(--text-secondary); font-size: 12px; }
 .config-settings-content .config-diagnostics-toggle-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .config-settings-content .config-diagnostics-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
-.config-settings-content .config-management-content { grid-template-columns: minmax(0, 1fr); }
-.config-settings-content .config-management-form { max-width: none; }
 .config-settings-content .config-tls-fields { grid-template-columns: minmax(0, 1fr); }
 .config-settings-content .thinking-alias-page { padding: 0; }
 .config-settings-content .template-config-section { margin-top: 18px; }
@@ -78,9 +67,15 @@
 .config-search-results { min-width: 0; }
 .config-search-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .config-search-heading h2 { margin: 0; font-size: 19px; }
-.config-search-heading > span { padding: 3px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: 11px; color: var(--text-secondary); }
+.config-search-heading > span {
+  padding: 3px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: 11px;
+  color: var(--text-secondary);
+}
 .config-search-result-list { display: grid; overflow: hidden; }
-.config-search-result-list > button { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 16px 18px; border: 0; background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; }
+.config-search-result-list > button {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 16px 18px; border: 0;
+  background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer;
+}
 .config-search-result-list > button + button { border-top: 1px solid var(--border-color); }
 .config-search-result-list > button:hover { background: var(--bg-hover); }
 .config-search-result-list > button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -3px; }
@@ -89,27 +84,23 @@
 .config-search-result-copy small { font-size: 11px; color: var(--text-tertiary); }
 .config-search-result-list > button > svg { flex: none; }
 .config-search-empty { padding: 40px 20px; }
-
 .config-field-label { display: flex; align-items: center; gap: 6px; min-width: 0; line-height: 1.5; }
 .config-field-label > label { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.config-input-with-unit { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 160px; font-weight: 400; }
-.config-input-with-unit > input { flex: 1 1 auto; min-width: 0; }
-.config-input-unit { flex: none; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .config-field-error { display: block; min-width: 0; min-height: 18px; margin: 0; font-size: 12px; line-height: 1.5; color: var(--color-danger-text); }
 .config-inline-status { margin-left: auto; color: var(--text-secondary); font-size: 12px; font-weight: 400; }
-.config-settings-content .config-network-port-field .config-network-input { width: 100%; }
-.config-settings-content .config-proxy-heading > .settings-help { margin-right: auto; }
 .config-settings-content .config-diagnostics-setting { padding: 8px 0; border: 0; background: transparent; grid-template-columns: 28px minmax(0, 1fr) 44px; gap: 10px; }
-.config-settings-content .config-diagnostics-setting-icon,
-.config-settings-content .config-software-setting-icon { width: 28px; height: 28px; border: 0; background: transparent; }
+.config-settings-content .config-diagnostics-setting-icon, .config-settings-content .config-software-setting-icon { width: 28px; height: 28px; border: 0; background: transparent; }
 .config-settings-content .config-diagnostics-field { padding: 0; border: 0; background: transparent; gap: 10px; }
-.config-settings-content .config-management-form { padding: 0; border: 0; background: transparent; }
-.config-settings-content .config-management-content > p { margin: 0; font-size: 12px; color: var(--text-secondary); }
 .config-settings-content .config-software-setting-row { min-height: 66px; padding: 14px 16px; gap: 16px; }
 .settings-help { display: inline-flex; flex: none; vertical-align: middle; }
 .settings-help-trigger { flex: none; }
-.settings-help-popover { position: fixed; z-index: var(--z-drawer, 1000); display: block; width: min(320px, calc(100vw - 24px)); max-height: min(360px, calc(100vh - 24px)); overflow-y: auto; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: var(--settings-help-shadow); color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.7; overflow-wrap: anywhere; }
-
+.settings-help-popover {
+  position: fixed; z-index: var(--z-drawer, 1000); display: block; width: min(320px, calc(100vw - 24px));
+  max-height: min(360px, calc(100vh - 24px)); overflow-y: auto; box-sizing: border-box; padding: 12px 14px;
+  border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card);
+  box-shadow: var(--settings-help-shadow); color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.7;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 1150px) {
   .config-settings-layout { gap: 20px; }
 }
@@ -121,859 +112,304 @@
   .config-settings-content .config-network-field { min-height: 0; }
   .config-search-result-list > button { padding: 14px; }
 }
-
-/* Settings rows share a label column; controls size to their content, not the window. */
-.config-page .config-settings-content {
-  --settings-label-width: 250px;
-  --settings-row-gap: 24px;
-  max-width: none;
-  width: 100%;
-}
-.config-page .config-settings-content :is(.config-network-grid, .config-diagnostics-toggle-grid, .config-diagnostics-fields, .config-management-form, .template-config-fields) {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-}
-.config-page .config-settings-content :is(.config-network-field, .config-management-field, .config-diagnostics-field, .template-config-field:not(.template-config-field-wide)) {
-  display: grid;
-  grid-template-columns: var(--settings-label-width) minmax(0, 1fr);
-  align-items: center;
-  align-content: center;
-  gap: 8px var(--settings-row-gap);
-  min-height: 40px;
-  height: auto;
-}
-.config-page .config-settings-content :is(.config-network-field, .config-management-field, .config-diagnostics-field) > :is(input, .config-secret-input, .config-tls-path-control) {
-  width: 100%;
-  max-width: 420px;
-  min-width: 0;
-}
+.config-page .config-settings-content { --settings-label-width: 250px; --settings-row-gap: 24px; width: 100%; }
 .config-page .config-settings-content .config-network-field > input { max-width: 320px; }
-.config-page .config-settings-content :is(.config-network-port-field, #config-native-retry .config-network-field, .config-diagnostics-field) > input { max-width: 160px; }
 .config-page .config-settings-content #config-input-config-network-sessionTtl { max-width: 200px; }
 .config-page .config-settings-content .config-network-toggle { justify-content: start; }
-.config-page .config-settings-content .config-network-toggle > .switch-control { justify-self: start; }
 .config-page .config-settings-content .template-config-label { gap: 6px; font-weight: 500; }
 .config-page .config-settings-content .template-config-label-tools { margin-left: 0; }
 .config-page .config-settings-content .template-config-control { max-width: 360px; }
 .config-page .config-settings-content [data-field-type='number'] > .template-config-control { max-width: 160px; }
 .config-page .config-settings-content .template-config-toggle > .template-config-control { justify-self: start; }
-.config-page .config-settings-content .template-config-field > small { grid-column: 2; }
 .config-page .config-settings-content .template-config-field-wide { gap: 10px; }
-.config-page .config-settings-content .template-config-field-wide > .template-config-control { max-width: 720px; }
 .config-page .config-settings-content .template-config-custom { max-width: 100%; }
 .config-page .config-settings-content .template-config-custom .template-config-control { max-width: none; }
-.config-page .config-settings-content .template-config-actions {
-  border-top: 0;
-  padding-top: 0;
-  margin-top: 20px;
-  justify-content: flex-start;
-}
+.config-page .config-settings-content .template-config-actions { border-top: 0; padding-top: 0; margin-top: 20px; justify-content: flex-start; }
 .config-page .config-settings-content .template-config-actions > div { margin-left: 0; }
 .config-page .config-settings-content .template-config-actions > span:empty { display: none; }
-.config-page .config-settings-content .config-diagnostics-setting {
-  grid-template-columns: 24px calc(var(--settings-label-width) - 34px) auto;
-  gap: 10px;
-  justify-content: start;
-  min-height: 40px;
-  padding: 0;
-}
+.config-page .config-settings-content .config-diagnostics-setting { gap: 10px; justify-content: start; min-height: 40px; padding: 0; }
 .config-page .config-settings-content .config-diagnostics-setting > .switch-control { margin-left: 14px; }
 .config-page .config-settings-content .config-software-setting-row {
-  display: grid;
-  grid-template-columns: var(--settings-label-width) minmax(0, 1fr);
-  gap: var(--settings-row-gap);
-  justify-content: start;
-  padding: 12px 0;
-  min-height: 56px;
+  display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr); gap: var(--settings-row-gap);
+  justify-content: start; padding: 12px 0; min-height: 56px;
 }
 .config-page .config-settings-content .config-software-settings-list { border: 0; background: transparent; }
 .config-page .config-settings-content .config-software-select { width: min(100%, 320px); padding: 0; }
-.config-page .config-settings-content .config-network-routing-field > .routing-segmented { width: 100%; max-width: 540px; }
+.config-page .config-settings-content .config-network-routing-field > .routing-segmented { width: 100%; }
 .config-page .config-settings-content .config-network-routing-field > .config-network-label { flex-wrap: wrap; }
 .config-page .config-settings-content .config-inline-status { margin-left: 8px; }
-.config-page .config-settings-content .config-management-form-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.config-page .config-settings-content .config-management-error:not(.visible) { display: none; }
-.config-page .config-settings-content .config-management-actions { justify-content: flex-start; flex-wrap: wrap; }
-.config-page .config-settings-content :is(.config-management-form-footer, .config-diagnostics-actions, .template-config-actions) { padding-left: calc(var(--settings-label-width) + var(--settings-row-gap)); }
-.config-page .config-settings-content .config-diagnostics-actions { justify-content: flex-start; }
 .config-page .config-settings-content .config-proxy-field { align-items: start; }
-.config-page .config-settings-content .config-proxy-heading { display: flex; flex-wrap: wrap; gap: 6px; }
-.config-page .config-settings-content .config-proxy-heading > .settings-help { margin-right: 0; }
-.config-page .config-settings-content .config-proxy-system-toggle { margin: 4px 0 0; width: 100%; justify-content: flex-start; gap: 12px; }
-.config-page .config-settings-content .config-proxy-field > input { max-width: 420px; }
+.config-page .config-settings-content .config-proxy-system-toggle { justify-content: flex-start; }
 .config-page .config-settings-content .config-keys-panel { min-height: 0; }
-.config-page .config-settings-content .config-sensitive-words-grid { max-width: 720px; }
 @media (max-width: 900px) {
   .config-page .config-settings-content { --settings-label-width: 210px; --settings-row-gap: 16px; }
 }
 @media (max-width: 720px) {
-  .config-page .config-settings-content :is(.config-network-field:not(.config-network-toggle), .config-management-field, .config-diagnostics-field, .template-config-field:not(.template-config-toggle)) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-  }
   .config-page .config-settings-content :is(.config-network-toggle, .template-config-field.template-config-toggle, .config-software-setting-row) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 12px;
+    grid-template-columns: minmax(0, 1fr) auto; gap: 12px;
   }
   .config-page .config-settings-content .config-diagnostics-setting { grid-template-columns: 24px minmax(0, 1fr) auto; }
   .config-page .config-settings-content .config-diagnostics-setting > .switch-control { margin-left: 0; }
   .config-page .config-settings-content .template-config-field > small { grid-column: 1 / -1; }
-  .config-page .config-settings-content :is(.config-management-form-footer, .config-diagnostics-actions, .template-config-actions) { padding-left: 0; }
   .config-page .config-settings-content .config-software-setting-row:has(select) { grid-template-columns: minmax(0, 1fr); }
   .config-page .config-settings-content .config-proxy-system-toggle { width: auto; margin: 0 0 0 auto; }
 }
-.config-page .config-settings-content .config-settings-save-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 20px;
-  padding-left: calc(var(--settings-label-width) + var(--settings-row-gap));
-}
-.config-page .config-settings-content .config-diagnostics-footer { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
-.config-page .config-settings-content .config-diagnostics-footer > .config-form-message:not(.error) { display: none; }
-.config-page .config-settings-content .config-diagnostics-actions .config-card-status { margin-left: 0; }
-.config-page .config-settings-content .config-diagnostics-actions .config-card-status:empty { display: none; }
-.config-page .config-settings-content .config-proxy-heading { justify-content: flex-start; }
 .config-page #config-native-software > :is(.config-panel-heading, .config-software-content) { width: 100%; margin: 0; }
 @media (max-width: 720px) {
-  .config-page .config-settings-content .config-settings-save-row { padding-left: 0; }
   .config-page .config-settings-content .template-config-actions > div { width: auto; }
   .config-page .config-settings-content .template-config-actions button { flex: none; }
 }
-
-/* Section headings stay light; paired fields read as individual form controls. */
-.config-page .config-settings-layout { gap: 12px; }
 .config-page .config-settings-cards > section > :is(.config-panel-heading, .config-network-section-heading),
 .config-page #config-template-panel > .template-config-section > .template-config-card > .template-config-heading,
 .config-page #config-native-aliases > .thinking-alias-page > .management-header,
 .config-page #config-native-sensitive-words > .config-sensitive-words-panel > .config-panel-heading {
-  min-height: 32px;
-  margin: 0 0 16px;
-  padding: 0 0 10px;
-  border: 0;
-  border-bottom: 1px solid var(--border-color);
-  border-radius: var(--radius-none);
-  background: transparent;
-  box-sizing: border-box;
+  min-height: 32px; margin: 0 0 16px; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--border-color);
+  border-radius: var(--radius-none); background: transparent; box-sizing: border-box;
 }
 .config-page .config-settings-content .template-config-fields { margin-top: 0; }
-.config-page .config-settings-content :is(.config-settings-save-row, .template-config-actions) { margin-top: 12px; }
 .config-page .config-settings-content .config-network-grid { row-gap: 12px; transition: opacity 150ms ease; }
 @media (min-width: 1160px) {
   .config-page .config-settings-content { --settings-label-width: 210px; --settings-row-gap: 14px; }
   .config-page .config-settings-content :is(.config-network-grid, .config-diagnostics-toggle-grid, .config-diagnostics-fields, .template-config-fields) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px 32px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 32px;
   }
-  .config-page .config-settings-content .config-diagnostics-setting {
-    grid-template-columns: 24px calc(var(--settings-label-width) - 34px) auto;
-  }
+  .config-page .config-settings-content .config-diagnostics-setting { grid-template-columns: 24px calc(var(--settings-label-width) - 34px) auto; }
   .config-page .config-settings-content .config-diagnostics-setting > .switch-control { margin-left: 4px; }
   .config-page .config-settings-content .template-config-field-wide { grid-column: 1 / -1; }
   .config-page .config-settings-content :is(.config-network-routing-field, .config-proxy-field) { grid-column: 1 / -1; }
   .config-page .config-settings-content .config-network-routing-field > .routing-segmented { max-width: 540px; }
 }
-
-/* Keep labels attached to their controls rather than spanning empty grid tracks. */
-.config-page .config-settings-content { max-width: 880px; }
-.config-page .config-settings-content :is(.config-network-field:not(.config-network-toggle), .config-management-field, .config-diagnostics-field, .template-config-field:not(.template-config-toggle)) {
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 7px;
-}
 .config-page .config-settings-content :is(.config-network-toggle, .template-config-field.template-config-toggle, .config-software-setting-row) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) auto; gap: 16px;
 }
-.config-page .config-settings-content .config-network-toggle { align-self: end; min-height: 38px; }
+.config-page .config-settings-content .config-network-toggle { align-self: end; }
 .config-page .config-settings-content .template-config-toggle { align-self: end; min-height: 38px; }
 .config-page .config-settings-content :is(.config-network-toggle, .template-config-toggle) > .template-config-control { justify-self: end; }
-.config-page .config-settings-content .config-diagnostics-setting {
-  grid-template-columns: 24px minmax(0, 1fr) auto;
-}
+.config-page .config-settings-content .config-diagnostics-setting { grid-template-columns: 24px minmax(0, 1fr) auto; }
 .config-page .config-settings-content .config-diagnostics-setting > .switch-control { margin: 0; }
 .config-page .config-settings-content .config-network-toggle > .switch-control { justify-self: end; }
 .config-page .config-settings-content .template-config-field > small { grid-column: 1 / -1; }
-.config-page .config-settings-content :is(.config-settings-save-row, .template-config-actions, .config-management-form-footer, .config-diagnostics-actions) {
-  padding-left: 0;
-  justify-content: flex-end;
-}
 .config-page .config-settings-content .template-config-actions > span { margin-right: auto; }
-.config-page .config-settings-content .config-management-form-footer { align-items: stretch; }
-.config-page .config-settings-content .config-management-actions { justify-content: flex-end; }
-.config-page .config-settings-content .config-proxy-system-toggle { width: auto; margin: 0 0 0 auto; }
 .config-page .config-settings-content .config-proxy-field > input { max-width: 100%; }
 .config-page .config-settings-content .config-network-routing-field > .routing-segmented { max-width: 100%; }
 .config-page .config-settings-content :is(.config-network-grid, .template-config-fields) { row-gap: 18px; }
-.config-page .config-settings-content .config-management-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.config-page .config-settings-content :is(.config-management-field, .config-proxy-field, .config-network-routing-field) > .config-field-label { min-height: 26px; }
 @media (min-width: 1160px) {
   .config-page .config-settings-content :is(.config-network-grid, .template-config-fields, .config-diagnostics-fields, .config-diagnostics-toggle-grid) { column-gap: 40px; }
 }
-@media (max-width: 720px) {
-  .config-page .config-settings-content .config-management-form { grid-template-columns: minmax(0, 1fr); }
-  .config-page .config-settings-content :is(.config-settings-save-row, .template-config-actions, .config-management-actions, .config-diagnostics-actions) { justify-content: flex-start; }
+.config-page .config-settings-content :is(.config-heading-title h2, .config-network-section-title h3, .template-config-heading h3) {
+  font-size: 15px; font-weight: 600; line-height: 1.5;
 }
-.config-page .config-settings-cards > section > :is(.config-panel-heading, .config-network-section-heading) { margin-bottom: 0; }
-.config-page .config-settings-content :is(.config-heading-title h2, .config-network-section-title h3, .template-config-heading h3) { font-size: 15px; font-weight: 600; line-height: 1.5; }
-.config-page .config-settings-content :is(.config-network-label, .config-field-label, .config-management-field > span) { font-size: 13px; font-weight: 500; }
-.config-page .config-settings-content .config-proxy-heading { max-width: 420px; }
-.config-page .config-settings-content :is(.config-settings-save-row, .template-config-actions) { margin-top: 4px; }
-
-/* Each functional group is a card; paired cards always form complete 2-card rows. */
 .config-page { gap: 10px; }
 .config-page > .config-settings-layout { gap: 10px; }
-.config-page .config-settings-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  max-width: none;
-}
+.config-page .config-settings-content { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 10px; max-width: none; }
 .config-page .config-settings-content > .config-settings-cards,
 .config-page .config-settings-content > #config-template-panel:not([hidden]),
-.config-page #config-template-panel:not([hidden]) > .template-config-section:not([hidden]) { display: contents; }
+.config-page #config-template-panel:not([hidden]) > .template-config-section:not([hidden]) {
+  display: contents;
+}
 .config-page .config-settings-cards > section:not([hidden]),
 .config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]),
-.config-page #config-native-aliases:not([hidden]),
-.config-page #config-native-sensitive-words:not([hidden]) {
-  container: settings-card / inline-size;
-  box-sizing: border-box;
-  min-width: 0;
-  margin: 0;
-  padding: 12px 16px;
+.config-page #config-native-aliases:not([hidden]), .config-page #config-native-sensitive-words:not([hidden]) {
+  container: settings-card / inline-size; box-sizing: border-box; min-width: 0; margin: 0; padding: 12px 16px;
 }
 .config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]) {
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  background: var(--bg-card);
-  box-shadow: none;
+  border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-card); box-shadow: none;
 }
 .config-page .config-settings-cards > section > :is(.config-panel-heading, .config-network-section-heading),
 .config-page #config-template-panel > .template-config-section > .template-config-card > .template-config-heading,
 .config-page #config-native-aliases > .thinking-alias-page > .management-header,
 .config-page #config-native-sensitive-words > .config-sensitive-words-panel > .config-panel-heading {
-  min-height: 26px;
-  margin: 0 0 8px;
-  padding: 0 0 6px;
+  min-height: 26px; margin: 0 0 8px; padding: 0 0 6px;
 }
 .config-page .config-settings-cards > section > :is(.config-panel-heading, .config-network-section-heading) { margin-bottom: 0; }
 .config-page #config-native-aliases > .thinking-alias-page { gap: 8px; padding-top: 0; }
 .config-page #config-native-aliases > .thinking-alias-page > .thinking-alias-list-panel,
-.config-page #config-native-sensitive-words > .config-sensitive-words-panel { padding: 0; }
-input::-ms-reveal,
-input::-ms-clear {
-  display: none;
-}
-
-.config-secret-input:has(> .config-secret-toggle) {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-width: 0;
-}
-.config-secret-input:has(> .config-secret-toggle) > input {
-  width: 100%;
-  padding-right: 38px;
-}
-.config-secret-input > .icon-button.config-secret-toggle {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-tertiary);
-  box-shadow: none;
-  transition: color 140ms ease, background-color 140ms ease;
-}
-.config-secret-input > .icon-button.config-secret-toggle:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-tertiary) 12%, transparent);
-  color: var(--text-primary);
-}
-.config-secret-input > .icon-button.config-secret-toggle.is-revealed {
-  color: var(--primary-color);
-  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
-}
-
-.config-page .config-settings-content [hidden],
-.config-page [hidden][hidden] {
-  display: none;
-}
-
-.config-page .config-settings-content .config-keys-panel:not([hidden]) {
-  display: flex;
-  flex-direction: column;
-  max-height: none;
-  gap: 6px;
-}
-.config-page .config-settings-content .config-key-list {
-  max-height: 224px;
-  overflow-y: auto;
-  border-top: 0;
-  border-bottom: 0;
-  scrollbar-gutter: auto;
-}
-.config-page .config-settings-content .config-key-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  min-height: 44px;
-  padding: 5px 0;
-}
-.config-page .config-settings-content .config-key-details { gap: 2px; }
-.config-page .config-settings-content .config-key-details code {
-  justify-self: start;
-  padding: 1px 7px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--text-tertiary) 8%, var(--bg-card));
-  font-variant-numeric: tabular-nums;
-}
-.config-page .config-settings-content .config-key-details code.is-revealed {
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--primary-color) 9%, var(--bg-card));
-}
-@container settings-card (min-width: 560px) {
-  .config-page .config-settings-content .config-key-details {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 12px;
-  }
-}
-.config-page .config-settings-content .config-key-index { width: 28px; height: 26px; }
-.config-page .config-settings-content .config-key-actions {
-  grid-template-columns: repeat(4, 30px);
-  gap: 6px;
-}
-.config-page .config-settings-content .config-key-actions .icon-button.is-revealed {
-  border-color: color-mix(in srgb, var(--primary-color) 42%, var(--border-color));
-  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-card));
-  color: var(--primary-color);
-}
-.config-page .config-settings-content .config-key-actions .icon-button,
-.config-page .config-settings-content .config-heading-actions > .icon-button,
-.config-page .config-settings-content .config-count {
-  width: 30px;
-  height: 30px;
-}
-.config-page .config-settings-cards :is(.config-panel-heading h2, .config-network-section-heading h3) {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.config-page .config-settings-content > .config-search-results,
-.config-page #config-template-panel .template-config-notice { grid-column: 1 / -1; }
-.config-page .config-settings-content .config-sensitive-words-grid { max-width: none; }
-.config-page .config-field-error:empty { display: none; }
-.config-page .config-settings-content .config-network-field { min-height: 0; gap: 5px; }
-
-@media (min-width: 880px) {
-  .config-page .config-settings-content { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  /* Default every card to full width (using internal multi-column grids), then pair exact 2-card native peers. */
-  .config-page .config-settings-content :is(.config-settings-cards > section, .template-config-card, #config-native-aliases, #config-native-sensitive-words) { grid-column: 1 / -1; }
-  .config-page .config-settings-content :is(
-    #config-native-routing,
-    #config-native-retry
-  ) {
-    grid-column: auto;
-    align-self: stretch;
-  }
-}
-
-/* Fix <Select className="config-network-input"> so unlayered background shorthand never resets --select-arrow or shows double arrows. */
-.config-page select.select-control.config-network-input {
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 32px;
-  background-color: var(--bg-card);
-  background-image: var(--select-arrow);
-  background-repeat: no-repeat;
-  background-position: right 10px center;
-  background-size: 14px;
-}
-
-.config-page #config-system-proxy .config-proxy-field {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 12px;
-}
-.config-page .config-outbound-proxy-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--text-tertiary);
-}
-
-/* Equal-height peers keep their content at the top and actions on one baseline. */
-.config-page .config-settings-cards > section:not([hidden]):not(#config-native-keys),
-.config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]) {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]) { gap: 0; }
-.config-page .config-settings-cards > section > .config-settings-save-row,
-.config-page #config-template-panel > .template-config-section > .template-config-card > .template-config-actions {
-  margin-top: auto;
-  padding-top: 8px;
-}
-
-/* Outbound proxy & WebUI management key cards. */
-.config-page .config-outbound-proxy-form,
-.config-page .config-settings-content .config-management-content,
-.config-page .config-settings-content .config-management-form {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  gap: 8px;
-  min-width: 0;
+.config-page #config-native-sensitive-words > .config-sensitive-words-panel {
   padding: 0;
 }
-@container settings-card (min-width: 640px) {
-  .config-page .config-settings-content #config-native-management .config-management-form {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 24px;
-    align-items: center;
-  }
-  .config-page .config-settings-content #config-native-management .config-management-form-footer {
+input::-ms-reveal, input::-ms-clear { display: none; }
+.config-secret-input:has(> .config-secret-toggle) { position: relative; display: flex; align-items: center; width: 100%; min-width: 0; }
+.config-secret-input:has(> .config-secret-toggle) > input { width: 100%; padding-right: 38px; }
+.config-secret-input > .icon-button.config-secret-toggle {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; border: 0;
+  border-radius: var(--radius-sm); background: transparent; color: var(--text-tertiary); box-shadow: none;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+.config-secret-input > .icon-button.config-secret-toggle:hover:not(:disabled) { background: color-mix(in srgb, var(--text-tertiary) 12%, transparent); color: var(--text-primary); }
+.config-secret-input > .icon-button.config-secret-toggle.is-revealed { color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 10%, transparent); }
+.config-page .config-settings-content [hidden], .config-page [hidden][hidden] { display: none; }
+.config-page .config-settings-content .config-keys-panel:not([hidden]) { display: flex; flex-direction: column; max-height: none; gap: 6px; }
+.config-page .config-settings-content .config-key-list { max-height: 224px; overflow-y: auto; border-top: 0; border-bottom: 0; scrollbar-gutter: auto; }
+.config-page .config-settings-content .config-key-row { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; min-height: 44px; padding: 5px 0; }
+.config-page .config-settings-content .config-key-details { gap: 2px; }
+.config-page .config-settings-content .config-key-details code {
+  justify-self: start; padding: 1px 7px; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text-tertiary) 8%, var(--bg-card)); font-variant-numeric: tabular-nums;
+}
+.config-page .config-settings-content .config-key-details code.is-revealed { color: var(--text-primary); background: color-mix(in srgb, var(--primary-color) 9%, var(--bg-card)); }
+@container settings-card (min-width: 560px) {
+  .config-page .config-settings-content .config-key-details { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+}
+.config-page .config-settings-content .config-key-index { width: 28px; height: 26px; }
+.config-page .config-settings-content .config-key-actions { grid-template-columns: repeat(4, 30px); gap: 6px; }
+.config-page .config-settings-content .config-key-actions .icon-button.is-revealed {
+  border-color: color-mix(in srgb, var(--primary-color) 42%, var(--border-color));
+  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-card)); color: var(--primary-color);
+}
+.config-page .config-settings-content .config-key-actions .icon-button,
+.config-page .config-settings-content .config-heading-actions > .icon-button, .config-page .config-settings-content .config-count {
+  width: 30px; height: 30px;
+}
+.config-page .config-settings-cards :is(.config-panel-heading h2, .config-network-section-heading h3) { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.35; }
+.config-page .config-settings-content > .config-search-results, .config-page #config-template-panel .template-config-notice { grid-column: 1 / -1; }
+.config-page .config-field-error:empty { display: none; }
+.config-page .config-settings-content .config-network-field { min-height: 0; gap: 5px; }
+@media (min-width: 880px) {
+  .config-page .config-settings-content { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .config-page .config-settings-content :is(.config-settings-cards > section, .template-config-card, #config-native-aliases, #config-native-sensitive-words) {
     grid-column: 1 / -1;
-    margin-top: 0;
   }
+  .config-page .config-settings-content :is( #config-native-routing, #config-native-retry ) { grid-column: auto; align-self: stretch; }
 }
-.config-page .config-settings-cards .config-network-input,
-.config-page .config-settings-content #config-native-management :is(.config-secret-input input, .config-dialog-text-input) {
-  height: 36px;
+.config-page select.select-control.config-network-input {
+  appearance: none; -webkit-appearance: none; padding-right: 32px; background-color: var(--bg-card);
+  background-image: var(--select-arrow); background-repeat: no-repeat; background-position: right 10px center;
+  background-size: 14px;
 }
-.config-page .config-outbound-proxy-form > .config-settings-save-row,
-.config-page .config-settings-content .config-management-form-footer {
-  margin-top: auto;
-  padding-top: 2px;
-  padding-left: 0;
+.config-page #config-system-proxy .config-proxy-field { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; gap: 6px 12px; }
+.config-page .config-settings-cards > section:not([hidden]):not(#config-native-keys),
+.config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]) {
+  display: flex; flex-direction: column; gap: 8px;
 }
-.config-page .config-settings-content .config-management-form-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px 10px;
-}
-.config-page .config-settings-content .config-management-error:not(.visible) {
-  display: none;
-}
-.config-page .config-settings-content .config-management-error.visible {
-  flex: 1 1 100%;
-}
-.config-page .config-settings-content #config-native-management .config-management-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  width: 100%;
-  margin: 0;
-  gap: 8px;
-}
+.config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]) { gap: 0; }
+.config-page #config-template-panel > .template-config-section > .template-config-card > .template-config-actions { margin-top: auto; padding-top: 8px; }
+.config-page .config-outbound-proxy-form { display: flex; flex-direction: column; flex: 1 1 auto; gap: 8px; min-width: 0; padding: 0; }
+.config-page .config-settings-cards .config-network-input { height: 36px; }
 .config-page .config-settings-content .config-proxy-system-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  width: auto;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px; margin: 0; width: auto; font-size: 12.5px; font-weight: 500;
+  color: var(--text-secondary); cursor: pointer;
 }
-@container settings-card (min-width: 360px) {
-  .config-page .config-settings-content #config-native-management .config-management-field {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-    gap: 5px;
-    min-height: 0;
-  }
-  .config-page .config-settings-content #config-native-management .config-management-field > :is(input, .config-secret-input) {
-    max-width: none;
-    width: 100%;
-  }
-}
-
 .config-page :is(.config-network-input, .config-secret-input input, .config-dialog-text-input):focus {
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px var(--ui-focus-ring);
-  outline: none;
+  border-color: var(--primary-color); box-shadow: 0 0 0 3px var(--ui-focus-ring); outline: none;
 }
-
-.config-page .config-inline-dirty-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
+.config-page .config-inline-dirty-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .config-page .config-card-dirty-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px 12px;
-  margin-top: auto;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-top: auto;
   padding-top: 2px;
 }
 .config-page .config-card-dirty-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-right: auto;
-  color: var(--text-tertiary);
-  font-size: 12px;
+  display: inline-flex; align-items: center; gap: 5px; margin-right: auto; color: var(--text-tertiary); font-size: 12px;
   line-height: 1.4;
 }
-.config-page .config-card-dirty-hint > svg {
-  flex: none;
-  color: var(--warning-color);
-}
-
-.config-page #config-system-proxy .config-proxy-field > input {
-  max-width: none;
-  width: 100%;
-}
-
-/* Single-line toggle bar when TLS is disabled; 2-column path inputs when enabled. */
-.config-page #config-native-tls:not(:has(.config-tls-content)):not(:has(.notice)) > .config-network-section-heading {
-  margin-bottom: 0;
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-.config-page .config-tls-section-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-@container settings-card (min-width: 680px) {
-  .config-page #config-native-tls .config-tls-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px 20px;
-  }
-}
+.config-page .config-card-dirty-hint > svg { flex: none; color: var(--warning-color); }
+.config-page #config-system-proxy .config-proxy-field > input,
 .config-page :is(#config-native-tls, #config-native-reverse-proxy) .config-tls-path-control {
-  max-width: none;
-  width: 100%;
+  max-width: none; width: 100%;
 }
-
-/* External access (reverse proxy) compact rhythm, status bar & interactive advanced disclosure. */
+.config-page #config-native-tls:not(:has(.config-tls-content)):not(:has(.notice)) > .config-network-section-heading { margin-bottom: 0; padding-bottom: 0; border-bottom: 0; }
+.config-page .config-tls-section-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+@container settings-card (min-width: 680px) {
+  .config-page #config-native-tls .config-tls-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+}
 .config-page .config-tls-content { display: grid; gap: 10px; min-width: 0; }
-.config-page .config-diagnostics-intro { margin: 0; font-size: 12px; line-height: 1.5; }
-.config-page .config-settings-content .config-tls-toggle-row {
-  min-height: 36px;
-  padding: 2px 0 6px;
-  border-bottom: 1px solid var(--border-color);
-  border-radius: var(--radius-none);
-}
-
-/* Forwarding topology: External HTTPS Listener -> Local Core Target */
-.config-page .config-rp-topology {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  transition: opacity 150ms ease;
-}
-.config-page .config-rp-topology.is-muted,
-.config-page .config-rp-route-bar.is-muted { opacity: 0.62; }
-.config-page .config-rp-node {
-  display: grid;
-  gap: 8px;
-  padding: 12px 14px;
-  min-width: 0;
-}
-.config-page .config-rp-node-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
+.config-page .config-rp-topology { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: center; transition: opacity 150ms ease; }
+.config-page .config-rp-topology.is-muted, .config-page .config-rp-route-bar.is-muted { opacity: 0.62; }
+.config-page .config-rp-node { display: grid; gap: 8px; padding: 12px 14px; min-width: 0; }
+.config-page .config-rp-node-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .config-page .config-rp-proto-badge {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-full);
-  background: var(--bg-card);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  flex: none; padding: 2px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-full);
+  background: var(--bg-card); color: var(--text-secondary); font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em;
   line-height: 1.4;
 }
 .config-page .config-rp-proto-badge.is-https {
   border-color: color-mix(in srgb, var(--primary-color) 32%, var(--border-color));
-  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-card));
-  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 10%, var(--bg-card)); color: var(--primary-color);
 }
-.config-page .config-rp-split-inputs {
-  display: grid;
-  grid-template-columns: minmax(0, 1.45fr) auto minmax(92px, 0.9fr);
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+.config-page .config-rp-split-inputs { display: grid; grid-template-columns: minmax(0, 1.45fr) auto minmax(92px, 0.9fr); align-items: center; gap: 6px; min-width: 0; }
 .config-page .config-rp-split-inputs > input.config-network-input {
-  width: 100%;
-  max-width: none;
-  height: 36px;
-  background-color: var(--bg-card);
-  font-variant-numeric: tabular-nums;
+  width: 100%; max-width: none; height: 36px; background-color: var(--bg-card); font-variant-numeric: tabular-nums;
   font-weight: 500;
 }
-.config-page .config-rp-colon {
-  color: var(--text-tertiary);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
-  user-select: none;
-}
+.config-page .config-rp-colon { color: var(--text-tertiary); font-size: 14px; font-weight: 600; line-height: 1; user-select: none; }
 .config-page .config-rp-locked-host {
-  display: inline-flex;
-  align-items: center;
-  height: 36px;
-  margin: 0;
-  padding: 0 11px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--text-tertiary) 9%, var(--bg-card));
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  user-select: none;
+  display: inline-flex; align-items: center; height: 36px; margin: 0; padding: 0 11px; border: 1px solid var(--border-color);
+  border-radius: var(--radius-md); background: color-mix(in srgb, var(--text-tertiary) 9%, var(--bg-card));
+  color: var(--text-secondary); font-size: 13px; font-weight: 500; cursor: pointer; user-select: none;
 }
-.config-page .config-rp-locked-host > code {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 13px;
-}
+.config-page .config-rp-locked-host > code { padding: 0; border: 0; background: transparent; color: inherit; font-size: 13px; }
 .config-page .config-rp-connector {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 4px 10px;
-  margin-inline: auto;
-  border: 1px solid color-mix(in srgb, var(--primary-color) 28%, var(--border-color));
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-card));
-  color: var(--primary-color);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  user-select: none;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 4px 10px; margin-inline: auto;
+  border: 1px solid color-mix(in srgb, var(--primary-color) 28%, var(--border-color)); border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-card)); color: var(--primary-color); font-size: 12px;
+  font-weight: 600; white-space: nowrap; user-select: none;
 }
-.config-page .config-rp-connector-arrow {
-  flex: none;
-  transform: rotate(90deg);
-}
+.config-page .config-rp-connector-arrow { flex: none; transform: rotate(90deg); }
 @container settings-card (min-width: 640px) {
-  .config-page .config-rp-topology {
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    gap: 10px;
-  }
-  .config-page .config-rp-connector-arrow {
-    transform: none;
-  }
+  .config-page .config-rp-topology { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; }
+  .config-page .config-rp-connector-arrow { transform: none; }
 }
-.config-page .config-rp-route-forward {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-/* Route preview / live client URL pill bar */
+.config-page .config-rp-route-forward { display: inline-flex; align-items: center; gap: 4px; color: var(--text-tertiary); font-size: 12px; font-weight: 500; }
 .config-page .config-rp-route-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 7px 12px;
-  border: 1px dashed var(--border-color);
-  border-radius: var(--radius-md);
-  font-size: 12.5px;
-  color: var(--text-secondary);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; border: 1px dashed var(--border-color);
+  border-radius: var(--radius-md); font-size: 12.5px; color: var(--text-secondary);
 }
 .config-page .config-rp-route-bar.is-live {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--success-color) 35%, var(--border-color));
+  border-style: solid; border-color: color-mix(in srgb, var(--success-color) 35%, var(--border-color));
   background: color-mix(in srgb, var(--success-color) 7%, transparent);
 }
-.config-page .config-rp-route-item {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.config-page .config-rp-route-label {
-  color: var(--text-tertiary);
-  font-size: 12px;
-}
-.config-page .config-reverse-proxy-route-code {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.config-page .config-rp-route-bar > .settings-help {
-  margin-left: auto;
-}
-
-/* Status metric strip (pinned at top of External Access card) */
-.config-page .config-tls-content > [aria-live='polite']:empty {
-  display: none;
-}
-.config-page .config-settings-content .config-reverse-proxy-status-bar {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px 16px;
-  padding: 10px 14px;
-}
+.config-page .config-rp-route-item { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.config-page .config-rp-route-label { color: var(--text-tertiary); font-size: 12px; }
+.config-page .config-rp-route-bar > .settings-help { margin-left: auto; }
+.config-page .config-tls-content > [aria-live='polite']:empty { display: none; }
+.config-page .config-settings-content .config-reverse-proxy-status-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; padding: 10px 14px; }
 .config-page .config-settings-content .config-reverse-proxy-status-bar.is-running {
   border-color: color-mix(in srgb, var(--success-color) 32%, var(--border-color));
   background: color-mix(in srgb, var(--success-color) 6%, var(--bg-card));
 }
-.config-page .config-rp-status-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.config-page .config-rp-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-  opacity: 0.65;
-  flex: none;
-}
-.config-page .config-rp-status-dot.is-running {
-  background: var(--success-color);
-  opacity: 1;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color) 18%, transparent);
-}
-.config-page .config-settings-content .config-reverse-proxy-status-bar .config-network-field {
-  gap: 3px;
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.config-page .config-settings-content .config-reverse-proxy-status-bar .config-field-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-tertiary);
-}
+.config-page .config-rp-status-value { display: inline-flex; align-items: center; gap: 6px; }
+.config-page .config-rp-status-dot { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--text-tertiary); opacity: 0.65; flex: none; }
+.config-page .config-rp-status-dot.is-running { background: var(--success-color); opacity: 1; box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color) 18%, transparent); }
+.config-page .config-settings-content .config-reverse-proxy-status-bar .config-network-field { gap: 3px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.config-page .config-settings-content .config-reverse-proxy-status-bar .config-field-label { font-size: 12px; font-weight: 500; color: var(--text-tertiary); }
 @container settings-card (min-width: 681px) {
   .config-page .config-settings-content .config-reverse-proxy-status-bar > .config-network-field + .config-network-field {
-    padding-left: 14px;
-    border-left: 1px solid var(--border-color);
+    padding-left: 14px; border-left: 1px solid var(--border-color);
   }
 }
 @container settings-card (max-width: 680px) {
-  .config-page .config-settings-content .config-reverse-proxy-status-bar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .config-page .config-settings-content .config-reverse-proxy-status-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container settings-card (max-width: 380px) {
-  .config-page .config-settings-content .config-reverse-proxy-status-bar {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .config-page .config-settings-content .config-reverse-proxy-status-bar { grid-template-columns: minmax(0, 1fr); }
 }
-
-/* Internal form layout follows the card width, independently of the page grid. */
-.config-page .config-settings-content :is(.template-config-fields, .config-network-grid) {
-  gap: 6px 22px;
-}
+.config-page .config-settings-content :is(.template-config-fields, .config-network-grid) { gap: 6px 22px; }
 .config-page .config-settings-content .config-network-grid.is-muted { opacity: .55; }
-
-/* Right-aligned scalar controls line up flush with Switch toggles on the right edge of every column. */
 .config-page .config-settings-content .template-config-field:not(.template-config-field-wide) {
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  align-content: center;
-  min-height: 34px;
-  gap: 4px 12px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--border-color);
+  grid-template-columns: minmax(0, 1fr) auto; align-items: center; align-content: center; min-height: 34px; gap: 4px 12px;
+  padding-bottom: 5px; border-bottom: 1px solid var(--border-color);
 }
-/* Single-field cards span the full row with no redundant bottom underline. */
-.config-page .config-settings-content .template-config-fields > .template-config-field:only-child {
-  grid-column: 1 / -1;
-  padding-bottom: 0;
-  border-bottom: 0;
-}
+.config-page .config-settings-content .template-config-fields > .template-config-field:only-child { grid-column: 1 / -1; padding-bottom: 0; border-bottom: 0; }
 .config-page .config-settings-content .template-config-field:not(.template-config-field-wide):not(.template-config-toggle) > .template-config-control {
-  justify-self: end;
-  width: 186px;
-  max-width: 100%;
+  justify-self: end; width: 186px; max-width: 100%;
 }
-.config-page .config-settings-content .template-config-field[data-field-type='number']:not(.template-config-field-wide) > .template-config-control {
-  width: 120px;
-}
-.config-page .config-settings-content .template-config-field.template-config-toggle {
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto;
-  align-self: stretch;
-}
-.config-page .config-settings-content .template-config-toggle > .template-config-control {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: center;
-}
+.config-page .config-settings-content .template-config-field[data-field-type='number']:not(.template-config-field-wide) > .template-config-control { width: 120px; }
+.config-page .config-settings-content .template-config-field.template-config-toggle { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto; align-self: stretch; }
+.config-page .config-settings-content .template-config-toggle > .template-config-control { grid-column: 2; grid-row: 1; align-self: center; }
 .config-page .config-settings-content .template-config-field-wide > .template-config-control { max-width: none; }
-
-/* Structured <details> fields: full-row clickable disclosure cards in 2 columns when closed, full width when open. */
 .config-page .config-settings-content .template-config-field[data-field-type='custom'] {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  padding-bottom: 0;
-  border-bottom: 0;
+  display: flex; flex-direction: column; align-items: stretch; gap: 5px; padding-bottom: 0; border-bottom: 0;
 }
-.config-page .config-settings-content .template-config-field[data-field-type='custom'] > details.template-config-custom {
-  width: 100%;
-  padding: 0;
-}
-.config-page .config-settings-content .template-config-field[data-field-type='custom']:has(> details[open]) {
-  grid-column: 1 / -1;
-}
+.config-page .config-settings-content .template-config-field[data-field-type='custom'] > details.template-config-custom { width: 100%; padding: 0; }
+.config-page .config-settings-content .template-config-field[data-field-type='custom']:has(> details[open]) { grid-column: 1 / -1; }
 @container settings-card (min-width: 600px) {
-  .config-page .config-settings-content .template-config-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px 24px;
-  }
-  .config-page .config-settings-content .template-config-fields > .template-config-field:is(:last-child, :nth-last-child(2):nth-child(odd)) {
-    padding-bottom: 0;
-    border-bottom: 0;
-  }
-  .config-page .config-settings-content .template-config-field[data-field-type='custom']:not(:has(> details[open])) {
-    grid-column: auto;
-  }
+  .config-page .config-settings-content .template-config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; }
+  .config-page .config-settings-content .template-config-fields > .template-config-field:is(:last-child, :nth-last-child(2):nth-child(odd)) { padding-bottom: 0; border-bottom: 0; }
+  .config-page .config-settings-content .template-config-field[data-field-type='custom']:not(:has(> details[open])) { grid-column: auto; }
 }
-
-/* Homogeneous 3/6-field cards form exact 1x3 and 2x3 horizontal grids on wide workspaces. */
 @container settings-card (min-width: 820px) {
-  .config-page :is(#config-group-request-behavior, #config-group-oauth-codex) .template-config-fields {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px 22px;
-  }
+  .config-page :is(#config-group-request-behavior, #config-group-oauth-codex) .template-config-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 22px; }
   .config-page :is(#config-group-request-behavior, #config-group-oauth-codex) .template-config-fields > .template-config-field:nth-last-child(-n+3) {
-    padding-bottom: 0;
-    border-bottom: 0;
+    padding-bottom: 0; border-bottom: 0;
   }
   .config-page :is(#config-group-request-behavior, #config-group-oauth-codex) .template-config-field:not(.template-config-field-wide):not(.template-config-toggle) > .template-config-control {
     width: 118px;
@@ -984,423 +420,156 @@ input::-ms-clear {
     grid-column: 1 / -1;
   }
 }
-
-/* Narrow cards (< 600px) use a clean single-column label-to-control list instead of cramped subcolumns. */
 @container settings-card (max-width: 599px) {
   .config-page .config-settings-content .template-config-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .config-page .config-settings-content .template-config-fields > .template-config-field:last-child {
-    padding-bottom: 0;
-    border-bottom: 0;
-  }
+  .config-page .config-settings-content .template-config-fields > .template-config-field:last-child { padding-bottom: 0; border-bottom: 0; }
 }
 @container settings-card (max-width: 580px) {
   .config-page .config-settings-content :is(.config-network-grid, .config-diagnostics-fields, .config-diagnostics-toggle-grid, .config-software-settings-list) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+    grid-template-columns: minmax(0, 1fr); gap: 10px;
   }
   .config-page .config-settings-content :is(.config-network-toggle, .template-config-field.template-config-toggle) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto;
-    align-items: center;
-    gap: 12px;
-    min-height: 38px;
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto; align-items: center; gap: 12px; min-height: 38px;
   }
   .config-page .config-settings-content .template-config-toggle > .template-config-control { grid-column: 2; grid-row: 1; }
   .config-page .config-settings-content :is(.config-network-toggle, .template-config-toggle) > :first-child { min-height: 0; }
-  .config-page .config-settings-content .config-management-actions { gap: 8px; }
   .config-page .config-settings-content .config-proxy-system-toggle { flex-wrap: wrap; }
 }
-
 .config-page .config-settings-content .config-network-toggle {
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto;
-  min-height: 38px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color);
-  border-radius: var(--radius-none);
+  grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto; min-height: 38px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-color); border-radius: var(--radius-none);
 }
-
-.config-page .config-settings-content .config-proxy-heading { max-width: none; }
-
-/* Merged Service & Access card: left title + subtitle, right-aligned compact controls */
-.config-page .config-service-access-card {
-  gap: 0;
-}
-.config-page .config-service-access-card > .config-panel-heading {
-  margin-bottom: 0;
-}
-.config-page .config-service-rows {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.config-page .config-service-row-group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 0;
-  min-width: 0;
-}
-.config-page .config-service-row-group:last-child {
-  padding-bottom: 0;
-}
-.config-page .config-service-row-group + .config-service-row-group {
-  border-top: 1px solid var(--border-color);
-}
-.config-page .config-service-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 24px;
-  min-width: 0;
-}
-.config-page .config-service-row-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1 1 240px;
-  min-width: 0;
-}
+.config-page .config-service-access-card { gap: 0; }
+.config-page .config-service-access-card > .config-panel-heading { margin-bottom: 0; }
+.config-page .config-service-rows { display: flex; flex-direction: column; min-width: 0; }
+.config-page .config-service-row-group { display: flex; flex-direction: column; gap: 10px; padding: 14px 0; min-width: 0; }
+.config-page .config-service-row-group:last-child { padding-bottom: 0; }
+.config-page .config-service-row-group + .config-service-row-group { border-top: 1px solid var(--border-color); }
+.config-page .config-service-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; min-width: 0; }
+.config-page .config-service-row-info { display: flex; flex-direction: column; gap: 2px; flex: 1 1 240px; min-width: 0; }
 .config-page .config-service-row-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.4;
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--text-primary); font-size: 13.5px;
+  font-weight: 600; line-height: 1.4;
 }
-.config-page .config-service-row-desc {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.config-page .config-service-row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 14px;
-  margin-top: 3px;
-}
+.config-page .config-service-row-desc { margin: 0; color: var(--text-tertiary); font-size: 12px; line-height: 1.45; }
+.config-page .config-service-row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 3px; }
 .config-page .config-service-meta-item {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  color: var(--text-secondary);
-  font-size: 12px;
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--text-secondary); font-size: 12px;
   line-height: 1.4;
 }
 .config-page .config-service-meta-item code {
-  padding: 0 5px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--text-tertiary) 9%, var(--bg-card));
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
+  padding: 0 5px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text-tertiary) 9%, var(--bg-card));
+  color: var(--text-primary); font-family: var(--font-mono); font-size: 11.5px; font-variant-numeric: tabular-nums;
 }
-.config-page .config-service-meta-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-  flex: none;
-}
+.config-page .config-service-meta-dot { width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--text-tertiary); flex: none; }
 .config-page .config-service-meta-item.is-warn .config-service-meta-dot {
-  background: var(--color-warning);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warning) 18%, transparent);
+  background: var(--color-warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-warning) 18%, transparent);
 }
 .config-page .config-service-meta-item.is-info .config-service-meta-dot {
-  background: var(--primary-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 16%, transparent);
+  background: var(--primary-color); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 16%, transparent);
 }
 .config-page .config-service-row-controls {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  flex: none;
-  gap: 10px 16px;
-  margin-left: auto;
-  max-width: 100%;
+  display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; flex: none; gap: 10px 16px;
+  margin-left: auto; max-width: 100%;
 }
-.config-page .config-service-row-controls .config-proxy-system-toggle {
-  margin: 0;
-}
+.config-page .config-service-row-controls .config-proxy-system-toggle { margin: 0; }
 .config-page .config-service-endpoint {
-  display: inline-flex;
-  align-items: center;
-  height: 36px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  overflow: hidden;
+  display: inline-flex; align-items: center; height: 36px; border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden;
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
-.config-page .config-service-endpoint:hover:not(:focus-within):not(:has(> input:disabled)) {
-  border-color: var(--border-hover);
-}
-.config-page .config-service-endpoint:focus-within {
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px var(--ui-focus-ring);
-}
-.config-page .config-service-endpoint.is-error {
-  border-color: var(--color-danger-border);
-  box-shadow: var(--config-network-error-ring);
-}
-.config-page .config-service-endpoint:has(> input:disabled) {
-  background: var(--color-surface-hover);
-}
+.config-page .config-service-endpoint:hover:not(:focus-within):not(:has(> input:disabled)) { border-color: var(--border-hover); }
+.config-page .config-service-endpoint:focus-within { border-color: var(--primary-color); box-shadow: 0 0 0 3px var(--ui-focus-ring); }
+.config-page .config-service-endpoint.is-error { border-color: var(--color-danger-border); box-shadow: var(--config-network-error-ring); }
+.config-page .config-service-endpoint:has(> input:disabled) { background: var(--color-surface-hover); }
 .config-page .config-service-endpoint > input {
-  height: 100%;
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
-  box-shadow: none;
-  color: var(--color-text-primary);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  outline: none;
+  height: 100%; border: 0; border-radius: var(--radius-none); background: transparent; box-shadow: none;
+  color: var(--color-text-primary); font-family: var(--font-mono); font-size: 13px; outline: none;
 }
-.config-page .config-service-endpoint > input:disabled {
-  color: var(--text-tertiary);
-  cursor: not-allowed;
-}
-.config-page .config-service-host-input {
-  width: 152px;
-  padding: 0 8px 0 11px;
-}
-.config-page .config-service-port-input {
-  width: 68px;
-  padding: 0 11px 0 8px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
+.config-page .config-service-endpoint > input:disabled { color: var(--text-tertiary); cursor: not-allowed; }
+.config-page .config-service-host-input { width: 152px; padding: 0 8px 0 11px; }
+.config-page .config-service-port-input { width: 68px; padding: 0 11px 0 8px; text-align: center; font-variant-numeric: tabular-nums; }
 .config-page .config-service-colon {
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1;
+  color: var(--text-tertiary); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1;
   user-select: none;
 }
 .config-page .config-service-key-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
+  display: inline-flex; align-items: center; gap: 7px; color: var(--text-secondary); font-size: 12.5px; font-weight: 500;
   white-space: nowrap;
 }
 .config-page .config-service-key-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full);
-  background: var(--success-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color) 18%, transparent);
-  flex: none;
+  width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--success-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color) 18%, transparent); flex: none;
 }
-.config-page .config-service-key-status.is-unset .config-service-key-dot {
-  background: var(--text-tertiary);
-  box-shadow: none;
-  opacity: 0.6;
-}
-.config-page .config-service-key-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  min-width: 0;
-}
-.config-page .config-service-key-inputs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  min-width: 0;
-}
-.config-page .config-service-key-inputs-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.config-page .config-service-key-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-.config-page .config-service-key-field .config-secret-input {
-  width: 100%;
-  max-width: none;
-  min-width: 0;
-}
-.config-page .config-service-key-drawer .config-secret-input input {
-  height: 36px;
-}
-.config-page .config-service-key-drawer-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-.config-page .config-service-key-drawer-footer > .config-inline-dirty-actions {
-  margin-left: auto;
-}
-.config-page .config-service-row-footer {
-  padding-top: 2px;
-}
+.config-page .config-service-key-status.is-unset .config-service-key-dot { background: var(--text-tertiary); box-shadow: none; opacity: 0.6; }
+.config-page .config-service-key-drawer { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; min-width: 0; }
+.config-page .config-service-key-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.config-page .config-service-key-inputs-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.config-page .config-service-key-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.config-page .config-service-key-field .config-secret-input { width: 100%; max-width: none; min-width: 0; }
+.config-page .config-service-key-drawer .config-secret-input input { height: 36px; }
+.config-page .config-service-key-drawer-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.config-page .config-service-key-drawer-footer > .config-inline-dirty-actions { margin-left: auto; }
+.config-page .config-service-row-footer { padding-top: 2px; }
 @container settings-card (max-width: 680px) {
-  .config-page .config-service-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-  .config-page .config-service-row-info {
-    flex: none;
-  }
-  .config-page .config-service-row-controls {
-    justify-content: space-between;
-    margin-left: 0;
-    width: 100%;
-  }
-  .config-page .config-service-key-inputs {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .config-page .config-service-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .config-page .config-service-row-info { flex: none; }
+  .config-page .config-service-row-controls { justify-content: space-between; margin-left: 0; width: 100%; }
+  .config-page .config-service-key-inputs { grid-template-columns: minmax(0, 1fr); }
 }
-
-/* Session routing and retry cards share matching single-column compact rows when paired. */
 .config-page :is(#config-native-routing, #config-native-retry) .config-network-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.config-page #config-native-retry .config-network-field:not(:last-child) {
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border-color);
-}
+.config-page #config-native-retry .config-network-field:not(:last-child) { padding-bottom: 8px; border-bottom: 1px solid var(--border-color); }
 @container settings-card (min-width: 360px) {
   .config-page .config-settings-content #config-native-retry .config-network-field:not(.config-network-toggle),
   .config-page .config-settings-content #config-native-routing .config-network-field:has(#config-input-config-network-sessionTtl) {
-    grid-template-columns: minmax(0, 1fr) 124px;
-    align-items: center;
-    min-height: 38px;
-    gap: 4px 12px;
+    grid-template-columns: minmax(0, 1fr) 124px; align-items: center; min-height: 38px; gap: 4px 12px;
   }
   .config-page .config-settings-content #config-native-routing .config-network-field:has(#config-input-config-network-sessionTtl) {
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--border-color);
+    padding-bottom: 8px; border-bottom: 1px solid var(--border-color);
   }
   .config-page .config-settings-content #config-native-routing .config-network-field:has(#config-input-config-network-sessionTtl) > :is(small, .config-field-error) {
     grid-column: 1 / -1;
   }
-  .config-page .config-settings-content #config-native-routing #config-network-sessionTtl-error:empty {
-    display: none;
-  }
+  .config-page .config-settings-content #config-native-routing #config-network-sessionTtl-error:empty { display: none; }
 }
-
 @container settings-card (max-width: 400px) {
-  .config-page .config-settings-content .template-config-field:not(.template-config-field-wide):not(.template-config-toggle) {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-  }
+  .config-page .config-settings-content .template-config-field:not(.template-config-field-wide):not(.template-config-toggle) { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .config-page .config-settings-content .template-config-field:not(.template-config-field-wide):not(.template-config-toggle) > .template-config-control {
-    justify-self: stretch;
-    width: 100%;
+    justify-self: stretch; width: 100%;
   }
 }
-
-/* Management API & panel: 3 switches fill row 1; URL & token rows align on a fixed label column. */
 @container settings-card (min-width: 860px) {
-  .config-page #config-group-management .template-config-fields {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 10px 24px;
-  }
-  .config-page #config-group-management .template-config-field.template-config-toggle {
-    grid-column: span 2;
-  }
+  .config-page #config-group-management .template-config-fields { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px 24px; }
+  .config-page #config-group-management .template-config-field.template-config-toggle { grid-column: span 2; }
 }
 .config-page #config-group-management .template-config-field:not(.template-config-toggle) {
-  grid-column: 1 / -1;
-  grid-template-columns: minmax(140px, 188px) minmax(0, 1fr);
-  gap: 6px 16px;
+  grid-column: 1 / -1; grid-template-columns: minmax(140px, 188px) minmax(0, 1fr); gap: 6px 16px;
 }
-.config-page #config-group-management .template-config-field:not(.template-config-toggle) > .template-config-control {
-  max-width: none;
-  width: 100%;
-  justify-self: stretch;
-}
-.config-page #config-group-management .template-config-field:not(.template-config-toggle) > small {
-  grid-column: 2;
-}
+.config-page #config-group-management .template-config-field:not(.template-config-toggle) > .template-config-control { max-width: none; width: 100%; justify-self: stretch; }
+.config-page #config-group-management .template-config-field:not(.template-config-toggle) > small { grid-column: 2; }
 @container settings-card (max-width: 620px) {
-  .config-page #config-group-management .template-config-field:not(.template-config-toggle) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .config-page #config-group-management .template-config-field:not(.template-config-toggle) > small {
-    grid-column: 1 / -1;
-  }
+  .config-page #config-group-management .template-config-field:not(.template-config-toggle) { grid-template-columns: minmax(0, 1fr); }
+  .config-page #config-group-management .template-config-field:not(.template-config-toggle) > small { grid-column: 1 / -1; }
 }
-
-/* OAuth common settings (2 fields) & provider sensitive-word filters (2 textareas) share 1 balanced row. */
 @container settings-card (min-width: 680px) {
-  .config-page #config-group-oauth-common .template-config-fields {
-    grid-template-columns: minmax(0, 1.45fr) minmax(240px, 1fr);
-    gap: 10px 28px;
-  }
-  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) {
-    grid-column: auto;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 6px 14px;
-  }
-  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) > .template-config-control {
-    max-width: none;
-    width: 100%;
-    justify-self: stretch;
-  }
-  .config-page #config-group-oauth-filters .template-config-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px 24px;
-  }
-  .config-page #config-group-oauth-filters .template-config-field[data-field-type='string-list'] {
-    grid-column: auto;
-  }
+  .config-page #config-group-oauth-common .template-config-fields { grid-template-columns: minmax(0, 1.45fr) minmax(240px, 1fr); gap: 10px 28px; }
+  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) { grid-column: auto; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; }
+  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) > .template-config-control { max-width: none; width: 100%; justify-self: stretch; }
+  .config-page #config-group-oauth-filters .template-config-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+  .config-page #config-group-oauth-filters .template-config-field[data-field-type='string-list'] { grid-column: auto; }
 }
 @container settings-card (max-width: 679px) {
-  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) > .template-config-control {
-    max-width: none;
-    width: 100%;
-    justify-self: stretch;
-  }
+  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) { grid-template-columns: minmax(0, 1fr); }
+  .config-page #config-group-oauth-common .template-config-field:has(.template-config-directory) > .template-config-control { max-width: none; width: 100%; justify-self: stretch; }
 }
-
-/* Logging & diagnostics: uniform single-column settings list matching App Preferences. */
-.config-page #config-native-logging .config-diagnostics-list,
-.config-page #config-native-logging .config-diagnostics-toggle-grid,
+.config-page #config-native-logging .config-diagnostics-list, .config-page #config-native-logging .config-diagnostics-toggle-grid,
 .config-page #config-native-logging .config-diagnostics-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  width: 100%;
-  margin: 0;
-  padding: 0;
+  display: flex; flex-direction: column; gap: 0; width: 100%; margin: 0; padding: 0;
 }
-.config-page #config-native-logging .config-diagnostics-fields {
-  border-top: 1px solid var(--border-color);
-}
-.config-page #config-native-logging .config-diagnostics-setting,
-.config-page #config-native-logging .config-diagnostics-field {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  align-content: center;
-  gap: 12px 24px;
-  min-height: 60px;
-  padding: 13px 10px;
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
+.config-page #config-native-logging .config-diagnostics-fields { border-top: 1px solid var(--border-color); }
+.config-page #config-native-logging .config-diagnostics-setting, .config-page #config-native-logging .config-diagnostics-field {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; align-content: center; gap: 12px 24px;
+  min-height: 60px; padding: 13px 10px; border: 0; border-radius: var(--radius-none); background: transparent;
   transition: background-color 140ms ease;
 }
 .config-page #config-native-logging .config-diagnostics-setting + .config-diagnostics-setting,
@@ -1408,339 +577,107 @@ input::-ms-clear {
   border-top: 1px solid var(--border-color);
 }
 @media (hover: hover) {
-  .config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field):not(.is-disabled):hover {
-    background: var(--bg-hover);
-  }
+  .config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field):not(.is-disabled):hover { background: var(--bg-hover); }
 }
-.config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field).is-disabled {
-  opacity: 0.6;
-}
-.config-page #config-native-logging .config-diagnostics-setting-copy {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  cursor: pointer;
-}
-.config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field).is-disabled .config-diagnostics-setting-copy {
-  cursor: not-allowed;
-}
+.config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field).is-disabled { opacity: 0.6; }
+.config-page #config-native-logging .config-diagnostics-setting-copy { display: flex; align-items: center; gap: 12px; min-width: 0; cursor: pointer; }
+.config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field).is-disabled .config-diagnostics-setting-copy { cursor: not-allowed; }
 .config-page #config-native-logging .config-diagnostics-setting-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-secondary);
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 34px; height: 34px;
+  border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-secondary);
   color: var(--text-secondary);
 }
-.config-page #config-native-logging .config-diagnostics-setting-copy > div {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
-}
-.config-page #config-native-logging .config-diagnostics-setting-copy strong {
-  color: var(--text-primary);
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.config-page #config-native-logging .config-diagnostics-setting-copy small {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.45;
-}
-.config-page #config-native-logging .config-diagnostics-setting > .switch-control {
-  margin-left: 0;
-  justify-self: end;
-}
+.config-page #config-native-logging .config-diagnostics-setting-copy > div { display: grid; min-width: 0; gap: 2px; }
+.config-page #config-native-logging .config-diagnostics-setting-copy strong { color: var(--text-primary); font-size: 13.5px; font-weight: 600; line-height: 1.4; }
+.config-page #config-native-logging .config-diagnostics-setting-copy small { color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.45; }
+.config-page #config-native-logging .config-diagnostics-setting > .switch-control { margin-left: 0; justify-self: end; }
 .config-page #config-native-logging .config-diagnostics-field > input.config-network-input {
-  width: 140px;
-  max-width: 100%;
-  height: 36px;
-  justify-self: end;
-  font-variant-numeric: tabular-nums;
+  width: 140px; max-width: 100%; height: 36px; justify-self: end; font-variant-numeric: tabular-nums;
 }
 @container settings-card (max-width: 560px) {
-  .config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field) {
-    gap: 10px 14px;
-    padding: 12px 6px;
-  }
-  .config-page #config-native-logging .config-diagnostics-field {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-  }
-  .config-page #config-native-logging .config-diagnostics-field > input.config-network-input {
-    width: 100%;
-    max-width: none;
-    justify-self: stretch;
-  }
+  .config-page #config-native-logging :is(.config-diagnostics-setting, .config-diagnostics-field) { gap: 10px 14px; padding: 12px 6px; }
+  .config-page #config-native-logging .config-diagnostics-field { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .config-page #config-native-logging .config-diagnostics-field > input.config-network-input { width: 100%; max-width: none; justify-self: stretch; }
 }
-
-/* App preferences: clean single-column settings list with clear icon/copy/control alignment and instant auto-save. */
-.config-page .config-settings-content #config-native-software {
-  width: 100%;
-  justify-self: stretch;
-}
-.config-page #config-native-software .config-software-content {
-  width: 100%;
-  margin: 0;
-}
+.config-page .config-settings-content #config-native-software { width: 100%; justify-self: stretch; }
+.config-page #config-native-software .config-software-content { width: 100%; margin: 0; }
 .config-page #config-native-software .config-software-settings-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  border: 0;
-  border-radius: var(--radius-none);
-  background: transparent;
+  display: flex; flex-direction: column; gap: 0; border: 0; border-radius: var(--radius-none); background: transparent;
 }
 .config-page #config-native-software .config-software-setting-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  align-content: center;
-  gap: 12px 24px;
-  min-height: 60px;
-  padding: 13px 10px;
-  border: 0;
-  border-radius: var(--radius-none);
-  transition: background-color 140ms ease;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; align-content: center; gap: 12px 24px;
+  min-height: 60px; padding: 13px 10px; border: 0; border-radius: var(--radius-none); transition: background-color 140ms ease;
 }
-.config-page #config-native-software .config-software-setting-row + .config-software-setting-row {
-  border-top: 1px solid var(--border-color);
-}
+.config-page #config-native-software .config-software-setting-row + .config-software-setting-row { border-top: 1px solid var(--border-color); }
 @media (hover: hover) {
-  .config-page #config-native-software .config-software-setting-row:not(.is-disabled):hover {
-    background: var(--bg-hover);
-  }
+  .config-page #config-native-software .config-software-setting-row:not(.is-disabled):hover { background: var(--bg-hover); }
 }
-.config-page #config-native-software .config-software-setting-row.is-disabled {
-  opacity: 0.6;
-}
-.config-page #config-native-software .config-software-setting-copy {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  cursor: pointer;
-}
-.config-page #config-native-software .config-software-setting-row.is-disabled .config-software-setting-copy {
-  cursor: not-allowed;
-}
+.config-page #config-native-software .config-software-setting-row.is-disabled { opacity: 0.6; }
+.config-page #config-native-software .config-software-setting-copy { display: flex; align-items: center; gap: 12px; min-width: 0; cursor: pointer; }
+.config-page #config-native-software .config-software-setting-row.is-disabled .config-software-setting-copy { cursor: not-allowed; }
 .config-page #config-native-software .config-software-setting-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-secondary);
+  display: inline-flex; flex: none; align-items: center; justify-content: center; width: 34px; height: 34px;
+  border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-secondary);
   color: var(--text-secondary);
 }
-.config-page #config-native-software .config-software-setting-copy > div {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
-}
-.config-page #config-native-software .config-software-setting-copy strong {
-  color: var(--text-primary);
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.config-page #config-native-software .config-software-setting-copy small {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.45;
-}
-.config-page #config-native-software .config-software-setting-row > .switch-control {
-  justify-self: end;
-}
-.config-page #config-native-software .config-software-select {
-  display: grid;
-  width: 220px;
-  max-width: 100%;
-  padding: 0;
-  justify-self: end;
-}
-.config-page #config-native-software .config-software-select .config-network-input {
-  width: 100%;
-  height: 36px;
-}
+.config-page #config-native-software .config-software-setting-copy > div { display: grid; min-width: 0; gap: 2px; }
+.config-page #config-native-software .config-software-setting-copy strong { color: var(--text-primary); font-size: 13.5px; font-weight: 600; line-height: 1.4; }
+.config-page #config-native-software .config-software-setting-copy small { color: var(--text-secondary); font-size: 12px; font-weight: 400; line-height: 1.45; }
+.config-page #config-native-software .config-software-setting-row > .switch-control { justify-self: end; }
+.config-page #config-native-software .config-software-select { display: grid; width: 220px; max-width: 100%; padding: 0; justify-self: end; }
+.config-page #config-native-software .config-software-select .config-network-input { width: 100%; height: 36px; }
 @container settings-card (max-width: 560px) {
-  .config-page #config-native-software .config-software-setting-row {
-    gap: 10px 14px;
-    padding: 12px 6px;
-  }
-  .config-page #config-native-software .config-software-setting-row.config-software-close-row {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-  }
-  .config-page #config-native-software .config-software-select {
-    width: 100%;
-    justify-self: stretch;
-    padding-left: 0;
-  }
+  .config-page #config-native-software .config-software-setting-row { gap: 10px 14px; padding: 12px 6px; }
+  .config-page #config-native-software .config-software-setting-row.config-software-close-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .config-page #config-native-software .config-software-select { width: 100%; justify-self: stretch; padding-left: 0; }
 }
-
-/* Sensitive words & embedded aliases: streamlined headers, 2-column provider cards, and empty hints. */
-.thinking-alias-embedded-summary,
-.sw-summary-count {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.config-page #config-native-aliases .thinking-alias-page > .management-header .management-heading-actions button {
-  width: auto;
-  flex: 0 0 auto;
-  padding-inline: 12px;
-  gap: 6px;
-}
-.config-page #config-native-aliases .thinking-alias-page > .management-header .management-heading-actions button > span {
-  color: inherit;
-  font-size: 13px;
-}
-.sw-provider-grid {
-  display: grid;
-  gap: 14px;
-  align-items: start;
-  min-width: 0;
-}
+.thinking-alias-embedded-summary, .sw-summary-count { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.config-page #config-native-aliases .thinking-alias-page > .management-header .management-heading-actions button { width: auto; flex: 0 0 auto; padding-inline: 12px; gap: 6px; }
+.config-page #config-native-aliases .thinking-alias-page > .management-header .management-heading-actions button > span { color: inherit; font-size: 13px; }
+.sw-provider-grid { display: grid; gap: 14px; align-items: start; min-width: 0; }
 @media (min-width: 1180px) {
-  .config-page .sw-provider-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .config-page .sw-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .config-page .sw-provider-section > summary { padding: 12px 16px; }
 .config-page .sw-provider-body { gap: 16px; padding: 0 16px 16px; }
 .config-page .sw-field-group + .sw-field-group { padding-top: 14px; }
 .config-page .sw-inline-row textarea { resize: none; }
-.config-page .sw-group-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px 12px;
-}
+.config-page .sw-group-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 12px; }
 .config-page .sw-inline-row > .secondary-button.ghost {
-  height: 38px;
-  min-height: 38px;
-  margin: 0;
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-tertiary);
+  height: 38px; min-height: 38px; margin: 0; border-color: transparent; background: transparent; color: var(--text-tertiary);
 }
 .config-page .sw-inline-row > .secondary-button.ghost:hover:not(:disabled) {
-  border-color: var(--color-danger-border);
-  background: var(--color-danger-subtle);
-  color: var(--color-danger-text);
+  border-color: var(--color-danger-border); background: var(--color-danger-subtle); color: var(--color-danger-text);
 }
-.config-page .sw-empty-hint {
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-/* Global sticky unsaved-changes bar: unifies saving across multiple cards & tabs. */
+.config-page .sw-empty-hint { font-size: 12px; color: var(--text-tertiary); }
 .config-page .config-sticky-save-bar {
-  position: sticky;
-  bottom: 12px;
-  z-index: 20;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  padding: 10px 16px;
-  background: var(--theme-overlay-surface, var(--bg-card));
+  position: sticky; bottom: 12px; z-index: 20; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 10px 16px; padding: 10px 16px; background: var(--theme-overlay-surface, var(--bg-card));
 }
-.config-sticky-save-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  min-width: 0;
-  flex: 1 1 260px;
-  font-size: 13px;
-}
+.config-sticky-save-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; flex: 1 1 260px; font-size: 13px; }
 .config-sticky-save-summary > .config-nav-dirty { margin-left: 0; }
-.config-sticky-save-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
+.config-sticky-save-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .config-sticky-save-chip {
-  min-height: 24px;
-  height: auto;
-  margin: 0;
-  padding: 2px 8px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-full);
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
+  min-height: 24px; height: auto; margin: 0; padding: 2px 8px; border: 1px solid var(--border-color);
+  border-radius: var(--radius-full); background: var(--bg-secondary); color: var(--text-secondary); font-size: 12px;
+  line-height: 1.4; cursor: pointer;
 }
-.config-sticky-save-chip:hover {
-  color: var(--primary-color);
-  border-color: var(--primary-color);
-}
-.config-sticky-save-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
+.config-sticky-save-chip:hover { color: var(--primary-color); border-color: var(--primary-color); }
+.config-sticky-save-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .config-save-shortcut {
-  padding: 1px 5px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--primary-contrast) 16%, transparent);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.3;
+  padding: 1px 5px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--primary-contrast) 16%, transparent);
+  font-size: 11px; font-weight: 500; line-height: 1.3;
 }
-
 @media (max-width: 860px) {
-  .config-page .config-settings-topnav .config-settings-search.search-control[data-size],
-  .config-settings-topnav .config-settings-search {
-    flex: 1 1 100%;
-  }
+  .config-page .config-settings-topnav .config-settings-search.search-control[data-size], .config-settings-topnav .config-settings-search { flex: 1 1 100%; }
 }
-
 @media (max-width: 720px) {
   .config-page .config-settings-cards > section:not([hidden]),
   .config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]),
-  .config-page #config-native-aliases:not([hidden]),
-  .config-page #config-native-sensitive-words:not([hidden]) {
+  .config-page #config-native-aliases:not([hidden]), .config-page #config-native-sensitive-words:not([hidden]) {
     padding: 14px 16px;
   }
   .config-save-shortcut { display: none; }
-  /* Prevent secondary toolbar buttons from turning into giant 100%-width vertical stacks on phones. */
-  .config-page :is(.config-management-actions, .config-heading-actions, .config-inline-dirty-actions, .config-sticky-save-actions) {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    width: auto;
-    gap: 8px;
-  }
-  .config-page :is(.config-management-actions, .config-heading-actions, .config-inline-dirty-actions, .config-sticky-save-actions) > button {
-    width: auto;
-    flex: 0 1 auto;
-  }
-  .config-page .config-sticky-save-actions {
-    width: 100%;
-  }
-  .config-page .config-sticky-save-actions > button {
-    flex: 1 1 auto;
-  }
+  .config-page .config-sticky-save-actions { width: 100%; }
+  .config-page .config-sticky-save-actions > button { flex: 1 1 auto; }
 }

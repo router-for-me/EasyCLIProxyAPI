@@ -1,14 +1,7 @@
 @layer components {
 .config-dialog.plugin-config-dialog {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  width: min(660px, 100%);
-  height: auto;
-  max-height: calc(100dvh - 40px);
-  padding: 0;
-  overflow: hidden;
-  color: var(--color-text-primary);
+  display: flex; flex-direction: column; gap: 0; width: min(660px, 100%); height: auto; max-height: calc(100dvh - 40px);
+  padding: 0; overflow: hidden; color: var(--color-text-primary);
 }
 .plugin-config-dialog .config-dialog-heading { flex-shrink: 0; padding: 20px 22px; border-bottom: 1px solid var(--color-border-default); }
 .plugin-config-dialog .config-dialog-heading > div { display: block; }
@@ -24,18 +17,14 @@
 .plugin-config-dialog small, .plugin-config-parameters p { color: var(--color-text-tertiary); font-size: var(--font-size-caption); line-height: 1.6; overflow-wrap: anywhere; }
 .plugin-config-toggle { display: flex; align-items: center; gap: 10px; font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
 .plugin-config-field { display: grid; gap: 7px; min-width: 0; }
-.plugin-config-field > label { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; font-size: var(--font-size-body); overflow-wrap: anywhere; }
+.plugin-config-field > label {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; font-size: var(--font-size-body);
+  overflow-wrap: anywhere;
+}
 .plugin-config-field code { font-size: var(--font-size-caption); color: var(--color-text-tertiary); }
 .plugin-config-field input, .plugin-config-field select, .plugin-config-field textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-text-primary);
-  font: inherit;
+  box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font: inherit;
   font-size: var(--font-size-body);
 }
 .plugin-config-field textarea { font-family: ui-monospace, monospace; line-height: 1.6; resize: vertical; }
@@ -60,5 +49,4 @@
   .plugin-config-dialog .config-dialog-heading, .plugin-config-body, .plugin-config-footer { padding: 16px; }
   .plugin-config-actions button { flex: 1; }
 }
-
 }

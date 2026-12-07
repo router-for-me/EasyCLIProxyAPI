@@ -28,8 +28,17 @@ body.table-col-resizing * {
   position: relative;
   z-index: calc(var(--z-guide-backdrop, 8990) + 5);
   background: var(--color-surface);
-  box-shadow: 0 0 0 4px var(--ui-accent), 0 0 35px color-mix(in srgb, var(--ui-accent) 68%, transparent), var(--guide-highlight-shadow);
+  box-shadow: 0 0 0 4px var(--ui-accent), var(--guide-highlight-shadow);
   border-radius: var(--radius-lg);
   pointer-events: auto;
+}
+
+.guide-focus-highlight::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 35px color-mix(in srgb, var(--ui-accent) 72%, transparent);
+  pointer-events: none;
   animation: targetPulse 2.5s infinite alternate ease-in-out;
 }

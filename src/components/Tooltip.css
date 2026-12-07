@@ -1,42 +1,18 @@
 @layer components {
 .app-tooltip {
-  position: fixed;
-  z-index: var(--z-sidebar-popover, 120);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: max-content;
-  max-width: min(280px, calc(100vw - 24px));
-  padding: 6px 10px;
-  border: 1px solid color-mix(in srgb, var(--color-border-strong) 40%, transparent);
-  border-radius: var(--radius-md);
-  background: var(--color-text-primary);
-  color: var(--color-surface);
-  box-shadow: var(--shadow-lg);
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-tight);
-  pointer-events: none;
+  position: fixed; z-index: var(--z-sidebar-popover, 120); display: flex; flex-direction: column; gap: 2px; width: max-content;
+  max-width: min(280px, calc(100vw - 24px)); padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border-strong) 40%, transparent); border-radius: var(--radius-md);
+  background: var(--color-text-primary); color: var(--color-surface); box-shadow: var(--shadow-lg);
+  font-size: var(--font-size-caption); line-height: var(--line-height-tight); pointer-events: none;
   animation: ui-view-enter var(--motion-fast) var(--ease-out);
 }
-
-.app-tooltip-label {
-  font-weight: var(--font-weight-semibold);
-}
-
-.app-tooltip-meta {
-  opacity: 0.78;
-  font-size: var(--font-size-caption);
-}
-
+.app-tooltip-label { font-weight: var(--font-weight-semibold); }
+.app-tooltip-meta { opacity: 0.78; font-size: var(--font-size-caption); }
 @media (prefers-reduced-motion: reduce) {
-  .app-tooltip {
-    animation: none;
-  }
+  .app-tooltip { animation: none; }
 }
-
 @media (forced-colors: active) {
-  .app-tooltip {
-    border-color: CanvasText;
-  }
+  .app-tooltip { border-color: CanvasText; }
 }
 }

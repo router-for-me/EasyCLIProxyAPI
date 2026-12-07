@@ -1,101 +1,26 @@
 @layer components {
-.claude-code-model-inputs,
-.claude-role-table {
-  display: grid;
-  min-width: 0;
-  gap: 12px;
-}
-
+.claude-code-model-inputs, .claude-role-table { display: grid; min-width: 0; gap: 12px; }
 .claude-code-model-inputs { grid-column: 1 / -1; }
-
-.claude-code-model-field {
-  display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
-  align-items: center;
-  gap: 6px 12px;
-  min-width: 0;
+.claude-code-model-field { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 6px 12px; min-width: 0; }
+.claude-model-with-context { display: grid; grid-template-columns: minmax(0, 1fr) 76px; align-items: center; gap: 12px; min-width: 0; }
+.claude-role-table { padding-top: 16px; border-top: 1px solid var(--color-border-default); }
+.claude-role-table > strong { color: var(--color-text-muted); font-size: var(--font-size-caption); font-weight: 500; }
+.claude-role-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 76px; align-items: center; gap: 12px; min-width: 0; }
+.claude-code-model-field > strong, .claude-role-row > strong { font-size: var(--font-size-label); font-weight: 500; color: var(--color-text-secondary); }
+.claude-code-model-inputs .agent-model-trigger, .claude-role-table .agent-model-trigger {
+  min-height: 40px; height: auto; padding: 7px 11px; border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md); background: var(--color-surface); font-weight: 400;
 }
-
-.claude-model-with-context {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.claude-role-table {
-  padding-top: 16px;
-  border-top: 1px solid var(--color-border-default);
-}
-
-.claude-role-table > strong {
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  font-weight: 500;
-}
-
-.claude-role-row {
-  display: grid;
-  grid-template-columns: 112px minmax(0, 1fr) 76px;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.claude-code-model-field > strong,
-.claude-role-row > strong {
-  font-size: var(--font-size-label);
-  font-weight: 500;
-  color: var(--color-text-secondary);
-}
-
-.claude-code-model-inputs .agent-model-trigger,
-.claude-role-table .agent-model-trigger {
-  min-height: 40px;
-  height: auto;
-  padding: 7px 11px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  font-weight: 400;
-}
-
 .claude-role-table .agent-model-trigger strong { font-weight: 400; }
 .claude-code-model-field .agent-model-trigger input { min-width: 0; width: 100%; }
-.claude-code-model-field > small {
-  grid-column: 2;
-  color: var(--color-text-muted);
-  font-size: var(--font-size-caption);
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
+.claude-code-model-field > small { grid-column: 2; color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.4; overflow-wrap: anywhere; }
 .claude-inline-context {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  white-space: nowrap;
-  font-size: var(--font-size-caption);
+  display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: var(--font-size-caption);
   color: var(--color-text-secondary);
 }
-.claude-inline-context .switch-control input:focus-visible + .switch-track {
-  outline: 2px solid var(--color-border-focus);
-  outline-offset: 2px;
-}
-
-.claude-code-context-settings {
-  margin-top: 4px;
-  border-top: 1px solid var(--color-border-default);
-  padding-top: 12px;
-}
-.claude-code-context-settings summary {
-  cursor: pointer;
-  font-weight: 500;
-  font-size: var(--font-size-label);
-  padding: 4px 0;
-}
-
+.claude-inline-context .switch-control input:focus-visible + .switch-track { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
+.claude-code-context-settings { margin-top: 4px; border-top: 1px solid var(--color-border-default); padding-top: 12px; }
+.claude-code-context-settings summary { cursor: pointer; font-weight: 500; font-size: var(--font-size-label); padding: 4px 0; }
 @container agent-panel (max-width: 460px) {
   .claude-code-model-field { grid-template-columns: minmax(0, 1fr); }
   .claude-code-model-field > small { grid-column: 1; }
@@ -103,5 +28,4 @@
   .claude-role-row > strong { grid-column: 1 / -1; }
 }
 .claude-code-model-error { gap: 12px; padding: 12px; }
-
 }

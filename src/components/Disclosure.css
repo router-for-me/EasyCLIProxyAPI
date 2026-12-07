@@ -1,68 +1,19 @@
 @layer components {
-.ui-disclosure {
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
-}
-
+.ui-disclosure { border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); }
 .ui-disclosure-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  list-style: none;
-  cursor: pointer;
-  color: var(--text-primary);
-  font-size: var(--font-size-label);
-  font-weight: var(--font-weight-medium);
-  user-select: none;
-  border-radius: var(--radius-md);
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px; list-style: none; cursor: pointer; color: var(--text-primary);
+  font-size: var(--font-size-label); font-weight: var(--font-weight-medium); user-select: none; border-radius: var(--radius-md);
   transition: background-color var(--motion-fast) ease;
 }
-
-.ui-disclosure-summary::-webkit-details-marker {
-  display: none;
-}
-
-.ui-disclosure-summary:hover {
-  background: var(--bg-hover);
-}
-
-.ui-disclosure-summary:focus-visible {
-  outline: 2px solid var(--ui-focus-ring);
-  outline-offset: -2px;
-}
-
-.ui-disclosure-chevron {
-  flex: none;
-  color: var(--text-tertiary);
-  transition: transform var(--motion-fast) var(--ease-out);
-}
-
-.ui-disclosure[open] > .ui-disclosure-summary > .ui-disclosure-chevron {
-  transform: rotate(90deg);
-}
-
-.ui-disclosure-title {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.ui-disclosure-meta {
-  flex: none;
-  color: var(--text-tertiary);
-  font-size: var(--font-size-caption);
-}
-
-.ui-disclosure-body {
-  padding: 0 14px 14px;
-  border-top: 1px solid var(--border-secondary);
-}
-
+.ui-disclosure-summary::-webkit-details-marker { display: none; }
+.ui-disclosure-summary:hover { background: var(--bg-hover); }
+.ui-disclosure-summary:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: -2px; }
+.ui-disclosure-chevron { flex: none; color: var(--text-tertiary); transition: transform var(--motion-fast) var(--ease-out); }
+.ui-disclosure[open] > .ui-disclosure-summary > .ui-disclosure-chevron { transform: rotate(90deg); }
+.ui-disclosure-title { flex: 1 1 auto; min-width: 0; }
+.ui-disclosure-meta { flex: none; color: var(--text-tertiary); font-size: var(--font-size-caption); }
+.ui-disclosure-body { padding: 0 14px 14px; border-top: 1px solid var(--border-secondary); }
 @media (prefers-reduced-motion: reduce) {
-  .ui-disclosure-summary,
-  .ui-disclosure-chevron {
-    transition: none;
-  }
+  .ui-disclosure-summary, .ui-disclosure-chevron { transition: none; }
 }
 }
