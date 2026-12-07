@@ -492,8 +492,8 @@ fn sqlite_collectors_and_proxy_fallback() {
 #[test]
 fn schedules_background_sync_and_sync_guard_exclusivity() {
     let mut prefs = BTreeMap::new();
-    assert_eq!(background_interval_millis(&prefs), 300_000);
-    for (raw, expected) in [("3600000", 3_600_000), ("0", 0)] {
+    assert_eq!(background_interval_millis(&prefs), 0);
+    for (raw, expected) in [("300000", 300_000), ("3600000", 3_600_000), ("0", 0), ("invalid", 0)] {
         prefs.insert(SYNC_INTERVAL_PREFERENCE.to_string(), raw.to_string());
         assert_eq!(background_interval_millis(&prefs), expected);
     }

@@ -41,7 +41,7 @@ const SYNC_PROGRESS_EVENT: &str = "agent-usage-sync-progress";
 const SYNCED_EVENT: &str = "agent-usage-synced";
 const SYNC_INTERVAL_PREFERENCE: &str = "cpa-gui.usage-agent-refresh-interval.v1";
 const BACKGROUND_SYNC_INTERVALS: [i64; 5] = [0, 300_000, 900_000, 1_800_000, 3_600_000];
-const DEFAULT_BACKGROUND_SYNC_INTERVAL: i64 = 300_000;
+const DEFAULT_BACKGROUND_SYNC_INTERVAL: i64 = 0;
 const BACKGROUND_SYNC_STARTUP_DELAY_SECS: u64 = 20;
 const BACKGROUND_SYNC_TICK_SECS: u64 = 60;
 

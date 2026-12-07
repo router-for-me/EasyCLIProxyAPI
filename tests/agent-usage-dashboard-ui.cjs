@@ -110,7 +110,8 @@ createRoot(document.getElementById('root')).render(element(I18nProvider, null,
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__usage.html`);
     const active = page.locator('.agent-usage-chip[data-source="codex"]');
     await active.waitFor();
-    await page.waitForFunction(() => window.syncCount === 1);
+    await page.waitForTimeout(50);
+    assert.equal(await page.evaluate(() => window.syncCount), 0);
     assert.equal(await page.locator('.agent-usage-kpi').count(), 3);
     assert.match(await page.locator('.agent-usage-kpi[data-kpi="tokens"]').textContent(), /114K.*\+100% vs previous period/);
     assert.equal(await page.locator('.agent-usage-kpi[data-kpi="tokens"] strong').getAttribute('title'), '114,000');
