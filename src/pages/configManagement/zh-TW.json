@@ -1,11 +1,5 @@
 {
   "config_management": {
-    "title": "進階設定",
-    "meta_fields": "{{count}} 項設定",
-    "meta_dirty": "{{count}} 項待儲存",
-    "meta_dirty_source": "原始碼有未儲存修改",
-    "meta_errors": "{{count}} 項驗證錯誤",
-    "meta_synced": "已同步",
     "actions": {
       "discard": "放棄變更",
       "save": "儲存變更"
@@ -19,29 +13,12 @@
     "reload": "重新載入",
     "reload_confirm_message": "重新載入將捨棄你目前未儲存的修改，確定繼續嗎？",
     "save": "儲存",
-    "status_loading": "載入設定中...",
-    "status_loading_short": "載入中",
     "status_loaded": "設定已載入",
-    "status_loaded_short": "已載入",
     "status_dirty": "有未儲存的變更",
     "status_dirty_short": "未儲存",
-    "status_disconnected": "請先連線伺服器以載入設定",
-    "status_disconnected_short": "未連線",
-    "status_load_failed": "載入失敗",
-    "status_load_failed_short": "失敗",
-    "status_saving": "正在儲存設定...",
-    "status_saving_short": "儲存中",
     "save_success": "設定已儲存",
     "visual_mode_unavailable": "YAML 語法修復前無法使用視覺化編輯",
-    "visual_mode_unavailable_short": "YAML 錯誤",
-    "validation_blocked_short": "待修復",
     "visual_mode_unavailable_detail": "目前設定存在無效 YAML，暫時無法使用視覺化編輯：{{message}}",
-    "visual_mode_save_blocked": "請先修復 YAML 語法錯誤，再從視覺化模式儲存",
-    "source_changes_before_visual": "原始碼有未儲存的修改，請先儲存或放棄修改，再切換到視覺化模式。",
-    "precise_save_incomplete": "精準儲存未完成，部分修改可能已生效。草稿已保留，請再次儲存以重新核對伺服器差異。",
-    "concurrent_list_conflict": "伺服器清單 {{path}} 已在草稿基準之後發生變更。為避免覆蓋這些修改，已阻止儲存。草稿仍保留；請記下本機修改，再重新載入設定並核對合併。",
-    "precise_save_recovery_required": "無法回讀儲存結果，已暫停編輯。請再次儲存以恢復草稿基準，或重新載入設定。",
-    "visual_mode_latest_yaml_invalid": "伺服器最新設定包含無效 YAML，請先切回原始碼模式檢查後再儲存視覺化修改：{{message}}",
     "editor_placeholder": "key: value",
     "search_placeholder": "搜尋設定內容...",
     "search_button": "搜尋",
@@ -50,8 +27,7 @@
     "search_next": "下一個",
     "diff": {
       "title": "確認變更",
-      "confirm": "確認儲存",
-      "no_changes": "未偵測到變更"
+      "confirm": "確認儲存"
     },
     "visual": {
       "serverExtras": {
@@ -331,7 +307,6 @@
         "network": {
           "title": "網路設定",
           "proxy_url": "代理 URL",
-          "proxy_url_sponsor_hint": "沒有合適的代理？",
           "request_retry": "請求重試次數",
           "max_retry_credentials": "最大重試憑證數",
           "max_retry_credentials_hint": "留空表示不設定；設為 0 或負整數表示嘗試所有可用憑證。",
@@ -390,7 +365,6 @@
         "name_label": "名稱 / 說明",
         "name_placeholder": "例如：小明的筆記型電腦",
         "name_hint": "名稱依所選執行個體另外儲存，不寫入 YAML。清空此欄位可移除名稱。",
-        "name_save_error": "無法將名稱儲存至瀏覽器儲存空間，請檢查瀏覽器儲存設定。",
         "input_hint": "儲存設定後生效。上游提供商金鑰獨立管理，不受此處修改影響。",
         "error_empty": "請輸入 API 金鑰",
         "error_invalid": "API 金鑰包含無效字元",

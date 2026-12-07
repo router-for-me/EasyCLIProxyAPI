@@ -1,11 +1,5 @@
 {
   "config_management": {
-    "title": "Advanced Settings",
-    "meta_fields": "{{count}} settings",
-    "meta_dirty": "{{count}} unsaved",
-    "meta_dirty_source": "Unsaved source edits",
-    "meta_errors": "{{count}} validation errors",
-    "meta_synced": "In sync",
     "actions": {
       "discard": "Discard changes",
       "save": "Save changes"
@@ -19,29 +13,12 @@
     "reload": "Reload",
     "reload_confirm_message": "Reloading will discard your unsaved changes. Do you want to continue?",
     "save": "Save",
-    "status_loading": "Loading configuration...",
-    "status_loading_short": "Loading",
     "status_loaded": "Configuration loaded",
-    "status_loaded_short": "Loaded",
     "status_dirty": "Unsaved changes",
     "status_dirty_short": "Unsaved",
-    "status_disconnected": "Connect to the server to load the configuration",
-    "status_disconnected_short": "Disconnected",
-    "status_load_failed": "Load failed",
-    "status_load_failed_short": "Failed",
-    "status_saving": "Saving configuration...",
-    "status_saving_short": "Saving",
     "save_success": "Configuration saved successfully",
     "visual_mode_unavailable": "Visual editor unavailable until YAML syntax is fixed",
-    "visual_mode_unavailable_short": "YAML issue",
-    "validation_blocked_short": "Fix errors",
     "visual_mode_unavailable_detail": "Visual editor is unavailable because the configuration contains invalid YAML: {{message}}",
-    "visual_mode_save_blocked": "Cannot save from visual mode until the YAML syntax is fixed",
-    "source_changes_before_visual": "Save or discard your unsaved source edits before switching to visual mode.",
-    "precise_save_incomplete": "The precise save did not finish; some changes may already be applied. Your draft is retained. Save again to review the remaining server differences.",
-    "concurrent_list_conflict": "The server list {{path}} changed after your draft baseline. Saving was blocked to avoid overwriting those changes. Your draft is retained; note your edits, then reload the configuration and reconcile them.",
-    "precise_save_recovery_required": "Could not read back the save result. Editing is paused. Save again to recover the draft baseline, or reload the configuration.",
-    "visual_mode_latest_yaml_invalid": "The latest server configuration contains invalid YAML. Review it in source mode before saving visual changes: {{message}}",
     "editor_placeholder": "key: value",
     "search_placeholder": "Search config...",
     "search_button": "Search",
@@ -50,8 +27,7 @@
     "search_next": "Next",
     "diff": {
       "title": "Review Changes",
-      "confirm": "Confirm Save",
-      "no_changes": "No changes detected"
+      "confirm": "Confirm Save"
     },
     "visual": {
       "serverExtras": {
@@ -331,7 +307,6 @@
         "network": {
           "title": "Network Configuration",
           "proxy_url": "Proxy URL",
-          "proxy_url_sponsor_hint": "No suitable proxy?",
           "request_retry": "Request Retry Count",
           "max_retry_credentials": "Max Retry Credentials",
           "max_retry_credentials_hint": "Leave empty to keep it unset. Set to 0 or a negative integer to try all available credentials.",
@@ -390,7 +365,6 @@
         "name_label": "Name / description",
         "name_placeholder": "For example: Alice's laptop",
         "name_hint": "Names are saved separately for the selected instance and are not included in YAML. Clear the field to remove the name.",
-        "name_save_error": "Could not save the name in browser storage. Check your browser storage settings.",
         "input_hint": "Changes take effect after saving the configuration. Upstream provider keys are managed separately.",
         "error_empty": "Please enter an API key",
         "error_invalid": "API key contains invalid characters",

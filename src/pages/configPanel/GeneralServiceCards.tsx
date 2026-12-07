@@ -1,0 +1,363 @@
+import { FormEvent, useState } from 'react';
+import { AlertCircle, Check, Link2, Network } from 'lucide-react';
+import { Notice } from '../../components/Notice';
+import { SettingsHelp } from '../../components/SettingsHelp';
+import { Switch } from '../../components/Switch';
+import { FloatingNotice, useAppNotice } from '../../appNotice';
+import { useI18n } from '../../i18n';
+import { templateMessages, templateText } from '../../i18n/templateConfig';
+import { formatListenAddress, webUiManagementUrl } from '../../services/clientAccess';
+import type { CoreConfigSettings, CoreTlsSettings } from '../../services/coreSettings';
+import { webAuth, type WebUiNetworkSettings } from '../../services/platform';
+import { settingsMessages } from '../../services/settingsNavigation';
+import { DirtyActions, NativeSkeleton, SecretInput } from './SettingsPrimitives';
+
+function WebUiPasswordRow({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) => void }) {
+  const { t, locale } = useI18n();
+  const st = (k: keyof typeof settingsMessages) => templateText(settingsMessages[k], locale);
+  const feedback = useAppNotice();
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState('');
+  const [nextPw, setNextPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [show, setShow] = useState(false);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const discard = () => { setCurrent(''); setNextPw(''); setConfirmPw(''); setShow(false); setError(''); setOpen(false); };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || saving) return;
+    feedback.clearNotice();
+    setError('');
+    if (!current.trim()) { setError(t('ui.webLogin.emptyPassword')); return; }
+    if (nextPw.trim().length < 8) { setError(t('ui.webLogin.tooShort')); return; }
+    if (nextPw !== confirmPw) { setError(t('ui.webLogin.mismatch')); return; }
+    setSaving(true);
+    setBusy(true);
+    try {
+      await webAuth.changePassword(current, nextPw);
+      discard();
+      feedback.showNotice(t('ui.webLogin.updated'), 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+      setBusy(false);
+    }
+  };
+
+  const fields = [
+    { id: 'config-webui-current-password', label: t('ui.webLogin.currentPassword'), autoComplete: 'current-password', placeholder: t('ui.webLogin.passwordPlaceholder'), value: current, set: setCurrent },
+    { id: 'config-webui-new-password', label: t('ui.webLogin.newPassword'), autoComplete: 'new-password', placeholder: t('ui.webLogin.setupPasswordPlaceholder'), value: nextPw, set: setNextPw },
+    { id: 'config-webui-confirm-password', label: t('ui.webLogin.confirmPassword'), autoComplete: 'new-password', placeholder: t('ui.webLogin.setupConfirmPlaceholder'), value: confirmPw, set: setConfirmPw },
+  ];
+
+  return (
+    <div id="config-webui-password" tabIndex={-1} className="config-service-row-group">
+      <div className="config-service-row">
+        <div className="config-service-row-info">
+          <div className="config-service-row-label">
+            <span>{st('webUiPasswordTitle')}</span>
+            <SettingsHelp label={st('webUiPasswordTitle')}>{st('webUiPasswordHelp')}</SettingsHelp>
+          </div>
+          <p className="config-service-row-desc">{st('webUiPasswordSubtitle')}</p>
+        </div>
+        <div className="config-service-row-controls">
+          <span className="config-service-key-status">
+            <span className="config-service-key-dot" aria-hidden="true" />
+            {st('coreManagementKeyConfigured')}
+          </span>
+          {!open ? (
+            <button type="button" className="secondary-button compact-button" disabled={busy} aria-expanded={false} onClick={() => { setError(''); setOpen(true); }}>
+              {st('webUiPasswordChange')}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {open ? (
+        <form className="surface-section config-service-key-drawer" onSubmit={(e) => void submit(e)}>
+          <div className="config-service-key-inputs config-service-key-inputs-3">
+            {fields.map((f) => (
+              <div key={f.id} className="config-service-key-field">
+                <label className="config-field-label" htmlFor={f.id}>{f.label}</label>
+                <SecretInput
+                  id={f.id}
+                  value={f.value}
+                  revealed={show}
+                  onToggleReveal={() => setShow((v) => !v)}
+                  onChange={(v) => { f.set(v); setError(''); }}
+                  disabled={busy}
+                  invalid={Boolean(error)}
+                  placeholder={f.placeholder}
+                  autoComplete={f.autoComplete}
+                  showLabel={t('ui.webLogin.showPassword')}
+                  hideLabel={t('ui.webLogin.hidePassword')}
+                />
+              </div>
+            ))}
+          </div>
+          {error ? <Notice tone="error" variant="text" className="config-field-error">{error}</Notice> : null}
+          <div className="config-service-key-drawer-footer">
+            <div className="config-inline-dirty-actions">
+              <button type="button" className="secondary-button compact-button" disabled={busy} onClick={discard}>{t('common.cancel')}</button>
+              <button type="submit" className="primary-button compact-button" disabled={busy || !current.trim() || !nextPw}>
+                <Check size={16} aria-hidden="true" />
+                {t(saving ? 'ui.webLogin.saving' : 'ui.webLogin.save')}
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : null}
+      <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
+    </div>
+  );
+}
+
+export function GeneralServiceCards({
+  settings,
+  tlsSettings,
+  external,
+  pending,
+  coreUnavailable,
+  busyAction,
+  hostDraft,
+  portDraft,
+  hostError,
+  portError,
+  networkDirty,
+  networkDisabled,
+  networkFeedback,
+  onHostChange,
+  onPortChange,
+  onNetworkDiscard,
+  onNetworkSave,
+  onOpenWebUi,
+  webUiNetworkSupported,
+  webUiPasswordSupported,
+  webUiNetwork,
+  webUiNetworkLoading,
+  webUiHostDraft,
+  webUiPortDraft,
+  webUiHostError,
+  webUiPortError,
+  webUiNetworkDirty,
+  webUiNetworkOverridden,
+  webUiNetworkFeedback,
+  onWebUiHostChange,
+  onWebUiPortChange,
+  onWebUiDiscard,
+  onWebUiSave,
+  onSetWebUiPasswordBusy,
+  outboundProxy,
+  detectedProxyUrl,
+  outboundProxyDirty,
+  outboundProxyDisabled,
+  outboundProxyError,
+  outboundProxyFeedback,
+  onOutboundProxyChange,
+  onOutboundProxySave,
+}: {
+  settings: CoreConfigSettings | null;
+  tlsSettings: CoreTlsSettings | null;
+  external: boolean;
+  pending: boolean;
+  coreUnavailable: boolean;
+  busyAction: string | null;
+  hostDraft: string;
+  portDraft: string;
+  hostError: string;
+  portError: string;
+  networkDirty: boolean;
+  networkDisabled: boolean;
+  networkFeedback: ReturnType<typeof useAppNotice>;
+  onHostChange: (host: string) => void;
+  onPortChange: (port: string) => void;
+  onNetworkDiscard: () => void;
+  onNetworkSave: () => void;
+  onOpenWebUi: () => void;
+  webUiNetworkSupported: boolean;
+  webUiPasswordSupported: boolean;
+  webUiNetwork: WebUiNetworkSettings | null;
+  webUiNetworkLoading: boolean;
+  webUiHostDraft: string;
+  webUiPortDraft: string;
+  webUiHostError: string;
+  webUiPortError: string;
+  webUiNetworkDirty: boolean;
+  webUiNetworkOverridden: boolean;
+  webUiNetworkFeedback: ReturnType<typeof useAppNotice>;
+  onWebUiHostChange: (host: string) => void;
+  onWebUiPortChange: (port: string) => void;
+  onWebUiDiscard: () => void;
+  onWebUiSave: () => void;
+  onSetWebUiPasswordBusy: (busy: boolean) => void;
+  outboundProxy: Pick<CoreConfigSettings, 'proxyUrl' | 'proxyOverride'>;
+  detectedProxyUrl: string;
+  outboundProxyDirty: boolean;
+  outboundProxyDisabled: boolean;
+  outboundProxyError: boolean;
+  outboundProxyFeedback: ReturnType<typeof useAppNotice>;
+  onOutboundProxyChange: (draft: Pick<CoreConfigSettings, 'proxyUrl' | 'proxyOverride'> | null) => void;
+  onOutboundProxySave: (e: FormEvent) => void;
+}) {
+  const { t, locale } = useI18n();
+  const st = (k: keyof typeof settingsMessages) => templateText(settingsMessages[k], locale);
+  const normHost = hostDraft.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  const allowLan = normHost === '0.0.0.0' || normHost === '::';
+  const normWebHost = webUiHostDraft.trim().replace(/^\[|\]$/g, '');
+  const webAllowLan = normWebHost === '0.0.0.0' || normWebHost === '::';
+
+  return (
+    <>
+      <section id="config-service-access" tabIndex={-1} className="panel surface-card config-service-access-card" aria-labelledby="config-service-access-title">
+        <div className="config-panel-heading">
+          <div className="config-heading-title">
+            <Network size={16} aria-hidden="true" />
+            <h2 id="config-service-access-title">{st('serviceAccessTitle')}</h2>
+          </div>
+          <div className="config-heading-actions">
+            {busyAction === 'network' || busyAction === 'webui-network' || busyAction === 'webui-password' ? <span className="state-pill">{t('common.saving')}</span> : null}
+            <button type="button" className="secondary-button compact-button" disabled={coreUnavailable} onClick={onOpenWebUi} title={settings ? webUiManagementUrl(settings.port, tlsSettings?.enabled, settings.host) : undefined}>
+              {t('config.webuiKey.open')}
+            </button>
+          </div>
+        </div>
+
+        <div className="config-service-rows">
+          <div id="config-native-network" tabIndex={-1} className="config-service-row-group" aria-labelledby="config-network-section-title">
+            {pending ? <NativeSkeleton /> : (
+              <div className="config-service-row">
+                <div className="config-service-row-info">
+                  <div className="config-service-row-label">
+                    <span id="config-network-section-title">{st('nativeNetwork')}</span>
+                    <SettingsHelp label={st('nativeNetwork')}>{templateText(templateMessages.hostHint, locale)} {t('config.network.portHint')}</SettingsHelp>
+                  </div>
+                  <p className="config-service-row-desc">{st('nativeNetworkSubtitle')}</p>
+                </div>
+                <div className="config-service-row-controls">
+                  <label className="config-proxy-system-toggle" title={t('kernel.control.lanRestartHint')}>
+                    <span>{t('kernel.control.allowLan')}</span>
+                    <Switch aria-label={t('kernel.control.allowLanAria')} checked={allowLan} disabled={networkDisabled} onChange={(e) => onHostChange(e.currentTarget.checked ? '0.0.0.0' : '127.0.0.1')} />
+                  </label>
+                  <div className={`config-service-endpoint${hostError || portError ? ' is-error' : ''}`}>
+                    <label className="sr-only" htmlFor="config-input-config-network-listenHost">{t('config.network.listenHost')}</label>
+                    <input id="config-input-config-network-listenHost" className="config-service-host-input" type="text" spellCheck={false} autoComplete="off" value={hostDraft} disabled={networkDisabled} placeholder="127.0.0.1" aria-invalid={Boolean(hostError)} aria-describedby={hostError ? 'config-network-host-error' : undefined} title={hostError || templateText(templateMessages.hostHint, locale)} onChange={(e) => onHostChange(e.currentTarget.value)} />
+                    <span className="config-service-colon" aria-hidden="true">:</span>
+                    <label className="sr-only" htmlFor="config-input-config-network-port">{t('config.network.port')}</label>
+                    <input id="config-input-config-network-port" className="config-service-port-input" type="text" inputMode="numeric" pattern="[0-9]*" maxLength={5} value={portDraft} disabled={networkDisabled} placeholder="8317" aria-invalid={Boolean(portError)} aria-describedby={portError ? 'config-network-port-error' : undefined} title={portError || t('config.network.portHint')} onChange={(e) => onPortChange(e.currentTarget.value.replace(/\D/g, '').slice(0, 5))} />
+                  </div>
+                </div>
+              </div>
+            )}
+            {hostError ? <Notice tone="error" variant="text" id="config-network-host-error" className="config-field-error">{hostError}</Notice> : null}
+            {portError ? <Notice tone="error" variant="text" id="config-network-port-error" className="config-field-error">{portError}</Notice> : null}
+            <FloatingNotice key={networkFeedback.revision} notice={networkFeedback.notice} onDismiss={networkFeedback.clearNotice} />
+            {networkDirty ? (
+              <div className="config-card-dirty-footer config-service-row-footer">
+                <span className="config-card-dirty-hint"><AlertCircle size={14} aria-hidden="true" /><span>{st(external ? 'externalRestart' : 'restart')}</span></span>
+                <DirtyActions disabled={networkDisabled} saving={busyAction === 'network'} discardLabel={t('agents.catalog.discard')} saveLabel={t('common.save')} savingLabel={t('common.saving')} onDiscard={onNetworkDiscard} onSave={onNetworkSave} />
+              </div>
+            ) : null}
+          </div>
+
+          {webUiNetworkSupported ? (
+            <div id="config-webui-network" tabIndex={-1} className="config-service-row-group" aria-labelledby="config-webui-network-title">
+              {webUiNetworkLoading ? <NativeSkeleton /> : (
+                <div className="config-service-row">
+                  <div className="config-service-row-info">
+                    <div className="config-service-row-label">
+                      <span id="config-webui-network-title">{st('webUiNetworkTitle')}</span>
+                      <SettingsHelp label={st('webUiNetworkTitle')}>{st('webUiNetworkHostHint')}{webUiNetworkOverridden ? ` ${st('webUiNetworkOverrideNotice')}` : ''}</SettingsHelp>
+                    </div>
+                    <p className="config-service-row-desc">{st('webUiNetworkSubtitle')}</p>
+                    {webUiNetwork && (webUiNetworkOverridden || webUiNetwork.restartRequired) ? (
+                      <div className="config-service-row-meta">
+                        <span className={`config-service-meta-item ${webUiNetworkOverridden ? 'is-warn' : 'is-info'}`} title={st(webUiNetworkOverridden ? 'webUiNetworkOverrideNotice' : 'webUiNetworkRestartPending')}>
+                          <span className="config-service-meta-dot" aria-hidden="true" />
+                          <span>{st('webUiNetworkActivePrefix')}</span>
+                          <code>{formatListenAddress(webUiNetwork.activeHost, webUiNetwork.activePort)}</code>
+                          <span aria-hidden="true">·</span>
+                          <span>{st(webUiNetworkOverridden ? 'webUiNetworkOverrideShort' : 'webUiNetworkRestartPendingShort')}</span>
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="config-service-row-controls">
+                    <label className="config-proxy-system-toggle" title={st('webUiNetworkRestartHint')}>
+                      <span>{t('kernel.control.allowLan')}</span>
+                      <Switch aria-label={`${st('webUiNetworkTitle')} ${t('kernel.control.allowLanAria')}`} checked={webAllowLan} disabled={webUiNetworkLoading || busyAction !== null} onChange={(e) => onWebUiHostChange(e.currentTarget.checked ? '0.0.0.0' : '127.0.0.1')} />
+                    </label>
+                    <div className={`config-service-endpoint${webUiHostError || webUiPortError ? ' is-error' : ''}`}>
+                      <label className="sr-only" htmlFor="config-input-webui-listen-host">{t('config.network.listenHost')}</label>
+                      <input id="config-input-webui-listen-host" className="config-service-host-input" type="text" spellCheck={false} autoComplete="off" value={webUiHostDraft} disabled={busyAction !== null || !webUiNetwork} placeholder="127.0.0.1" aria-invalid={Boolean(webUiHostError)} aria-describedby={webUiHostError ? 'config-webui-host-error' : undefined} title={webUiHostError || st('webUiNetworkHostHint')} onChange={(e) => onWebUiHostChange(e.currentTarget.value)} />
+                      <span className="config-service-colon" aria-hidden="true">:</span>
+                      <label className="sr-only" htmlFor="config-input-webui-listen-port">{t('config.network.port')}</label>
+                      <input id="config-input-webui-listen-port" className="config-service-port-input" type="text" inputMode="numeric" pattern="[0-9]*" maxLength={5} value={webUiPortDraft} disabled={busyAction !== null || !webUiNetwork} placeholder="9317" aria-invalid={Boolean(webUiPortError)} aria-describedby={webUiPortError ? 'config-webui-port-error' : undefined} title={webUiPortError || st('webUiNetworkPortHint')} onChange={(e) => onWebUiPortChange(e.currentTarget.value.replace(/\D/g, '').slice(0, 5))} />
+                    </div>
+                  </div>
+                </div>
+              )}
+              {webUiHostError ? <Notice tone="error" variant="text" id="config-webui-host-error" className="config-field-error">{webUiHostError}</Notice> : null}
+              {webUiPortError ? <Notice tone="error" variant="text" id="config-webui-port-error" className="config-field-error">{webUiPortError}</Notice> : null}
+              <FloatingNotice key={webUiNetworkFeedback.revision} notice={webUiNetworkFeedback.notice} onDismiss={webUiNetworkFeedback.clearNotice} />
+              {webUiNetworkDirty ? (
+                <div className="config-card-dirty-footer config-service-row-footer">
+                  <span className="config-card-dirty-hint"><AlertCircle size={14} aria-hidden="true" /><span>{st('webUiNetworkRestartHint')}</span></span>
+                  <DirtyActions disabled={busyAction !== null} saving={busyAction === 'webui-network'} discardLabel={t('agents.catalog.discard')} saveLabel={t('common.save')} savingLabel={t('common.saving')} onDiscard={onWebUiDiscard} onSave={onWebUiSave} />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {webUiPasswordSupported ? <WebUiPasswordRow busy={busyAction !== null} setBusy={onSetWebUiPasswordBusy} /> : null}
+        </div>
+      </section>
+
+      {!external && (
+        <section id="config-system-proxy" tabIndex={-1} className="panel surface-card config-outbound-proxy-section" aria-labelledby="config-outbound-proxy-title">
+          <form className="config-outbound-proxy-form" onSubmit={onOutboundProxySave}>
+            <div className="config-panel-heading">
+              <div className="config-heading-title"><Link2 size={16} aria-hidden="true" /><h2 id="config-outbound-proxy-title">{st('outboundProxyTitle')}</h2></div>
+              <div className="config-heading-actions">
+                {busyAction === 'outbound-proxy' ? <span className="state-pill">{t('common.saving')}</span> : null}
+                <label className="config-proxy-system-toggle" title={t('config.network.systemProxyHint')}>
+                  <span>{t('config.network.systemProxy')}</span>
+                  <Switch checked={!outboundProxy.proxyOverride} disabled={outboundProxyDisabled} onChange={(e) => onOutboundProxyChange({ proxyUrl: outboundProxy.proxyUrl, proxyOverride: !e.currentTarget.checked })} />
+                </label>
+              </div>
+            </div>
+            <div className="config-network-field config-proxy-field">
+              <span className="config-field-label">
+                <label htmlFor="config-network-proxy-url">{t('config.network.proxyUrl')}</label>
+                <SettingsHelp label={t('config.network.proxyUrl')}>{t('config.network.proxyHint')}</SettingsHelp>
+              </span>
+              <input
+                id="config-network-proxy-url"
+                className={`config-network-input ${outboundProxyError ? 'error' : ''}`}
+                type="text"
+                spellCheck={false}
+                autoComplete="off"
+                value={outboundProxy.proxyOverride ? outboundProxy.proxyUrl : detectedProxyUrl}
+                disabled={outboundProxyDisabled || !outboundProxy.proxyOverride}
+                placeholder={outboundProxy.proxyOverride ? t('config.network.proxyPlaceholder') : t('config.network.systemProxy')}
+                aria-invalid={outboundProxyError}
+                aria-describedby={outboundProxyError ? 'config-network-proxy-url-error' : undefined}
+                onChange={(e) => onOutboundProxyChange({ proxyOverride: true, proxyUrl: e.currentTarget.value })}
+              />
+              {outboundProxyError ? <Notice tone="error" variant="text" id="config-network-proxy-url-error" className="config-field-error">{t('config.error.proxyUrlScheme')}</Notice> : null}
+            </div>
+            {outboundProxyDirty ? (
+              <div className="config-card-dirty-footer">
+                <DirtyActions submit disabled={outboundProxyDisabled} saving={busyAction === 'outbound-proxy'} discardLabel={t('agents.catalog.discard')} saveLabel={t('common.save')} savingLabel={t('common.saving')} onDiscard={() => onOutboundProxyChange(null)} />
+              </div>
+            ) : null}
+          </form>
+          <FloatingNotice key={outboundProxyFeedback.revision} notice={outboundProxyFeedback.notice} onDismiss={outboundProxyFeedback.clearNotice} />
+        </section>
+      )}
+    </>
+  );
+}
