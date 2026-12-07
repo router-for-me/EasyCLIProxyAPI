@@ -1,9 +1,9 @@
 import type { TemplateConfigGroup, TemplateText } from './templateConfig';
-import { invoke } from './platform';
 import type { ReverseProxyConfig } from './reverseProxy';
 import { requestTemplateGroups } from './generalTemplateFields';
 import { oauthTemplateGroups } from './oauthTemplateFields';
 import { payloadTemplateGroups } from './payloadTemplateFields';
+export { getLanIpv4 } from './lanIpv4';
 
 const text = (zh: string, en: string, ja: string, ptBR?: string): TemplateText => ({ zh, en, ja, ptBR });
 export const settingsCategories = [
@@ -230,17 +230,6 @@ export const settingsMessages = {
     "Informe um IP de escuta válido (como 127.0.0.1, 0.0.0.0, ::1) ou localhost"
   ),
 } satisfies Record<string, TemplateText>;
-
-export const getLanIpv4 = async (): Promise<string | null> => {
-  const detected = await invoke<unknown>('get_lan_ipv4');
-  const candidate = typeof detected === 'string'
-    ? detected
-    : Array.isArray(detected)
-      ? detected.find((item): item is string => typeof item === 'string')
-      : null;
-  const value = candidate?.trim();
-  return value ? value : null;
-};
 
 const isReverseProxyPort = (value: number): boolean =>
   Number.isInteger(value) && value >= 1 && value <= 65535;

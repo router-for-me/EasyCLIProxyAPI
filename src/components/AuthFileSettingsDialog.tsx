@@ -1,22 +1,24 @@
-import { Notice } from './Notice';
-import { Checkbox } from './Checkbox';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, Search, LoaderCircle, Settings2, X } from 'lucide-react';
+import { Check, LoaderCircle, Search, Settings2, X } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { managementApi } from '../services/managementApi';
-import { loadAuthFileSettings, saveAuthFileSettings, type AuthFileSettingsDraft, type BooleanOverride } from '../services/authFileSettings';
 import { normalizeAuthFileTags } from '../services/authFiles';
+import { loadAuthFileSettings, saveAuthFileSettings, type AuthFileSettingsDraft, type BooleanOverride } from '../services/authFileSettings';
 import { parseCredentialTagInput } from '../services/credentialTags';
-import { modelMatchesRule, normalizeOAuthExcludedRules, oauthModelCandidates, oauthModelsFromPayload, setOAuthModelsExcluded, type OAuthModelDefinition } from '../services/oauthModels';
-import './AuthFileSettingsDialog.css';
-import { Dialog } from './Dialog';
-import { CredentialAdvancedFields, CredentialHeadersEditor, credentialProviderKey } from './CredentialAdvancedFields';
+import { managementApi } from '../services/managementApi';
 import { modelSearchText, type ModelOption } from '../services/modelService';
+import { modelMatchesRule, normalizeOAuthExcludedRules, oauthModelCandidates, oauthModelsFromPayload, setOAuthModelsExcluded, type OAuthModelDefinition } from '../services/oauthModels';
+import { Checkbox } from './Checkbox';
+import { CredentialAdvancedFields, CredentialHeadersEditor, credentialProviderKey } from './CredentialAdvancedFields';
+import { Dialog } from './Dialog';
+import { Notice } from './Notice';
 import { Select } from './Select';
+import './AuthFileSettingsDialog.css';
+
+const TEXT_KEYS = ['prefix', 'proxy_url', 'priority', 'weight'] as const;
+const PLACEHOLDERS: Record<typeof TEXT_KEYS[number], string> = { prefix: '', proxy_url: 'socks5://127.0.0.1:1080', priority: '0', weight: '1' };
 
 export function AuthFileSettingsDialog({ name, displayName = name, provider = '', existingTags = [], existingTagCounts, onClose, onSaved }: {
   name: string;
-  /** Privacy-masked name for display; `name` stays the request key. */
   displayName?: string;
   provider?: string;
   existingTags?: string[];
@@ -48,28 +50,25 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
     setError('');
     setCatalogLoading(true);
     setCatalogError('');
-    void loadAuthFileSettings(name).then((value) => {
-      if (active) { setOriginal(value); setDraft(value); }
-    }).catch((reason: unknown) => {
-      if (active) setError(reason instanceof Error ? reason.message : String(reason));
-    }).finally(() => { if (active) setLoading(false); });
-    void managementApi.get('/credentials/models', { name }).then((payload) => {
-      const catalog = oauthModelsFromPayload(payload);
-      if (!active) return;
-      setModels(catalog);
-      setPickerModels(catalog.map((model) => ({ name: model.id, alias: model.displayName })));
-    }).catch((reason: unknown) => {
-      if (active) setCatalogError(reason instanceof Error ? reason.message : String(reason));
-    }).finally(() => { if (active) setCatalogLoading(false); });
+    void loadAuthFileSettings(name)
+      .then((value) => { if (active) { setOriginal(value); setDraft(value); } })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); })
+      .finally(() => { if (active) setLoading(false); });
+    void managementApi.get('/credentials/models', { name })
+      .then((payload) => {
+        const catalog = oauthModelsFromPayload(payload);
+        if (!active) return;
+        setModels(catalog);
+        setPickerModels(catalog.map((m) => ({ name: m.id, alias: m.displayName })));
+      })
+      .catch((reason: unknown) => { if (active) setCatalogError(reason instanceof Error ? reason.message : String(reason)); })
+      .finally(() => { if (active) setCatalogLoading(false); });
     return () => { active = false; };
   }, [name, attempt]);
 
-  const close = () => {
-    if (savingRef.current) return;
-    onClose();
-  };
+  const close = () => { if (!savingRef.current) onClose(); };
   const update = <K extends keyof AuthFileSettingsDraft>(key: K, value: AuthFileSettingsDraft[K]) => {
-    setDraft((current) => current ? { ...current, [key]: value } : current);
+    setDraft((cur) => (cur ? { ...cur, [key]: value } : cur));
     setError('');
   };
   const save = async () => {
@@ -79,8 +78,7 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
     setError('');
     try {
       const nextDraft = { ...draft, tags: normalizeAuthFileTags([...draft.tags.split(','), ...parseCredentialTagInput(tagInput)]).join(', ') };
-      const changed = await saveAuthFileSettings(name, original, nextDraft);
-      if (changed) onSaved();
+      if (await saveAuthFileSettings(name, original, nextDraft)) onSaved();
       else onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -89,24 +87,20 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
       setSaving(false);
     }
   };
+
   const rules = normalizeOAuthExcludedRules((draft?.excluded_models ?? '').split(/\r?\n/));
   const query = search.trim().toLowerCase();
-  const candidates = oauthModelCandidates(models, rules).filter((model) => modelSearchText({ name: model.id, displayName: model.displayName }).includes(query));
+  const candidates = oauthModelCandidates(models, rules).filter((m) => modelSearchText({ name: m.id, displayName: m.displayName }).includes(query));
   const currentTags = normalizeAuthFileTags((draft?.tags ?? '').split(','));
-  const availablePoolTags = existingTags.filter(tag => !currentTags.includes(tag) && tag.toLocaleLowerCase().includes(tagSearch.trim().toLocaleLowerCase()));
+  const availablePoolTags = existingTags.filter((tag) => !currentTags.includes(tag) && tag.toLocaleLowerCase().includes(tagSearch.trim().toLocaleLowerCase()));
 
   const addTag = (tagToAdd: string, fromPool = false) => {
     const normalized = fromPool ? normalizeAuthFileTags([tagToAdd]) : parseCredentialTagInput(tagToAdd);
     if (!normalized.length) return;
-    const next = normalizeAuthFileTags([...currentTags, ...normalized]);
-    update('tags', next.join(', '));
+    update('tags', normalizeAuthFileTags([...currentTags, ...normalized]).join(', '));
     setTagInput('');
   };
-
-  const removeTag = (tagToRemove: string) => {
-    const next = currentTags.filter(t => t !== tagToRemove);
-    update('tags', next.join(', '));
-  };
+  const removeTag = (tagToRemove: string) => update('tags', currentTags.filter((tag) => tag !== tagToRemove).join(', '));
 
   const handleTagKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) {
@@ -115,9 +109,7 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
     }
     if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
       event.preventDefault();
-      if (tagInput.trim()) {
-        addTag(tagInput);
-      }
+      if (tagInput.trim()) addTag(tagInput);
     } else if (event.key === 'Backspace' && !tagInput && currentTags.length > 0) {
       removeTag(currentTags[currentTags.length - 1]);
     }
@@ -125,20 +117,10 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
 
   const resolvedProvider = credentialProviderKey(name, provider);
   const showWebsockets = resolvedProvider === 'codex' || resolvedProvider === 'xai' || draft?.websockets === 'true' || draft?.websockets === 'false';
-  const textField = (key: 'prefix' | 'proxy_url' | 'priority' | 'weight') => (
-    <label className="credential-settings-field">
-      <span>{t(`authFiles.settings.${key}`)} <code>{key}</code></span>
-      <input value={draft?.[key] ?? ''} onChange={(event) => update(key, event.currentTarget.value)}
-        inputMode={key === 'priority' || key === 'weight' ? 'numeric' : undefined}
-        placeholder={key === 'priority' ? '0' : key === 'weight' ? '1' : key === 'proxy_url' ? 'socks5://127.0.0.1:1080' : ''}
-        autoComplete="off" spellCheck={false} />
-      <small>{t(`authFiles.settings.${key}Hint`)}</small>
-    </label>
-  );
   const booleanField = (key: 'disable_cooling' | 'websockets') => (
-    <label className="credential-settings-field">
+    <label className="credential-settings-field" key={key}>
       <span>{t(`authFiles.settings.${key}`)} <code>{key}</code></span>
-      <Select value={draft?.[key] ?? ''} onChange={(event) => update(key, event.currentTarget.value as BooleanOverride)}>
+      <Select value={draft?.[key] ?? ''} onChange={(e) => update(key, e.currentTarget.value as BooleanOverride)}>
         <option value="">{t('authFiles.settings.inherit')}</option>
         <option value="true">{t('common.enable')}</option>
         <option value="false">{t('common.disable')}</option>
@@ -149,7 +131,7 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
 
   return (
     <Dialog className="credential-settings-dialog" labelledBy={`${id}-title`} onClose={close} closeDisabled={saving}>
-      <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <header className="credential-settings-heading">
           <div><h2 id={`${id}-title`}><Settings2 size={20} />{t('authFiles.settings.title')}</h2><p>{displayName}</p></div>
           <button type="button" className="icon-button quiet" disabled={saving} onClick={close} aria-label={t('common.close')}><X size={18} /></button>
@@ -159,13 +141,25 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
             <fieldset disabled={saving}>
               <section className="credential-settings-section">
                 <h3>{t('authFiles.settings.routing')}</h3>
-                <div className="credential-settings-grid">{textField('prefix')}{textField('proxy_url')}{textField('priority')}{textField('weight')}{booleanField('disable_cooling')}{showWebsockets ? booleanField('websockets') : null}</div>
+                <div className="credential-settings-grid">
+                  {TEXT_KEYS.map((key) => (
+                    <label className="credential-settings-field" key={key}>
+                      <span>{t(`authFiles.settings.${key}`)} <code>{key}</code></span>
+                      <input value={draft[key] ?? ''} onChange={(e) => update(key, e.currentTarget.value)}
+                        inputMode={key === 'priority' || key === 'weight' ? 'numeric' : undefined}
+                        placeholder={PLACEHOLDERS[key]} autoComplete="off" spellCheck={false} />
+                      <small>{t(`authFiles.settings.${key}Hint`)}</small>
+                    </label>
+                  ))}
+                  {booleanField('disable_cooling')}
+                  {showWebsockets ? booleanField('websockets') : null}
+                </div>
               </section>
               <section className="credential-settings-section">
                 <h3>{t('authFiles.settings.excluded_models')} <code>excluded_models</code></h3>
                 <label className="credential-settings-field">
                   <span>{t('authFiles.settings.rules')}</span>
-                  <textarea rows={3} value={draft.excluded_models} onChange={(event) => update('excluded_models', event.currentTarget.value)} spellCheck={false} placeholder={'gpt-example\nclaude-*'} />
+                  <textarea rows={3} value={draft.excluded_models} onChange={(e) => update('excluded_models', e.currentTarget.value)} spellCheck={false} placeholder={'gpt-example\nclaude-*'} />
                   <small>{t('authFiles.settings.excludedHint')}</small>
                 </label>
                 <details className="credential-settings-catalog surface-frame">
@@ -174,15 +168,17 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
                   {catalogError ? <Notice tone="warn" variant="text" live={false}>{t('authFiles.settings.catalogError')}<small>{catalogError}</small></Notice> : null}
                   <div className="search-control" data-size="default">
                     <Search size={16} aria-hidden="true" />
-                    <input aria-label={t('authFiles.settings.searchModels')} placeholder={t('authFiles.settings.searchModels')} value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
+                    <input aria-label={t('authFiles.settings.searchModels')} placeholder={t('authFiles.settings.searchModels')} value={search} onChange={(e) => setSearch(e.currentTarget.value)} />
                   </div>
                   <div className="credential-settings-models">
                     {candidates.map((model) => {
-                      const wildcard = rules.some((rule) => rule.includes('*') && modelMatchesRule(model.id, rule));
-                      return <label key={model.id} title={wildcard ? t('authFiles.settings.wildcard') : model.displayName}>
-                        <Checkbox checked={rules.some((rule) => modelMatchesRule(model.id, rule))} disabled={wildcard} onChange={(event) => update('excluded_models', setOAuthModelsExcluded(rules, [model], event.currentTarget.checked).join('\n'))} />
-                        <span>{model.id}{wildcard ? <small>{t('authFiles.settings.wildcard')}</small> : null}</span>
-                      </label>;
+                      const wildcard = rules.some((r) => r.includes('*') && modelMatchesRule(model.id, r));
+                      return (
+                        <label key={model.id} title={wildcard ? t('authFiles.settings.wildcard') : model.displayName}>
+                          <Checkbox checked={rules.some((r) => modelMatchesRule(model.id, r))} disabled={wildcard} onChange={(e) => update('excluded_models', setOAuthModelsExcluded(rules, [model], e.currentTarget.checked).join('\n'))} />
+                          <span>{model.id}{wildcard ? <small>{t('authFiles.settings.wildcard')}</small> : null}</span>
+                        </label>
+                      );
                     })}
                     {!catalogLoading && !candidates.length ? <p>{t('authFiles.settings.noModels')}</p> : null}
                   </div>
@@ -196,52 +192,32 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
                   <span>{t('authFiles.tags.label')} <code>tags</code></span>
                   <div className="credential-tag-editor surface-frame">
                     <div className="credential-tag-badges" role="list" aria-label={t('authFiles.tags.label')}>
-                      {currentTags.map(tag => (
+                      {currentTags.map((tag) => (
                         <span key={tag} className="credential-tag-badge" role="listitem">
                           <span>{tag}</span>
-                          <button
-                            type="button"
-                            className="icon-button quiet ghost tiny-button"
-                            onClick={() => removeTag(tag)}
-                            title={t('authFiles.tags.removeTag', { tag })}
-                            aria-label={t('authFiles.tags.removeTag', { tag })}
-                          >
-                            <X size={12} aria-hidden="true" />
-                          </button>
+                          <button type="button" className="icon-button quiet ghost tiny-button" onClick={() => removeTag(tag)} title={t('authFiles.tags.removeTag', { tag })} aria-label={t('authFiles.tags.removeTag', { tag })}><X size={12} aria-hidden="true" /></button>
                         </span>
                       ))}
-                      <input
-                        type="text"
-                        value={tagInput}
-                        onChange={(e) => setTagInput(e.currentTarget.value)}
-                        onKeyDown={handleTagKeyDown}
-                        onPaste={event => {
-                          const pasted = event.clipboardData.getData('text');
+                      <input type="text" value={tagInput} onChange={(e) => setTagInput(e.currentTarget.value)} onKeyDown={handleTagKeyDown}
+                        onPaste={(e) => {
+                          const pasted = e.clipboardData.getData('text');
                           if (!/[,，\r\n]/.test(pasted)) return;
-                          event.preventDefault();
-                          const input = event.currentTarget;
+                          e.preventDefault();
+                          const input = e.currentTarget;
                           addTag(tagInput.slice(0, input.selectionStart ?? tagInput.length) + pasted + tagInput.slice(input.selectionEnd ?? tagInput.length));
                         }}
                         onBlur={() => { if (tagInput.trim()) addTag(tagInput); }}
                         placeholder={currentTags.length ? t('authFiles.tags.addAnother') : t('authFiles.tags.placeholder')}
-                        className="credential-tag-input"
-                        aria-label={t('authFiles.tags.inputPlaceholder')}
-                      />
+                        className="credential-tag-input" aria-label={t('authFiles.tags.inputPlaceholder')} />
                     </div>
                     {existingTags.length > 0 ? (
                       <div className="credential-tag-pool">
                         <span className="credential-tag-pool-label">{t('authFiles.tags.poolLabel')}:</span>
-                        <input type="search" value={tagSearch} onChange={event => setTagSearch(event.currentTarget.value)} aria-label={t('authFiles.tags.search')} placeholder={t('authFiles.tags.search')} />
+                        <input type="search" value={tagSearch} onChange={(e) => setTagSearch(e.currentTarget.value)} aria-label={t('authFiles.tags.search')} placeholder={t('authFiles.tags.search')} />
                         <div className="credential-tag-pool-list">
                           {!availablePoolTags.length ? <small role="status">{t('authFiles.tags.noMatches')}</small> : null}
-                          {availablePoolTags.map(tag => (
-                            <button
-                              key={tag}
-                              type="button"
-                              className="filter-chip credential-tag-pool-item"
-                              onClick={() => addTag(tag, true)}
-                              title={t('authFiles.tags.addFromPool', { tag })}
-                            >
+                          {availablePoolTags.map((tag) => (
+                            <button key={tag} type="button" className="filter-chip credential-tag-pool-item" onClick={() => addTag(tag, true)} title={t('authFiles.tags.addFromPool', { tag })}>
                               + {tag}{existingTagCounts ? ` (${existingTagCounts.get(tag) ?? 0})` : ''}
                             </button>
                           ))}
@@ -253,7 +229,7 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
                 </div>
                 <label className="credential-settings-field">
                   <span>{t('authFiles.settings.note')} <code>note</code></span>
-                  <textarea rows={2} value={draft.note} onChange={(event) => update('note', event.currentTarget.value)} />
+                  <textarea rows={2} value={draft.note} onChange={(e) => update('note', e.currentTarget.value)} />
                 </label>
               </section>
             </fieldset>
@@ -263,7 +239,9 @@ export function AuthFileSettingsDialog({ name, displayName = name, provider = ''
           {error ? <Notice tone="error" variant="text" className="credential-settings-error">{error}</Notice> : null}
           <div className="credential-settings-actions">
             <button type="button" className="secondary-button" disabled={saving} onClick={close}>{t('common.cancel')}</button>
-            {!loading && !draft ? <button type="button" className="primary-button" onClick={() => setAttempt((value) => value + 1)}>{t('common.refresh')}</button> : <button type="submit" className="primary-button" disabled={!draft || loading || saving || !dirty}>{saving ? <LoaderCircle size={16} className="spin" /> : <Check size={16} />}{t(saving ? 'common.saving' : 'common.save')}</button>}
+            {!loading && !draft
+              ? <button type="button" className="primary-button" onClick={() => setAttempt((v) => v + 1)}>{t('common.refresh')}</button>
+              : <button type="submit" className="primary-button" disabled={!draft || loading || saving || !dirty}>{saving ? <LoaderCircle size={16} className="spin" /> : <Check size={16} />}{t(saving ? 'common.saving' : 'common.save')}</button>}
           </div>
         </footer>
       </form>

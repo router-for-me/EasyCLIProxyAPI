@@ -4,13 +4,7 @@ import { readClaudeResetGrants, type AnthropicResetGrantStatus } from './claudeR
 import { selectResetGrant } from './selectClaudeResetGrant';
 import { resetGrantOperations, RETRY_WINDOW_MS } from './claudeResetOperations';
 import { buildXaiBillingSummary, mergeXaiBillingSummaries, type XaiBillingConfig } from './xaiBilling';
-import {
-  apiCallErrorMessage,
-  isRecord,
-  managementApi,
-  normalizeAuthIndex,
-  readString,
-} from './managementApi';
+import { apiCallErrorMessage, isRecord, managementApi, normalizeAuthIndex, readString } from './managementApi';
 import { authFileName } from './authFiles';
 import { credentialQuotaPlugin, supportsPluginCredentialQuota, loadPluginCredentialQuota } from './pluginCredentialQuota';
 import { DEVIN_QUOTA_DATA, DEVIN_QUOTA_HEADERS, DEVIN_QUOTA_URL, readDevinQuota } from './devinQuota';
@@ -32,15 +26,15 @@ import { parseKimiPlanName, parseKimiQuotaUrl } from './kimiQuota';
 import { parseCopilotQuotaPayload, type CopilotQuotaData } from './copilotQuota';
 import { parseMetaQuotaPayload, type MetaQuotaData } from './metaQuota';
 import { callZaiQuota, isZaiProviderAlias, zaiMonitorOrigin, zaiQuotaRows } from './zaiQuota';
+import { formatCachedDate, formatCachedNumber } from './intlCache';
 import { getCurrentLocale, translate, type AppLocale } from '../i18n';
 
-const quotaText = (
-  key: Parameters<typeof translate>[1],
-  variables?: Parameters<typeof translate>[2],
-) => translate(getCurrentLocale(), key, variables);
+const quotaText = (key: Parameters<typeof translate>[1], variables?: Parameters<typeof translate>[2]) =>
+  translate(getCurrentLocale(), key, variables);
 
 export type AuthFile = Record<string, unknown>;
 export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' | 'devin' | 'copilot' | 'meta' | 'zai';
+export type QuotaDisplayProvider = QuotaProvider | 'plugin';
 export type QuotaStatus = 'idle' | 'loading' | 'success' | 'error';
 export type QuotaRow = {
   kind?: 'cloud-credits';
@@ -55,10 +49,14 @@ export type QuotaRow = {
   detail?: string;
   preserveDetail?: boolean;
 };
-export type CodexResetCredit = {
-  id: string;
-  grantedAt?: string;
-  expiresAt?: string;
+export type CodexResetCredit = { id: string; grantedAt?: string; expiresAt?: string };
+export type CodexResetCreditDetails = {
+  availableCount?: number;
+  applicableAvailableCount?: number;
+  earliestExpiry?: string;
+  expiries?: string[];
+  credits?: CodexResetCredit[];
+  creditsObserved?: boolean;
 };
 export type QuotaState = {
   status: QuotaStatus;
@@ -87,10 +85,11 @@ export type QuotaState = {
 };
 
 export const idleQuota = (): QuotaState => ({ status: 'idle', rows: [] });
+export const fileName = authFileName;
+export const quotaKey = (file: AuthFile) => `${fileName(file)}::${normalizeAuthIndex(file.auth_index ?? file.authIndex)}`;
 
 export class QuotaRequestError extends Error {
   readonly statusCode?: number;
-
   constructor(message: string, statusCode?: number) {
     super(message);
     this.name = 'QuotaRequestError';
@@ -102,15 +101,23 @@ export class QuotaRequestError extends Error {
 
 export const readQuotaErrorStatus = (error: unknown): number | undefined => {
   if (!error || typeof error !== 'object') return undefined;
-  const candidate = (error as { statusCode?: unknown; status_code?: unknown }).statusCode
+  const c = (error as { statusCode?: unknown; status_code?: unknown }).statusCode
     ?? (error as { status_code?: unknown }).status_code;
-  if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 100 && candidate <= 599) {
-    return candidate;
-  }
-  return undefined;
+  return typeof c === 'number' && Number.isInteger(c) && c >= 100 && c <= 599 ? c : undefined;
 };
 
-const endpointByProvider: Record<QuotaProvider, string> = {
+const errorQuotaState = (error: unknown): QuotaState => {
+  const errorStatus = readQuotaErrorStatus(error);
+  return {
+    status: 'error',
+    rows: [],
+    error: error instanceof Error ? error.message : String(error),
+    ...(errorStatus !== undefined ? { errorStatus } : {}),
+    failedAtMs: Date.now(),
+  };
+};
+
+const ENDPOINTS: Record<QuotaProvider, string> = {
   copilot: 'https://api.github.com/copilot_internal/user',
   meta: 'https://api.meta.ai/muse-code/key',
   devin: DEVIN_QUOTA_URL,
@@ -121,37 +128,24 @@ const endpointByProvider: Record<QuotaProvider, string> = {
   xai: 'https://cli-chat-proxy.grok.com/v1/billing',
   antigravity: 'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
 };
-
 const CLAUDE_PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
 const XAI_WEEKLY_URL = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits';
-const CODEX_RESET_CREDITS_URL =
-  'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
-const CODEX_RESET_CREDITS_CONSUME_URL =
-  'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume';
-const ANTIGRAVITY_CODE_ASSIST_URL =
-  'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
+const CODEX_RESET_CREDITS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
+const CODEX_RESET_CREDITS_CONSUME_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume';
+const ANTIGRAVITY_CODE_ASSIST_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
+const ANTIGRAVITY_URLS = [
+  ENDPOINTS.antigravity,
+  'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary',
+  'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
+];
 
-const headersByProvider: Record<QuotaProvider, Record<string, string>> = {
-  copilot: {
-    'User-Agent': 'copilot/1.0.114',
-    Accept: 'application/json',
-  },
-  meta: {
-    Accept: 'application/json',
-    'Content-Type': 'application/json',
-    'x-api-version': '1.0.0',
-  },
+const BEARER_JSON = { Authorization: 'Bearer $TOKEN$', 'Content-Type': 'application/json' };
+const HEADERS: Record<QuotaProvider, Record<string, string>> = {
+  copilot: { 'User-Agent': 'copilot/1.0.114', Accept: 'application/json' },
+  meta: { Accept: 'application/json', 'Content-Type': 'application/json', 'x-api-version': '1.0.0' },
   devin: DEVIN_QUOTA_HEADERS,
-  claude: {
-    Authorization: 'Bearer $TOKEN$',
-    'Content-Type': 'application/json',
-    'anthropic-beta': 'oauth-2025-04-20',
-  },
-  codex: {
-    Authorization: 'Bearer $TOKEN$',
-    'Content-Type': 'application/json',
-    'User-Agent': 'codex-tui/0.149.1 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.149.1)',
-  },
+  claude: { ...BEARER_JSON, 'anthropic-beta': 'oauth-2025-04-20' },
+  codex: { ...BEARER_JSON, 'User-Agent': 'codex-tui/0.149.1 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.149.1)' },
   kimi: { Authorization: 'Bearer $TOKEN$' },
   zai: { Authorization: 'Bearer $TOKEN$', Accept: 'application/json' },
   xai: {
@@ -161,112 +155,80 @@ const headersByProvider: Record<QuotaProvider, Record<string, string>> = {
     accept: '*/*',
     'user-agent': 'grok-pager/0.2.91 grok-shell/0.2.91 (macos; aarch64)',
   },
-  antigravity: {
-    Authorization: 'Bearer $TOKEN$',
-    'Content-Type': 'application/json',
-    // Keep quota and loadCodeAssist requests aligned with Management Center's Hub client.
-    'User-Agent': 'antigravity/hub/2.23.0 darwin/arm64',
-  },
+  antigravity: { ...BEARER_JSON, 'User-Agent': 'antigravity/hub/2.23.0 darwin/arm64' },
+};
+
+const PROVIDER_ALIASES: Record<string, QuotaProvider> = {
+  'x-ai': 'xai', grok: 'xai', cognition: 'devin', anthropic: 'claude',
+  'anti-gravity': 'antigravity', 'kimi-ai': 'kimi', muse: 'meta', 'github-copilot': 'copilot',
+  claude: 'claude', codex: 'codex', kimi: 'kimi', xai: 'xai',
+  antigravity: 'antigravity', devin: 'devin', copilot: 'copilot', meta: 'meta',
 };
 
 export const providerForFile = (file: AuthFile): QuotaProvider | null => {
   const value = readString(file, 'provider', 'type', 'account_type').toLowerCase().replace(/_/g, '-');
-  if (value === 'x-ai' || value === 'grok') return 'xai';
-  if (value === 'cognition') return 'devin';
-  if (value === 'anthropic') return 'claude';
-  if (value === 'anti-gravity') return 'antigravity';
-  if (value === 'kimi-ai') return 'kimi';
-  if (value === 'muse') return 'meta';
-  if (value === 'github-copilot') return 'copilot';
   if (isZaiProviderAlias(value)) return 'zai';
-  if (['claude', 'codex', 'kimi', 'xai', 'antigravity', 'devin', 'copilot', 'meta'].includes(value)) {
-    return value as QuotaProvider;
-  }
-  return zaiMonitorOrigin(readString(file, 'base_url', 'base-url', 'baseUrl')) ? 'zai' : null;
+  return PROVIDER_ALIASES[value] ?? (zaiMonitorOrigin(readString(file, 'base_url', 'base-url', 'baseUrl')) ? 'zai' : null);
 };
 
-export type QuotaDisplayProvider = QuotaProvider | 'plugin';
 export const quotaProviderForFile = (file: AuthFile): QuotaDisplayProvider | null => {
   const provider = providerForFile(file);
-  // Built-ins win except when Copilot has an explicit host-selected plugin route.
   if (provider === 'copilot' && credentialQuotaPlugin(file)) return 'plugin';
   return provider ?? (supportsPluginCredentialQuota(file) ? 'plugin' : null);
 };
 
-export const fileName = authFileName;
-
-export const quotaKey = (file: AuthFile) =>
-  `${fileName(file)}::${normalizeAuthIndex(file.auth_index ?? file.authIndex)}`;
-
 const parseBody = (value: unknown): unknown => {
   if (typeof value !== 'string') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
+  try { return JSON.parse(value); } catch { return value; }
 };
-
 const numberValue = (value: unknown): number | null => {
   if (isRecord(value) && 'val' in value) return numberValue(value.val);
-  if (typeof value !== 'number' && typeof value !== 'string') return null;
-  if (typeof value === 'string' && !value.trim()) return null;
+  if ((typeof value !== 'number' && typeof value !== 'string') || (typeof value === 'string' && !value.trim())) return null;
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 };
-
 const clampPercent = (value: unknown): number | null => {
-  const parsed = numberValue(value);
-  if (parsed === null) return null;
-  return Math.max(0, Math.min(100, parsed));
+  const n = numberValue(value);
+  return n === null ? null : Math.max(0, Math.min(100, n));
 };
-
-const remainingFromUsedPercent = (value: unknown): number | null => {
+const remainingFromUsed = (value: unknown): number | null => {
   const used = clampPercent(value);
   return used === null ? null : Math.max(0, Math.min(100, 100 - used));
 };
-
 const quotaFraction = (value: unknown): number | null => {
   if (typeof value === 'string' && value.trim().endsWith('%')) {
     const parsed = Number(value.trim().slice(0, -1));
     return Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed / 100)) : null;
   }
-  const parsed = numberValue(value);
-  return parsed === null ? null : Math.max(0, Math.min(1, parsed));
+  const n = numberValue(value);
+  return n === null ? null : Math.max(0, Math.min(1, n));
 };
-
-const formatDateTime = (date: Date): string | undefined => {
-  if (Number.isNaN(date.getTime())) return undefined;
-  return new Intl.DateTimeFormat(getCurrentLocale(), {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(date);
+const booleanValue = (value: unknown): boolean | null => {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value !== 0 : null;
+  if (typeof value === 'string') {
+    const s = value.trim().toLowerCase();
+    if (['true', '1', 'yes', 'y', 'on'].includes(s)) return true;
+    if (['false', '0', 'no', 'n', 'off'].includes(s)) return false;
+  }
+  return null;
 };
+const isRuntimeOnly = (file: AuthFile) =>
+  file.runtimeOnly === true || file.runtimeOnly === 'true' || file.runtime_only === true || file.runtime_only === 'true';
 
-export const formatQuotaTimestamp = (
-  value: string | undefined,
-  locale: AppLocale = getCurrentLocale(),
-): string => {
-  if (!value) return '—';
-  const ms = quotaResetInstant(value);
-  if (ms === undefined) return '—';
-  const date = new Date(ms);
-  return new Intl.DateTimeFormat(locale, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(date);
+const SHORT_DT_OPTS: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false };
+const FULL_DT_OPTS: Intl.DateTimeFormatOptions = { year: 'numeric', ...SHORT_DT_OPTS };
+const USD_OPTS: Intl.NumberFormatOptions = { style: 'currency', currency: 'USD' };
+const TWO_DEC_OPTS: Intl.NumberFormatOptions = { maximumFractionDigits: 2 };
+
+export const formatQuotaTimestamp = (value: string | undefined, locale: AppLocale = getCurrentLocale()): string => {
+  const ms = value ? quotaResetInstant(value) : undefined;
+  return ms === undefined ? '—' : formatCachedDate(locale, ms, FULL_DT_OPTS);
 };
 
 const absoluteResetLabel = (value: unknown): string | undefined => {
   const ms = quotaResetInstant(value);
-  return ms === undefined ? undefined : formatDateTime(new Date(ms));
+  return ms === undefined ? undefined : formatCachedDate(getCurrentLocale(), ms, SHORT_DT_OPTS);
 };
 
 const relativeResetLabel = (value: unknown): string | undefined => {
@@ -275,34 +237,21 @@ const relativeResetLabel = (value: unknown): string | undefined => {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor(minutes / 60);
-  const remainingHours = Math.floor((minutes % 1440) / 60);
-  const remainingMinutes = minutes % 60;
   if (days > 0) {
-    return remainingHours > 0
-      ? quotaText('quota.service.relative.daysHours', { days, hours: remainingHours })
-      : quotaText('quota.service.relative.days', { days });
+    const remH = Math.floor((minutes % 1440) / 60);
+    return remH > 0 ? quotaText('quota.service.relative.daysHours', { days, hours: remH }) : quotaText('quota.service.relative.days', { days });
   }
   if (hours > 0) {
-    return remainingMinutes > 0
-      ? quotaText('quota.service.relative.hoursMinutes', { hours, minutes: remainingMinutes })
-      : quotaText('quota.service.relative.hours', { hours });
+    const remM = minutes % 60;
+    return remM > 0 ? quotaText('quota.service.relative.hoursMinutes', { hours, minutes: remM }) : quotaText('quota.service.relative.hours', { hours });
   }
   return quotaText('quota.service.relative.minutes', { minutes });
 };
 
 export const formatClaudeDollars = (value: number | null) =>
-  value === null || !Number.isFinite(value)
-    ? undefined
-    : new Intl.NumberFormat(getCurrentLocale(), { style: 'currency', currency: 'USD' }).format(value);
-
+  value === null || !Number.isFinite(value) ? undefined : formatCachedNumber(getCurrentLocale(), value, USD_OPTS);
 const formatUsdFromCents = (value: number | null) =>
-  value === null
-    ? undefined
-    : new Intl.NumberFormat(getCurrentLocale(), { style: 'currency', currency: 'USD' }).format(value / 100);
-
-const codexResetLabel = (window: Record<string, unknown>): string | undefined =>
-  absoluteResetLabel(window.reset_at ?? window.resetAt)
-  ?? relativeResetLabel(window.reset_after_seconds ?? window.resetAfterSeconds);
+  value === null ? undefined : formatCachedNumber(getCurrentLocale(), value / 100, USD_OPTS);
 
 const FIVE_HOUR_SECONDS = 18_000;
 const WEEK_SECONDS = 604_800;
@@ -311,59 +260,39 @@ const MAX_MONTH_SECONDS = 31 * 86_400;
 
 const formatWindowDuration = (seconds: number | null): string => {
   if (seconds === null || seconds <= 0) return quotaText('quota.service.duration.unknown');
-  const day = 86_400;
-  const hour = 3_600;
-  const minute = 60;
-  if (seconds % day === 0) return quotaText('quota.service.duration.days', { count: seconds / day });
-  if (seconds % hour === 0) return quotaText('quota.service.duration.hours', { count: seconds / hour });
-  if (seconds % minute === 0) return quotaText('quota.service.duration.minutes', { count: seconds / minute });
+  if (seconds % 86_400 === 0) return quotaText('quota.service.duration.days', { count: seconds / 86_400 });
+  if (seconds % 3_600 === 0) return quotaText('quota.service.duration.hours', { count: seconds / 3_600 });
+  if (seconds % 60 === 0) return quotaText('quota.service.duration.minutes', { count: seconds / 60 });
   return quotaText('quota.service.duration.seconds', { count: seconds });
 };
 
-const codexWindowLabel = (
-  duration: number | null,
-  prefix: string,
-  kind: 'primary' | 'secondary',
-) => {
+const codexResetLabel = (window: Record<string, unknown>): string | undefined =>
+  absoluteResetLabel(window.reset_at ?? window.resetAt) ?? relativeResetLabel(window.reset_after_seconds ?? window.resetAfterSeconds);
+
+const codexWindowLabel = (duration: number | null, prefix: string, kind: 'primary' | 'secondary') => {
   if (duration === FIVE_HOUR_SECONDS) return `${prefix}${quotaText('quota.service.limit.fiveHours')}`;
   if (duration === WEEK_SECONDS) return `${prefix}${quotaText('quota.service.limit.week')}`;
-  if (duration !== null && duration >= MIN_MONTH_SECONDS && duration <= MAX_MONTH_SECONDS) {
-    return `${prefix}${quotaText('quota.service.limit.month')}`;
-  }
-  if (duration !== null) {
-    return `${prefix}${quotaText('quota.service.limit.duration', { duration: formatWindowDuration(duration) })}`;
-  }
-  if (kind === 'primary') return `${prefix}${quotaText('quota.service.limit.fiveHours')}`;
-  return `${prefix}${quotaText('quota.service.limit.week')}`;
+  if (duration !== null && duration >= MIN_MONTH_SECONDS && duration <= MAX_MONTH_SECONDS) return `${prefix}${quotaText('quota.service.limit.month')}`;
+  if (duration !== null) return `${prefix}${quotaText('quota.service.limit.duration', { duration: formatWindowDuration(duration) })}`;
+  return `${prefix}${quotaText(kind === 'primary' ? 'quota.service.limit.fiveHours' : 'quota.service.limit.week')}`;
 };
 
 const codexWindowRows = (value: Record<string, unknown>): QuotaRow[] => {
-  const windows: Array<{
-    raw: unknown;
-    kind: 'primary' | 'secondary';
-    prefix: string;
-    source: Record<string, unknown>;
-  }> = [];
+  const windows: Array<{ raw: unknown; kind: 'primary' | 'secondary'; prefix: string; source: Record<string, unknown> }> = [];
   const addRateLimit = (rawRateLimit: unknown, prefix: string) => {
     if (!isRecord(rawRateLimit)) return;
     const entries: typeof windows = [
       { raw: rawRateLimit.primary_window ?? rawRateLimit.primaryWindow, kind: 'primary', prefix, source: rawRateLimit },
       { raw: rawRateLimit.secondary_window ?? rawRateLimit.secondaryWindow, kind: 'secondary', prefix, source: rawRateLimit },
     ];
-    const order = ({ raw, kind }: typeof entries[number]) => {
-      const duration = isRecord(raw) ? numberValue(raw.limit_window_seconds ?? raw.limitWindowSeconds) : null;
-      if (duration === FIVE_HOUR_SECONDS) return 0;
-      if (duration === WEEK_SECONDS || (duration !== null && duration >= MIN_MONTH_SECONDS && duration <= MAX_MONTH_SECONDS)) return 1;
-      return kind === 'primary' ? 0 : 1;
+    const rank = ({ raw, kind }: typeof entries[number]) => {
+      const d = isRecord(raw) ? numberValue(raw.limit_window_seconds ?? raw.limitWindowSeconds) : null;
+      return d === FIVE_HOUR_SECONDS ? 0 : d === WEEK_SECONDS || (d !== null && d >= MIN_MONTH_SECONDS && d <= MAX_MONTH_SECONDS) ? 1 : kind === 'primary' ? 0 : 1;
     };
-    windows.push(...entries.sort((a, b) => order(a) - order(b)));
+    windows.push(...entries.sort((a, b) => rank(a) - rank(b)));
   };
-
   addRateLimit(value.rate_limit ?? value.rateLimit, '');
-  addRateLimit(
-    value.code_review_rate_limit ?? value.codeReviewRateLimit,
-    `${quotaText('quota.service.codeReview')} `,
-  );
+  addRateLimit(value.code_review_rate_limit ?? value.codeReviewRateLimit, `${quotaText('quota.service.codeReview')} `);
   const additional = value.additional_rate_limits ?? value.additionalRateLimits;
   if (Array.isArray(additional)) {
     additional.forEach((item, index) => {
@@ -373,158 +302,96 @@ const codexWindowRows = (value: Record<string, unknown>): QuotaRow[] => {
       addRateLimit(item.rate_limit ?? item.rateLimit, `${name} `);
     });
   }
-
-  return windows.map(({ raw, kind, prefix, source }): QuotaRow | null => {
-    if (!isRecord(raw)) return null;
+  return windows.flatMap(({ raw, kind, prefix, source }): QuotaRow[] => {
+    if (!isRecord(raw)) return [];
     const duration = numberValue(raw.limit_window_seconds ?? raw.limitWindowSeconds);
     const reached = source.limit_reached === true || source.limitReached === true || source.allowed === false;
     const resetAtMs = quotaResetFor(raw, ['reset_at', 'resetAt'], ['reset_after_seconds', 'resetAfterSeconds']);
-    return {
+    return [{
       label: codexWindowLabel(duration, prefix, kind),
-      remainingPercent: remainingFromUsedPercent(raw.used_percent ?? raw.usedPercent)
-        ?? (reached && resetAtMs !== undefined ? 0 : null),
+      remainingPercent: remainingFromUsed(raw.used_percent ?? raw.usedPercent) ?? (reached && resetAtMs !== undefined ? 0 : null),
       reset: codexResetLabel(raw),
       resetAtMs,
-    };
-  }).filter((row): row is QuotaRow => row !== null);
+    }];
+  });
 };
 
 export const codexResetCreditsFor = (payload: unknown): number | undefined => {
   const value = parseBody(payload);
   if (!isRecord(value)) return undefined;
-  const credits = isRecord(value.rate_limit_reset_credits)
-    ? value.rate_limit_reset_credits
-    : isRecord(value.rateLimitResetCredits)
-      ? value.rateLimitResetCredits
-      : null;
+  const credits = isRecord(value.rate_limit_reset_credits) ? value.rate_limit_reset_credits
+    : isRecord(value.rateLimitResetCredits) ? value.rateLimitResetCredits : null;
   const count = numberValue(credits?.available_count ?? credits?.availableCount);
   return count === null ? undefined : Math.max(0, Math.floor(count));
 };
 
-/** Read the account-level credits returned by the Codex usage endpoint. */
-export const codexAccountCreditsFor = (
-  payload: unknown,
-): { balance?: string; unlimited: boolean } => {
+export const codexAccountCreditsFor = (payload: unknown): { balance?: string; unlimited: boolean } => {
   const value = parseBody(payload);
   if (!isRecord(value) || !isRecord(value.credits)) return { unlimited: false };
-  const rawBalance = value.credits.balance;
-  const balance = typeof rawBalance === 'number'
-    ? String(rawBalance)
-    : typeof rawBalance === 'string' && rawBalance.trim() !== ''
-      ? rawBalance.trim()
-      : undefined;
+  const raw = value.credits.balance;
+  const balance = typeof raw === 'number' ? String(raw) : typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
   return {
     ...(balance && /^\d+(?:\.\d+)?$/.test(balance) && Number.isFinite(Number(balance)) ? { balance } : {}),
     unlimited: value.credits.unlimited === true,
   };
 };
 
-const compareAscending = (left: number, right: number) =>
-  left === right ? 0 : left < right ? -1 : 1;
+const cmpNum = (a: number, b: number) => (a === b ? 0 : a < b ? -1 : 1);
+const cmpCredits = (a: { id: string; expiresAtMs: number; grantedAtMs: number }, b: { id: string; expiresAtMs: number; grantedAtMs: number }) =>
+  cmpNum(a.expiresAtMs, b.expiresAtMs) || cmpNum(a.grantedAtMs, b.grantedAtMs) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 const readCreditId = (credit: Record<string, unknown>): string => {
   for (const key of ['id', 'credit_id', 'creditId']) {
-    const value = credit[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    const v = credit[key];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   }
   return '';
 };
 
-const compareCodexResetCredits = (
-  left: { id: string; expiresAtMs: number; grantedAtMs: number },
-  right: { id: string; expiresAtMs: number; grantedAtMs: number },
-) =>
-  compareAscending(left.expiresAtMs, right.expiresAtMs)
-  || compareAscending(left.grantedAtMs, right.grantedAtMs)
-  || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-
-/** Pick the earliest-expiring available reset credit (non-expiring credits last). */
-export const selectCodexResetCreditId = (
-  credits: readonly CodexResetCredit[] | undefined,
-  nowMs = Date.now(),
-): string | undefined => {
+export const selectCodexResetCreditId = (credits: readonly CodexResetCredit[] | undefined, nowMs = Date.now()): string | undefined => {
   if (!credits?.length) return undefined;
-  const usable = credits
-    .map((credit) => {
-      const hasExpiry = credit.expiresAt !== undefined && credit.expiresAt.trim() !== '';
-      const expiresAtMs = hasExpiry ? quotaResetInstant(credit.expiresAt) : Infinity;
-      if (hasExpiry && (expiresAtMs === undefined || expiresAtMs <= nowMs)) return null;
-      const grantedAtMs = credit.grantedAt ? (quotaResetInstant(credit.grantedAt) ?? Infinity) : Infinity;
-      return {
-        id: credit.id.trim(),
-        expiresAtMs: expiresAtMs ?? Infinity,
-        grantedAtMs,
-      };
-    })
-    .filter((credit): credit is { id: string; expiresAtMs: number; grantedAtMs: number } => credit !== null)
-    .sort(compareCodexResetCredits);
-  // Never skip ahead to a later-expiring credit if the earliest entry lacks an id.
+  const usable = credits.flatMap((credit) => {
+    const hasExpiry = Boolean(credit.expiresAt?.trim());
+    const expiresAtMs = hasExpiry ? quotaResetInstant(credit.expiresAt) : Infinity;
+    if (hasExpiry && (expiresAtMs === undefined || expiresAtMs <= nowMs)) return [];
+    const grantedAtMs = credit.grantedAt ? (quotaResetInstant(credit.grantedAt) ?? Infinity) : Infinity;
+    return [{ id: credit.id.trim(), expiresAtMs: expiresAtMs ?? Infinity, grantedAtMs }];
+  }).sort(cmpCredits);
   return usable[0]?.id || undefined;
 };
 
-export type CodexResetCreditDetails = {
-  availableCount?: number;
-  applicableAvailableCount?: number;
-  earliestExpiry?: string;
-  expiries?: string[];
-  credits?: CodexResetCredit[];
-  creditsObserved?: boolean;
-};
-
-export const codexResetCreditDetailsFor = (
-  payload: unknown,
-  nowMs = Date.now(),
-): CodexResetCreditDetails => {
+export const codexResetCreditDetailsFor = (payload: unknown, nowMs = Date.now()): CodexResetCreditDetails => {
   const value = parseBody(payload);
   if (!isRecord(value)) return {};
   const creditsObserved = Array.isArray(value.credits);
   const rawCredits = creditsObserved
-    ? (value.credits as unknown[])
-      .filter(isRecord)
-      .filter((credit) =>
-        readString(credit, 'reset_type', 'resetType') === 'codex_rate_limits'
-        && readString(credit, 'status') === 'available',
-      )
+    ? (value.credits as unknown[]).filter(isRecord).filter((c) => readString(c, 'reset_type', 'resetType') === 'codex_rate_limits' && readString(c, 'status') === 'available')
     : [];
   const availableCount = numberValue(value.available_count ?? value.availableCount);
   const applicableCount = numberValue(value.applicable_available_count ?? value.applicableAvailableCount);
-  const usableCredits = rawCredits
-    .map((credit) => {
-      const rawExpiry = credit.expires_at ?? credit.expiresAt;
-      const hasExpiry = rawExpiry !== undefined
-        && rawExpiry !== null
-        && !(typeof rawExpiry === 'string' && !rawExpiry.trim());
-      const expiresAtMs = hasExpiry ? quotaResetInstant(rawExpiry) : Infinity;
-      if (hasExpiry && (expiresAtMs === undefined || expiresAtMs <= nowMs)) return null;
-      const expiresAt = hasExpiry ? readString(credit, 'expires_at', 'expiresAt') || undefined : undefined;
-      if (hasExpiry && !expiresAt) return null;
-      const grantedAt = readString(credit, 'granted_at', 'grantedAt') || undefined;
-      const grantedAtMs = grantedAt ? (quotaResetInstant(grantedAt) ?? Infinity) : Infinity;
-      return {
-        id: readCreditId(credit),
-        ...(grantedAt ? { grantedAt } : {}),
-        ...(expiresAt ? { expiresAt } : {}),
-        expiresAtMs: expiresAtMs ?? Infinity,
-        grantedAtMs,
-      };
-    })
-    .filter((credit): credit is CodexResetCredit & { expiresAtMs: number; grantedAtMs: number } => credit !== null)
-    .sort(compareCodexResetCredits);
-
-  const credits: CodexResetCredit[] = usableCredits.map(({ id, grantedAt, expiresAt }) => ({
-    id,
-    ...(grantedAt ? { grantedAt } : {}),
-    ...(expiresAt ? { expiresAt } : {}),
+  const usable = rawCredits.flatMap((credit) => {
+    const rawExpiry = credit.expires_at ?? credit.expiresAt;
+    const hasExpiry = rawExpiry !== undefined && rawExpiry !== null && !(typeof rawExpiry === 'string' && !rawExpiry.trim());
+    const expiresAtMs = hasExpiry ? quotaResetInstant(rawExpiry) : Infinity;
+    if (hasExpiry && (expiresAtMs === undefined || expiresAtMs <= nowMs)) return [];
+    const expiresAt = hasExpiry ? readString(credit, 'expires_at', 'expiresAt') || undefined : undefined;
+    if (hasExpiry && !expiresAt) return [];
+    const grantedAt = readString(credit, 'granted_at', 'grantedAt') || undefined;
+    return [{
+      id: readCreditId(credit),
+      ...(grantedAt ? { grantedAt } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+      expiresAtMs: expiresAtMs ?? Infinity,
+      grantedAtMs: grantedAt ? (quotaResetInstant(grantedAt) ?? Infinity) : Infinity,
+    }];
+  }).sort(cmpCredits);
+  const credits: CodexResetCredit[] = usable.map(({ id, grantedAt, expiresAt }) => ({
+    id, ...(grantedAt ? { grantedAt } : {}), ...(expiresAt ? { expiresAt } : {}),
   }));
-  const expiries = usableCredits
-    .map((credit) => credit.expiresAt)
-    .filter((expiresAt): expiresAt is string => Boolean(expiresAt));
-
+  const expiries = usable.map((c) => c.expiresAt).filter((e): e is string => Boolean(e));
   return {
-    availableCount: availableCount === null
-      ? usableCredits.length || undefined
-      : Math.max(0, Math.floor(availableCount)),
+    availableCount: availableCount === null ? usable.length || undefined : Math.max(0, Math.floor(availableCount)),
     ...(applicableCount === null ? {} : { applicableAvailableCount: Math.max(0, Math.floor(applicableCount)) }),
     earliestExpiry: expiries[0],
     expiries,
@@ -536,353 +403,269 @@ const copilotQuotaRows = (quota: CopilotQuotaData): QuotaRow[] => [{
   label: quotaText('quota.service.copilot.premium'),
   remainingPercent: Number(quota.percentRemaining.toFixed(1)),
   ...(quota.remaining !== null && quota.entitlement !== null && quota.entitlement > 0
-    ? { detail: `${quota.remaining} / ${quota.entitlement}`, preserveDetail: true }
-    : {}),
+    ? { detail: `${quota.remaining} / ${quota.entitlement}`, preserveDetail: true } : {}),
 }];
 
-const metaQuotaRows = (quota: MetaQuotaData): QuotaRow[] => quota.windows.map((window) => ({
-  label: window.id === 'weekly' ? quotaText('quota.service.weekly')
-    : window.durationMinutes === undefined ? quotaText('quota.service.meta.window')
-      : window.durationMinutes % 60 === 0
-        ? quotaText('quota.service.meta.windowHours', { hours: window.durationMinutes / 60 })
-        : quotaText('quota.service.meta.windowMinutes', { minutes: window.durationMinutes }),
-  remainingPercent: window.usedPercent === null ? null : 100 - window.usedPercent,
-  resetAtMs: quotaResetInstant(window.resetAt),
+const metaQuotaRows = (quota: MetaQuotaData): QuotaRow[] => quota.windows.map((w) => ({
+  label: w.id === 'weekly' ? quotaText('quota.service.weekly')
+    : w.durationMinutes === undefined ? quotaText('quota.service.meta.window')
+    : w.durationMinutes % 60 === 0
+      ? quotaText('quota.service.meta.windowHours', { hours: w.durationMinutes / 60 })
+      : quotaText('quota.service.meta.windowMinutes', { minutes: w.durationMinutes }),
+  remainingPercent: w.usedPercent === null ? null : 100 - w.usedPercent,
+  resetAtMs: quotaResetInstant(w.resetAt),
 }));
 
-export const quotaRowsFor = (
-  provider: QuotaProvider,
-  payload: unknown,
-  locale: AppLocale = getCurrentLocale(),
-): QuotaRow[] => {
-  if (provider === 'copilot') {
-    const quota = parseCopilotQuotaPayload(payload);
-    return quota ? copilotQuotaRows(quota) : [];
-  }
-  if (provider === 'meta') {
-    const quota = parseMetaQuotaPayload(payload);
-    return quota ? metaQuotaRows(quota) : [];
-  }
-  if (provider === 'zai') return zaiQuotaRows(payload, locale);
-  if (provider === 'devin') return readDevinQuota(payload).windows.map((window) => ({
-    label: quotaText(window.id === 'daily' ? 'quota.service.daily' : 'quota.service.weekly'),
-    remainingPercent: window.remainingPercent,
-    resetAtMs: window.resetAtMs,
-  }));
-  const value = parseBody(payload);
-  if (!isRecord(value)) return [];
+const CLAUDE_WINDOW_KEYS = [
+  ['five_hour', 'quota.service.window.fiveHour'],
+  ['seven_day', 'quota.service.window.sevenDay'],
+  ['seven_day_oauth_apps', 'quota.service.window.sevenDayOAuth'],
+  ['seven_day_opus', 'quota.service.window.sevenDayOpus'],
+  ['seven_day_sonnet', 'quota.service.window.sevenDaySonnet'],
+  ['seven_day_cowork', 'quota.service.window.sevenDayCowork'],
+  ['iguana_necktie', 'quota.service.window.sevenDayFable'],
+] as const;
 
-  if (provider === 'codex') {
-    const rows = codexWindowRows(value);
-    const control = value.spend_control;
-    const individual = isRecord(control) ? control.individual_limit : undefined;
-    if (isRecord(individual)) {
-      const limit = numberValue(individual.limit);
-      const used = numberValue(individual.used);
-      const remaining = numberValue(individual.remaining);
-      const format = (amount: number) => new Intl.NumberFormat(getCurrentLocale(), {
-        maximumFractionDigits: 2,
-      }).format(amount);
-      rows.push({
-        label: quotaText('quota.service.individualSpendingLimit'),
-        remainingPercent: clampPercent(individual.remaining_percent)
-          ?? remainingFromUsedPercent(individual.used_percent)
-          ?? (remaining !== null && limit !== null && limit > 0
-            ? clampPercent(remaining / limit * 100) : null),
-        reset: codexResetLabel(individual),
-        resetAtMs: quotaResetFor(individual, ['reset_at'], ['reset_after_seconds']),
-        detail: used !== null && limit !== null
-          ? `${quotaText('quota.service.usedOf', { used: format(used), limit: format(limit) })} ${readString(individual, 'unit')}`.trim()
-          : undefined,
-      });
-    }
-    return rows;
-  }
-
-  if (provider === 'claude') {
-    const dollarFields = ['limit_dollars', 'used_dollars', 'remaining_dollars'];
-    const dollarWindows = Object.entries(value).filter(([key, raw]) =>
-      !['five_hour', 'seven_day', 'extra_usage', 'extraUsage'].includes(key) && isRecord(raw)
-      && (dollarFields.some((field) => numberValue(raw[field]) !== null)
-        || [...dollarFields, 'utilization', 'resets_at'].every((field) => Object.prototype.hasOwnProperty.call(raw, field))));
-    const dollarKeys = new Set(dollarWindows.map(([key]) => key));
-    const labels: Record<string, string> = {
-      five_hour: quotaText('quota.service.window.fiveHour'),
-      seven_day: quotaText('quota.service.window.sevenDay'),
-      seven_day_oauth_apps: quotaText('quota.service.window.sevenDayOAuth'),
-      seven_day_opus: quotaText('quota.service.window.sevenDayOpus'),
-      seven_day_sonnet: quotaText('quota.service.window.sevenDaySonnet'),
-      seven_day_cowork: quotaText('quota.service.window.sevenDayCowork'),
-      iguana_necktie: quotaText('quota.service.window.sevenDayFable'),
-    };
-    const fableCandidates = (Array.isArray(value.limits) ? value.limits : []).filter(isRecord)
-      .filter((limit) => {
-        const scope = isRecord(limit.scope) ? limit.scope : null;
-        const name = readString(scope?.model, 'display_name', 'displayName').toLowerCase();
-        return readString(limit, 'kind').toLowerCase() === 'weekly_scoped'
-          && ['fable', 'fable 5'].includes(name) && numberValue(limit.percent) !== null;
-      });
-    const fable = fableCandidates.find((limit) => limit.is_active === true) ?? fableCandidates[0];
-    const rows = Object.entries(labels)
-      .filter(([key]) => !dollarKeys.has(key) && (key !== 'iguana_necktie' || !fable))
-      .map(([key]): QuotaRow | null => {
-        const raw = value[key];
-        if (!isRecord(raw) || !('utilization' in raw)) return null;
-        return {
-          label: labels[key],
-          remainingPercent: remainingFromUsedPercent(raw.utilization),
-          reset: absoluteResetLabel(raw.resets_at ?? raw.resetsAt),
-          resetAtMs: quotaResetFor(raw, ['resets_at', 'resetsAt']),
-        };
-      })
-      .filter((row): row is QuotaRow => row !== null);
-    if (fable) rows.push({
+function parseClaudeRows(value: Record<string, unknown>): QuotaRow[] {
+  const dollarFields = ['limit_dollars', 'used_dollars', 'remaining_dollars'];
+  const dollarWindows = Object.entries(value).filter(([key, raw]) =>
+    !['five_hour', 'seven_day', 'extra_usage', 'extraUsage'].includes(key) && isRecord(raw)
+    && (dollarFields.some((f) => numberValue(raw[f]) !== null)
+      || [...dollarFields, 'utilization', 'resets_at'].every((f) => Object.prototype.hasOwnProperty.call(raw, f))));
+  const dollarKeys = new Set(dollarWindows.map(([k]) => k));
+  const fableCandidates = (Array.isArray(value.limits) ? value.limits : []).filter(isRecord).filter((limit) => {
+    const scope = isRecord(limit.scope) ? limit.scope : null;
+    const name = readString(scope?.model, 'display_name', 'displayName').toLowerCase();
+    return readString(limit, 'kind').toLowerCase() === 'weekly_scoped' && ['fable', 'fable 5'].includes(name) && numberValue(limit.percent) !== null;
+  });
+  const fable = fableCandidates.find((l) => l.is_active === true) ?? fableCandidates[0];
+  const rows: QuotaRow[] = CLAUDE_WINDOW_KEYS.flatMap(([key, labelKey]): QuotaRow[] => {
+    if (dollarKeys.has(key) || (key === 'iguana_necktie' && fable)) return [];
+    const raw = value[key];
+    if (!isRecord(raw) || !('utilization' in raw)) return [];
+    return [{
+      label: quotaText(labelKey),
+      remainingPercent: remainingFromUsed(raw.utilization),
+      reset: absoluteResetLabel(raw.resets_at ?? raw.resetsAt),
+      resetAtMs: quotaResetFor(raw, ['resets_at', 'resetsAt']),
+    }];
+  });
+  if (fable) {
+    rows.push({
       label: quotaText('quota.service.window.sevenDayFable'),
-      remainingPercent: remainingFromUsedPercent(fable.percent),
+      remainingPercent: remainingFromUsed(fable.percent),
       reset: absoluteResetLabel(fable.resets_at ?? fable.resetsAt),
       resetAtMs: quotaResetFor(fable, ['resets_at', 'resetsAt']),
     });
-    for (const [key, window] of dollarWindows) {
-      if (!isRecord(window)) continue;
-      const limit = numberValue(window.limit_dollars);
-      const used = numberValue(window.used_dollars);
-      const remaining = numberValue(window.remaining_dollars);
-      const utilization = numberValue(window.utilization);
-      const computedRemaining = limit !== null && limit > 0
-        ? remaining !== null ? remaining / limit * 100
-          : used !== null ? (limit - used) / limit * 100 : null
-        : null;
-      const details = [
-        used !== null ? quotaText('quota.service.cloud.used', { value: formatClaudeDollars(used)! }) : '',
-        limit !== null ? quotaText('quota.service.cloud.limit', { value: formatClaudeDollars(limit)! }) : '',
-        remaining !== null ? quotaText('quota.service.cloud.remaining', { value: formatClaudeDollars(remaining)! }) : '',
-      ].filter(Boolean);
-      rows.push({
-        label: quotaText('quota.service.cloud.label') + (key === 'iguana_necktie' ? '' : ` (${key})`),
-        kind: 'cloud-credits',
-        remainingPercent: clampPercent(computedRemaining)
-          ?? (utilization !== null && utilization >= 0 && utilization <= 100
-            ? remainingFromUsedPercent(utilization) : null),
-        reset: absoluteResetLabel(window.resets_at ?? window.resetsAt),
-        resetAtMs: quotaResetFor(window, ['resets_at', 'resetsAt']),
-        detail: details.join(' · ') || undefined,
-      });
-    }
-    const extraUsage = isRecord(value.extra_usage)
-      ? value.extra_usage
-      : isRecord(value.extraUsage)
-        ? value.extraUsage
-        : null;
-    if (extraUsage && booleanValue(extraUsage.is_enabled ?? extraUsage.isEnabled) === true) {
-      const monthlyLimit = numberValue(extraUsage.monthly_limit ?? extraUsage.monthlyLimit);
-      const usedCredits = numberValue(extraUsage.used_credits ?? extraUsage.usedCredits);
-      const computedRemaining = monthlyLimit !== null && monthlyLimit > 0 && usedCredits !== null
-        ? ((monthlyLimit - usedCredits) / monthlyLimit) * 100
-        : null;
-      const usedLabel = formatUsdFromCents(usedCredits);
-      const limitLabel = formatUsdFromCents(monthlyLimit);
-      rows.push({
-        label: quotaText('quota.service.extraUsage'),
-        remainingPercent:
-          remainingFromUsedPercent(extraUsage.utilization)
-          ?? clampPercent(computedRemaining),
-        detail: usedLabel && limitLabel
-          ? quotaText('quota.service.usedOf', { used: usedLabel, limit: limitLabel })
-          : undefined,
-      });
-    }
-    return rows;
   }
-
-  if (provider === 'kimi') {
-    const items: unknown[] = Array.isArray(value.limits) ? [...value.limits] : [];
-    if (isRecord(value.usage)) {
-      items.push({ ...value.usage, label: readString(value.usage, 'name', 'title') || quotaText('quota.service.weekly') });
-    }
-    const rows = items
-      .map((raw, index): QuotaRow | null => {
-        if (!isRecord(raw)) return null;
-        const detail = isRecord(raw.detail) ? raw.detail : raw;
-        const limit = numberValue(detail.limit);
-        const used = numberValue(detail.used);
-        const remaining = numberValue(detail.remaining);
-        const usedValue = used ?? (limit !== null && remaining !== null ? limit - remaining : null);
-        if (usedValue === null && limit === null) return null;
-        const window = isRecord(raw.window) ? raw.window : null;
-        const duration = numberValue(window?.duration ?? raw.duration ?? detail.duration);
-        const unit = (readString(window, 'timeUnit', 'time_unit')
-          || readString(raw, 'timeUnit', 'time_unit')
-          || readString(detail, 'timeUnit', 'time_unit')).toLowerCase().replace(/^time_unit_/, '');
-        const durationText = duration !== null && duration > 0
-          ? unit.startsWith('week')
-            ? quotaText('quota.service.duration.days', { count: duration * 7 })
-            : unit.startsWith('day')
-              ? quotaText('quota.service.duration.days', { count: duration })
-              : unit.startsWith('hour')
-                ? quotaText('quota.service.duration.hours', { count: duration })
-                : unit.startsWith('second')
-                  ? quotaText('quota.service.duration.seconds', { count: duration })
-                  : duration % 60 === 0
-                    ? quotaText('quota.service.duration.hours', { count: duration / 60 })
-                    : quotaText('quota.service.duration.minutes', { count: duration })
-          : '';
-        const durationLabel = durationText
-          ? quotaText('quota.service.window.duration', { duration: durationText })
-          : '';
-        return {
-          label:
-            readString(raw, 'label', 'name', 'title', 'scope')
-            || readString(detail, 'name', 'title', 'scope')
-            || durationLabel
-            || quotaText('quota.service.limit.numbered', { index: index + 1 }),
-          remainingPercent: clampPercent(
-            limit !== null && limit > 0
-              ? (Math.max(0, limit - (usedValue ?? 0)) / limit) * 100
-              : (usedValue ?? 0) > 0
-                ? 0
-                : null,
-          ),
-          reset:
-            absoluteResetLabel(
-              detail.reset_at ?? detail.resetAt ?? detail.reset_time ?? detail.resetTime,
-            )
-            ?? relativeResetLabel(detail.reset_in ?? detail.resetIn ?? detail.ttl),
-          resetAtMs: quotaResetFor(detail, ['reset_at', 'resetAt', 'reset_time', 'resetTime'], ['reset_in', 'resetIn', 'ttl']),
-          detail: limit === null ? undefined : `${usedValue ?? 0} / ${limit}`,
-        };
-      })
-      .filter((row): row is QuotaRow => row !== null);
-    // Monthly usages are ratios, unlike the absolute counters in limits/usage.
-    const usages = isRecord(value.usages) ? value.usages : {};
-    for (const [key, labelKey] of [
-      ['limit_month_total', 'quota.service.kimi.monthlyTotal'],
-      ['limit_month_code', 'quota.service.kimi.monthlyCode'],
-    ] as const) {
-      const monthly = usages[key];
-      if (!isRecord(monthly)) continue;
-      const usedRatio = numberValue(monthly.used_ratio);
-      if (usedRatio === null) continue;
-      rows.push({
-        label: quotaText(labelKey),
-        remainingPercent: remainingFromUsedPercent(usedRatio * 100),
-        reset: absoluteResetLabel(monthly.reset_time),
-        resetAtMs: quotaResetFor(monthly, ['reset_time']),
-      });
-    }
-    return rows;
+  for (const [key, win] of dollarWindows) {
+    if (!isRecord(win)) continue;
+    const limit = numberValue(win.limit_dollars);
+    const used = numberValue(win.used_dollars);
+    const remaining = numberValue(win.remaining_dollars);
+    const utilization = numberValue(win.utilization);
+    const computed = limit !== null && limit > 0
+      ? remaining !== null ? (remaining / limit) * 100 : used !== null ? ((limit - used) / limit) * 100 : null
+      : null;
+    const details = [
+      used !== null ? quotaText('quota.service.cloud.used', { value: formatClaudeDollars(used)! }) : '',
+      limit !== null ? quotaText('quota.service.cloud.limit', { value: formatClaudeDollars(limit)! }) : '',
+      remaining !== null ? quotaText('quota.service.cloud.remaining', { value: formatClaudeDollars(remaining)! }) : '',
+    ].filter(Boolean);
+    rows.push({
+      label: quotaText('quota.service.cloud.label') + (key === 'iguana_necktie' ? '' : ` (${key})`),
+      kind: 'cloud-credits',
+      remainingPercent: clampPercent(computed) ?? (utilization !== null && utilization >= 0 && utilization <= 100 ? remainingFromUsed(utilization) : null),
+      reset: absoluteResetLabel(win.resets_at ?? win.resetsAt),
+      resetAtMs: quotaResetFor(win, ['resets_at', 'resetsAt']),
+      detail: details.join(' · ') || undefined,
+    });
   }
+  const extra = isRecord(value.extra_usage) ? value.extra_usage : isRecord(value.extraUsage) ? value.extraUsage : null;
+  if (extra && booleanValue(extra.is_enabled ?? extra.isEnabled) === true) {
+    const monthlyLimit = numberValue(extra.monthly_limit ?? extra.monthlyLimit);
+    const usedCredits = numberValue(extra.used_credits ?? extra.usedCredits);
+    const computed = monthlyLimit !== null && monthlyLimit > 0 && usedCredits !== null
+      ? ((monthlyLimit - usedCredits) / monthlyLimit) * 100 : null;
+    const usedLabel = formatUsdFromCents(usedCredits);
+    const limitLabel = formatUsdFromCents(monthlyLimit);
+    rows.push({
+      label: quotaText('quota.service.extraUsage'),
+      remainingPercent: remainingFromUsed(extra.utilization) ?? clampPercent(computed),
+      detail: usedLabel && limitLabel ? quotaText('quota.service.usedOf', { used: usedLabel, limit: limitLabel }) : undefined,
+    });
+  }
+  return rows;
+}
 
-  if (provider === 'xai') {
-    if (value.mode === 'paid-health' || value.mode === 'paid-info') return [{
+function parseKimiRows(value: Record<string, unknown>): QuotaRow[] {
+  const items: unknown[] = Array.isArray(value.limits) ? [...value.limits] : [];
+  if (isRecord(value.usage)) items.push({ ...value.usage, label: readString(value.usage, 'name', 'title') || quotaText('quota.service.weekly') });
+  const rows: QuotaRow[] = items.flatMap((raw, index): QuotaRow[] => {
+    if (!isRecord(raw)) return [];
+    const detail = isRecord(raw.detail) ? raw.detail : raw;
+    const limit = numberValue(detail.limit);
+    const used = numberValue(detail.used);
+    const remaining = numberValue(detail.remaining);
+    const usedValue = used ?? (limit !== null && remaining !== null ? limit - remaining : null);
+    if (usedValue === null && limit === null) return [];
+    const win = isRecord(raw.window) ? raw.window : null;
+    const duration = numberValue(win?.duration ?? raw.duration ?? detail.duration);
+    const unit = (readString(win, 'timeUnit', 'time_unit') || readString(raw, 'timeUnit', 'time_unit') || readString(detail, 'timeUnit', 'time_unit'))
+      .toLowerCase().replace(/^time_unit_/, '');
+    const durText = duration !== null && duration > 0
+      ? unit.startsWith('week') ? quotaText('quota.service.duration.days', { count: duration * 7 })
+      : unit.startsWith('day') ? quotaText('quota.service.duration.days', { count: duration })
+      : unit.startsWith('hour') ? quotaText('quota.service.duration.hours', { count: duration })
+      : unit.startsWith('second') ? quotaText('quota.service.duration.seconds', { count: duration })
+      : duration % 60 === 0 ? quotaText('quota.service.duration.hours', { count: duration / 60 })
+      : quotaText('quota.service.duration.minutes', { count: duration }) : '';
+    return [{
+      label: readString(raw, 'label', 'name', 'title', 'scope') || readString(detail, 'name', 'title', 'scope')
+        || (durText ? quotaText('quota.service.window.duration', { duration: durText }) : '')
+        || quotaText('quota.service.limit.numbered', { index: index + 1 }),
+      remainingPercent: clampPercent(limit !== null && limit > 0 ? (Math.max(0, limit - (usedValue ?? 0)) / limit) * 100 : (usedValue ?? 0) > 0 ? 0 : null),
+      reset: absoluteResetLabel(detail.reset_at ?? detail.resetAt ?? detail.reset_time ?? detail.resetTime) ?? relativeResetLabel(detail.reset_in ?? detail.resetIn ?? detail.ttl),
+      resetAtMs: quotaResetFor(detail, ['reset_at', 'resetAt', 'reset_time', 'resetTime'], ['reset_in', 'resetIn', 'ttl']),
+      detail: limit === null ? undefined : `${usedValue ?? 0} / ${limit}`,
+    }];
+  });
+  const usages = isRecord(value.usages) ? value.usages : {};
+  for (const [key, labelKey] of [['limit_month_total', 'quota.service.kimi.monthlyTotal'], ['limit_month_code', 'quota.service.kimi.monthlyCode']] as const) {
+    const monthly = usages[key];
+    const usedRatio = isRecord(monthly) ? numberValue(monthly.used_ratio) : null;
+    if (usedRatio === null || !isRecord(monthly)) continue;
+    rows.push({
+      label: quotaText(labelKey),
+      remainingPercent: remainingFromUsed(usedRatio * 100),
+      reset: absoluteResetLabel(monthly.reset_time),
+      resetAtMs: quotaResetFor(monthly, ['reset_time']),
+    });
+  }
+  return rows;
+}
+
+function parseXaiRows(value: Record<string, unknown>): QuotaRow[] {
+  if (value.mode === 'paid-health' || value.mode === 'paid-info') {
+    return [{
       label: quotaText('quota.service.xaiPaidAccount'),
       remainingPercent: null,
-      detail: quotaText(value.mode === 'paid-health'
-        ? 'quota.service.xaiPaidHealth' : 'quota.service.xaiPaidQuotaUnavailable'),
-    }];
-    const build = (payload: unknown) => {
-      if (!isRecord(payload)) return null;
-      return buildXaiBillingSummary(
-        (isRecord(payload.config) ? payload.config : payload) as XaiBillingConfig,
-      );
-    };
-    const billing = isRecord(value.weekly) || isRecord(value.monthly)
-      ? mergeXaiBillingSummaries(build(value.weekly), build(value.monthly))
-      : build(value);
-    if (!billing) return [];
-    const rows: QuotaRow[] = [];
-    const weeklyReset = {
-      reset: absoluteResetLabel(billing.periodEnd),
-      resetAtMs: billing.resetAtMs ?? undefined,
-    };
-    const hasWeeklyData = billing.periodType === 'weekly';
-    if (hasWeeklyData) {
-      rows.push({
-        label: quotaText('quota.service.weekly'),
-        remainingPercent: remainingFromUsedPercent(billing.usagePercent),
-        ...weeklyReset,
-      });
-    }
-    billing.productUsage.forEach((item) => rows.push({
-      label: item.product,
-      remainingPercent: remainingFromUsedPercent(item.usagePercent),
-    }));
-    const monthlyReset = {
-      reset: absoluteResetLabel(billing.billingPeriodEnd),
-      resetAtMs: quotaResetInstant(billing.billingPeriodEnd),
-    };
-    const amount = (cap: number | null, used: number | null) => {
-      const remaining = cap !== null && used !== null ? Math.max(0, cap - used) : null;
-      return cap === null ? formatUsdFromCents(remaining)
-        : `${formatUsdFromCents(remaining)} / ${formatUsdFromCents(cap)}`;
-    };
-    if (billing.onDemandCapCents !== null && billing.onDemandCapCents > 0) {
-      rows.push({
-        label: quotaText('quota.service.onDemand'),
-        remainingPercent: remainingFromUsedPercent(billing.onDemandUsedPercent),
-        detail: amount(billing.onDemandCapCents, billing.onDemandUsedCents),
-      });
-    }
-    if ((billing.monthlyLimitCents !== null || billing.usedCents !== null || billing.billingPeriodEnd)
-      && !(hasWeeklyData && billing.monthlyLimitCents === 0 && billing.usedCents === 0)) {
-      rows.push({
-        label: quotaText('quota.service.monthlyIncluded'),
-        remainingPercent: remainingFromUsedPercent(billing.usedPercent),
-        detail: amount(billing.monthlyLimitCents, billing.includedUsedCents),
-        ...monthlyReset,
-      });
-    }
-    if (billing.prepaidBalanceCents !== null && billing.prepaidBalanceCents > 0) {
-      rows.push({ label: quotaText('quota.service.prepaidBalance'), remainingPercent: null,
-        detail: formatUsdFromCents(billing.prepaidBalanceCents) });
-    }
-    return rows.length > 0 ? rows : [{
-      label: quotaText(billing.periodType === 'weekly'
-        ? 'quota.service.weekly' : 'quota.service.monthlyIncluded'),
-      remainingPercent: null,
+      detail: quotaText(value.mode === 'paid-health' ? 'quota.service.xaiPaidHealth' : 'quota.service.xaiPaidQuotaUnavailable'),
     }];
   }
+  const build = (p: unknown) => isRecord(p) ? buildXaiBillingSummary((isRecord(p.config) ? p.config : p) as XaiBillingConfig) : null;
+  const billing = isRecord(value.weekly) || isRecord(value.monthly) ? mergeXaiBillingSummaries(build(value.weekly), build(value.monthly)) : build(value);
+  if (!billing) return [];
+  const rows: QuotaRow[] = [];
+  const hasWeekly = billing.periodType === 'weekly';
+  if (hasWeekly) {
+    rows.push({ label: quotaText('quota.service.weekly'), remainingPercent: remainingFromUsed(billing.usagePercent), reset: absoluteResetLabel(billing.periodEnd), resetAtMs: billing.resetAtMs ?? undefined });
+  }
+  billing.productUsage.forEach((item) => rows.push({ label: item.product, remainingPercent: remainingFromUsed(item.usagePercent) }));
+  const amount = (cap: number | null, used: number | null) => {
+    const rem = cap !== null && used !== null ? Math.max(0, cap - used) : null;
+    return cap === null ? formatUsdFromCents(rem) : `${formatUsdFromCents(rem)} / ${formatUsdFromCents(cap)}`;
+  };
+  if (billing.onDemandCapCents !== null && billing.onDemandCapCents > 0) {
+    rows.push({ label: quotaText('quota.service.onDemand'), remainingPercent: remainingFromUsed(billing.onDemandUsedPercent), detail: amount(billing.onDemandCapCents, billing.onDemandUsedCents) });
+  }
+  if ((billing.monthlyLimitCents !== null || billing.usedCents !== null || billing.billingPeriodEnd) && !(hasWeekly && billing.monthlyLimitCents === 0 && billing.usedCents === 0)) {
+    rows.push({
+      label: quotaText('quota.service.monthlyIncluded'),
+      remainingPercent: remainingFromUsed(billing.usedPercent),
+      detail: amount(billing.monthlyLimitCents, billing.includedUsedCents),
+      reset: absoluteResetLabel(billing.billingPeriodEnd),
+      resetAtMs: quotaResetInstant(billing.billingPeriodEnd),
+    });
+  }
+  if (billing.prepaidBalanceCents !== null && billing.prepaidBalanceCents > 0) {
+    rows.push({ label: quotaText('quota.service.prepaidBalance'), remainingPercent: null, detail: formatUsdFromCents(billing.prepaidBalanceCents) });
+  }
+  return rows.length ? rows : [{ label: quotaText(hasWeekly ? 'quota.service.weekly' : 'quota.service.monthlyIncluded'), remainingPercent: null }];
+}
+
+function parseAntigravityRows(value: Record<string, unknown>): QuotaRow[] {
   const nested = parseBody(value.body);
   const summary = !Array.isArray(value.groups) && isRecord(nested) ? nested : value;
   const groups = Array.isArray(summary.groups) ? summary.groups : [];
   return groups.flatMap((group) => {
     if (!isRecord(group) || !Array.isArray(group.buckets)) return [];
-    const order = (bucket: unknown) => {
-      const window = antigravityWindow(readString(bucket, 'display_name', 'displayName', 'description'), readString(bucket, 'window'));
-      return ['5h', 'five-hour', 'five_hour'].includes(window) ? 0 : ['weekly', 'week'].includes(window) ? 1 : 2;
+    const rank = (b: unknown) => {
+      const w = antigravityWindow(readString(b, 'display_name', 'displayName', 'description'), readString(b, 'window'));
+      return ['5h', 'five-hour', 'five_hour'].includes(w) ? 0 : ['weekly', 'week'].includes(w) ? 1 : 2;
     };
-    const buckets = [...group.buckets].sort((a, b) => order(a) - order(b));
-    const rawGroupLabel = readString(group, 'display_name', 'displayName');
-    const groupLabel = antigravityGroupLabel(rawGroupLabel) || quotaText('quota.service.quota');
-    const groupDescription = antigravityDescription(rawGroupLabel, readString(group, 'description'));
-    const weeklyExhausted = buckets.some(bucket => isRecord(bucket)
-      && antigravityWindow(readString(bucket, 'display_name', 'displayName', 'description'), readString(bucket, 'window')) === 'weekly'
-      && quotaFraction(bucket.remaining_fraction ?? bucket.remainingFraction) === 0);
-    return buckets
-      .map((bucket, index): QuotaRow | null => {
-        if (!isRecord(bucket)) return null;
-        const remaining = quotaFraction(bucket.remaining_fraction ?? bucket.remainingFraction);
-        if (remaining === null) return null;
-        const rawBucketLabel = readString(bucket, 'display_name', 'displayName', 'description');
-        const window = readString(bucket, 'window');
-        const bucketLabel = antigravityBucketLabel(rawBucketLabel, window);
-        const label = bucketLabel && (buckets.length > 1 || bucketLabel !== groupLabel)
-          ? `${groupLabel} · ${bucketLabel}`
-          : groupLabel;
-        return {
-          label: label || quotaText('quota.service.quota.numbered', { index: index + 1 }),
-          groupLabel,
-          groupDescription,
-          windowLabel: bucketLabel,
-          remainingPercent: remaining * 100,
-          quotaAvailable: remaining === 1
-            && !(antigravityWindow(rawBucketLabel, window) === '5h' && weeklyExhausted),
-          reset: absoluteResetLabel(bucket.reset_time ?? bucket.resetTime),
-          resetAtMs: quotaResetFor(bucket, ['reset_time', 'resetTime']),
-          detail: [groupDescription, antigravityDescription('', readString(bucket, 'description'))].filter(Boolean).join(' · ') || undefined,
-        };
-      })
-      .filter((row): row is QuotaRow => row !== null);
+    const buckets = [...group.buckets].sort((a, b) => rank(a) - rank(b));
+    const rawGroup = readString(group, 'display_name', 'displayName');
+    const groupLabel = antigravityGroupLabel(rawGroup) || quotaText('quota.service.quota');
+    const groupDescription = antigravityDescription(rawGroup, readString(group, 'description'));
+    const weeklyExhausted = buckets.some((b) => isRecord(b)
+      && antigravityWindow(readString(b, 'display_name', 'displayName', 'description'), readString(b, 'window')) === 'weekly'
+      && quotaFraction(b.remaining_fraction ?? b.remainingFraction) === 0);
+    return buckets.flatMap((bucket, index): QuotaRow[] => {
+      if (!isRecord(bucket)) return [];
+      const remaining = quotaFraction(bucket.remaining_fraction ?? bucket.remainingFraction);
+      if (remaining === null) return [];
+      const rawBucket = readString(bucket, 'display_name', 'displayName', 'description');
+      const win = readString(bucket, 'window');
+      const bucketLabel = antigravityBucketLabel(rawBucket, win);
+      const label = bucketLabel && (buckets.length > 1 || bucketLabel !== groupLabel) ? `${groupLabel} · ${bucketLabel}` : groupLabel;
+      return [{
+        label: label || quotaText('quota.service.quota.numbered', { index: index + 1 }),
+        groupLabel,
+        groupDescription,
+        windowLabel: bucketLabel,
+        remainingPercent: remaining * 100,
+        quotaAvailable: remaining === 1 && !(antigravityWindow(rawBucket, win) === '5h' && weeklyExhausted),
+        reset: absoluteResetLabel(bucket.reset_time ?? bucket.resetTime),
+        resetAtMs: quotaResetFor(bucket, ['reset_time', 'resetTime']),
+        detail: [groupDescription, antigravityDescription('', readString(bucket, 'description'))].filter(Boolean).join(' · ') || undefined,
+      }];
+    });
   });
+}
+
+function parseCodexRows(value: Record<string, unknown>): QuotaRow[] {
+  const rows = codexWindowRows(value);
+  const individual = isRecord(value.spend_control) ? value.spend_control.individual_limit : undefined;
+  if (isRecord(individual)) {
+    const limit = numberValue(individual.limit);
+    const used = numberValue(individual.used);
+    const remaining = numberValue(individual.remaining);
+    const locale = getCurrentLocale();
+    rows.push({
+      label: quotaText('quota.service.individualSpendingLimit'),
+      remainingPercent: clampPercent(individual.remaining_percent)
+        ?? remainingFromUsed(individual.used_percent)
+        ?? (remaining !== null && limit !== null && limit > 0 ? clampPercent((remaining / limit) * 100) : null),
+      reset: codexResetLabel(individual),
+      resetAtMs: quotaResetFor(individual, ['reset_at'], ['reset_after_seconds']),
+      detail: used !== null && limit !== null
+        ? `${quotaText('quota.service.usedOf', { used: formatCachedNumber(locale, used, TWO_DEC_OPTS), limit: formatCachedNumber(locale, limit, TWO_DEC_OPTS) })} ${readString(individual, 'unit')}`.trim()
+        : undefined,
+    });
+  }
+  return rows;
+}
+
+const RECORD_ROW_PARSERS: Record<'codex' | 'claude' | 'kimi' | 'xai' | 'antigravity', (value: Record<string, unknown>) => QuotaRow[]> = {
+  codex: parseCodexRows,
+  claude: parseClaudeRows,
+  kimi: parseKimiRows,
+  xai: parseXaiRows,
+  antigravity: parseAntigravityRows,
+};
+
+export const quotaRowsFor = (provider: QuotaProvider, payload: unknown, locale: AppLocale = getCurrentLocale()): QuotaRow[] => {
+  if (provider === 'copilot') { const q = parseCopilotQuotaPayload(payload); return q ? copilotQuotaRows(q) : []; }
+  if (provider === 'meta') { const q = parseMetaQuotaPayload(payload); return q ? metaQuotaRows(q) : []; }
+  if (provider === 'zai') return zaiQuotaRows(payload, locale);
+  if (provider === 'devin') return readDevinQuota(payload).windows.map((w) => ({
+    label: quotaText(w.id === 'daily' ? 'quota.service.daily' : 'quota.service.weekly'),
+    remainingPercent: w.remainingPercent,
+    resetAtMs: w.resetAtMs,
+  }));
+  const value = parseBody(payload);
+  return isRecord(value) ? RECORD_ROW_PARSERS[provider](value) : [];
 };
 
 const resolveProjectId = async (file: AuthFile): Promise<string> => {
@@ -891,30 +674,20 @@ const resolveProjectId = async (file: AuthFile): Promise<string> => {
   try {
     const payload = parseBody(await managementApi.get('/credentials/download', { name: fileName(file) }));
     return isRecord(payload) ? antigravityProjectFor(payload) : '';
-  } catch {
-    return '';
-  }
+  } catch { return ''; }
 };
 
-const resolveCodexAccountId = (file: AuthFile): string => resolveCodexMetadata(file).accountId;
-
-const xaiUserIdFromRecord = (record: Record<string, unknown>): string => {
-  const nestedRecords = [record, record.metadata, record.attributes]
-    .filter(isRecord);
-  for (const source of nestedRecords) {
+const resolveXaiUserId = (file: AuthFile): string => {
+  for (const source of [file, file.metadata, file.attributes].filter(isRecord)) {
     const direct = readString(source, 'sub', 'subject', 'user_id', 'userId');
     if (direct) return direct;
     for (const container of [source.oauth, source.user]) {
-      if (!isRecord(container)) continue;
-      const nested = readString(container, 'sub', 'subject', 'user_id', 'userId', 'id');
+      const nested = isRecord(container) ? readString(container, 'sub', 'subject', 'user_id', 'userId', 'id') : '';
       if (nested) return nested;
     }
   }
   return '';
 };
-
-const resolveXaiUserId = (file: AuthFile): string =>
-  xaiUserIdFromRecord(file);
 
 const requestQuotaPayload = async (
   authIndex: string,
@@ -925,20 +698,12 @@ const requestQuotaPayload = async (
   timeoutMs?: number,
   responseClock?: { serverTimeOffsetMs?: number },
 ) => {
-  const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
-    authIndex,
-    method,
-    url,
-    header,
-    data,
-  }, { timeoutMs });
+  const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', { authIndex, method, url, header, data }, { timeoutMs });
   const status = Number(response.status_code ?? response.statusCode ?? 0);
-  if (status < 200 || status >= 300) {
-    throw new QuotaRequestError(apiCallErrorMessage(response), status);
-  }
+  if (status < 200 || status >= 300) throw new QuotaRequestError(apiCallErrorMessage(response), status);
   if (responseClock) {
-    const header = isRecord(response.header) ? response.header : {};
-    const raw = Object.entries(header).find(([key]) => key.toLowerCase() === 'date')?.[1];
+    const hdr = isRecord(response.header) ? response.header : {};
+    const raw = Object.entries(hdr).find(([k]) => k.toLowerCase() === 'date')?.[1];
     const serverTime = quotaResetInstant(Array.isArray(raw) ? raw[0] : raw);
     responseClock.serverTimeOffsetMs = serverTime === undefined ? undefined : serverTime - Date.now();
   }
@@ -949,65 +714,46 @@ const callXaiPaidHealth = async (authIndex: string): Promise<unknown> => {
   const header = { Authorization: 'Bearer $TOKEN$', accept: 'application/json' };
   const [profile, chat] = await Promise.allSettled([
     requestQuotaPayload(authIndex, 'https://api.x.ai/v1/me', header, 'GET', undefined, 15_000),
-    requestQuotaPayload(authIndex, 'https://api.x.ai/v1/chat/completions', {
-      ...header, 'Content-Type': 'application/json',
-    }, 'POST', JSON.stringify({
-      model: 'grok-4.5',
-      messages: [{ role: 'user', content: 'ping' }],
-      max_tokens: 1,
-      stream: false,
-    }), 15_000),
+    requestQuotaPayload(authIndex, 'https://api.x.ai/v1/chat/completions', { ...header, 'Content-Type': 'application/json' }, 'POST',
+      JSON.stringify({ model: 'grok-4.5', messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }), 15_000),
   ]);
   if (chat.status === 'rejected') throw chat.reason;
   const record = profile.status === 'fulfilled' && isRecord(profile.value) ? profile.value : {};
-  return {
-    mode: 'paid-health', plan_type: 'Paid',
-    userId: readString(record, 'user_id', 'userId') || undefined,
-    teamId: readString(record, 'team_id', 'teamId') || undefined,
-  };
+  return { mode: 'paid-health', plan_type: 'Paid', userId: readString(record, 'user_id', 'userId') || undefined, teamId: readString(record, 'team_id', 'teamId') || undefined };
 };
+
 const callXaiQuota = async (file: AuthFile): Promise<unknown> => {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingAuthIndex'));
   if (isPaidXaiFile(file)) return callXaiPaidHealth(authIndex);
-  const header = { ...headersByProvider.xai };
-  const userId = await resolveXaiUserId(file);
+  const header = { ...HEADERS.xai };
+  const userId = resolveXaiUserId(file);
   if (userId) header['x-userid'] = userId;
   const [weekly, monthly] = await Promise.allSettled([
     requestQuotaPayload(authIndex, XAI_WEEKLY_URL, header),
-    requestQuotaPayload(authIndex, endpointByProvider.xai, header),
+    requestQuotaPayload(authIndex, ENDPOINTS.xai, header),
   ]);
-  const payload = {
-    weekly: weekly.status === 'fulfilled' ? weekly.value : null,
-    monthly: monthly.status === 'fulfilled' ? monthly.value : null,
-  };
+  const payload = { weekly: weekly.status === 'fulfilled' ? weekly.value : null, monthly: monthly.status === 'fulfilled' ? monthly.value : null };
   if (quotaRowsFor('xai', payload).length > 0) return payload;
-  const billingError = weekly.status === 'rejected' && monthly.status === 'rejected'
-    ? weekly.reason : new Error(quotaText('quota.service.error.unrecognized'));
-  try {
-    return await callXaiPaidHealth(authIndex);
-  } catch {
-    throw billingError;
-  }
+  const billingError = weekly.status === 'rejected' && monthly.status === 'rejected' ? weekly.reason : new Error(quotaText('quota.service.error.unrecognized'));
+  try { return await callXaiPaidHealth(authIndex); } catch { throw billingError; }
 };
 
-// Optional subscription requests run after the quota has been committed to the shared cache.
 export const enrichXaiQuotaPlan = async (file: AuthFile, quota: QuotaState): Promise<QuotaState> => {
-  if (providerForFile(file) !== 'xai' || quota.status !== 'success') return quota;
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
-  if (!authIndex) return quota;
-  const header = { ...headersByProvider.xai };
+  if (providerForFile(file) !== 'xai' || quota.status !== 'success' || !authIndex) return quota;
+  const header = { ...HEADERS.xai };
   const userId = resolveXaiUserId(file);
   if (userId) header['x-userid'] = userId;
   const [user, settings] = await Promise.allSettled([
     requestQuotaPayload(authIndex, 'https://cli-chat-proxy.grok.com/v1/user?include=subscription', header, 'GET', undefined, 8_000),
     requestQuotaPayload(authIndex, 'https://cli-chat-proxy.grok.com/v1/settings', header, 'GET', undefined, 8_000),
   ]);
-  const readPlan = (result: PromiseSettledResult<unknown>, keys: string[]) => {
-    if (result.status !== 'fulfilled' || !isRecord(result.value)) return '';
-    for (const key of keys) {
-      const value = result.value[key];
-      if (typeof value === 'string' && value.trim()) return value.trim();
+  const readPlan = (res: PromiseSettledResult<unknown>, keys: string[]) => {
+    if (res.status !== 'fulfilled' || !isRecord(res.value)) return '';
+    for (const k of keys) {
+      const v = res.value[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
     }
     return '';
   };
@@ -1018,41 +764,11 @@ export const enrichXaiQuotaPlan = async (file: AuthFile, quota: QuotaState): Pro
 
 const xaiBillingPlan = (payload: unknown): string | undefined => {
   if (!isRecord(payload)) return undefined;
-  const configs = [payload.monthly, payload.weekly, payload].filter(isRecord)
-    .map((record) => isRecord(record.config) ? record.config : record);
-  for (const config of configs) {
-    const limit = buildXaiBillingSummary(config as XaiBillingConfig)?.monthlyLimitCents;
+  for (const cfg of [payload.monthly, payload.weekly, payload].filter(isRecord).map((r) => (isRecord(r.config) ? r.config : r))) {
+    const limit = buildXaiBillingSummary(cfg as XaiBillingConfig)?.monthlyLimitCents;
     if (limit === 150_000) return 'SuperGrok Heavy';
     if (limit === 15_000) return 'SuperGrok';
   }
-  return undefined;
-};
-
-const booleanValue = (value: unknown): boolean | null => {
-  if (typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value !== 0 : null;
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (['true', '1', 'yes', 'y', 'on'].includes(normalized)) return true;
-    if (['false', '0', 'no', 'n', 'off'].includes(normalized)) return false;
-  }
-  return null;
-};
-
-const resolveClaudePlan = (payload: unknown): string | undefined => {
-  if (!isRecord(payload)) return undefined;
-  const account = isRecord(payload.account) ? payload.account : null;
-  const organization = isRecord(payload.organization) ? payload.organization : null;
-  if (booleanValue(account?.has_claude_max) === true) return 'Max';
-  if (booleanValue(account?.has_claude_pro) === true) return 'Pro';
-  if (
-    readString(organization, 'organization_type').toLowerCase() === 'claude_team'
-    && readString(organization, 'subscription_status').toLowerCase() === 'active'
-  ) return 'Team';
-  if (
-    booleanValue(account?.has_claude_max) === false
-    && booleanValue(account?.has_claude_pro) === false
-  ) return 'Free';
   return undefined;
 };
 
@@ -1060,188 +776,112 @@ const loadClaudePlan = async (file: AuthFile): Promise<string | undefined> => {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) return undefined;
   try {
-    return resolveClaudePlan(
-      await requestQuotaPayload(authIndex, CLAUDE_PROFILE_URL, headersByProvider.claude),
-    );
-  } catch {
-    return undefined;
-  }
+    const payload = await requestQuotaPayload(authIndex, CLAUDE_PROFILE_URL, HEADERS.claude);
+    if (!isRecord(payload)) return undefined;
+    const acc = isRecord(payload.account) ? payload.account : null;
+    const org = isRecord(payload.organization) ? payload.organization : null;
+    if (booleanValue(acc?.has_claude_max) === true) return 'Max';
+    if (booleanValue(acc?.has_claude_pro) === true) return 'Pro';
+    if (readString(org, 'organization_type').toLowerCase() === 'claude_team' && readString(org, 'subscription_status').toLowerCase() === 'active') return 'Team';
+    if (booleanValue(acc?.has_claude_max) === false && booleanValue(acc?.has_claude_pro) === false) return 'Free';
+  } catch {}
+  return undefined;
+};
+
+const ANTIGRAVITY_PLANS: Record<string, string> = {
+  'free-tier': 'Free', 'g1-pro-tier': 'Pro', 'g1-ultra-tier': 'Ultra', 'g1-ultra-lite-tier': 'Ultra Lite',
 };
 
 const loadAntigravityPlan = async (file: AuthFile): Promise<string | undefined> => {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) return undefined;
   try {
-    const payload = await requestQuotaPayload(
-      authIndex,
-      ANTIGRAVITY_CODE_ASSIST_URL,
-      headersByProvider.antigravity,
-      'POST',
-      JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } }),
-    );
+    const payload = await requestQuotaPayload(authIndex, ANTIGRAVITY_CODE_ASSIST_URL, HEADERS.antigravity, 'POST', JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } }));
     if (!isRecord(payload)) return undefined;
-    const currentTier = isRecord(payload.currentTier)
-      ? payload.currentTier
-      : isRecord(payload.current_tier)
-        ? payload.current_tier
-        : null;
-    const paidTier = isRecord(payload.paidTier)
-      ? payload.paidTier
-      : isRecord(payload.paid_tier)
-        ? payload.paid_tier
-        : null;
-    const effectiveTier = readString(paidTier, 'id') ? paidTier : currentTier;
-    const tierId = readString(effectiveTier, 'id').toLowerCase();
-    const tierName = readString(effectiveTier, 'name');
-    const knownPlans: Record<string, string> = {
-      'free-tier': 'Free',
-      'g1-pro-tier': 'Pro',
-      'g1-ultra-tier': 'Ultra',
-      'g1-ultra-lite-tier': 'Ultra Lite',
-    };
-    return knownPlans[tierId] || tierName || tierId || undefined;
-  } catch {
-    return undefined;
-  }
+    const currentTier = isRecord(payload.currentTier) ? payload.currentTier : isRecord(payload.current_tier) ? payload.current_tier : null;
+    const paidTier = isRecord(payload.paidTier) ? payload.paidTier : isRecord(payload.paid_tier) ? payload.paid_tier : null;
+    const tier = readString(paidTier, 'id') ? paidTier : currentTier;
+    const tierId = readString(tier, 'id').toLowerCase();
+    return ANTIGRAVITY_PLANS[tierId] || readString(tier, 'name') || tierId || undefined;
+  } catch { return undefined; }
 };
 
-async function callUpstreamQuota(
-  file: AuthFile,
-  provider: QuotaProvider,
-  resolvedCodexAccountId?: string,
-  responseClock?: { serverTimeOffsetMs?: number },
-): Promise<unknown> {
+async function callUpstreamQuota(file: AuthFile, provider: QuotaProvider, resolvedCodexAccountId?: string, responseClock?: { serverTimeOffsetMs?: number }): Promise<unknown> {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingAuthIndex'));
   if (provider === 'devin') {
     if (!readString(file, 'name')) throw new Error(quotaText('quota.service.error.missingAuthIndex'));
     return requestQuotaPayload(authIndex, DEVIN_QUOTA_URL, DEVIN_QUOTA_HEADERS, 'POST', DEVIN_QUOTA_DATA, undefined, responseClock);
   }
-  const header = { ...headersByProvider[provider] };
+  const header = { ...HEADERS[provider] };
   if (provider === 'codex') {
-    const accountId = resolvedCodexAccountId ?? await resolveCodexAccountId(file);
+    const accountId = resolvedCodexAccountId ?? resolveCodexMetadata(file).accountId;
     if (accountId) header['Chatgpt-Account-Id'] = accountId;
   }
   const project = provider === 'antigravity' ? await resolveProjectId(file) : '';
-  if (provider === 'antigravity' && !project) {
-    throw new Error(quotaText('quota.service.error.missingProject'));
-  }
-  const urls = provider === 'antigravity'
-    ? [endpointByProvider.antigravity, 'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary', 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary']
-    : [endpointByProvider[provider]];
+  if (provider === 'antigravity' && !project) throw new Error(quotaText('quota.service.error.missingProject'));
+  const urls = provider === 'antigravity' ? ANTIGRAVITY_URLS : [ENDPOINTS[provider]];
   let lastError = '';
-  let lastErrorStatus: number | undefined;
-  let hadSuccessfulResponse = false;
+  let lastStatus: number | undefined;
+  let hadSuccess = false;
   for (const url of urls) {
     try {
       const payload = await requestQuotaPayload(
-        authIndex,
-        url,
-        header,
-        provider === 'antigravity' ? 'POST' : 'GET',
-        project ? JSON.stringify({ project }) : undefined,
-        undefined,
-        provider === 'antigravity' ? responseClock : undefined,
+        authIndex, url, header, provider === 'antigravity' ? 'POST' : 'GET',
+        project ? JSON.stringify({ project }) : undefined, undefined, provider === 'antigravity' ? responseClock : undefined,
       );
       if (provider === 'antigravity') {
-        hadSuccessfulResponse = true;
-        if (quotaRowsFor('antigravity', payload).length === 0) {
-          lastError = quotaText('quota.service.error.antigravityEmpty');
-          lastErrorStatus = undefined;
-          continue;
-        }
+        hadSuccess = true;
+        if (!quotaRowsFor('antigravity', payload).length) { lastError = quotaText('quota.service.error.antigravityEmpty'); lastStatus = undefined; continue; }
       }
       return payload;
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
-      lastErrorStatus = readQuotaErrorStatus(error);
+      lastStatus = readQuotaErrorStatus(error);
     }
   }
-  const message = lastError || quotaText(
-    hadSuccessfulResponse
-      ? 'quota.service.error.upstreamEmpty'
-      : 'quota.service.error.noResponse',
-  );
-  throw lastErrorStatus !== undefined ? new QuotaRequestError(message, lastErrorStatus) : new Error(message);
+  const msg = lastError || quotaText(hadSuccess ? 'quota.service.error.upstreamEmpty' : 'quota.service.error.noResponse');
+  throw lastStatus !== undefined ? new QuotaRequestError(msg, lastStatus) : new Error(msg);
 }
 
-const callCodexResetCredits = async (
-  file: AuthFile,
-  accountId: string,
-): Promise<ReturnType<typeof codexResetCreditDetailsFor>> => {
+const callCodexResetCredits = async (file: AuthFile, accountId: string): Promise<CodexResetCreditDetails> => {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingResetAuthIndex'));
-  const header: Record<string, string> = {
-    ...headersByProvider.codex,
-    Accept: 'application/json',
-    'OpenAI-Beta': 'codex-1',
-    Originator: 'Codex Desktop',
-  };
-  if (accountId) header['Chatgpt-Account-Id'] = accountId;
+  const header: Record<string, string> = { ...HEADERS.codex, Accept: 'application/json', 'OpenAI-Beta': 'codex-1', Originator: 'Codex Desktop', ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}) };
   const payload = await requestQuotaPayload(authIndex, CODEX_RESET_CREDITS_URL, header, 'GET', undefined, 8_000);
-  if (!isRecord(payload) || !['credits', 'available_count', 'availableCount', 'applicable_available_count', 'applicableAvailableCount'].some((key) => key in payload)) {
+  if (!isRecord(payload) || !['credits', 'available_count', 'availableCount', 'applicable_available_count', 'applicableAvailableCount'].some((k) => k in payload)) {
     throw new Error(quotaText('quota.service.error.resetCreditsInvalid'));
   }
   return codexResetCreditDetailsFor(payload);
 };
 
-const callCodexAccountCheck = async (authIndex: string): Promise<unknown> =>
-  requestQuotaPayload(
-    authIndex,
-    codexAccountsCheckUrl(),
-    codexSubscriptionHeaders(CODEX_ACCOUNTS_CHECK_PATH),
-    'GET',
-    undefined,
-    8_000,
-  );
+const callCodexSubscriptions = (authIndex: string, accountId: string) =>
+  requestQuotaPayload(authIndex, codexSubscriptionsUrl(accountId), codexSubscriptionHeaders(CODEX_SUBSCRIPTION_PATH), 'GET', undefined, 8_000);
 
-const callCodexSubscriptions = async (authIndex: string, accountId: string): Promise<unknown> =>
-  requestQuotaPayload(
-    authIndex,
-    codexSubscriptionsUrl(accountId),
-    codexSubscriptionHeaders(CODEX_SUBSCRIPTION_PATH),
-    'GET',
-    undefined,
-    8_000,
-  );
-
-const loadCodexSubscription = async (
-  authIndex: string,
-  accountId: string,
-  organizationId: string,
-): Promise<CodexSubscriptionSnapshot | undefined> => {
-  if (!authIndex) return undefined;
-  return resolveCodexSubscriptionStatus(
+const loadCodexSubscription = (authIndex: string, accountId: string, organizationId: string): Promise<CodexSubscriptionSnapshot | undefined> =>
+  authIndex ? resolveCodexSubscriptionStatus(
     { accountId, organizationId },
-    () => callCodexAccountCheck(authIndex),
-    (resolvedAccountId) => callCodexSubscriptions(authIndex, resolvedAccountId),
-  );
-};
+    () => requestQuotaPayload(authIndex, codexAccountsCheckUrl(), codexSubscriptionHeaders(CODEX_ACCOUNTS_CHECK_PATH), 'GET', undefined, 8_000),
+    (id) => callCodexSubscriptions(authIndex, id),
+  ) : Promise.resolve(undefined);
 
 async function callKimiQuota(file: AuthFile): Promise<{ payload: unknown; plan?: string }> {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingAuthIndex'));
-  const generation = captureQuotaCacheGeneration();
-  const assertCurrent = () => {
-    if (captureQuotaCacheGeneration() !== generation) throw new Error(quotaText('quota.service.kimi.staleRequest'));
-  };
+  const gen = captureQuotaCacheGeneration();
+  const assertCurrent = () => { if (captureQuotaCacheGeneration() !== gen) throw new Error(quotaText('quota.service.kimi.staleRequest')); };
   let url: string;
   try {
-    if (!readString(file, 'name') || [file.runtimeOnly, file.runtime_only].some(value => value === true || value === 'true')) {
-      throw new Error('Credential unavailable');
-    }
+    if (!readString(file, 'name') || isRuntimeOnly(file)) throw new Error();
     url = parseKimiQuotaUrl(await managementApi.get('/credentials/download', { name: file.name as string }), file);
-  } catch {
-    throw new Error(quotaText('quota.service.kimi.domainUnavailable'));
-  }
+  } catch { throw new Error(quotaText('quota.service.kimi.domainUnavailable')); }
   assertCurrent();
-  const payload = await requestQuotaPayload(authIndex, url, headersByProvider.kimi);
+  const payload = await requestQuotaPayload(authIndex, url, HEADERS.kimi);
   assertCurrent();
   let plan: string | undefined;
   try {
-    plan = parseKimiPlanName(await requestQuotaPayload(authIndex, url.replace(/\/usages$/, '/me'),
-      { ...headersByProvider.kimi, Accept: 'application/json' }, 'GET', undefined, 8_000));
-  } catch { /* Optional profile failures must not hide valid quota data. */ }
+    plan = parseKimiPlanName(await requestQuotaPayload(authIndex, url.replace(/\/usages$/, '/me'), { ...HEADERS.kimi, Accept: 'application/json' }, 'GET', undefined, 8_000));
+  } catch {}
   assertCurrent();
   return { payload, plan };
 }
@@ -1249,51 +889,25 @@ async function callKimiQuota(file: AuthFile): Promise<{ payload: unknown; plan?:
 async function callCopilotQuota(file: AuthFile): Promise<QuotaState> {
   const unavailable = () => new Error(quotaText('quota.service.copilot.unavailable'));
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
-  const credentialName = readString(file, 'name').trim();
-  if (
-    credentialQuotaPlugin(file)
-    || !authIndex
-    || !credentialName
-    || booleanValue(file.disabled) === true
-    || [file.runtimeOnly, file.runtime_only].some(value => value === true || value === 'true')
-  ) {
-    throw unavailable();
-  }
-  const generation = captureQuotaCacheGeneration();
-  const isCurrent = () => captureQuotaCacheGeneration() === generation;
+  const name = readString(file, 'name').trim();
+  if (credentialQuotaPlugin(file) || !authIndex || !name || booleanValue(file.disabled) === true || isRuntimeOnly(file)) throw unavailable();
+  const gen = captureQuotaCacheGeneration();
   try {
-    const credential = parseBody(await managementApi.get('/credentials/download', { name: credentialName }));
-    if (!isCurrent() || !isRecord(credential) || credential.type !== 'copilot') {
-      throw unavailable();
-    }
-    // Copilot access_token is for inference; only refresh_token holds the GitHub OAuth token.
-    const token = credential.refresh_token;
-    if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]+$/.test(token)) {
-      throw unavailable();
-    }
-    const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
-      authIndex,
-      method: 'GET',
-      url: endpointByProvider.copilot,
-      header: {
-        Authorization: `Bearer ${token}`,
-        ...headersByProvider.copilot,
-      },
+    const cred = parseBody(await managementApi.get('/credentials/download', { name }));
+    if (captureQuotaCacheGeneration() !== gen || !isRecord(cred) || cred.type !== 'copilot') throw unavailable();
+    const token = cred.refresh_token;
+    if (typeof token !== 'string' || !/^[A-Za-z0-9._~-]+$/.test(token)) throw unavailable();
+    const res = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
+      authIndex, method: 'GET', url: ENDPOINTS.copilot, header: { Authorization: `Bearer ${token}`, ...HEADERS.copilot },
     });
-    if (!isCurrent()) throw unavailable();
-    const status = Number(response.status_code ?? response.statusCode ?? 0);
-    if (!(status >= 200 && status < 300)) {
-      throw new QuotaRequestError(
-        quotaText('quota.service.copilot.unavailable'),
-        Number.isFinite(status) ? status : undefined,
-      );
-    }
-    const quota = parseCopilotQuotaPayload(response.body ?? response.bodyText);
+    if (captureQuotaCacheGeneration() !== gen) throw unavailable();
+    const status = Number(res.status_code ?? res.statusCode ?? 0);
+    if (!(status >= 200 && status < 300)) throw new QuotaRequestError(quotaText('quota.service.copilot.unavailable'), Number.isFinite(status) ? status : undefined);
+    const quota = parseCopilotQuotaPayload(res.body ?? res.bodyText);
     if (!quota) throw unavailable();
     return { status: 'success', rows: copilotQuotaRows(quota), fetchedAt: Date.now() };
   } catch (error) {
     if (error instanceof QuotaRequestError) throw error;
-    // Transport and parse errors can contain credentials or raw upstream account data.
     throw unavailable();
   }
 }
@@ -1301,46 +915,29 @@ async function callCopilotQuota(file: AuthFile): Promise<QuotaState> {
 async function callMetaQuota(file: AuthFile): Promise<QuotaState> {
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingAuthIndex'));
-  const generation = captureQuotaCacheGeneration();
-  const assertCurrent = () => {
-    if (captureQuotaCacheGeneration() !== generation) throw new Error(quotaText('quota.service.meta.staleRequest'));
-  };
-  let credential: unknown;
+  const gen = captureQuotaCacheGeneration();
+  const assertCurrent = () => { if (captureQuotaCacheGeneration() !== gen) throw new Error(quotaText('quota.service.meta.staleRequest')); };
+  let cred: unknown;
   try {
-    if (!readString(file, 'name') || [file.runtimeOnly, file.runtime_only].some(value => value === true || value === 'true')) {
-      throw new Error();
-    }
-    credential = parseBody(await managementApi.get('/credentials/download', { name: file.name as string }));
-  } catch {
-    assertCurrent();
-    throw new Error(quotaText('quota.service.meta.credentialUnavailable'));
-  }
+    if (!readString(file, 'name') || isRuntimeOnly(file)) throw new Error();
+    cred = parseBody(await managementApi.get('/credentials/download', { name: file.name as string }));
+  } catch { assertCurrent(); throw new Error(quotaText('quota.service.meta.credentialUnavailable')); }
   assertCurrent();
-  if (!isRecord(credential)) throw new Error(quotaText('quota.service.meta.credentialUnavailable'));
-  const dcaToken = typeof credential.dca_token === 'string' ? credential.dca_token.trim() : '';
+  if (!isRecord(cred)) throw new Error(quotaText('quota.service.meta.credentialUnavailable'));
+  const dcaToken = typeof cred.dca_token === 'string' ? cred.dca_token.trim() : '';
   if (!/^dca:[^\s]+$/.test(dcaToken)) throw new Error(quotaText('quota.service.meta.missingDcaToken'));
-  let response: Record<string, unknown>;
+  let res: Record<string, unknown>;
   try {
-    response = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
-      authIndex,
-      method: 'POST',
-      url: endpointByProvider.meta,
-      header: { ...headersByProvider.meta, Authorization: `Bearer ${dcaToken}` },
-      data: '{}',
+    res = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
+      authIndex, method: 'POST', url: ENDPOINTS.meta, header: { ...HEADERS.meta, Authorization: `Bearer ${dcaToken}` }, data: '{}',
     });
-  } catch {
-    assertCurrent();
-    throw new Error(quotaText('quota.service.meta.requestFailed'));
-  }
+  } catch { assertCurrent(); throw new Error(quotaText('quota.service.meta.requestFailed')); }
   assertCurrent();
-  const status = Number(response.status_code ?? response.statusCode ?? 0);
+  const status = Number(res.status_code ?? res.statusCode ?? 0);
   if (!(status >= 200 && status < 300)) {
-    throw new QuotaRequestError(
-      `${quotaText('quota.service.meta.requestFailed')} (${Number.isFinite(status) ? status : 0})`,
-      Number.isFinite(status) ? status : undefined,
-    );
+    throw new QuotaRequestError(`${quotaText('quota.service.meta.requestFailed')} (${Number.isFinite(status) ? status : 0})`, Number.isFinite(status) ? status : undefined);
   }
-  const quota = parseMetaQuotaPayload(response.body ?? response.bodyText);
+  const quota = parseMetaQuotaPayload(res.body ?? res.bodyText);
   if (!quota) throw new Error(quotaText('quota.service.meta.invalidResponse'));
   return { status: 'success', rows: metaQuotaRows(quota), plan: quota.plan, fetchedAt: Date.now() };
 }
@@ -1348,185 +945,101 @@ async function callMetaQuota(file: AuthFile): Promise<QuotaState> {
 async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentLocale()): Promise<QuotaState> {
   if (quotaProviderForFile(file) === 'plugin') return loadPluginCredentialQuota(file);
   const provider = providerForFile(file);
-  if (!provider) {
-    return {
-      status: 'error',
-      rows: [],
-      error: quotaText('quota.service.error.unsupportedProvider'),
-    };
-  }
+  if (!provider) return { status: 'error', rows: [], error: quotaText('quota.service.error.unsupportedProvider') };
   try {
     if (booleanValue(file.disabled) === true) throw new Error(quotaText('quota.fileDisabled'));
     if (provider === 'copilot') return await callCopilotQuota(file);
     if (provider === 'meta') return await callMetaQuota(file);
-    const codexMetadata = provider === 'codex' ? resolveCodexMetadata(file) : undefined;
-    const codexAccountId = codexMetadata?.accountId || '';
-    const codexOrganizationId = provider === 'codex' ? codexOrganizationIdFor(file) : '';
+    const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
+    const codexMeta = provider === 'codex' ? resolveCodexMetadata(file) : undefined;
+    const codexAccountId = codexMeta?.accountId || '';
     const responseClock: { serverTimeOffsetMs?: number } = {};
     const kimi = provider === 'kimi' ? await callKimiQuota(file) : undefined;
     const zai = provider === 'zai' ? await callZaiQuota(file, locale) : undefined;
-    const payloadPromise = zai ? Promise.resolve(zai.payload) : kimi ? Promise.resolve(kimi.payload) : provider === 'xai'
-      ? callXaiQuota(file)
-      : callUpstreamQuota(file, provider, codexAccountId, responseClock);
-    const planPromise = provider === 'claude'
-      ? loadClaudePlan(file)
-      : provider === 'antigravity'
-        ? loadAntigravityPlan(file)
-        : Promise.resolve(zai?.plan ?? kimi?.plan);
     let resetCreditsError: string | undefined;
-    const resetCreditsPromise = provider === 'codex'
-      ? callCodexResetCredits(file, codexAccountId).catch((error) => {
-        resetCreditsError = error instanceof Error ? error.message : String(error);
-        return null;
-      })
-      : Promise.resolve(null);
-    const claudeGrantsPromise = provider === 'claude'
-      ? readClaudeResetGrants(normalizeAuthIndex(file.auth_index ?? file.authIndex)).catch(() => {
-        resetCreditsError = quotaText('quota.claude.readError');
-        return undefined;
-      }) : Promise.resolve(undefined);
-    const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
-    const subscriptionPromise = provider === 'codex'
-      ? loadCodexSubscription(authIndex, codexAccountId, codexOrganizationId).catch(() => undefined)
-      : Promise.resolve(undefined);
-    const [payload, detectedPlan, resetCreditDetails, claudeResetGrants, initialLiveSubscription] = await Promise.all([
-      payloadPromise,
-      planPromise,
-      resetCreditsPromise,
-      claudeGrantsPromise,
-      subscriptionPromise,
+    const [payload, detectedPlan, resetCreditDetails, claudeResetGrants, initialSub] = await Promise.all([
+      zai ? Promise.resolve(zai.payload) : kimi ? Promise.resolve(kimi.payload) : provider === 'xai' ? callXaiQuota(file) : callUpstreamQuota(file, provider, codexAccountId, responseClock),
+      provider === 'claude' ? loadClaudePlan(file) : provider === 'antigravity' ? loadAntigravityPlan(file) : Promise.resolve(zai?.plan ?? kimi?.plan),
+      provider === 'codex' ? callCodexResetCredits(file, codexAccountId).catch((e) => { resetCreditsError = e instanceof Error ? e.message : String(e); return null; }) : Promise.resolve(null),
+      provider === 'claude' ? readClaudeResetGrants(authIndex).catch(() => { resetCreditsError = quotaText('quota.claude.readError'); return undefined; }) : Promise.resolve(undefined),
+      provider === 'codex' ? loadCodexSubscription(authIndex, codexAccountId, codexOrganizationIdFor(file)).catch(() => undefined) : Promise.resolve(undefined),
     ]);
-    let liveSubscription = initialLiveSubscription;
-    if (provider === 'codex' && !liveSubscription && !codexAccountId && authIndex && isRecord(payload)) {
-      const usageAccountId = readString(payload, 'account_id', 'accountId');
-      if (usageAccountId) {
+    let liveSub = initialSub;
+    if (provider === 'codex' && !liveSub && !codexAccountId && authIndex && isRecord(payload)) {
+      const usageAccId = readString(payload, 'account_id', 'accountId');
+      if (usageAccId) {
         try {
-          const parsed = parseCodexSubscriptionSnapshot(
-            await callCodexSubscriptions(authIndex, usageAccountId),
-            usageAccountId,
-          );
-          if (isFreeWithoutActiveSubscription(parsed)) {
-            liveSubscription = { accountId: usageAccountId, plan: 'free', confirmedFree: true };
-          } else if (parsed.subscriptionActiveUntil || parsed.plan) {
-            liveSubscription = { ...parsed, confirmedFree: false };
-          }
-        } catch {
-          /* Optional subscription fallback must not fail a valid quota snapshot. */
-        }
+          const parsed = parseCodexSubscriptionSnapshot(await callCodexSubscriptions(authIndex, usageAccId), usageAccId);
+          if (isFreeWithoutActiveSubscription(parsed)) liveSub = { accountId: usageAccId, plan: 'free', confirmedFree: true };
+          else if (parsed.subscriptionActiveUntil || parsed.plan) liveSub = { ...parsed, confirmedFree: false };
+        } catch {}
       }
     }
     const rows = quotaRowsFor(provider, payload, locale);
-    if (rows.length === 0) {
-      return {
-        status: 'error',
-        rows: [],
-        error: quotaText('quota.service.error.unrecognized'),
-      };
-    }
+    if (!rows.length) return { status: 'error', rows: [], error: quotaText('quota.service.error.unrecognized') };
     const resetCredits = provider === 'codex'
       ? resetCreditDetails?.availableCount ?? codexResetCreditsFor(payload)
-      : claudeResetGrants?.grants.reduce((sum, grant) => sum + grant.resetsLeft, 0);
+      : claudeResetGrants?.grants.reduce((sum, g) => sum + g.resetsLeft, 0);
     const usageCreditDetails = provider === 'codex' && isRecord(payload)
-      ? codexResetCreditDetailsFor(payload.rate_limit_reset_credits ?? payload.rateLimitResetCredits)
-      : {};
+      ? codexResetCreditDetailsFor(payload.rate_limit_reset_credits ?? payload.rateLimitResetCredits) : {};
     const accountCredits = provider === 'codex' ? codexAccountCreditsFor(payload) : { unlimited: false };
-    const liveSubscriptionVerified = Boolean(
-      provider === 'codex'
-      && liveSubscription
-      && (liveSubscription.confirmedFree || liveSubscription.subscriptionActiveUntil),
-    );
-    const resolvedCodexAccountId = liveSubscription?.accountId || codexAccountId;
+    const devin = provider === 'devin' ? readDevinQuota(payload) : undefined;
+    const resolvedCodexAccountId = liveSub?.accountId || codexAccountId;
     const fetchedAt = Date.now();
     return {
       status: 'success',
       rows,
-      plan: (provider === 'devin' ? readDevinQuota(payload).plan : detectedPlan)
-        ?? (provider === 'xai' ? xaiBillingPlan(payload) : undefined)
-        ?? (readString(isRecord(payload) ? payload : {}, 'plan_type', 'planType') || liveSubscription?.plan || codexMetadata?.plan),
+      plan: (devin ? devin.plan : detectedPlan) ?? (provider === 'xai' ? xaiBillingPlan(payload) : undefined)
+        ?? (readString(isRecord(payload) ? payload : {}, 'plan_type', 'planType') || liveSub?.plan || codexMeta?.plan),
       creditBalance: accountCredits.balance,
       creditsUnlimited: accountCredits.unlimited,
-      subscriptionActiveUntil: provider === 'devin'
-        ? readDevinQuota(payload).subscriptionActiveUntil
-        : liveSubscription?.confirmedFree
-          ? undefined
-          : liveSubscription?.subscriptionActiveUntil ?? codexMetadata?.subscriptionActiveUntil,
-      ...(liveSubscriptionVerified ? { subscriptionSyncedAt: fetchedAt } : {}),
-      ...(liveSubscription?.confirmedFree ? { subscriptionConfirmedFree: true } : {}),
+      subscriptionActiveUntil: devin ? devin.subscriptionActiveUntil : liveSub?.confirmedFree ? undefined : liveSub?.subscriptionActiveUntil ?? codexMeta?.subscriptionActiveUntil,
+      ...(provider === 'codex' && liveSub && (liveSub.confirmedFree || liveSub.subscriptionActiveUntil) ? { subscriptionSyncedAt: fetchedAt } : {}),
+      ...(liveSub?.confirmedFree ? { subscriptionConfirmedFree: true } : {}),
       ...(provider === 'codex' && resolvedCodexAccountId ? { codexAccountId: resolvedCodexAccountId } : {}),
       claudeResetGrants,
       resetCreditsError,
-      resetCreditsApplicable: provider === 'claude' ? undefined : usageCreditDetails.applicableAvailableCount
-        ?? resetCreditDetails?.applicableAvailableCount ?? resetCredits,
+      resetCreditsApplicable: provider === 'claude' ? undefined : usageCreditDetails.applicableAvailableCount ?? resetCreditDetails?.applicableAvailableCount ?? resetCredits,
       resetCredits,
-      resetCreditItems: resetCreditDetails?.creditsObserved
-        ? resetCreditDetails.credits
-        : usageCreditDetails.credits,
-      resetCreditExpiries: resetCreditDetails?.creditsObserved
-        ? resetCreditDetails.expiries
-        : usageCreditDetails.expiries,
-      resetCreditsEarliestExpiry: resetCreditDetails?.earliestExpiry ?? usageCreditDetails.earliestExpiry ?? claudeResetGrants?.grants.filter(grant => grant.resetsLeft > 0 && grant.endsAt).map(grant => grant.endsAt!).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
+      resetCreditItems: resetCreditDetails?.creditsObserved ? resetCreditDetails.credits : usageCreditDetails.credits,
+      resetCreditExpiries: resetCreditDetails?.creditsObserved ? resetCreditDetails.expiries : usageCreditDetails.expiries,
+      resetCreditsEarliestExpiry: resetCreditDetails?.earliestExpiry ?? usageCreditDetails.earliestExpiry
+        ?? claudeResetGrants?.grants.filter((g) => g.resetsLeft > 0 && g.endsAt).map((g) => g.endsAt!).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
       serverTimeOffsetMs: responseClock.serverTimeOffsetMs,
       fetchedAt,
     };
   } catch (error) {
-    const errorStatus = readQuotaErrorStatus(error);
-    return {
-      status: 'error',
-      rows: [],
-      error: error instanceof Error ? error.message : String(error),
-      ...(errorStatus !== undefined ? { errorStatus } : {}),
-      failedAtMs: Date.now(),
-    };
+    return errorQuotaState(error);
   }
 }
 
-const createRedeemRequestId = () => {
-  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-    const random = Math.floor(Math.random() * 16);
-    const value = character === 'x' ? random : (random & 0x3) | 0x8;
-    return value.toString(16);
-  });
-};
+const createRedeemRequestId = () =>
+  typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = Math.floor(Math.random() * 16);
+      return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+    });
 
 async function consumeCodexResetCreditSnapshot(file: AuthFile): Promise<QuotaState> {
-  if (providerForFile(file) !== 'codex') {
-    throw new Error(quotaText('quota.service.error.codexResetOnly'));
-  }
+  if (providerForFile(file) !== 'codex') throw new Error(quotaText('quota.service.error.codexResetOnly'));
   if (booleanValue(file.disabled) === true) throw new Error(quotaText('quota.fileDisabled'));
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) throw new Error(quotaText('quota.service.error.missingConsumeAuthIndex'));
-  const header = {
-    ...headersByProvider.codex,
-  };
   const cachedQuota = getQuotaCacheSnapshot()[quotaKey(file)];
-  const accountId = resolveCodexAccountId(file) || cachedQuota?.codexAccountId || '';
-  if (accountId) header['Chatgpt-Account-Id'] = accountId;
-  // Refresh available credits right before redemption so we explicitly pass the
-  // earliest-expiring credit_id instead of leaving selection to server default order.
+  const accountId = resolveCodexMetadata(file).accountId || cachedQuota?.codexAccountId || '';
+  const header = { ...HEADERS.codex, ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}) };
   let creditId: string | undefined;
-  let observedFreshCredits = false;
+  let observedFresh = false;
   try {
-    const latestCredits = await callCodexResetCredits(file, accountId);
-    observedFreshCredits = latestCredits.creditsObserved === true;
-    creditId = selectCodexResetCreditId(latestCredits.credits);
-  } catch {
-    /* Fall back to cached credit selection or server default when the detail lookup fails. */
-  }
-  if (!creditId && !observedFreshCredits) {
-    creditId = selectCodexResetCreditId(cachedQuota?.resetCreditItems);
-  }
-  const consumeBody: { redeem_request_id: string; credit_id?: string } = {
-    redeem_request_id: createRedeemRequestId(),
-    ...(creditId ? { credit_id: creditId } : {}),
-  };
-  await requestQuotaPayload(
-    authIndex,
-    CODEX_RESET_CREDITS_CONSUME_URL,
-    header,
-    'POST',
-    JSON.stringify(consumeBody),
-  );
+    const latest = await callCodexResetCredits(file, accountId);
+    observedFresh = latest.creditsObserved === true;
+    creditId = selectCodexResetCreditId(latest.credits);
+  } catch {}
+  if (!creditId && !observedFresh) creditId = selectCodexResetCreditId(cachedQuota?.resetCreditItems);
+  await requestQuotaPayload(authIndex, CODEX_RESET_CREDITS_CONSUME_URL, header, 'POST', JSON.stringify({
+    redeem_request_id: createRedeemRequestId(), ...(creditId ? { credit_id: creditId } : {}),
+  }));
   return loadQuotaSnapshot(file);
 }
 
@@ -1536,71 +1049,51 @@ const quotaMutationRequests = new Map<string, Promise<QuotaState>>();
 export function loadQuota(file: AuthFile, locale: AppLocale = getCurrentLocale()): Promise<QuotaState> {
   const key = quotaKey(file);
   const reset = quotaMutationRequests.get(key);
-  if (reset) return reset.catch((error): QuotaState => {
-    const errorStatus = readQuotaErrorStatus(error);
-    return {
-      status: 'error',
-      rows: [],
-      error: error instanceof Error ? error.message : String(error),
-      ...(errorStatus !== undefined ? { errorStatus } : {}),
-      failedAtMs: Date.now(),
-    };
-  });
+  if (reset) return reset.catch(errorQuotaState);
   const existing = quotaRequests.get(key);
   if (existing) return existing;
-  const request = loadQuotaSnapshot(file, locale).finally(() => {
-    if (quotaRequests.get(key) === request) quotaRequests.delete(key);
-  });
-  quotaRequests.set(key, request);
-  return request;
+  const req = loadQuotaSnapshot(file, locale).finally(() => { if (quotaRequests.get(key) === req) quotaRequests.delete(key); });
+  quotaRequests.set(key, req);
+  return req;
 }
 
 function runQuotaMutation(file: AuthFile, mutate: () => Promise<QuotaState>): Promise<QuotaState> {
   const key = quotaKey(file);
   const existing = quotaMutationRequests.get(key);
   if (existing) return existing;
-  const request = (async () => {
-    await quotaRequests.get(key);
-    return mutate();
-  })().finally(() => {
-    if (quotaMutationRequests.get(key) === request) quotaMutationRequests.delete(key);
-  });
-  quotaMutationRequests.set(key, request);
-  return request;
+  const req = (async () => { await quotaRequests.get(key); return mutate(); })()
+    .finally(() => { if (quotaMutationRequests.get(key) === req) quotaMutationRequests.delete(key); });
+  quotaMutationRequests.set(key, req);
+  return req;
 }
 
-export function consumeCodexResetCredit(file: AuthFile): Promise<QuotaState> {
-  return runQuotaMutation(file, () => consumeCodexResetCreditSnapshot(file));
-}
+export const consumeCodexResetCredit = (file: AuthFile): Promise<QuotaState> =>
+  runQuotaMutation(file, () => consumeCodexResetCreditSnapshot(file));
 
 export function consumeClaudeResetCredit(file: AuthFile): Promise<QuotaState> {
-  const generation = captureQuotaCacheGeneration();
+  const gen = captureQuotaCacheGeneration();
   return runQuotaMutation(file, async () => {
-    if (captureQuotaCacheGeneration() !== generation) throw new Error(quotaText('quota.claude.blocked'));
-    if (providerForFile(file) !== 'claude' || booleanValue(file.disabled) === true)
-      throw new Error(quotaText('quota.claude.blocked'));
     const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
-    if (!authIndex) throw new Error(quotaText('quota.claude.blocked'));
+    if (captureQuotaCacheGeneration() !== gen || providerForFile(file) !== 'claude' || booleanValue(file.disabled) === true || !authIndex) {
+      throw new Error(quotaText('quota.claude.blocked'));
+    }
     const key = quotaKey(file);
     const pending = resetGrantOperations.inspect(key);
-    const grantId = pending && !pending.code ? pending.grantId
-      : selectResetGrant(await readClaudeResetGrants(authIndex), Date.now())?.id;
-    if (!grantId || captureQuotaCacheGeneration() !== generation) throw new Error(quotaText('quota.claude.blocked'));
+    const grantId = pending && !pending.code ? pending.grantId : selectResetGrant(await readClaudeResetGrants(authIndex), Date.now())?.id;
+    if (!grantId || captureQuotaCacheGeneration() !== gen) throw new Error(quotaText('quota.claude.blocked'));
     try {
       const answer = await resetGrantOperations.run(key, authIndex, grantId);
       if (answer.unresolved) throw new Error(quotaText('quota.claude.unknown'));
-      if (answer.code !== 'reset' && answer.code !== 'already_used')
-        throw new Error(quotaText(`quota.claude.${answer.code}`));
+      if (answer.code !== 'reset' && answer.code !== 'already_used') throw new Error(quotaText(`quota.claude.${answer.code}`));
     } catch (error) {
-      const operation = resetGrantOperations.inspect(key);
-      if (operation && !operation.code) throw new Error(quotaText(Date.now() - operation.createdAt >= RETRY_WINDOW_MS ? 'quota.claude.expired' : 'quota.claude.unknown'));
+      const op = resetGrantOperations.inspect(key);
+      if (op && !op.code) throw new Error(quotaText(Date.now() - op.createdAt >= RETRY_WINDOW_MS ? 'quota.claude.expired' : 'quota.claude.unknown'));
       throw error;
     }
     return loadQuotaSnapshot(file);
   });
 }
 
-export function quotaResetExpiries(quota: QuotaState): string[] {
-  return (quota.resetCreditExpiries ?? (quota.resetCreditsEarliestExpiry ? [quota.resetCreditsEarliestExpiry] : []))
-    .slice().sort((left, right) => (quotaResetInstant(left) ?? Infinity) - (quotaResetInstant(right) ?? Infinity));
-}
+export const quotaResetExpiries = (quota: QuotaState): string[] =>
+  (quota.resetCreditExpiries ?? (quota.resetCreditsEarliestExpiry ? [quota.resetCreditsEarliestExpiry] : []))
+    .slice().sort((a, b) => (quotaResetInstant(a) ?? Infinity) - (quotaResetInstant(b) ?? Infinity));

@@ -17,23 +17,10 @@ import { createThemeApplicator, themeWindowMaterial } from './themes/applyTheme'
 import { cacheFirstPaint, firstPaint } from './themes/firstPaint';
 import type { PlatformWindowMaterial, ThemeDefinition } from './themes/types';
 import { builtinThemes, createThemeRegistry, type ThemeRegistry } from './themes/registry';
-import {
-  ANIME_SAKURA_SKY_WALLPAPER,
-  ANIME_STARLIGHT_WALLPAPER,
-  withAnimeBackdrop,
-  type AnimeWallpaperPreset,
-} from './themes/anime';
+import { loadAnimeWallpaper, withAnimeBackdrop, type AnimeWallpaperPreset } from './themes/anime';
 import { isThemeImageDataUrl } from './themes/resources';
 import { parseCustomThemes, type CustomThemeDiagnostic, type SkippedCustomTheme } from './themes/customThemes';
 export type { AppTheme, ThemePreference } from './themeController';
-
-const preferences = new ThemePreferences();
-let platformMaterial: PlatformWindowMaterial | null = null;
-const applyTheme = createThemeApplicator(document, () => platformMaterial);
-
-export function detectThemePreference(): ThemePreference {
-  return preferences.get();
-}
 
 export type CustomThemeStatus = {
   loading: boolean;
@@ -43,27 +30,25 @@ export type CustomThemeStatus = {
   omitted: number;
 };
 
+const preferences = new ThemePreferences();
+let platformMaterial: PlatformWindowMaterial | null = null;
+const applyTheme = createThemeApplicator(document, () => platformMaterial);
+export const detectThemePreference = (): ThemePreference => preferences.get();
+
 const ANIME_PRESET_KEY = 'easy-cli-proxy-api.anime-backdrop-preset.v1';
 const ANIME_IMAGE_KEY = 'easy-cli-proxy-api.anime-backdrop-image.v1';
 
-function readStorage(key: string): string | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStorage(key: string, value: string | null): boolean {
+const readStorage = (key: string): string | null => {
+  try { return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null; } catch { return null; }
+};
+const writeStorage = (key: string, value: string | null): boolean => {
   try {
     if (typeof window === 'undefined') return false;
     if (value === null) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, value);
     return true;
-  } catch {
-    return false;
-  }
-}
+  } catch { return false; }
+};
 
 let animePreset: AnimeWallpaperPreset = (() => {
   const saved = readStorage(ANIME_PRESET_KEY);
@@ -73,19 +58,34 @@ let customAnimeImage: string | null = (() => {
   const saved = readStorage(ANIME_IMAGE_KEY);
   return isThemeImageDataUrl(saved) ? saved : null;
 })();
+const loadedAnimeWallpapers: Partial<Record<AnimeWallpaperPreset, string>> = {};
 let loadedCustomThemes: ThemeDefinition[] = [];
 let loadedCustomFolders = new Set<string>();
 
-function resolveAnimeBackdropImage(): string | undefined {
+function ensureAnimeWallpaper(preset: AnimeWallpaperPreset) {
+  if ((preset !== 'starlight' && preset !== 'sakura-sky') || loadedAnimeWallpapers[preset]) return;
+  void loadAnimeWallpaper(preset).then((image) => {
+    if (!image || loadedAnimeWallpapers[preset] === image) return;
+    loadedAnimeWallpapers[preset] = image;
+    if (animePreset === preset) refreshActiveRegistry();
+  }).catch(() => undefined);
+}
+
+function resolveAnimeBackdropImage(defaultBackdrop?: string): string | undefined {
   if (animePreset === 'none') return undefined;
-  if (animePreset === 'sakura-sky') return ANIME_SAKURA_SKY_WALLPAPER;
   if (animePreset === 'custom' && customAnimeImage) return customAnimeImage;
-  return ANIME_STARLIGHT_WALLPAPER;
+  const cached = loadedAnimeWallpapers[animePreset];
+  if (cached) return cached;
+  if (animePreset === 'sakura-sky') {
+    ensureAnimeWallpaper('sakura-sky');
+    return undefined;
+  }
+  return defaultBackdrop;
 }
 
 function buildActiveRegistry(): ThemeRegistry {
   const resolvedBuiltins = builtinThemes.map((theme) =>
-    theme.id === 'anime-light' ? withAnimeBackdrop(resolveAnimeBackdropImage()) : theme,
+    theme.id === 'anime-light' ? withAnimeBackdrop(resolveAnimeBackdropImage(theme.backdropImage)) : theme,
   );
   return createThemeRegistry([...resolvedBuiltins, ...loadedCustomThemes]);
 }
@@ -94,10 +94,11 @@ let customRegistry = buildActiveRegistry();
 let customStatus: CustomThemeStatus = { loading: false, failed: false, skipped: [], diagnostics: [], omitted: 0 };
 let customLoads = 0;
 const customSubscribers = new Set<() => void>();
-
-function notifyThemeSubscribers() {
-  customSubscribers.forEach((listener) => listener());
-}
+const notifyThemeSubscribers = () => customSubscribers.forEach((listener) => listener());
+const subscribeCustomThemes = (listener: () => void) => {
+  customSubscribers.add(listener);
+  return () => { customSubscribers.delete(listener); };
+};
 
 function refreshActiveRegistry() {
   customRegistry = buildActiveRegistry();
@@ -105,21 +106,18 @@ function refreshActiveRegistry() {
   notifyThemeSubscribers();
 }
 
-export function useAnimeBackdropState() {
-  return useSyncExternalStore(
-    subscribeCustomThemes,
-    () => `${animePreset}:${customAnimeImage ? '1' : '0'}`,
-  );
-}
-
-export function getAnimeBackdropInfo(): { preset: AnimeWallpaperPreset; hasCustomImage: boolean } {
-  return { preset: animePreset, hasCustomImage: Boolean(customAnimeImage) };
-}
+export const useAnimeBackdropState = () => useSyncExternalStore(
+  subscribeCustomThemes,
+  () => `${animePreset}:${customAnimeImage ? '1' : '0'}:${loadedAnimeWallpapers[animePreset] ? '1' : '0'}`,
+);
+export const getAnimeBackdropInfo = (): { preset: AnimeWallpaperPreset; hasCustomImage: boolean } =>
+  ({ preset: animePreset, hasCustomImage: Boolean(customAnimeImage) });
 
 export function setAnimeBackdropPreset(preset: AnimeWallpaperPreset): boolean {
   const next = preset === 'custom' && !customAnimeImage ? 'starlight' : preset;
   if (!writeStorage(ANIME_PRESET_KEY, next)) return false;
   animePreset = next;
+  ensureAnimeWallpaper(next);
   refreshActiveRegistry();
   return true;
 }
@@ -135,14 +133,15 @@ export function setCustomAnimeBackdropImage(dataUrl: string | null): boolean {
   }
   customAnimeImage = dataUrl;
   animePreset = nextPreset;
+  ensureAnimeWallpaper(nextPreset);
   refreshActiveRegistry();
   return true;
 }
 
-function reportCustomThemes(next: CustomThemeStatus) {
+const reportCustomThemes = (next: CustomThemeStatus) => {
   customStatus = next;
   notifyThemeSubscribers();
-}
+};
 
 async function loadCustomThemes(): Promise<boolean> {
   const load = ++customLoads;
@@ -171,14 +170,14 @@ async function detectWindowMaterial() {
 
 export async function initializeThemePreferences(): Promise<void> {
   if (!hasBackend()) return;
-  await Promise.all([preferences.initialize({
-    load: () => getThemeSelection(),
-    save: (selection) => saveThemeSelection({ selection }),
-  }), loadCustomThemes(), detectWindowMaterial()]);
+  await Promise.all([
+    preferences.initialize({ load: () => getThemeSelection(), save: (selection) => saveThemeSelection({ selection }) }),
+    loadCustomThemes(),
+    detectWindowMaterial(),
+  ]);
 }
 
 export const reloadCustomThemes = loadCustomThemes;
-
 export const openCustomThemesDirectory = () => openThemesDirectory();
 
 export async function importCustomTheme(
@@ -189,26 +188,11 @@ export async function importCustomTheme(
   if (existingIds.length) return { importedIds: [], existingIds, loadedThemes: [] };
   if (!(await loadCustomThemes())) throw new Error('reload-failed');
   const imported = new Set(importedIds.filter((id) => loadedCustomFolders.has(id)));
-  return {
-    importedIds,
-    existingIds: [],
-    loadedThemes: loadedCustomThemes.filter((theme) => imported.has(theme.id)),
-  };
+  return { importedIds, existingIds: [], loadedThemes: loadedCustomThemes.filter((theme) => imported.has(theme.id)) };
 }
 
-const subscribeCustomThemes = (listener: () => void) => {
-  customSubscribers.add(listener);
-  return () => { customSubscribers.delete(listener); };
-};
-
-export function useCustomThemeStatus() {
-  return useSyncExternalStore(subscribeCustomThemes, () => customStatus);
-}
-
-export function useThemePreferenceIssue() {
-  return useSyncExternalStore(preferences.subscribe, preferences.getIssue);
-}
-
+export const useCustomThemeStatus = () => useSyncExternalStore(subscribeCustomThemes, () => customStatus);
+export const useThemePreferenceIssue = () => useSyncExternalStore(preferences.subscribe, preferences.getIssue);
 export const retryThemeSave = preferences.retry;
 
 let controller: ReturnType<typeof createThemeController> | undefined;
@@ -219,10 +203,8 @@ export function initializeTheme(registry: ThemeRegistry = customRegistry) {
   controller = createThemeController({
     readPreference: detectThemePreference,
     readSystemThemes: preferences.getSystemThemes,
-    savePreference(preference, remembered) {
-      preferences.set(preference, remembered);
-    },
-    readMediaTheme: () => media?.matches ? 'dark' : 'light',
+    savePreference: (preference, remembered) => preferences.set(preference, remembered),
+    readMediaTheme: () => (media?.matches ? 'dark' : 'light'),
     listenMedia(listener) {
       if (!media) return () => {};
       if (typeof media.addEventListener === 'function') {
@@ -242,9 +224,12 @@ export function initializeTheme(registry: ThemeRegistry = customRegistry) {
       };
     },
     applyTheme(_appearance, definition) {
+      if (definition.id === 'anime-light') ensureAnimeWallpaper(animePreset);
       applyTheme(definition);
-      cacheFirstPaint(() => window.localStorage,
-        firstPaint(controller?.getRegistry() ?? registry, preferences.get(), preferences.getSystemThemes(), definition));
+      cacheFirstPaint(
+        () => window.localStorage,
+        firstPaint(controller?.getRegistry() ?? registry, preferences.get(), preferences.getSystemThemes(), definition),
+      );
     },
     async connectNative() {
       if (!isDesktopApp()) return null;
@@ -254,9 +239,7 @@ export function initializeTheme(registry: ThemeRegistry = customRegistry) {
       return {
         explicitSystemAppearance: os === 'linux',
         setTheme: (theme) => currentWindow.setTheme(theme),
-        readTheme: () => os === 'linux'
-          ? getLinuxSystemTheme()
-          : currentWindow.theme(),
+        readTheme: () => (os === 'linux' ? getLinuxSystemTheme() : currentWindow.theme()),
         listen: (listener) => currentWindow.onThemeChanged(({ payload }) => listener(payload)),
         async setBackground(_appearance, definition) {
           const material = themeWindowMaterial(definition, platformMaterial);
@@ -286,30 +269,12 @@ export function initializeTheme(registry: ThemeRegistry = customRegistry) {
 }
 
 export function useThemePreference() {
-  const themeController = initializeTheme();
-  const preference = useSyncExternalStore(themeController.subscribe, themeController.getPreference);
-  return [preference, themeController.setPreference] as const;
+  const c = initializeTheme();
+  return [useSyncExternalStore(c.subscribe, c.getPreference), c.setPreference] as const;
 }
+export const useSystemThemes = () => { const c = initializeTheme(); return useSyncExternalStore(c.subscribe, c.getSystemThemes); };
+export const useResolvedThemeId = () => { const c = initializeTheme(); return useSyncExternalStore(c.subscribe, c.getResolvedThemeId); };
+export const useThemeRegistry = () => { const c = initializeTheme(); return useSyncExternalStore(c.subscribe, c.getRegistry); };
+export const setSystemTheme = (id: string) => initializeTheme().setSystemTheme(id);
 
-export function useSystemThemes() {
-  const themeController = initializeTheme();
-  return useSyncExternalStore(themeController.subscribe, themeController.getSystemThemes);
-}
-
-export function useResolvedThemeId() {
-  const themeController = initializeTheme();
-  return useSyncExternalStore(themeController.subscribe, themeController.getResolvedThemeId);
-}
-
-export function useThemeRegistry() {
-  const themeController = initializeTheme();
-  return useSyncExternalStore(themeController.subscribe, themeController.getRegistry);
-}
-
-export function setSystemTheme(id: string) {
-  initializeTheme().setSystemTheme(id);
-}
-
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => controller?.dispose());
-}
+if (import.meta.hot) import.meta.hot.dispose(() => controller?.dispose());

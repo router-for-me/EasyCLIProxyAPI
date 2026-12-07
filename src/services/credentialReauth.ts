@@ -1,13 +1,7 @@
 import { authFileHealth } from './authFileHealth';
 import { authFileCooldownResetIndex, authFileName, dedupeAuthFiles, isOAuthCredentialFile } from './authFiles';
-import { managementApi, readBoolean, readString, responseList } from './managementApi';
-import {
-  getOAuthStatus,
-  loadOAuthBrowserPreference,
-  NO_AUTO_OPEN_BROWSER_ID,
-  openOAuthUrl,
-  startOAuthLogin,
-} from './oauth';
+import { invalidateCredentialsCache, isRecord, managementApi, readBoolean, readString, responseList } from './managementApi';
+import { getOAuthStatus, loadOAuthBrowserPreference, NO_AUTO_OPEN_BROWSER_ID, openOAuthUrl, startOAuthLogin } from './oauth';
 import { getQuotaCacheSnapshot, updateQuotaCache } from './quotaCache';
 import { idleQuota, quotaKey, type QuotaState } from './quotaService';
 import {
@@ -46,7 +40,6 @@ export type CredentialBaselineEvidence = {
   statusMessage: string;
   hadError: boolean;
 };
-
 export type CredentialReauthBaseline = {
   provider: string;
   targetFileName: string;
@@ -56,18 +49,12 @@ export type CredentialReauthBaseline = {
   startedAtMs: number;
   providerCredentials: CredentialBaselineEvidence[];
 };
-
-export type PendingCredentialReauth = CredentialReauthBaseline & {
-  id: string;
-  connectionFingerprint: string;
-};
-
+export type PendingCredentialReauth = CredentialReauthBaseline & { id: string; connectionFingerprint: string };
 export type CredentialReauthReconciliation =
   | { status: 'confirmed'; file: AuthFile; replacedOldFile: boolean }
   | { status: 'identity-changed'; file: AuthFile; observedAccount: string }
   | { status: 'ambiguous' }
   | { status: 'unconfirmed' };
-
 export type ReauthResult =
   | { status: 'success'; replacedFile?: string }
   | { status: 'identity-changed'; observedAccount: string }
@@ -75,50 +62,27 @@ export type ReauthResult =
   | { status: 'unconfirmed' }
   | { status: 'error'; error: string }
   | { status: 'cancelled' };
-
 export type ActiveCredentialReauthSnapshot = {
   pending: string | null;
   openFailure: { name: string; url: string } | null;
   completedRevision: number;
 };
 
-type StoredPendingReauths = {
-  version: number;
-  items: PendingCredentialReauth[];
-};
-
 let memoryPendingReauths: PendingCredentialReauth[] = [];
-
-const normalizeString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
-
-const normalizeTimestamp = (value: unknown): number => {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+const normStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const normTs = (v: unknown): number => { const n = typeof v === 'number' ? v : Number(v); return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0; };
+const getSessionStorage = (): StorageLike | null => {
+  try { return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : null; } catch { return null; }
 };
 
-function getSessionStorage(): StorageLike | null {
-  try {
-    return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : null;
-  } catch {
-    return null;
-  }
-}
+const identityKeyOf = (file: AuthFile, identity = resolveCredentialAccountIdentity(file)) =>
+  JSON.stringify([identity.provider, identity.accountId, identity.member, readString(file, 'name'), authFileCooldownResetIndex(file) ?? '']);
 
-function buildCredentialIdentityKey(file: AuthFile, identity = resolveCredentialAccountIdentity(file)): string {
-  return JSON.stringify([
-    identity.provider,
-    identity.accountId,
-    identity.member,
-    readString(file, 'name'),
-    authFileCooldownResetIndex(file) ?? '',
-  ]);
-}
-
-function buildBaselineEvidence(file: AuthFile): CredentialBaselineEvidence {
+function buildEvidence(file: AuthFile): CredentialBaselineEvidence {
   const identity = resolveCredentialAccountIdentity(file);
   const health = authFileHealth(file);
   return {
-    identityKey: buildCredentialIdentityKey(file, identity),
+    identityKey: identityKeyOf(file, identity),
     fileName: readString(file, 'name'),
     authIndex: authFileCooldownResetIndex(file) ?? '',
     identity,
@@ -129,351 +93,195 @@ function buildBaselineEvidence(file: AuthFile): CredentialBaselineEvidence {
   };
 }
 
-function normalizeIdentity(value: unknown): CredentialAccountIdentity | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const provider = normalizeString(record.provider);
-  if (!provider) return null;
-  return {
-    provider,
-    accountId: normalizeString(record.accountId),
-    member: normalizeString(record.member),
-    invalid: record.invalid === true,
-  };
+function parseIdentity(value: unknown): CredentialAccountIdentity | null {
+  if (!isRecord(value)) return null;
+  const provider = normStr(value.provider);
+  return provider ? { provider, accountId: normStr(value.accountId), member: normStr(value.member), invalid: value.invalid === true } : null;
 }
 
-function normalizeBaselineEvidence(value: unknown): CredentialBaselineEvidence | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const identityKey = normalizeString(record.identityKey);
-  const identity = normalizeIdentity(record.identity);
+function parseEvidence(value: unknown): CredentialBaselineEvidence | null {
+  if (!isRecord(value)) return null;
+  const identityKey = normStr(value.identityKey);
+  const identity = parseIdentity(value.identity);
   if (!identityKey || !identity) return null;
   return {
     identityKey,
-    fileName: normalizeString(record.fileName),
-    authIndex: normalizeString(record.authIndex),
+    fileName: normStr(value.fileName),
+    authIndex: normStr(value.authIndex),
     identity,
-    refreshAtMs: normalizeTimestamp(record.refreshAtMs),
-    updatedAtMs: normalizeTimestamp(record.updatedAtMs),
-    statusMessage: normalizeString(record.statusMessage),
-    hadError: record.hadError === true,
+    refreshAtMs: normTs(value.refreshAtMs),
+    updatedAtMs: normTs(value.updatedAtMs),
+    statusMessage: normStr(value.statusMessage),
+    hadError: value.hadError === true,
   };
 }
 
-function parsePendingReauth(value: unknown): PendingCredentialReauth | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  const id = normalizeString(record.id);
-  const connectionFingerprint = normalizeString(record.connectionFingerprint);
-  const provider = normalizeString(record.provider);
-  const targetFileName = normalizeString(record.targetFileName);
-  const targetIdentity = normalizeIdentity(record.targetIdentity);
-  const targetIdentityKey = normalizeString(record.targetIdentityKey);
-  const startedAtMs = normalizeTimestamp(record.startedAtMs);
-  if (!id || !connectionFingerprint || !provider || !targetFileName || !targetIdentity || !targetIdentityKey || startedAtMs <= 0) {
-    return null;
-  }
+function parsePending(value: unknown): PendingCredentialReauth | null {
+  if (!isRecord(value)) return null;
+  const id = normStr(value.id);
+  const connectionFingerprint = normStr(value.connectionFingerprint);
+  const provider = normStr(value.provider);
+  const targetFileName = normStr(value.targetFileName);
+  const targetIdentity = parseIdentity(value.targetIdentity);
+  const targetIdentityKey = normStr(value.targetIdentityKey);
+  const startedAtMs = normTs(value.startedAtMs);
+  if (!id || !connectionFingerprint || !provider || !targetFileName || !targetIdentity || !targetIdentityKey || startedAtMs <= 0) return null;
   return {
-    id,
-    connectionFingerprint,
-    provider,
-    targetFileName,
-    targetAuthIndex: normalizeString(record.targetAuthIndex),
-    targetIdentity,
-    targetIdentityKey,
-    startedAtMs,
-    providerCredentials: Array.isArray(record.providerCredentials)
-      ? record.providerCredentials
-          .map(normalizeBaselineEvidence)
-          .filter((item): item is CredentialBaselineEvidence => item !== null)
-      : [],
+    id, connectionFingerprint, provider, targetFileName, targetIdentity, targetIdentityKey, startedAtMs,
+    targetAuthIndex: normStr(value.targetAuthIndex),
+    providerCredentials: Array.isArray(value.providerCredentials)
+      ? value.providerCredentials.map(parseEvidence).filter((x): x is CredentialBaselineEvidence => x !== null) : [],
   };
 }
 
-function prunePendingReauths(
-  items: readonly PendingCredentialReauth[],
-  nowMs = Date.now(),
-): PendingCredentialReauth[] {
-  const oldestAllowedAtMs = nowMs - MAX_PENDING_REAUTH_AGE_MS;
+function prunePending(items: readonly PendingCredentialReauth[], nowMs = Date.now()): PendingCredentialReauth[] {
+  const cutoff = nowMs - MAX_PENDING_REAUTH_AGE_MS;
   const unique = new Map<string, PendingCredentialReauth>();
-  for (const item of items) {
-    if (item.startedAtMs < oldestAllowedAtMs) continue;
-    unique.set(item.id, item);
+  for (const item of items) if (item.startedAtMs >= cutoff) unique.set(item.id, item);
+  return [...unique.values()].sort((a, b) => a.startedAtMs - b.startedAtMs || a.id.localeCompare(b.id)).slice(-MAX_PENDING_REAUTHS);
+}
+
+function loadPending(storage: StorageLike | null = getSessionStorage(), nowMs = Date.now()): PendingCredentialReauth[] {
+  let stored: PendingCredentialReauth[] = [];
+  if (storage) {
+    try {
+      const parsed = JSON.parse(storage.getItem(STORAGE_KEY) ?? 'null') as { version?: number; items?: unknown } | null;
+      if (parsed?.version === STORAGE_VERSION && Array.isArray(parsed.items)) {
+        stored = parsed.items.map(parsePending).filter((x): x is PendingCredentialReauth => x !== null);
+      }
+    } catch {}
   }
-  return Array.from(unique.values())
-    .sort((left, right) => left.startedAtMs - right.startedAtMs || left.id.localeCompare(right.id))
-    .slice(-MAX_PENDING_REAUTHS);
+  return prunePending([...stored, ...memoryPendingReauths], nowMs);
 }
 
-function readStoredPendingReauths(
-  storage: StorageLike | null = getSessionStorage(),
-  nowMs = Date.now(),
-): PendingCredentialReauth[] {
-  if (!storage) return [];
-  try {
-    const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as Partial<StoredPendingReauths>;
-    if (parsed.version !== STORAGE_VERSION || !Array.isArray(parsed.items)) return [];
-    return prunePendingReauths(
-      parsed.items
-        .map(parsePendingReauth)
-        .filter((item): item is PendingCredentialReauth => item !== null),
-      nowMs,
-    );
-  } catch {
-    return [];
-  }
-}
-
-function loadPendingReauths(
-  storage: StorageLike | null = getSessionStorage(),
-  nowMs = Date.now(),
-): PendingCredentialReauth[] {
-  return prunePendingReauths([...readStoredPendingReauths(storage, nowMs), ...memoryPendingReauths], nowMs);
-}
-
-function writePendingReauths(
-  items: readonly PendingCredentialReauth[],
-  storage: StorageLike | null = getSessionStorage(),
-): boolean {
-  const next = prunePendingReauths(items);
+function writePending(items: readonly PendingCredentialReauth[], storage: StorageLike | null = getSessionStorage()): boolean {
+  const next = prunePending(items);
   memoryPendingReauths = next;
-  if (!storage) return true;
-  try {
-    if (next.length === 0) storage.removeItem(STORAGE_KEY);
-    else storage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, items: next }));
-    return true;
-  } catch {
-    return true;
+  if (storage) {
+    try {
+      if (!next.length) storage.removeItem(STORAGE_KEY);
+      else storage.setItem(STORAGE_KEY, JSON.stringify({ version: STORAGE_VERSION, items: next }));
+    } catch {}
   }
+  return true;
 }
 
-function createPendingReauthId(startedAtMs: number): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {
-    // Fall back to a session-local opaque id when Web Crypto is unavailable.
-  }
+const createId = (startedAtMs: number): string => {
+  try { if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID(); } catch {}
   return `${startedAtMs.toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
+};
 
-export function createCredentialReauthBaseline({
-  file,
-  files = [file],
-  startedAtMs = Date.now(),
-}: {
-  file: AuthFile;
-  files?: readonly AuthFile[];
-  startedAtMs?: number;
+export function createCredentialReauthBaseline({ file, files = [file], startedAtMs = Date.now() }: {
+  file: AuthFile; files?: readonly AuthFile[]; startedAtMs?: number;
 }): CredentialReauthBaseline | null {
   const provider = credentialProvider(file);
   const targetFileName = readString(file, 'name');
-  const normalizedStartedAtMs = normalizeTimestamp(startedAtMs);
-  if (!provider || !targetFileName || normalizedStartedAtMs <= 0) return null;
-
+  const ts = normTs(startedAtMs);
+  if (!provider || !targetFileName || ts <= 0) return null;
   const targetIdentity = resolveCredentialAccountIdentity(file);
-  const providerCredentials = files
-    .filter((candidate) => isOAuthCredentialFile(candidate) && credentialProvider(candidate) === provider)
-    .map(buildBaselineEvidence);
-
   return {
     provider,
     targetFileName,
     targetAuthIndex: authFileCooldownResetIndex(file) ?? '',
     targetIdentity,
-    targetIdentityKey: buildCredentialIdentityKey(file, targetIdentity),
-    startedAtMs: normalizedStartedAtMs,
-    providerCredentials,
+    targetIdentityKey: identityKeyOf(file, targetIdentity),
+    startedAtMs: ts,
+    providerCredentials: files.filter((c) => isOAuthCredentialFile(c) && credentialProvider(c) === provider).map(buildEvidence),
   };
 }
 
-export function recordPendingCredentialReauth({
-  connectionFingerprint,
-  baseline,
-  storage = getSessionStorage(),
-}: {
-  connectionFingerprint: string;
-  baseline: CredentialReauthBaseline;
-  storage?: StorageLike | null;
+export function recordPendingCredentialReauth({ connectionFingerprint, baseline, storage = getSessionStorage() }: {
+  connectionFingerprint: string; baseline: CredentialReauthBaseline; storage?: StorageLike | null;
 }): PendingCredentialReauth | null {
-  const normalizedFingerprint = connectionFingerprint.trim();
-  if (!normalizedFingerprint) return null;
-  const item: PendingCredentialReauth = {
-    ...baseline,
-    id: createPendingReauthId(baseline.startedAtMs),
-    connectionFingerprint: normalizedFingerprint,
-  };
-  const existing = loadPendingReauths(storage).filter(
-    (candidate) =>
-      candidate.connectionFingerprint !== normalizedFingerprint
-      || candidate.targetIdentityKey !== baseline.targetIdentityKey,
-  );
-  return writePendingReauths([...existing, item], storage) ? item : null;
+  const fp = connectionFingerprint.trim();
+  if (!fp) return null;
+  const item: PendingCredentialReauth = { ...baseline, id: createId(baseline.startedAtMs), connectionFingerprint: fp };
+  const existing = loadPending(storage).filter((c) => c.connectionFingerprint !== fp || c.targetIdentityKey !== baseline.targetIdentityKey);
+  return writePending([...existing, item], storage) ? item : null;
 }
 
-export function listPendingCredentialReauths(
-  connectionFingerprint: string,
-  storage: StorageLike | null = getSessionStorage(),
-  nowMs = Date.now(),
-): PendingCredentialReauth[] {
-  const normalizedFingerprint = connectionFingerprint.trim();
-  if (!normalizedFingerprint) return [];
-  return loadPendingReauths(storage, nowMs).filter(
-    (item) => item.connectionFingerprint === normalizedFingerprint,
-  );
+export function listPendingCredentialReauths(connectionFingerprint: string, storage: StorageLike | null = getSessionStorage(), nowMs = Date.now()): PendingCredentialReauth[] {
+  const fp = connectionFingerprint.trim();
+  return fp ? loadPending(storage, nowMs).filter((item) => item.connectionFingerprint === fp) : [];
 }
 
-export function acknowledgePendingCredentialReauths(
-  ids: readonly string[],
-  storage: StorageLike | null = getSessionStorage(),
-): void {
-  const acknowledged = new Set(ids.map(normalizeString).filter(Boolean));
-  if (acknowledged.size === 0) return;
-  writePendingReauths(
-    loadPendingReauths(storage).filter((item) => !acknowledged.has(item.id)),
-    storage,
-  );
+export function acknowledgePendingCredentialReauths(ids: readonly string[], storage: StorageLike | null = getSessionStorage()): void {
+  const ack = new Set(ids.map(normStr).filter(Boolean));
+  if (ack.size) writePending(loadPending(storage).filter((item) => !ack.has(item.id)), storage);
 }
 
-function hasChangedCredentialEvidence(
-  current: CredentialBaselineEvidence,
-  baseline: CredentialBaselineEvidence | undefined,
-): boolean {
-  if (!baseline) return true;
-  const statusImproved = baseline.statusMessage.length > 0
-    && current.statusMessage !== baseline.statusMessage
-    && isHealthyCredentialStatusMessage(current.statusMessage);
-  const errorCleared = baseline.hadError && !current.hadError;
-  return (
-    current.refreshAtMs > baseline.refreshAtMs
-    || current.updatedAtMs > baseline.updatedAtMs
-    || statusImproved
-    || errorCleared
-  );
-}
+const hasChangedEvidence = (cur: CredentialBaselineEvidence, base: CredentialBaselineEvidence | undefined): boolean =>
+  !base
+  || cur.refreshAtMs > base.refreshAtMs
+  || cur.updatedAtMs > base.updatedAtMs
+  || (base.statusMessage.length > 0 && cur.statusMessage !== base.statusMessage && isHealthyCredentialStatusMessage(cur.statusMessage))
+  || (base.hadError && !cur.hadError);
 
-function formatObservedAccount(file: AuthFile, identity: CredentialAccountIdentity): string {
-  return identity.member || identity.accountId || readString(file, 'email', 'account', 'label') || authFileName(file);
-}
-
-/**
- * Reconciles the credential list after OAuth completes against the pre-reauth
- * baseline snapshot. Never guesses across ambiguous updates or weak identities.
- */
 export function reconcileCredentialReauth(
   baseline: CredentialReauthBaseline,
   files: readonly AuthFile[],
   quotas?: Readonly<Record<string, QuotaState>>,
 ): CredentialReauthReconciliation {
-  const providerFiles = files.filter((file) =>
-    isOAuthCredentialFile(file) && credentialProvider(file) === baseline.provider);
-  const healthyProviderFiles = providerFiles.filter((file) =>
-    isHealthyCredentialForReplacement(file, quotas?.[quotaKey(file)]));
-
+  const providerFiles = files.filter((f) => isOAuthCredentialFile(f) && credentialProvider(f) === baseline.provider);
+  const healthy = providerFiles.filter((f) => isHealthyCredentialForReplacement(f, quotas?.[quotaKey(f)]));
   if (baseline.targetIdentity.invalid) return { status: 'unconfirmed' };
+  const baseByKey = new Map(baseline.providerCredentials.map((e) => [e.identityKey, e]));
+  if (baseline.provider === 'codex' && !hasStrongCredentialIdentity(baseline.targetIdentity)) return { status: 'unconfirmed' };
 
-  const baselineByKey = new Map(
-    baseline.providerCredentials.map((entry) => [entry.identityKey, entry]),
-  );
-
-  // Codex requires both Workspace accountId and strict member email (fail-closed).
-  if (baseline.provider === 'codex' && !hasStrongCredentialIdentity(baseline.targetIdentity)) {
-    return { status: 'unconfirmed' };
-  }
-
-  // Non-Codex without accountId or email can only confirm an exact in-place file recovery,
-  // never cross-file replacement or deletion.
   if (!hasStrongCredentialIdentity(baseline.targetIdentity)) {
-    const exactTarget = healthyProviderFiles.find((file) =>
-      readString(file, 'name') === baseline.targetFileName
-      && (!baseline.targetAuthIndex || (authFileCooldownResetIndex(file) ?? '') === baseline.targetAuthIndex));
-    if (!exactTarget) return { status: 'unconfirmed' };
-    const evidence = buildBaselineEvidence(exactTarget);
-    if (evidence.identity.invalid) return { status: 'unconfirmed' };
-    const prior = baselineByKey.get(evidence.identityKey)
-      ?? baseline.providerCredentials.find((entry) => entry.fileName === baseline.targetFileName);
-    return hasChangedCredentialEvidence(evidence, prior)
-      ? { status: 'confirmed', file: exactTarget, replacedOldFile: false }
-      : { status: 'unconfirmed' };
+    const exact = healthy.find((f) => readString(f, 'name') === baseline.targetFileName
+      && (!baseline.targetAuthIndex || (authFileCooldownResetIndex(f) ?? '') === baseline.targetAuthIndex));
+    if (!exact) return { status: 'unconfirmed' };
+    const ev = buildEvidence(exact);
+    if (ev.identity.invalid) return { status: 'unconfirmed' };
+    const prior = baseByKey.get(ev.identityKey) ?? baseline.providerCredentials.find((e) => e.fileName === baseline.targetFileName);
+    return hasChangedEvidence(ev, prior) ? { status: 'confirmed', file: exact, replacedOldFile: false } : { status: 'unconfirmed' };
   }
 
-  const matchingFiles = healthyProviderFiles.filter((file) =>
-    sameCredentialIdentity(baseline.targetIdentity, resolveCredentialAccountIdentity(file)));
-  const changedMatchingFiles = matchingFiles.filter((file) => {
-    const evidence = buildBaselineEvidence(file);
-    return hasChangedCredentialEvidence(evidence, baselineByKey.get(evidence.identityKey));
+  const changedMatches = healthy.filter((f) => {
+    if (!sameCredentialIdentity(baseline.targetIdentity, resolveCredentialAccountIdentity(f))) return false;
+    const ev = buildEvidence(f);
+    return hasChangedEvidence(ev, baseByKey.get(ev.identityKey));
   });
-
-  if (changedMatchingFiles.length > 1) return { status: 'ambiguous' };
-  if (changedMatchingFiles.length === 1) {
-    const matched = changedMatchingFiles[0];
+  if (changedMatches.length > 1) return { status: 'ambiguous' };
+  if (changedMatches.length === 1) {
+    const matched = changedMatches[0];
     const matchedName = readString(matched, 'name');
-    const oldStillExists = providerFiles.some((file) => readString(file, 'name') === baseline.targetFileName);
-    return {
-      status: 'confirmed',
-      file: matched,
-      replacedOldFile: Boolean(matchedName && matchedName !== baseline.targetFileName && oldStillExists),
-    };
+    const oldStillExists = providerFiles.some((f) => readString(f, 'name') === baseline.targetFileName);
+    return { status: 'confirmed', file: matched, replacedOldFile: Boolean(matchedName && matchedName !== baseline.targetFileName && oldStillExists) };
   }
 
-  // Only a brand-new credential with a different strong identity is causal evidence
-  // of signing into the wrong account; background refreshes of existing unrelated
-  // credentials must not trigger false identity-changed alerts.
-  const newDifferentIdentityFiles = healthyProviderFiles.filter((file) => {
-    const evidence = buildBaselineEvidence(file);
-    return (
-      hasStrongCredentialIdentity(evidence.identity)
-      && !sameCredentialIdentity(baseline.targetIdentity, evidence.identity)
-      && !baselineByKey.has(evidence.identityKey)
-    );
+  const newDifferent = healthy.filter((f) => {
+    const ev = buildEvidence(f);
+    return hasStrongCredentialIdentity(ev.identity) && !sameCredentialIdentity(baseline.targetIdentity, ev.identity) && !baseByKey.has(ev.identityKey);
   });
-
-  if (newDifferentIdentityFiles.length > 1) return { status: 'ambiguous' };
-  if (newDifferentIdentityFiles.length === 1) {
-    const file = newDifferentIdentityFiles[0];
-    return {
-      status: 'identity-changed',
-      file,
-      observedAccount: formatObservedAccount(file, resolveCredentialAccountIdentity(file)),
-    };
+  if (newDifferent.length > 1) return { status: 'ambiguous' };
+  if (newDifferent.length === 1) {
+    const file = newDifferent[0];
+    const id = resolveCredentialAccountIdentity(file);
+    return { status: 'identity-changed', file, observedAccount: id.member || id.accountId || readString(file, 'email', 'account', 'label') || authFileName(file) };
   }
-
   return { status: 'unconfirmed' };
 }
 
 export function clearPendingCredentialReauthsForTests(): void {
   memoryPendingReauths = [];
-  const storage = getSessionStorage();
-  try {
-    storage?.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore unavailable or blocked session storage.
-  }
+  try { getSessionStorage()?.removeItem(STORAGE_KEY); } catch {}
 }
 
-// --- Module-level active re-auth controller (survives page switches) ----------
-
+// --- Active re-auth controller (survives page switches) -----------------------
 let activeSessionId = 0;
 let activeOAuthState: string | null = null;
 let activePendingId: string | null = null;
 let activeConnectionFingerprint: string | null = null;
-let snapshot: ActiveCredentialReauthSnapshot = {
-  pending: null,
-  openFailure: null,
-  completedRevision: 0,
-};
+let snapshot: ActiveCredentialReauthSnapshot = { pending: null, openFailure: null, completedRevision: 0 };
 const stateListeners = new Set<() => void>();
 
-function emitSnapshot(next: ActiveCredentialReauthSnapshot) {
+const emitSnapshot = (next: ActiveCredentialReauthSnapshot) => {
   snapshot = next;
-  stateListeners.forEach((listener) => listener());
-}
-
+  stateListeners.forEach((l) => l());
+};
 export const getCredentialReauthSnapshot = () => snapshot;
-
 export function subscribeCredentialReauth(listener: () => void) {
   stateListeners.add(listener);
   return () => { stateListeners.delete(listener); };
@@ -481,16 +289,11 @@ export function subscribeCredentialReauth(listener: () => void) {
 
 function clearStaleQuotaErrorsFor(files: readonly AuthFile[]) {
   const keys = files.map(quotaKey).filter(Boolean);
-  if (keys.length === 0) return;
+  if (!keys.length) return;
   updateQuotaCache((current) => {
     let changed = false;
     const next = { ...current };
-    for (const key of keys) {
-      if (next[key]?.status === 'error') {
-        next[key] = idleQuota();
-        changed = true;
-      }
-    }
+    for (const key of keys) if (next[key]?.status === 'error') { next[key] = idleQuota(); changed = true; }
     return changed ? next : current;
   });
 }
@@ -500,144 +303,90 @@ export function cancelCredentialReauth(options: { remoteSession?: boolean } = {}
   const pendingId = activePendingId;
   const sameConnection = activeConnectionFingerprint === currentCredentialConnectionFingerprint();
   activeSessionId += 1;
-  activeOAuthState = null;
-  activePendingId = null;
-  activeConnectionFingerprint = null;
+  activeOAuthState = activePendingId = activeConnectionFingerprint = null;
   if (pendingId) acknowledgePendingCredentialReauths([pendingId]);
-  if (snapshot.pending !== null || snapshot.openFailure !== null) {
-    emitSnapshot({ ...snapshot, pending: null, openFailure: null });
-  }
+  if (snapshot.pending !== null || snapshot.openFailure !== null) emitSnapshot({ ...snapshot, pending: null, openFailure: null });
   if (options.remoteSession !== false && state && sameConnection) {
     void managementApi.delete('/oauth/session', { query: { state } }).catch(() => undefined);
   }
 }
 
-// Cancel in-flight polling cleanly on remote/local CPA target switch without deleting
-// an unrelated session on the newly selected server.
 subscribeCredentialConnectionChange(() => {
-  if (activeOAuthState || snapshot.pending !== null || snapshot.openFailure !== null) {
-    cancelCredentialReauth({ remoteSession: false });
-  }
+  if (activeOAuthState || snapshot.pending !== null || snapshot.openFailure !== null) cancelCredentialReauth({ remoteSession: false });
 });
 
-// Passively clear persisted baselines once fresh credential lists show recovery
-// (for example if the window reloaded while a sign-in was still open in the browser).
-subscribeObservedCredentialFiles((files, fingerprint) => {
-  const pendingItems = listPendingCredentialReauths(fingerprint);
-  if (pendingItems.length === 0) return;
-  const resolvedIds = pendingItems
+subscribeObservedCredentialFiles((files, fp) => {
+  const resolvedIds = listPendingCredentialReauths(fp)
     .filter((item) => item.id !== activePendingId && reconcileCredentialReauth(item, files, getQuotaCacheSnapshot()).status === 'confirmed')
     .map((item) => item.id);
-  if (resolvedIds.length > 0) acknowledgePendingCredentialReauths(resolvedIds);
+  if (resolvedIds.length) acknowledgePendingCredentialReauths(resolvedIds);
 });
 
-export async function startCredentialReauth(
-  file: AuthFile,
-  currentFiles?: readonly AuthFile[],
-): Promise<ReauthResult> {
+export async function startCredentialReauth(file: AuthFile, currentFiles?: readonly AuthFile[]): Promise<ReauthResult> {
   const name = readString(file, 'name');
   const provider = credentialProvider(file);
-  if (!name || !REAUTH_PROVIDERS.has(provider)) {
-    return { status: 'error', error: 'unsupported OAuth provider' };
-  }
-  if (snapshot.pending !== null) {
-    return { status: 'cancelled' };
-  }
+  if (!name || !REAUTH_PROVIDERS.has(provider)) return { status: 'error', error: 'unsupported OAuth provider' };
+  if (snapshot.pending !== null) return { status: 'cancelled' };
 
-  const connectionFingerprint = currentCredentialConnectionFingerprint();
-  let baselineFiles = currentFiles && currentFiles.length > 0 ? dedupeAuthFiles([...currentFiles]) : [];
-  if (baselineFiles.length === 0) {
-    try {
-      baselineFiles = dedupeAuthFiles(responseList(await managementApi.get('/credentials'), 'files'));
-    } catch {
-      baselineFiles = [file];
-    }
+  const fp = currentCredentialConnectionFingerprint();
+  let baselineFiles = currentFiles?.length ? dedupeAuthFiles([...currentFiles]) : [];
+  if (!baselineFiles.length) {
+    try { baselineFiles = dedupeAuthFiles(responseList(await managementApi.get('/credentials'), 'files')); } catch { baselineFiles = [file]; }
   }
-
   const baseline = createCredentialReauthBaseline({ file, files: baselineFiles });
-  if (!baseline) {
-    return { status: 'error', error: 'invalid credential baseline' };
-  }
+  if (!baseline) return { status: 'error', error: 'invalid credential baseline' };
 
   const id = ++activeSessionId;
-  activeConnectionFingerprint = connectionFingerprint;
-  const pendingRecord = recordPendingCredentialReauth({ connectionFingerprint, baseline });
-  activePendingId = pendingRecord?.id ?? null;
+  activeConnectionFingerprint = fp;
+  activePendingId = recordPendingCredentialReauth({ connectionFingerprint: fp, baseline })?.id ?? null;
   emitSnapshot({ ...snapshot, pending: name, openFailure: null });
+  const isAlive = () => activeSessionId === id && currentCredentialConnectionFingerprint() === fp;
 
   try {
     const preferred = loadOAuthBrowserPreference();
     const manualOnly = preferred === NO_AUTO_OPEN_BROWSER_ID;
     const browser = manualOnly ? NO_AUTO_OPEN_BROWSER_ID : (preferred || 'default');
     const started = await startOAuthLogin({ provider, browser });
-    if (activeSessionId !== id || currentCredentialConnectionFingerprint() !== connectionFingerprint) {
-      return { status: 'cancelled' };
-    }
-    if (!started.state) {
-      return { status: 'error', error: 'missing OAuth state' };
-    }
+    if (!isAlive()) return { status: 'cancelled' };
+    if (!started.state) return { status: 'error', error: 'missing OAuth state' };
 
-    if (manualOnly) {
-      emitSnapshot({ ...snapshot, pending: name, openFailure: { name, url: started.url } });
-    } else if (!started.opened) {
-      try {
-        await openOAuthUrl({ url: started.url, browser });
-      } catch {
-        if (activeSessionId === id) {
-          emitSnapshot({ ...snapshot, pending: name, openFailure: { name, url: started.url } });
-        }
-      }
+    if (manualOnly) emitSnapshot({ ...snapshot, pending: name, openFailure: { name, url: started.url } });
+    else if (!started.opened) {
+      try { await openOAuthUrl({ url: started.url, browser }); }
+      catch { if (activeSessionId === id) emitSnapshot({ ...snapshot, pending: name, openFailure: { name, url: started.url } }); }
     }
+    activeOAuthState = started.state;
 
-    const state = started.state;
-    activeOAuthState = state;
-
-    while (activeSessionId === id && currentCredentialConnectionFingerprint() === connectionFingerprint) {
+    while (isAlive()) {
       await new Promise((resolve) => window.setTimeout(resolve, OAUTH_POLL_INTERVAL_MS));
-      if (activeSessionId !== id || currentCredentialConnectionFingerprint() !== connectionFingerprint) break;
-      const result = await getOAuthStatus({ state });
-      if (activeSessionId !== id || currentCredentialConnectionFingerprint() !== connectionFingerprint) break;
+      if (!isAlive()) break;
+      const result = await getOAuthStatus({ state: started.state });
+      if (!isAlive()) break;
       const status = (result.status || '').toLowerCase();
-      if (status === 'error') {
-        return { status: 'error', error: result.error || '' };
-      }
+      if (status === 'error') return { status: 'error', error: result.error || '' };
       if (status === 'ok') {
+        invalidateCredentialsCache();
         const freshFiles = dedupeAuthFiles(responseList(await managementApi.get('/credentials'), 'files'));
-        if (currentCredentialConnectionFingerprint() !== connectionFingerprint) {
-          return { status: 'cancelled' };
-        }
-        const reconciliation = reconcileCredentialReauth(baseline, freshFiles, getQuotaCacheSnapshot());
-        if (reconciliation.status === 'confirmed') {
-          clearStaleQuotaErrorsFor([file, reconciliation.file]);
+        if (currentCredentialConnectionFingerprint() !== fp) return { status: 'cancelled' };
+        const rec = reconcileCredentialReauth(baseline, freshFiles, getQuotaCacheSnapshot());
+        if (rec.status === 'confirmed') {
+          clearStaleQuotaErrorsFor([file, rec.file]);
           let replacedFile: string | undefined;
-          let observedFiles = freshFiles;
-          if (reconciliation.replacedOldFile) {
+          let observed = freshFiles;
+          if (rec.replacedOldFile) {
             try {
               await managementApi.delete('/credentials', { query: { name } });
-              replacedFile = authFileName(reconciliation.file);
-              observedFiles = freshFiles.filter((candidate) => readString(candidate, 'name') !== name);
-            } catch {
-              // Keep the newly signed-in credential usable even if cleanup fails.
-            }
+              replacedFile = authFileName(rec.file);
+              observed = freshFiles.filter((c) => readString(c, 'name') !== name);
+            } catch {}
           }
-          observeCredentialSignIn(observedFiles);
-          emitSnapshot({
-            pending: null,
-            openFailure: null,
-            completedRevision: snapshot.completedRevision + 1,
-          });
+          observeCredentialSignIn(observed);
+          emitSnapshot({ pending: null, openFailure: null, completedRevision: snapshot.completedRevision + 1 });
           return { status: 'success', ...(replacedFile ? { replacedFile } : {}) };
         }
         observeCredentialSignIn(freshFiles);
-        emitSnapshot({
-          pending: null,
-          openFailure: null,
-          completedRevision: snapshot.completedRevision + 1,
-        });
-        if (reconciliation.status === 'identity-changed') {
-          return { status: 'identity-changed', observedAccount: reconciliation.observedAccount };
-        }
-        return { status: reconciliation.status };
+        emitSnapshot({ pending: null, openFailure: null, completedRevision: snapshot.completedRevision + 1 });
+        return rec.status === 'identity-changed' ? { status: 'identity-changed', observedAccount: rec.observedAccount } : { status: rec.status };
       }
     }
     return { status: 'cancelled' };
@@ -646,21 +395,15 @@ export async function startCredentialReauth(
   } finally {
     if (activeSessionId === id) {
       if (activePendingId) acknowledgePendingCredentialReauths([activePendingId]);
-      activeOAuthState = null;
-      activePendingId = null;
-      activeConnectionFingerprint = null;
-      if (snapshot.pending !== null || snapshot.openFailure !== null) {
-        emitSnapshot({ ...snapshot, pending: null, openFailure: null });
-      }
+      activeOAuthState = activePendingId = activeConnectionFingerprint = null;
+      if (snapshot.pending !== null || snapshot.openFailure !== null) emitSnapshot({ ...snapshot, pending: null, openFailure: null });
     }
   }
 }
 
 export function resetCredentialReauthStateForTests() {
   activeSessionId += 1;
-  activeOAuthState = null;
-  activePendingId = null;
-  activeConnectionFingerprint = null;
+  activeOAuthState = activePendingId = activeConnectionFingerprint = null;
   snapshot = { pending: null, openFailure: null, completedRevision: 0 };
   clearPendingCredentialReauthsForTests();
 }

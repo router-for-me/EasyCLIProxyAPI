@@ -1,19 +1,13 @@
-export interface XaiBillingCent {
-  val?: number | string;
-}
+import { isRecord, readString } from './managementApi';
+import { quotaResetInstant } from './quotaTime';
 
-export interface XaiBillingPeriod {
-  type?: string;
-  start?: string;
-  end?: string;
-}
-
+export interface XaiBillingCent { val?: number | string; }
+export interface XaiBillingPeriod { type?: string; start?: string; end?: string; }
 export interface XaiBillingProductUsage {
   product?: string;
   usagePercent?: number | string | null;
   usage_percent?: number | string | null;
 }
-
 export interface XaiBillingConfig {
   currentPeriod?: XaiBillingPeriod | null;
   current_period?: XaiBillingPeriod | null;
@@ -35,18 +29,9 @@ export interface XaiBillingConfig {
   billingPeriodEnd?: string;
   billing_period_end?: string;
 }
-
-export interface XaiBillingPayload {
-  config?: XaiBillingConfig | null;
-}
-
+export interface XaiBillingPayload { config?: XaiBillingConfig | null; }
 export type XaiBillingPeriodType = 'weekly' | 'monthly' | 'unknown';
-
-export interface XaiProductUsageSummary {
-  product: string;
-  usagePercent: number | null;
-}
-
+export interface XaiProductUsageSummary { product: string; usagePercent: number | null; }
 export interface XaiBillingSummary {
   mode: 'billing' | 'paid-health';
   source?: 'cli-chat-proxy' | 'api.x.ai-fallback';
@@ -73,230 +58,109 @@ export interface XaiBillingSummary {
   periodHours?: number | null;
 }
 
-export function normalizeStringValue(value: unknown): string | null {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    return trimmed ? trimmed : null;
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value.toString();
-  }
-  return null;
-}
-
-export function normalizeNumberValue(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed);
+const num = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
-}
+};
+const str = (value: unknown): string | undefined => {
+  if (typeof value === 'string') return value.trim() || undefined;
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : undefined;
+};
+const cent = (value: XaiBillingConfig['monthlyLimit']): number | null =>
+  isRecord(value) ? num(value.val) : num(value);
 
-export function parseIsoToMs(value: unknown): number | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const normalized = trimmed.replace(/(\.\d{6})\d+/, '$1');
-  const ms = new Date(normalized).getTime();
-  return Number.isFinite(ms) ? ms : null;
-}
-export function parseUnixToMs(value: unknown): number | null {
-  const numeric =
-    typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
-  if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  return numeric < 1e11 ? numeric * 1000 : numeric;
-}
-export function resolveResetMs(candidates: readonly unknown[]): number | null {
-  for (const candidate of candidates) {
-    const iso = parseIsoToMs(candidate);
-    if (iso !== null) return iso;
-    const unix = parseUnixToMs(candidate);
-    if (unix !== null) return unix;
+const resetMs = (value: unknown): number | null => {
+  if (typeof value === 'string' && value.trim()) {
+    const ms = new Date(value.trim().replace(/(\.\d{6})\d+/, '$1')).getTime();
+    if (Number.isFinite(ms)) return ms;
   }
-  return null;
-}
-function normalizeXaiCentValue(value: XaiBillingConfig['monthlyLimit']): number | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value === 'object' && !Array.isArray(value)) {
-    return normalizeNumberValue((value as { val?: unknown }).val);
-  }
-  return normalizeNumberValue(value);
-}
+  const ms = quotaResetInstant(value);
+  return ms ?? null;
+};
 
-function resolveXaiPeriodType(period?: XaiBillingPeriod | null): XaiBillingPeriodType {
-  const rawType = normalizeStringValue(period?.type)?.toLowerCase() ?? '';
-  if (rawType.includes('weekly')) return 'weekly';
-  if (rawType.includes('monthly')) return 'monthly';
-  return 'unknown';
-}
+const periodInstants = (start?: string, end?: string) => {
+  const resetAtMs = resetMs(end);
+  const startMs = resetMs(start);
+  return {
+    resetAtMs,
+    periodHours: resetAtMs !== null && startMs !== null && resetAtMs > startMs ? (resetAtMs - startMs) / 3_600_000 : null,
+  };
+};
 
-function normalizeXaiProductUsage(
-  productUsage: XaiBillingConfig['productUsage'],
-  fallbackPrefix: string
-): XaiProductUsageSummary[] {
-  if (!Array.isArray(productUsage)) return [];
-
-  return productUsage
-    .map((item, index): XaiProductUsageSummary | null => {
-      if (!item || typeof item !== 'object') return null;
-      const product = normalizeStringValue(item.product) ?? `${fallbackPrefix} ${index + 1}`;
-      const usagePercent = normalizeNumberValue(item.usagePercent ?? item.usage_percent);
-      return { product, usagePercent };
-    })
-    .filter((item): item is XaiProductUsageSummary => item !== null);
-}
-
-const emptyXaiBillingSummary = (): XaiBillingSummary => ({
-  mode: 'billing',
-  source: 'cli-chat-proxy',
-  periodType: 'unknown',
-  usagePercent: null,
-  productUsage: [],
-  monthlyLimitCents: null,
-  usedCents: null,
-  prepaidBalanceCents: null,
-  includedUsedCents: null,
-  onDemandCapCents: null,
-  onDemandUsedCents: null,
-  onDemandUsedPercent: null,
-  usedPercent: null,
-});
-
-function xaiPeriodInstants(
-  periodStart: string | undefined,
-  periodEnd: string | undefined
-): { resetAtMs: number | null; periodHours: number | null } {
-  const resetAtMs = resolveResetMs([periodEnd]);
-  const startMs = resolveResetMs([periodStart]);
-  const periodHours =
-    resetAtMs !== null && startMs !== null && resetAtMs > startMs
-      ? (resetAtMs - startMs) / 3_600_000
-      : null;
-  return { resetAtMs, periodHours };
-}
-
-export function buildXaiBillingSummary(
-  config: XaiBillingConfig | null | undefined
-): XaiBillingSummary | null {
+export function buildXaiBillingSummary(config: XaiBillingConfig | null | undefined): XaiBillingSummary | null {
   if (!config || typeof config !== 'object') return null;
-
-  const summary = emptyXaiBillingSummary();
   const currentPeriod = config.currentPeriod ?? config.current_period ?? null;
-  const periodType = resolveXaiPeriodType(currentPeriod);
-  const creditUsagePercent = normalizeNumberValue(
-    config.creditUsagePercent ?? config.credit_usage_percent
-  );
-  const periodStart =
-    normalizeStringValue(currentPeriod?.start) ??
-    normalizeStringValue(config.billingPeriodStart ?? config.billing_period_start) ??
-    undefined;
-  const periodEnd =
-    normalizeStringValue(currentPeriod?.end) ??
-    normalizeStringValue(config.billingPeriodEnd ?? config.billing_period_end) ??
-    undefined;
-  const productUsage = normalizeXaiProductUsage(
-    config.productUsage ?? config.product_usage,
-    'Product'
-  );
+  const rawType = str(currentPeriod?.type)?.toLowerCase() ?? '';
+  const periodType: XaiBillingPeriodType = rawType.includes('weekly') ? 'weekly' : rawType.includes('monthly') ? 'monthly' : 'unknown';
+  const creditUsagePercent = num(config.creditUsagePercent ?? config.credit_usage_percent);
+  const billingPeriodStart = str(config.billingPeriodStart ?? config.billing_period_start);
+  const billingPeriodEnd = str(config.billingPeriodEnd ?? config.billing_period_end);
+  const periodStart = str(currentPeriod?.start) ?? billingPeriodStart;
+  const periodEnd = str(currentPeriod?.end) ?? billingPeriodEnd;
+  const rawProducts = config.productUsage ?? config.product_usage;
+  const productUsage: XaiProductUsageSummary[] = Array.isArray(rawProducts)
+    ? rawProducts.flatMap((item, index) => item && typeof item === 'object'
+      ? [{ product: readString(item, 'product') || `Product ${index + 1}`, usagePercent: num(item.usagePercent ?? item.usage_percent) }]
+      : [])
+    : [];
 
-  const monthlyLimitCents = normalizeXaiCentValue(config.monthlyLimit ?? config.monthly_limit);
-  const usedCents = normalizeXaiCentValue(config.used);
-  const prepaidBalanceCents = normalizeXaiCentValue(config.prepaidBalance ?? config.prepaid_balance);
-  const onDemandCapCents = normalizeXaiCentValue(config.onDemandCap ?? config.on_demand_cap);
-  const explicitOnDemandUsedCents = normalizeXaiCentValue(
-    config.onDemandUsed ?? config.on_demand_used
-  );
-  const billingPeriodStart =
-    normalizeStringValue(config.billingPeriodStart ?? config.billing_period_start) ?? undefined;
-  const billingPeriodEnd =
-    normalizeStringValue(config.billingPeriodEnd ?? config.billing_period_end) ?? undefined;
+  const monthlyLimitCents = cent(config.monthlyLimit ?? config.monthly_limit);
+  const usedCents = cent(config.used);
+  const prepaidBalanceCents = cent(config.prepaidBalance ?? config.prepaid_balance);
+  const onDemandCapCents = cent(config.onDemandCap ?? config.on_demand_cap);
+  const includedUsedCents = usedCents === null ? null
+    : monthlyLimitCents !== null && monthlyLimitCents > 0 ? Math.min(usedCents, monthlyLimitCents) : usedCents;
+  const onDemandUsedCents = cent(config.onDemandUsed ?? config.on_demand_used)
+    ?? (usedCents !== null && monthlyLimitCents !== null ? Math.max(0, usedCents - monthlyLimitCents) : null);
+  const usedPercent = monthlyLimitCents !== null && monthlyLimitCents > 0 && includedUsedCents !== null
+    ? (includedUsedCents / monthlyLimitCents) * 100 : null;
+  const onDemandUsedPercent = onDemandCapCents !== null && onDemandCapCents > 0 && onDemandUsedCents !== null
+    ? (onDemandUsedCents / onDemandCapCents) * 100 : null;
 
-  const includedUsedCents =
-    usedCents === null
-      ? null
-      : monthlyLimitCents !== null && monthlyLimitCents > 0
-        ? Math.min(usedCents, monthlyLimitCents)
-        : usedCents;
-  const derivedOnDemandUsedCents =
-    usedCents !== null && monthlyLimitCents !== null
-      ? Math.max(0, usedCents - monthlyLimitCents)
-      : null;
-  const onDemandUsedCents = explicitOnDemandUsedCents ?? derivedOnDemandUsedCents;
-  const usedPercent =
-    monthlyLimitCents !== null && monthlyLimitCents > 0 && includedUsedCents !== null
-      ? (includedUsedCents / monthlyLimitCents) * 100
-      : null;
-  const onDemandUsedPercent =
-    onDemandCapCents !== null && onDemandCapCents > 0 && onDemandUsedCents !== null
-      ? (onDemandUsedCents / onDemandCapCents) * 100
-      : null;
+  const hasWeekly = creditUsagePercent !== null || periodType === 'weekly' || productUsage.length > 0;
+  const hasMonthly = monthlyLimitCents !== null || usedCents !== null || (!hasWeekly && (onDemandCapCents !== null || Boolean(billingPeriodEnd)));
+  if (!hasWeekly && !hasMonthly && prepaidBalanceCents === null) return null;
 
-  const hasWeeklyData =
-    creditUsagePercent !== null || periodType === 'weekly' || productUsage.length > 0;
-  const hasMonthlyData =
-    monthlyLimitCents !== null ||
-    usedCents !== null ||
-    (!hasWeeklyData && (onDemandCapCents !== null || !!billingPeriodEnd));
-
-  if (!hasWeeklyData && !hasMonthlyData && prepaidBalanceCents === null) return null;
-
-  summary.periodType = hasWeeklyData
-    ? periodType === 'unknown'
-      ? 'weekly'
-      : periodType
-    : 'monthly';
-  summary.usagePercent = hasWeeklyData ? creditUsagePercent : usedPercent;
-  summary.periodStart = hasWeeklyData ? periodStart : billingPeriodStart;
-  summary.periodEnd = hasWeeklyData ? periodEnd : billingPeriodEnd;
-  summary.productUsage = productUsage;
-  summary.monthlyLimitCents = monthlyLimitCents;
-  summary.usedCents = usedCents;
-  summary.prepaidBalanceCents = prepaidBalanceCents;
-  summary.includedUsedCents = includedUsedCents;
-  summary.onDemandCapCents = onDemandCapCents;
-  summary.onDemandUsedCents = onDemandUsedCents;
-  summary.onDemandUsedPercent = onDemandUsedPercent;
-  summary.billingPeriodStart = hasMonthlyData ? billingPeriodStart : undefined;
-  summary.billingPeriodEnd = hasMonthlyData ? billingPeriodEnd : undefined;
-  summary.usedPercent = usedPercent;
-
-  const periodInstants = xaiPeriodInstants(summary.periodStart, summary.periodEnd);
-  summary.resetAtMs = periodInstants.resetAtMs;
-  summary.periodHours = periodInstants.periodHours;
-
-  return summary;
-}
-
-export function mergeXaiBillingSummaries(
-  primary: XaiBillingSummary | null,
-  fallback: XaiBillingSummary | null
-): XaiBillingSummary | null {
-  if (!primary) return fallback;
-  if (!fallback) return primary;
-
-  const periodSummary =
-    primary.periodType !== 'unknown'
-      ? primary
-      : fallback.periodType !== 'unknown'
-        ? fallback
-        : primary;
-  const periodStart = periodSummary.periodStart;
-  const periodEnd = periodSummary.periodEnd;
-  const periodInstants = xaiPeriodInstants(periodStart, periodEnd);
-
+  const resolvedStart = hasWeekly ? periodStart : billingPeriodStart;
+  const resolvedEnd = hasWeekly ? periodEnd : billingPeriodEnd;
   return {
     mode: 'billing',
     source: 'cli-chat-proxy',
-    periodType: periodSummary.periodType,
-    // Usage belongs to the same period as its dates; monthly spending cannot fill a weekly gap.
-    usagePercent: periodSummary.usagePercent,
-    periodStart,
-    periodEnd,
-    resetAtMs: periodInstants.resetAtMs,
-    periodHours: periodInstants.periodHours,
+    periodType: hasWeekly ? (periodType === 'unknown' ? 'weekly' : periodType) : 'monthly',
+    usagePercent: hasWeekly ? creditUsagePercent : usedPercent,
+    periodStart: resolvedStart,
+    periodEnd: resolvedEnd,
+    productUsage,
+    monthlyLimitCents,
+    usedCents,
+    prepaidBalanceCents,
+    includedUsedCents,
+    onDemandCapCents,
+    onDemandUsedCents,
+    onDemandUsedPercent,
+    billingPeriodStart: hasMonthly ? billingPeriodStart : undefined,
+    billingPeriodEnd: hasMonthly ? billingPeriodEnd : undefined,
+    usedPercent,
+    ...periodInstants(resolvedStart, resolvedEnd),
+  };
+}
+
+export function mergeXaiBillingSummaries(primary: XaiBillingSummary | null, fallback: XaiBillingSummary | null): XaiBillingSummary | null {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  const period = primary.periodType !== 'unknown' ? primary : fallback.periodType !== 'unknown' ? fallback : primary;
+  return {
+    mode: 'billing',
+    source: 'cli-chat-proxy',
+    periodType: period.periodType,
+    usagePercent: period.usagePercent,
+    periodStart: period.periodStart,
+    periodEnd: period.periodEnd,
+    ...periodInstants(period.periodStart, period.periodEnd),
     productUsage: primary.productUsage.length > 0 ? primary.productUsage : fallback.productUsage,
     monthlyLimitCents: primary.monthlyLimitCents ?? fallback.monthlyLimitCents,
     usedCents: primary.usedCents ?? fallback.usedCents,

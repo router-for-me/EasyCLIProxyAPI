@@ -1,20 +1,17 @@
-import { MessageNotice } from '../appNotice';
-import { copyTextToClipboard } from '../services/clipboard';
 import { useEffect, useState } from 'react';
 import { Check, Copy, LoaderCircle, Search, X } from 'lucide-react';
+import { MessageNotice } from '../appNotice';
 import { useI18n } from '../i18n';
+import { copyTextToClipboard } from '../services/clipboard';
 import { managementApi } from '../services/managementApi';
 import { oauthModelsFromPayload, type OAuthModelDefinition } from '../services/oauthModels';
 import { Dialog } from './Dialog';
 
-type AuthFileModelsDialogProps = {
+export function AuthFileModelsDialog({ name, displayName = name, onClose }: {
   name: string;
-  /** Privacy-masked name for display; `name` stays the request key. */
   displayName?: string;
   onClose: () => void;
-};
-
-export function AuthFileModelsDialog({ name, displayName = name, onClose }: AuthFileModelsDialogProps) {
+}) {
   const { t } = useI18n();
   const [models, setModels] = useState<OAuthModelDefinition[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,22 +26,15 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
     setError('');
     void managementApi.get('/credentials/models', { name })
       .then((payload) => { if (!cancelled) setModels(oauthModelsFromPayload(payload)); })
-      .catch((requestError: unknown) => { if (!cancelled) setError(String(requestError)); })
+      .catch((e: unknown) => { if (!cancelled) setError(String(e)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [name]);
 
   const query = search.trim().toLowerCase();
-  const visibleModels = models.filter((model) =>
-    [model.id, model.displayName ?? ''].join(' ').toLowerCase().includes(query),
-  );
+  const visibleModels = models.filter((m) => `${m.id} ${m.displayName ?? ''}`.toLowerCase().includes(query));
   const copyModel = async (id: string) => {
-    try {
-      await copyTextToClipboard(id);
-      setCopied(id);
-    } catch (copyError) {
-      setError(String(copyError));
-    }
+    try { await copyTextToClipboard(id); setCopied(id); } catch (e) { setError(String(e)); }
   };
 
   return (
@@ -59,7 +49,7 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
       </div>
       <div className="model-discovery-search search-control" data-size="default">
         <Search size={16} aria-hidden="true" />
-        <input autoFocus value={search} onChange={(event) => setSearch(event.currentTarget.value)} placeholder={t('authFiles.models.search')} />
+        <input autoFocus value={search} onChange={(e) => setSearch(e.currentTarget.value)} placeholder={t('authFiles.models.search')} />
       </div>
       <div className="surface-section model-discovery-content">
         {loading ? (
@@ -67,14 +57,14 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
         ) : (
           <div className="model-discovery-results">
             <MessageNotice message={error} onDismiss={() => setError('')} />
-            {visibleModels.length === 0 ? (
+            {!visibleModels.length ? (
               <div className="model-discovery-message">{t(models.length ? 'authFiles.models.noMatch' : 'authFiles.models.viewEmpty')}</div>
             ) : (
               <div className="model-discovery-list">
-                {visibleModels.map((model) => (
-                  <button type="button" className="model-discovery-row auth-model-view-row" key={model.id} onClick={() => void copyModel(model.id)} title={t('authFiles.models.copyModel')}>
-                    <span><strong title={model.id}>{model.id}</strong>{model.displayName ? <small title={model.displayName}>{model.displayName}</small> : null}</span>
-                    {copied === model.id ? <Check size={16} /> : <Copy size={16} />}
+                {visibleModels.map((m) => (
+                  <button type="button" className="model-discovery-row auth-model-view-row" key={m.id} onClick={() => void copyModel(m.id)} title={t('authFiles.models.copyModel')}>
+                    <span><strong title={m.id}>{m.id}</strong>{m.displayName ? <small title={m.displayName}>{m.displayName}</small> : null}</span>
+                    {copied === m.id ? <Check size={16} /> : <Copy size={16} />}
                   </button>
                 ))}
               </div>
