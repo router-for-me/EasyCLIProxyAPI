@@ -1,11 +1,5 @@
 {
   "config_management": {
-    "title": "Configurações avançadas",
-    "meta_fields": "{{count}} configurações",
-    "meta_dirty": "{{count}} não salvas",
-    "meta_dirty_source": "Edições no código-fonte não salvas",
-    "meta_errors": "{{count}} erros de validação",
-    "meta_synced": "Sincronizado",
     "actions": {
       "discard": "Descartar alterações",
       "save": "Salvar alterações"
@@ -19,29 +13,12 @@
     "reload": "Recarregar",
     "reload_confirm_message": "Recarregar descarta as alterações não salvas. Deseja continuar?",
     "save": "Salvar",
-    "status_loading": "Carregando configuração...",
-    "status_loading_short": "Carregando",
     "status_loaded": "Configuração carregada",
-    "status_loaded_short": "Carregada",
     "status_dirty": "Alterações não salvas",
     "status_dirty_short": "Não salvo",
-    "status_disconnected": "Conecte-se ao servidor para carregar a configuração",
-    "status_disconnected_short": "Desconectado",
-    "status_load_failed": "Falha ao carregar",
-    "status_load_failed_short": "Falhou",
-    "status_saving": "Salvando configuração...",
-    "status_saving_short": "Salvando",
     "save_success": "Configuração salva com sucesso",
     "visual_mode_unavailable": "O editor visual fica indisponível até a sintaxe YAML ser corrigida",
-    "visual_mode_unavailable_short": "Problema no YAML",
-    "validation_blocked_short": "Corrija os erros",
     "visual_mode_unavailable_detail": "O editor visual está indisponível porque a configuração contém YAML inválido: {{message}}",
-    "visual_mode_save_blocked": "Não é possível salvar pelo modo visual até a sintaxe YAML ser corrigida",
-    "source_changes_before_visual": "Salve ou descarte as edições não salvas do código-fonte antes de mudar para o modo visual.",
-    "precise_save_incomplete": "O salvamento preciso não terminou; algumas alterações podem já ter sido aplicadas. Seu rascunho foi mantido. Salve de novo para revisar as diferenças restantes no servidor.",
-    "concurrent_list_conflict": "A lista {{path}} do servidor mudou depois da base do seu rascunho. O salvamento foi bloqueado para não sobrescrever essas alterações. Seu rascunho foi mantido; anote suas edições, recarregue a configuração e concilie as diferenças.",
-    "precise_save_recovery_required": "Não foi possível ler de volta o resultado do salvamento. A edição está pausada. Salve de novo para recuperar a base do rascunho ou recarregue a configuração.",
-    "visual_mode_latest_yaml_invalid": "A configuração mais recente do servidor contém YAML inválido. Revise-a no modo código-fonte antes de salvar as alterações visuais: {{message}}",
     "editor_placeholder": "chave: valor",
     "search_placeholder": "Buscar na configuração...",
     "search_button": "Buscar",
@@ -50,8 +27,7 @@
     "search_next": "Próximo",
     "diff": {
       "title": "Revisar alterações",
-      "confirm": "Confirmar salvamento",
-      "no_changes": "Nenhuma alteração detectada"
+      "confirm": "Confirmar salvamento"
     },
     "visual": {
       "serverExtras": {
@@ -331,7 +307,6 @@
         "network": {
           "title": "Configuração de rede",
           "proxy_url": "URL do proxy",
-          "proxy_url_sponsor_hint": "Não tem um proxy adequado?",
           "request_retry": "Número de novas tentativas",
           "max_retry_credentials": "Máximo de credenciais nas novas tentativas",
           "max_retry_credentials_hint": "Deixe em branco para não definir. Use 0 ou um inteiro negativo para tentar todas as credenciais disponíveis.",
@@ -390,7 +365,6 @@
         "name_label": "Nome / descrição",
         "name_placeholder": "Por exemplo: notebook da Ana",
         "name_hint": "Os nomes são salvos à parte para a instância selecionada e não entram no YAML. Limpe o campo para remover o nome.",
-        "name_save_error": "Não foi possível salvar o nome no armazenamento do navegador. Verifique as configurações de armazenamento do navegador.",
         "input_hint": "As alterações valem depois de salvar a configuração. As chaves dos provedores são gerenciadas à parte.",
         "error_empty": "Insira uma chave de API",
         "error_invalid": "A chave de API contém caracteres inválidos",

@@ -1,49 +1,28 @@
 import { memo, useContext, useId, useMemo, useState } from 'react';
 import { useTranslation } from '../../translation';
-import { Button } from '../../primitives';
-import { Input } from '../../primitives';
-import { Modal } from '../../primitives';
-import { FieldLabel } from '../../primitives';
-import { copyToClipboard } from '../../utilities';
+import { Button, FieldLabel, Input, Modal } from '../../primitives';
+import { copyToClipboard, isValidApiKeyCharset, maskApiKey } from '../../utilities';
 import { makeClientId } from '../../visualConfig';
 import { generateSecureApiKey } from '../../apiKey';
-import { maskApiKey } from '../../utilities';
-import { isValidApiKeyCharset } from '../../utilities';
 import { ApiKeyStrengthMeter } from './ApiKeyStrengthMeter';
 import { KeyRemarksContext } from '../../keyRemarks';
 import styles from './Blocks.module.scss';
 
-interface ApiKeysCardEditorProps {
-  value: string;
-  disabled?: boolean;
-  onChange: (nextValue: string) => void;
-}
+const K = (key: string) => `config_management.visual.api_keys.${key}`;
 
 export const ApiKeysCardEditor = memo(function ApiKeysCardEditor({
-  value,
-  disabled,
-  onChange,
-}: ApiKeysCardEditorProps) {
+  value, disabled, onChange,
+}: { value: string; disabled?: boolean; onChange: (nextValue: string) => void }) {
   const remarks = useContext(KeyRemarksContext);
-  const [nameValue, setNameValue] = useState('');
   const { t } = useTranslation();
+  const [nameValue, setNameValue] = useState('');
   const [copyStatus, setCopyStatus] = useState('');
-  const apiKeys = useMemo(
-    () =>
-      value
-        .split('\n')
-        .map((key) => key.trim())
-        .filter(Boolean),
-    [value]
-  );
+  const apiKeys = useMemo(() => value.split('\n').map((k) => k.trim()).filter(Boolean), [value]);
   const [apiKeyIds, setApiKeyIds] = useState(() => apiKeys.map(() => makeClientId()));
   const renderApiKeyIds = useMemo(() => {
     if (apiKeyIds.length === apiKeys.length) return apiKeyIds;
     if (apiKeyIds.length > apiKeys.length) return apiKeyIds.slice(0, apiKeys.length);
-    return [
-      ...apiKeyIds,
-      ...Array.from({ length: apiKeys.length - apiKeyIds.length }, () => makeClientId()),
-    ];
+    return [...apiKeyIds, ...Array.from({ length: apiKeys.length - apiKeyIds.length }, () => makeClientId())];
   }, [apiKeyIds, apiKeys.length]);
 
   const apiKeyInputId = useId();
@@ -54,64 +33,33 @@ export const ApiKeysCardEditor = memo(function ApiKeysCardEditor({
   const [inputValue, setInputValue] = useState('');
   const [formError, setFormError] = useState('');
 
-  const openAddModal = () => {
-    setNameValue('');
-    setEditingApiKeyId(null);
-    setInputValue('');
-    setFormError('');
-    setModalOpen(true);
-  };
-
-  const openEditModal = (apiKeyId: string) => {
-    const editingIndex = renderApiKeyIds.findIndex((id) => id === apiKeyId);
-    setNameValue(remarks?.get(apiKeys[editingIndex]) ?? '');
+  const openModal = (apiKeyId: string | null) => {
+    const idx = apiKeyId ? renderApiKeyIds.indexOf(apiKeyId) : -1;
     setEditingApiKeyId(apiKeyId);
-    setInputValue(apiKeys[editingIndex] ?? '');
+    setInputValue(idx >= 0 ? (apiKeys[idx] ?? '') : '');
+    setNameValue(idx >= 0 ? (remarks?.get(apiKeys[idx]) ?? '') : '');
     setFormError('');
     setModalOpen(true);
   };
-
-  const closeModal = () => {
-    setModalOpen(false);
-    setInputValue('');
-    setEditingApiKeyId(null);
-    setFormError('');
-  };
-
-  const updateApiKeys = (nextKeys: string[]) => {
-    onChange(nextKeys.join('\n'));
-  };
+  const closeModal = () => { setModalOpen(false); setInputValue(''); setEditingApiKeyId(null); setFormError(''); };
 
   const handleDelete = (apiKeyId: string) => {
-    const index = renderApiKeyIds.findIndex((id) => id === apiKeyId);
-    if (index < 0) return;
+    const idx = renderApiKeyIds.indexOf(apiKeyId);
+    if (idx < 0) return;
     setApiKeyIds(renderApiKeyIds.filter((id) => id !== apiKeyId));
-    updateApiKeys(apiKeys.filter((_, i) => i !== index));
+    onChange(apiKeys.filter((_, i) => i !== idx).join('\n'));
   };
 
   const handleSave = () => {
     const trimmed = inputValue.trim();
-    if (!trimmed) {
-      setFormError(t('config_management.visual.api_keys.error_empty'));
-      return;
-    }
-    if (!isValidApiKeyCharset(trimmed)) {
-      setFormError(t('config_management.visual.api_keys.error_invalid'));
-      return;
-    }
-
-    const editingIndex = editingApiKeyId
-      ? renderApiKeyIds.findIndex((id) => id === editingApiKeyId)
-      : -1;
-    const nextKeys =
-      editingApiKeyId === null
-        ? [...apiKeys, trimmed]
-        : apiKeys.map((key, idx) => (idx === editingIndex ? trimmed : key));
+    if (!trimmed) { setFormError(t(K('error_empty'))); return; }
+    if (!isValidApiKeyCharset(trimmed)) { setFormError(t(K('error_invalid'))); return; }
+    const idx = editingApiKeyId ? renderApiKeyIds.indexOf(editingApiKeyId) : -1;
+    const nextKeys = editingApiKeyId === null ? [...apiKeys, trimmed] : apiKeys.map((k, i) => (i === idx ? trimmed : k));
     if (nameValue.trim() !== (remarks?.get(trimmed) ?? '')) remarks?.set(trimmed, nameValue.trim());
-    if (editingApiKeyId === null) {
-      setApiKeyIds([...renderApiKeyIds, makeClientId()]);
-    }
-    if (nextKeys.join('\n') !== apiKeys.join('\n')) updateApiKeys(nextKeys);
+    if (editingApiKeyId === null) setApiKeyIds([...renderApiKeyIds, makeClientId()]);
+    const joined = nextKeys.join('\n');
+    if (joined !== apiKeys.join('\n')) onChange(joined);
     closeModal();
   };
 
@@ -120,131 +68,64 @@ export const ApiKeysCardEditor = memo(function ApiKeysCardEditor({
     setCopyStatus(t(copied ? 'notification.link_copied' : 'notification.copy_failed'));
   };
 
-  const handleGenerate = () => {
-    setInputValue(generateSecureApiKey());
-    setFormError('');
-  };
-
   return (
     <div className={styles.apiKeys}>
       <span role="status" className="visually-hidden-focusable">{copyStatus}</span>
       <div className={styles.apiKeysHeader}>
-        <span className={styles.apiKeysTitle}>{t('config_management.visual.api_keys.label')}</span>
-        <Button size="sm" onClick={openAddModal} disabled={disabled}>
-          {t('config_management.visual.api_keys.add')}
-        </Button>
+        <span className={styles.apiKeysTitle}>{t(K('label'))}</span>
+        <Button size="sm" onClick={() => openModal(null)} disabled={disabled}>{t(K('add'))}</Button>
       </div>
-
       {apiKeys.length === 0 ? (
-        <div className={styles.emptyState}>{t('config_management.visual.api_keys.empty')}</div>
+        <div className={styles.emptyState}>{t(K('empty'))}</div>
       ) : (
         <ol className={styles.apiKeyList}>
           {apiKeys.map((key, index) => (
             <li key={renderApiKeyIds[index] ?? `${key}-${index}`} className={styles.apiKeyRow}>
               <span className={styles.apiKeyIndex}>#{index + 1}</span>
               <span className={styles.apiKeyMeta}>
-                <span className={styles.apiKeyName}>
-                  {remarks?.get(key) ||
-                    t('config_management.visual.api_keys.input_label')}
-                </span>
+                <span className={styles.apiKeyName}>{remarks?.get(key) || t(K('input_label'))}</span>
                 <span className={styles.apiKeyValue}>{maskApiKey(String(key || ''))}</span>
               </span>
               <span className={styles.apiKeyActions}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleCopy(key)}
-                  disabled={disabled}
-                >
-                  {t('common.copy')}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => openEditModal(renderApiKeyIds[index] ?? '')}
-                  disabled={disabled}
-                >
-                  {t('config_management.visual.common.edit')}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className={styles.apiKeyDelete}
-                  onClick={() => handleDelete(renderApiKeyIds[index] ?? '')}
-                  disabled={disabled}
-                >
-                  {t('config_management.visual.common.delete')}
-                </Button>
+                <Button variant="ghost" size="sm" onClick={() => handleCopy(key)} disabled={disabled}>{t('common.copy')}</Button>
+                <Button variant="ghost" size="sm" onClick={() => openModal(renderApiKeyIds[index] ?? '')} disabled={disabled}>{t('config_management.visual.common.edit')}</Button>
+                <Button variant="ghost" size="sm" className={styles.apiKeyDelete} onClick={() => handleDelete(renderApiKeyIds[index] ?? '')} disabled={disabled}>{t('config_management.visual.common.delete')}</Button>
               </span>
             </li>
           ))}
         </ol>
       )}
-
       <Modal
         open={modalOpen}
         onClose={closeModal}
-        title={
-          editingApiKeyId !== null
-            ? t('config_management.visual.api_keys.edit_title')
-            : t('config_management.visual.api_keys.add_title')
-        }
+        title={t(K(editingApiKeyId !== null ? 'edit_title' : 'add_title'))}
         footer={
           <>
-            <Button variant="secondary" onClick={closeModal} disabled={disabled}>
-              {t('config_management.visual.common.cancel')}
-            </Button>
-            <Button onClick={handleSave} disabled={disabled}>
-              {editingApiKeyId !== null
-                ? t('config_management.visual.common.update')
-                : t('config_management.visual.common.add')}
-            </Button>
+            <Button variant="secondary" onClick={closeModal} disabled={disabled}>{t('config_management.visual.common.cancel')}</Button>
+            <Button onClick={handleSave} disabled={disabled}>{t(`config_management.visual.common.${editingApiKeyId !== null ? 'update' : 'add'}`)}</Button>
           </>
         }
       >
-        {/* 两条说明都收进标签后的 InfoTip，并以视觉隐藏副本留给 aria-describedby。 */}
-        <Input
-          label={t('config_management.visual.api_keys.name_label')}
-          hint={t('config_management.visual.api_keys.name_hint')}
-          value={nameValue}
-          onChange={(event) => setNameValue(event.target.value)}
-          placeholder={t('config_management.visual.api_keys.name_placeholder')}
-          disabled={disabled}
-        />
+        <Input label={t(K('name_label'))} hint={t(K('name_hint'))} value={nameValue} onChange={(e) => setNameValue(e.target.value)} placeholder={t(K('name_placeholder'))} disabled={disabled} />
         <div className="form-group">
-          <FieldLabel
-            htmlFor={apiKeyInputId}
-            label={t('config_management.visual.api_keys.input_label')}
-            hint={t('config_management.visual.api_keys.input_hint')}
-            hintId={apiKeyHintId}
-          />
+          <FieldLabel htmlFor={apiKeyInputId} label={t(K('input_label'))} hint={t(K('input_hint'))} hintId={apiKeyHintId} />
           <div className={styles.apiKeyModalInputRow}>
             <input
               id={apiKeyInputId}
               className="input"
-              placeholder={t('config_management.visual.api_keys.input_placeholder')}
+              placeholder={t(K('input_placeholder'))}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               disabled={disabled}
               aria-describedby={formError ? `${apiKeyErrorId} ${apiKeyHintId}` : apiKeyHintId}
               aria-invalid={Boolean(formError)}
             />
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleGenerate}
-              disabled={disabled}
-            >
-              {t('config_management.visual.api_keys.generate')}
+            <Button type="button" variant="secondary" size="sm" onClick={() => { setInputValue(generateSecureApiKey()); setFormError(''); }} disabled={disabled}>
+              {t(K('generate'))}
             </Button>
           </div>
           <ApiKeyStrengthMeter value={inputValue} />
-          {formError && (
-            <div id={apiKeyErrorId} className="error-box">
-              {formError}
-            </div>
-          )}
+          {formError && <div id={apiKeyErrorId} className="error-box">{formError}</div>}
         </div>
       </Modal>
     </div>
