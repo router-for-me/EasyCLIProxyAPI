@@ -436,37 +436,7 @@ fn editable(path: &[String]) -> bool {
     field_kind(path).is_some() || dynamic_root(path).is_some()
 }
 fn duration_nanos(value: &str) -> Option<i64> {
-    if matches!(value, "0" | "+0" | "-0") {
-        return Some(0);
-    }
-    static PART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)").unwrap()
-    });
-    let text = value.strip_prefix(['+', '-']).unwrap_or(value);
-    if text.is_empty() {
-        return None;
-    }
-    let mut end = 0;
-    let mut nanos = 0.0_f64;
-    for part in PART.captures_iter(text) {
-        let matched = part.get(0).unwrap();
-        if matched.start() != end {
-            return None;
-        }
-        let scale = match &part[2] {
-            "ns" => 1.0,
-            "us" | "µs" | "μs" => 1e3,
-            "ms" => 1e6,
-            "s" => 1e9,
-            "m" => 60e9,
-            "h" => 3600e9,
-            _ => unreachable!(),
-        };
-        nanos += part[1].parse::<f64>().unwrap_or(f64::INFINITY) * scale;
-        end = matched.end();
-    }
-    (end == text.len() && nanos < i64::MAX as f64)
-        .then(|| (nanos as i64) * if value.starts_with('-') { -1 } else { 1 })
+    parse_go_duration_nanos(value)
 }
 fn valid_ice_url(value: &str) -> bool {
     let Some((scheme, address)) = value.split_once(':') else {
@@ -482,69 +452,41 @@ fn valid_ice_url(value: &str) -> bool {
         url.host_str().is_some() && url.path().is_empty() && url.fragment().is_none()
     })
 }
+fn opt_fields_match(obj: &serde_json::Map<String, Json>, fields: &[&str], pred: impl Fn(&Json) -> bool) -> bool {
+    fields.iter().all(|f| obj.get(*f).is_none_or(&pred))
+}
+fn is_str_array(v: &Json) -> bool {
+    v.as_array().is_some_and(|a| a.iter().all(Json::is_string))
+}
+fn is_obj_array(v: &Json) -> bool {
+    v.as_array().is_some_and(|a| a.iter().all(Json::is_object))
+}
+fn nonempty_str_field(v: &Json, key: &str) -> bool {
+    v.get(key).and_then(Json::as_str).is_some_and(|s| !s.trim().is_empty())
+}
 fn validate_payload_rule(kind: &str, rule: &Json) -> bool {
-    let Some(models) = rule.get("models").and_then(Json::as_array) else {
+    let Some(models) = rule.get("models").and_then(Json::as_array).filter(|m| !m.is_empty()) else {
         return false;
     };
-    if models.is_empty() {
-        return false;
-    }
     for model in models {
-        if !model
-            .get("name")
-            .and_then(Json::as_str)
-            .is_some_and(|name| !name.trim().is_empty())
+        let Some(obj) = model.as_object() else { return false; };
+        if !nonempty_str_field(model, "name")
+            || !opt_fields_match(obj, &["protocol", "from-protocol"], Json::is_string)
+            || !opt_fields_match(obj, &["headers"], |v| v.as_object().is_some_and(|h| h.values().all(Json::is_string)))
+            || !opt_fields_match(obj, &["match", "not-match"], is_obj_array)
+            || !opt_fields_match(obj, &["exist", "not-exist"], is_str_array)
         {
             return false;
         }
-        for field in ["protocol", "from-protocol"] {
-            if model.get(field).is_some_and(|value| !value.is_string()) {
-                return false;
-            }
-        }
-        if model.get("headers").is_some_and(|value| {
-            !value
-                .as_object()
-                .is_some_and(|headers| headers.values().all(Json::is_string))
-        }) {
-            return false;
-        }
-        for field in ["match", "not-match"] {
-            if model.get(field).is_some_and(|value| {
-                !value
-                    .as_array()
-                    .is_some_and(|values| values.iter().all(Json::is_object))
-            }) {
-                return false;
-            }
-        }
-        for field in ["exist", "not-exist"] {
-            if model.get(field).is_some_and(|value| {
-                !value
-                    .as_array()
-                    .is_some_and(|values| values.iter().all(Json::is_string))
-            }) {
-                return false;
-            }
-        }
     }
     if kind == "filter" {
-        return rule
-            .get("params")
-            .and_then(Json::as_array)
-            .is_some_and(|params| params.iter().all(Json::is_string));
+        return rule.get("params").is_some_and(is_str_array);
     }
     let Some(params) = rule.get("params").and_then(Json::as_object) else {
         return false;
     };
-    if kind.ends_with("-raw") {
-        return params.values().all(|value| {
-            value
-                .as_str()
-                .is_none_or(|text| serde_json::from_str::<Json>(text).is_ok())
-        });
-    }
-    true
+    !kind.ends_with("-raw")
+        || params.values().all(|v| v.as_str().is_none_or(|t| serde_json::from_str::<Json>(t).is_ok()))
 }
 fn validate_string(path: &[String], value: &str) -> bool {
     if value.chars().any(char::is_control) {
@@ -887,62 +829,6 @@ fn validate_value(path: &[String], value: &Json, before: &Json) -> Result<(), St
     Ok(())
 }
 
-fn remove_yaml_path(mapping: &yaml_edit::Mapping, path: &[String]) {
-    if let Some((key, rest)) = path.split_first() {
-        if rest.is_empty() {
-            mapping.remove(key.as_str());
-        } else if let Some(node) = mapping.get(key.as_str()) {
-            if let Some(child) = node.as_mapping() {
-                remove_yaml_path(&child, rest);
-            }
-        }
-    }
-}
-
-fn render_patch(
-    content: &str,
-    original: &serde_norway::Value,
-    updated: &serde_norway::Value,
-) -> Result<String, String> {
-    fn deletions(
-        before: &serde_norway::Value,
-        after: &serde_norway::Value,
-        path: &mut Vec<String>,
-        result: &mut Vec<Vec<String>>,
-    ) {
-        if let (Some(before), Some(after)) = (before.as_mapping(), after.as_mapping()) {
-            for (key, value) in before {
-                if let Some(key) = key.as_str() {
-                    path.push(key.into());
-                    if let Some(next) = after.get(yaml_key(key)) {
-                        deletions(value, next, path, result);
-                    } else {
-                        result.push(path.clone());
-                    }
-                    path.pop();
-                }
-            }
-        }
-    }
-    let mut removed = Vec::new();
-    deletions(original, updated, &mut Vec::new(), &mut removed);
-    if removed.is_empty() {
-        return render_yaml_value_changes(content, original, updated);
-    }
-    let file = content
-        .parse::<yaml_edit::YamlFile>()
-        .map_err(|error| error.to_string())?;
-    let root = file
-        .document()
-        .and_then(|document| document.as_mapping())
-        .ok_or("Configuration root must be a mapping")?;
-    for path in removed {
-        remove_yaml_path(&root, &path);
-    }
-    let prepared = file.to_string();
-    let before = serde_norway::from_str(&prepared).map_err(|error| error.to_string())?;
-    render_yaml_value_changes(&prepared, &before, updated)
-}
 
 pub(crate) fn prepare_extended_patch(
     content: &str,
@@ -1095,19 +981,21 @@ pub(crate) fn prepare_extended_patch(
         };
         set(updated, target, Some(value.clone()))
     }
+    let mappings: Vec<(Vec<String>, Vec<String>)> = PATHS
+        .iter()
+        .map(|(native, legacy)| (parts(native), parts(legacy)))
+        .chain(
+            ["enable-apply-patch", "optimize-multi-agent-v2"].into_iter().map(|field| {
+                (
+                    parts(&format!("client/codex/{field}")),
+                    parts(&format!("oauth/providers/codex/{field}")),
+                )
+            }),
+        )
+        .collect();
     for change in changes {
         if at(&before, &change.path) == at(&native, &change.path) {
             continue;
-        }
-        let mut mappings: Vec<(Vec<String>, Vec<String>)> = PATHS
-            .iter()
-            .map(|(native, legacy)| (parts(native), parts(legacy)))
-            .collect();
-        for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
-            mappings.push((
-                parts(&format!("client/codex/{field}")),
-                parts(&format!("oauth/providers/codex/{field}")),
-            ));
         }
         let mut removals = vec![change.path.clone()];
         for (canonical, legacy) in &mappings {
@@ -1149,7 +1037,7 @@ pub(crate) fn prepare_extended_patch(
         }
     }
     let updated = serde_norway::to_value(updated).map_err(|error| error.to_string())?;
-    let rendered = render_patch(content, &original, &updated)?;
+    let rendered = render_yaml_value_changes_with_deletions(content, &original, &updated)?;
     let config = extended_config_view(&updated)?;
     for change in changes {
         if at(&config, &change.path) != at(&native, &change.path) {

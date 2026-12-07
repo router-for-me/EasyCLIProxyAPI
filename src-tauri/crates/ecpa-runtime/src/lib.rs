@@ -18,6 +18,7 @@ pub use fs_utils::{
 };
 #[cfg(windows)]
 pub use fs_utils::retry_windows_file_replace;
+pub use ecpa_macros::rpc_routes;
 pub use runtime::{
     async_runtime, default_app_data_dir, get_runtime_capabilities, resolve_home_dir, AppEvent,
     AppHandle, AppPaths, HostPlatform, NullHostPlatform, OpenUrlOutcome, ReexecRequest, RpcFuture,

@@ -181,28 +181,17 @@ pub fn resolve_api_access_remark(
         return Ok(String::new());
     }
 
-    if let Some(remark) = api_key_hashes.iter().find_map(|hash| {
-        config
-            .api_access_remarks
-            .iter()
-            .find(|entry| {
-                entry.provider_section == query.provider_section
+    for section_filter in [Some(query.provider_section.as_str()), None] {
+        if let Some(remark) = api_key_hashes.iter().find_map(|hash| {
+            config.api_access_remarks.iter().find(|entry| {
+                section_filter.is_none_or(|s| entry.provider_section == s)
                     && entry.api_key_hash == *hash
                     && !entry.remark.trim().is_empty()
             })
             .map(|entry| entry.remark.clone())
-    }) {
-        return Ok(remark);
-    }
-
-    if let Some(remark) = api_key_hashes.iter().find_map(|hash| {
-        config
-            .api_access_remarks
-            .iter()
-            .find(|entry| entry.api_key_hash == *hash && !entry.remark.trim().is_empty())
-            .map(|entry| entry.remark.clone())
-    }) {
-        return Ok(remark);
+        }) {
+            return Ok(remark);
+        }
     }
 
     Ok(String::new())
@@ -268,39 +257,22 @@ pub(crate) fn apply_api_access_remark_update(
         .filter(|entry| entry.provider_section == provider_section && !entry.record_hash.is_empty())
         .map(|entry| entry.record_hash.clone())
         .collect::<HashSet<_>>();
-    for (record_hash, api_key_hashes) in next_records {
+    for (record_hash, api_key_hashes, entry_remark) in next_records
+        .into_iter()
+        .map(|(h, keys)| (h, keys, remark.clone()))
+        .chain(legacy_migrations)
+    {
         if !inserted_record_hashes.insert(record_hash.clone()) {
             continue;
         }
-        config
-            .api_access_remarks
-            .extend(
-                api_key_hashes
-                    .into_iter()
-                    .map(|api_key_hash| GuiApiAccessRemark {
-                        provider_section: provider_section.clone(),
-                        api_key_hash,
-                        record_hash: record_hash.clone(),
-                        remark: remark.clone(),
-                    }),
-            );
-    }
-    for (record_hash, api_key_hashes, legacy_remark) in legacy_migrations {
-        if !inserted_record_hashes.insert(record_hash.clone()) {
-            continue;
-        }
-        config
-            .api_access_remarks
-            .extend(
-                api_key_hashes
-                    .into_iter()
-                    .map(|api_key_hash| GuiApiAccessRemark {
-                        provider_section: provider_section.clone(),
-                        api_key_hash,
-                        record_hash: record_hash.clone(),
-                        remark: legacy_remark.clone(),
-                    }),
-            );
+        config.api_access_remarks.extend(api_key_hashes.into_iter().map(|api_key_hash| {
+            GuiApiAccessRemark {
+                provider_section: provider_section.clone(),
+                api_key_hash,
+                record_hash: record_hash.clone(),
+                remark: entry_remark.clone(),
+            }
+        }));
     }
     Ok(())
 }

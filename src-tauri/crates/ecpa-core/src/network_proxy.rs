@@ -188,6 +188,7 @@ fn desktop_setting(program: &str, args: &[&str]) -> Result<String, String> {
         .spawn()
         .map_err(|_| format!("Unable to run {program} to read system proxy"))?;
     let deadline = std::time::Instant::now() + Duration::from_millis(400);
+    let mut poll_ms = 2_u64;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -200,7 +201,8 @@ fn desktop_setting(program: &str, args: &[&str]) -> Result<String, String> {
                 return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
             }
             Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20))
+                std::thread::sleep(Duration::from_millis(poll_ms));
+                poll_ms = (poll_ms * 2).min(20);
             }
             _ => {
                 let _ = child.kill();
@@ -215,9 +217,7 @@ fn desktop_setting(program: &str, args: &[&str]) -> Result<String, String> {
 fn detect_system_proxy() -> Result<String, String> {
     if let Ok(output) = desktop_setting("/usr/sbin/scutil", &["--proxy"]) {
         if let Ok(url) = parse_macos_proxy(&output) {
-            if !url.is_empty() {
-                return Ok(url);
-            }
+            return Ok(if url.is_empty() { env_proxy().unwrap_or_default() } else { url });
         }
     }
     if let Ok(url) = macos_networksetup_proxy() {
@@ -388,6 +388,9 @@ fn gnome_system_proxy() -> Result<Option<String>, String> {
     let Ok(mode) = get("org.gnome.system.proxy", "mode") else {
         return Ok(None);
     };
+    if desktop_scalar(&mode) != "manual" {
+        return Ok(Some(String::new()));
+    }
     let https_host = get("org.gnome.system.proxy.https", "host").unwrap_or_default();
     let https_port = get("org.gnome.system.proxy.https", "port").unwrap_or_default();
     let http_host = get("org.gnome.system.proxy.http", "host").unwrap_or_default();
@@ -430,8 +433,14 @@ fn kde_config(key: &str) -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 fn kde_system_proxy() -> Result<Option<String>, String> {
+    let proxy_type = kde_config("ProxyType")?;
+    match desktop_scalar(&proxy_type).as_str() {
+        "0" | "" | "2" | "3" => return Ok(Some(String::new())),
+        "4" => return Ok(None),
+        _ => {}
+    }
     parse_kde_proxy(
-        &kde_config("ProxyType")?,
+        &proxy_type,
         &kde_config("httpsProxy").unwrap_or_default(),
         &kde_config("httpProxy").unwrap_or_default(),
         &kde_config("socksProxy").unwrap_or_default(),
@@ -559,6 +568,7 @@ fn commit(
 }
 
 pub(crate) fn refresh(state: &GuiConfigState) -> Result<(), String> {
+    clear_last_verified_sync();
     apply(state).map(|_| ())
 }
 
@@ -567,6 +577,7 @@ pub(crate) fn set_proxy(
     proxy_url: String,
     proxy_override: Option<bool>,
 ) -> Result<GuiConfigFile, String> {
+    clear_last_verified_sync();
     let proxy_override = proxy_override.unwrap_or_else(|| !proxy_url.trim().is_empty());
     let proxy_url = if proxy_override {
         normalize_optional_proxy_url(&proxy_url)?
@@ -636,19 +647,66 @@ pub(crate) async fn verify_core_proxy(config: &GuiConfigFile) -> Result<(), Stri
 }
 
 static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static LAST_VERIFIED_SYNC: std::sync::Mutex<Option<(Option<u32>, String)>> =
+    std::sync::Mutex::new(None);
+
+fn clear_last_verified_sync() {
+    if let Ok(mut guard) = LAST_VERIFIED_SYNC.lock() {
+        *guard = None;
+    }
+}
 
 async fn synchronize(app: &crate::runtime::AppHandle, require_core: bool) -> Result<(), String> {
     let _guard = SYNC_LOCK.lock().await;
     // Keep the existing process check active even if proxy synchronization fails.
-    let core_running = require_core || app.state::<CoreProcessState>().managed_pid().is_some();
+    let managed_pid = app.state::<CoreProcessState>().managed_pid();
+    let core_running = require_core || managed_pid.is_some();
     let work_app = app.clone();
-    let config = crate::runtime::async_runtime::spawn_blocking(move || {
-        apply(work_app.state::<GuiConfigState>().inner())
+    let (config, skipped) = crate::runtime::async_runtime::spawn_blocking(move || {
+        let state = work_app.state::<GuiConfigState>();
+        let snapshot = state
+            .inner
+            .lock()
+            .map_err(|_| "Proxy configuration lock is poisoned".to_string())?
+            .clone();
+        let next_proxy = if snapshot.proxy_override {
+            snapshot.proxy_url.clone()
+        } else {
+            detect()
+        };
+        if !require_core && next_proxy == snapshot.proxy_url {
+            if let Ok(guard) = LAST_VERIFIED_SYNC.lock() {
+                if guard
+                    .as_ref()
+                    .is_some_and(|(pid, url)| *pid == managed_pid && *url == next_proxy)
+                {
+                    return Ok((snapshot, true));
+                }
+            }
+        }
+        let mut current = state
+            .inner
+            .lock()
+            .map_err(|_| "Proxy configuration lock is poisoned".to_string())?;
+        let mut next = current.clone();
+        next.proxy_url = if next.proxy_override {
+            next.proxy_url.clone()
+        } else {
+            next_proxy
+        };
+        commit(&mut current, next, patch_core_proxy_url, write_gui_config)?;
+        Ok::<_, String>((current.clone(), false))
     })
     .await
     .map_err(|e| e.to_string())??;
+    if skipped {
+        return Ok(());
+    }
     if core_running {
         verify_core_proxy(&config).await?;
+    }
+    if let Ok(mut guard) = LAST_VERIFIED_SYNC.lock() {
+        *guard = Some((managed_pid, config.proxy_url));
     }
     Ok(())
 }

@@ -285,6 +285,18 @@ pub fn linux_terminal_definitions() -> &'static [(
 }
 
 pub fn available_agent_terminals() -> Vec<AgentTerminalOption> {
+    type TerminalCacheEntry = (Option<std::ffi::OsString>, std::time::Instant, Vec<AgentTerminalOption>);
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<TerminalCacheEntry>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+    let current_path = env::var_os("PATH");
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((cached_path, cached_at, options)) = guard.as_ref() {
+            if *cached_path == current_path && cached_at.elapsed() < Duration::from_secs(30) {
+                return options.clone();
+            }
+        }
+    }
+
     let mut options = vec![terminal_option("auto", "Automatic")];
     #[cfg(target_os = "macos")]
     {
@@ -318,11 +330,17 @@ pub fn available_agent_terminals() -> Vec<AgentTerminalOption> {
             }
         }
     }
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((current_path, std::time::Instant::now(), options.clone()));
+    }
     options
 }
 
 pub fn normalize_agent_terminal(value: &str) -> String {
     let value = value.trim();
+    if value.is_empty() || value == DEFAULT_AGENT_TERMINAL {
+        return DEFAULT_AGENT_TERMINAL.to_string();
+    }
     if available_agent_terminals()
         .iter()
         .any(|option| option.id == value)
@@ -653,13 +671,7 @@ pub async fn fetch_agent_model_payload(
     }
     let tls_enabled =
         crate::remote_cpa::AGENT_ORIGIN.try_with(|_| ()).is_err() && managed_core_tls_enabled();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(tls_enabled)
-        .build()
+    let client = crate::shared_http_client("", tls_enabled, false)
         .map_err(|error| format!("Failed to create model list client: {error}"))?;
     let base_url = managed_core_loopback_origin(port);
     let endpoints = [format!("{base_url}/v1/models"), format!("{base_url}/models")];
@@ -667,6 +679,7 @@ pub async fn fetch_agent_model_payload(
     for (index, endpoint) in endpoints.iter().enumerate() {
         let response = client
             .get(endpoint)
+            .timeout(Duration::from_secs(15))
             .bearer_auth(api_key)
             .header(reqwest::header::ACCEPT, "application/json")
             .header(reqwest::header::USER_AGENT, cpa_user_agent())
@@ -730,33 +743,63 @@ pub fn append_agent_model_option(
     });
 }
 
+pub fn extract_model_catalog_entries(
+    payload: &serde_json::Value,
+) -> Result<std::borrow::Cow<'_, [serde_json::Value]>, String> {
+    if let Some(entries) = payload
+        .as_array()
+        .or_else(|| payload.get("data").and_then(serde_json::Value::as_array))
+        .or_else(|| payload.get("models").and_then(serde_json::Value::as_array))
+    {
+        return Ok(std::borrow::Cow::Borrowed(entries));
+    }
+    if let Some(models) = payload.get("models").and_then(serde_json::Value::as_object) {
+        let entries = models
+            .iter()
+            .map(|(id, value)| {
+                let mut entry = value.as_object().cloned().unwrap_or_default();
+                entry.entry("id").or_insert(serde_json::json!(id));
+                serde_json::Value::Object(entry)
+            })
+            .collect::<Vec<_>>();
+        return Ok(std::borrow::Cow::Owned(entries));
+    }
+    Err("Local model list response is missing a data array or models catalog".to_string())
+}
+
 pub fn parse_agent_model_options_with_metadata(
     payload: &serde_json::Value,
     mut extract_harness_metadata: impl FnMut(&serde_json::Value) -> Option<serde_json::Value>,
 ) -> Result<Vec<AgentModelOption>, String> {
-    let object_models = payload
-        .get("models")
-        .and_then(serde_json::Value::as_object)
-        .map(|models| {
-            models
-                .iter()
-                .map(|(id, value)| {
-                    let mut entry = value.as_object().cloned().unwrap_or_default();
-                    entry.entry("id").or_insert(serde_json::json!(id));
-                    serde_json::Value::Object(entry)
-                })
-                .collect::<Vec<_>>()
+    let source = extract_model_catalog_entries(payload)?;
+    let mut models = Vec::with_capacity(source.len());
+    let mut seen = HashSet::with_capacity(source.len());
+    let mut push_unique = |name: &str,
+                           alias: Option<String>,
+                           is_alias: bool,
+                           context_window: Option<u64>,
+                           input_modalities: Option<Vec<String>>,
+                           harness_metadata: Option<serde_json::Value>| {
+        let name = name.trim();
+        if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+            return;
+        }
+        let alias = alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(name))
+            .map(str::to_string);
+        models.push(AgentModelOption {
+            input_modalities,
+            reasoning_levels: Vec::new(),
+            harness_metadata,
+            name: name.to_string(),
+            alias,
+            is_alias,
+            context_window,
         });
-    let source = payload
-        .as_array()
-        .or_else(|| payload.get("data").and_then(serde_json::Value::as_array))
-        .or_else(|| payload.get("models").and_then(serde_json::Value::as_array))
-        .or(object_models.as_ref())
-        .ok_or_else(|| {
-            "Local model list response is missing a data array or models catalog".to_string()
-        })?;
-    let mut models = Vec::new();
-    for item in source {
+    };
+    for item in source.iter() {
         let name = if let Some(name) = item.as_str() {
             name.trim().to_string()
         } else {
@@ -803,8 +846,7 @@ pub fn parse_agent_model_options_with_metadata(
 
         if let Some(model_alias) = model_alias {
             if keep_original {
-                append_agent_model_option(
-                    &mut models,
+                push_unique(
                     &name,
                     display_name,
                     false,
@@ -813,8 +855,7 @@ pub fn parse_agent_model_options_with_metadata(
                     harness_metadata.clone(),
                 );
             }
-            append_agent_model_option(
-                &mut models,
+            push_unique(
                 &model_alias,
                 Some(name),
                 true,
@@ -823,8 +864,7 @@ pub fn parse_agent_model_options_with_metadata(
                 harness_metadata,
             );
         } else {
-            append_agent_model_option(
-                &mut models,
+            push_unique(
                 &name,
                 display_name,
                 false,
@@ -860,6 +900,21 @@ pub fn mark_configured_agent_model_aliases(
     let root = document
         .as_mapping()
         .ok_or_else(|| "Kernel configuration root must be a YAML mapping".to_string())?;
+    let index: std::collections::HashMap<String, usize> = models
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.name.to_ascii_lowercase(), i))
+        .collect();
+    let mut mark_one = |configured: &serde_norway::Value| {
+        if let Some((source_model, client_model, _)) = configured_model_identity(configured) {
+            if !source_model.eq_ignore_ascii_case(&client_model) {
+                if let Some(&pos) = index.get(&client_model.to_ascii_lowercase()) {
+                    models[pos].is_alias = true;
+                    models[pos].alias = Some(source_model);
+                }
+            }
+        }
+    };
 
     for section in MODEL_ALIAS_CONFIG_SECTIONS {
         let Some(providers) = yaml_mapping_value(root, section) else {
@@ -885,7 +940,7 @@ pub fn mark_configured_agent_model_aliases(
                 if configured_model_identity(configured).is_some_and(|(_, client_model, _)| {
                     configured_provider_model_is_enabled(provider, &client_model)
                 }) {
-                    mark_agent_model_aliases_from_sequence(models, std::slice::from_ref(configured));
+                    mark_one(configured);
                 }
             }
         }
@@ -896,10 +951,11 @@ pub fn mark_configured_agent_model_aliases(
             .as_mapping()
             .ok_or_else(|| "oauth-model-alias must be a YAML mapping".to_string())?;
         for entries in oauth_aliases.values() {
-            let Some(entries) = entries.as_sequence() else {
-                continue;
-            };
-            mark_agent_model_aliases_from_sequence(models, entries);
+            if let Some(entries) = entries.as_sequence() {
+                for entry in entries {
+                    mark_one(entry);
+                }
+            }
         }
     }
     Ok(())
@@ -909,6 +965,30 @@ pub fn mark_agent_model_aliases_from_sequence(
     models: &mut [AgentModelOption],
     configured_models: &[serde_norway::Value],
 ) {
+    if models.is_empty() || configured_models.is_empty() {
+        return;
+    }
+    // Use O(1) lookup map when scanning multiple configured aliases against the model catalog.
+    if configured_models.len() > 2 && models.len() > 8 {
+        let index: std::collections::HashMap<String, usize> = models
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.name.to_ascii_lowercase(), i))
+            .collect();
+        for configured in configured_models {
+            let Some((source_model, client_model, _)) = configured_model_identity(configured) else {
+                continue;
+            };
+            if source_model.eq_ignore_ascii_case(&client_model) {
+                continue;
+            }
+            if let Some(&pos) = index.get(&client_model.to_ascii_lowercase()) {
+                models[pos].is_alias = true;
+                models[pos].alias = Some(source_model);
+            }
+        }
+        return;
+    }
     for configured in configured_models {
         let Some((source_model, client_model, _)) = configured_model_identity(configured) else {
             continue;
@@ -916,14 +996,10 @@ pub fn mark_agent_model_aliases_from_sequence(
         if source_model.eq_ignore_ascii_case(&client_model) {
             continue;
         }
-        let Some(model) = models
-            .iter_mut()
-            .find(|model| model.name.eq_ignore_ascii_case(&client_model))
-        else {
-            continue;
-        };
-        model.is_alias = true;
-        model.alias = Some(source_model);
+        if let Some(model) = models.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&client_model)) {
+            model.is_alias = true;
+            model.alias = Some(source_model);
+        }
     }
 }
 
@@ -937,7 +1013,8 @@ pub fn parse_codex_model_definitions(
         .ok_or_else(|| {
             "Codex model definition response is missing a models or data array".to_string()
         })?;
-    let mut definitions = Vec::new();
+    let mut definitions = Vec::with_capacity(source.len());
+    let mut seen_ids = HashSet::with_capacity(source.len());
     for item in source {
         let id = ["id", "ID", "name"]
             .into_iter()
@@ -947,10 +1024,7 @@ pub fn parse_codex_model_definitions(
         let Some(id) = id else {
             continue;
         };
-        if definitions
-            .iter()
-            .any(|definition: &CodexModelDefinition| definition.id.eq_ignore_ascii_case(id))
-        {
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
             continue;
         }
         let display_name = ["display_name", "displayName", "DisplayName"]

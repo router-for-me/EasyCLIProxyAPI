@@ -150,6 +150,22 @@ fn read_local_yaml_document_at(
     Ok(document)
 }
 
+fn resolve_local_running_core(
+    app: &crate::runtime::AppHandle,
+    selection: &mut Selection,
+) -> Result<(crate::GuiConfigFile, u32), DocumentError> {
+    let gui = app.try_state::<GuiConfigState>().ok_or(DocumentError::StartCore)?;
+    let process = app.try_state::<CoreProcessState>().ok_or(DocumentError::StartCore)?;
+    let config = gui.snapshot().map_err(|_| DocumentError::Unavailable)?;
+    check_local_listener_restart(process.inner(), selection)?;
+    let pid = crate::current_core_status(Some(process.inner()), Some(config.port))
+        .ok()
+        .filter(|status| status.ready)
+        .and_then(|status| status.process_id)
+        .ok_or(DocumentError::StartCore)?;
+    Ok((config, pid))
+}
+
 fn selected_target(
     app: &crate::runtime::AppHandle,
     selection: &mut Selection,
@@ -161,19 +177,7 @@ fn selected_target(
             .map(|target| (target, None))
             .map_err(|_| DocumentError::Unavailable),
         Ok(Profile::Local) => {
-            let gui = app
-                .try_state::<GuiConfigState>()
-                .ok_or(DocumentError::StartCore)?;
-            let process = app
-                .try_state::<CoreProcessState>()
-                .ok_or(DocumentError::StartCore)?;
-            let config = gui.snapshot().map_err(|_| DocumentError::Unavailable)?;
-            check_local_listener_restart(process.inner(), selection)?;
-            let pid = crate::current_core_status(Some(process.inner()), Some(config.port))
-                .ok()
-                .filter(|status| status.ready)
-                .and_then(|status| status.process_id)
-                .ok_or(DocumentError::StartCore)?;
+            let (config, pid) = resolve_local_running_core(app, selection)?;
             local_management_target(&config).map(|target| (target, Some(pid)))
         }
         Err(_) => Err(DocumentError::Unavailable),
@@ -223,16 +227,7 @@ fn read_remarks(
     document: &Document,
 ) -> Result<Vec<KeyRemark>, String> {
     if local {
-        let gui = app.state::<GuiConfigState>().snapshot()?;
-        return Ok(gui
-            .api_keys
-            .into_iter()
-            .filter(|entry| !entry.remark.is_empty())
-            .map(|entry| KeyRemark {
-                key: entry.key,
-                remark: entry.remark,
-            })
-            .collect());
+        return read_local_remarks(app);
     }
     let remarks = TargetRemarks::load(&remarks_path(state, target)?)?;
     let settings = parse_settings(&document.yaml)?;
@@ -267,30 +262,32 @@ fn parse_settings(yaml: &str) -> Result<crate::CoreConfigSettings, String> {
     crate::core_config_settings_from_value(&value)
 }
 
+fn validated_remark_updates<'a>(
+    keys: &[String],
+    updates: &'a [KeyRemark],
+) -> Result<Vec<&'a KeyRemark>, String> {
+    let filtered: Vec<_> = updates.iter().filter(|e| keys.contains(&e.key)).collect();
+    for entry in &filtered {
+        crate::validate_api_key_remark(&entry.remark)?;
+    }
+    Ok(filtered)
+}
+
 fn save_local_remarks(
     app: &crate::runtime::AppHandle,
     keys: &[String],
     updates: &[KeyRemark],
 ) -> Result<(), String> {
-    let updates: Vec<_> = updates
-        .iter()
-        .filter(|entry| keys.contains(&entry.key))
-        .collect();
+    let updates = validated_remark_updates(keys, updates)?;
     if updates.is_empty() {
         return Ok(());
     }
-    for entry in &updates {
-        crate::validate_api_key_remark(&entry.remark)?;
-    }
     app.state::<GuiConfigState>().update(|config| {
-        if updates
-            .iter()
-            .any(|update| !config.api_keys.iter().any(|entry| entry.key == update.key))
-        {
+        if updates.iter().any(|u| !config.api_keys.iter().any(|e| e.key == u.key)) {
             return Err("Client key metadata is out of date".into());
         }
         for entry in &mut config.api_keys {
-            if let Some(update) = updates.iter().find(|update| entry.key == update.key) {
+            if let Some(update) = updates.iter().find(|u| entry.key == u.key) {
                 entry.remark.clone_from(&update.remark);
             }
         }
@@ -310,15 +307,9 @@ fn save_remarks(
     if local {
         return save_local_remarks(app, keys, updates);
     }
-    let updates: Vec<_> = updates
-        .iter()
-        .filter(|entry| keys.contains(&entry.key))
-        .collect();
+    let updates = validated_remark_updates(keys, updates)?;
     if updates.is_empty() {
         return Ok(());
-    }
-    for entry in &updates {
-        crate::validate_api_key_remark(&entry.remark)?;
     }
     let path = remarks_path(state, target)?;
     let mut remarks = TargetRemarks::load(&path)?;
@@ -340,59 +331,57 @@ pub(crate) async fn read_cpa_config_document(
     state: crate::runtime::State<'_, RemoteCpaState>,
     revision: u32,
 ) -> Result<Document, DocumentError> {
-    let mut selection = state.selection.lock().await;
-    check_revision(&selection, revision).map_err(|_| DocumentError::TargetChanged)?;
-    match &selection.profile {
-        Ok(Profile::Remote { endpoint, key }) => {
-            let target = Target::new(endpoint, key).map_err(|_| DocumentError::Unavailable)?;
+    let target_mode = {
+        let mut selection = state.selection.lock().await;
+        check_revision(&selection, revision).map_err(|_| DocumentError::TargetChanged)?;
+        match &selection.profile {
+            Ok(Profile::Remote { endpoint, key }) => {
+                Ok(Target::new(endpoint, key).map_err(|_| DocumentError::Unavailable)?)
+            }
+            Ok(Profile::Local) => Err(resolve_local_running_core(&app, &mut selection)?.0),
+            Err(_) => return Err(DocumentError::Unavailable),
+        }
+    };
+    let document = match target_mode {
+        Ok(target) => {
             let mut document = read_yaml(&target).await?;
             populate_remarks(&app, &state, &target, false, &mut document);
-            selection.config_verification_revision = None;
-            Ok(document)
+            document
         }
-        Ok(Profile::Local) => {
-            let gui = app
-                .try_state::<GuiConfigState>()
-                .ok_or(DocumentError::StartCore)?;
-            let process = app
-                .try_state::<CoreProcessState>()
-                .ok_or(DocumentError::StartCore)?;
-            let config = gui.snapshot().map_err(|_| DocumentError::Unavailable)?;
-            check_local_listener_restart(process.inner(), &mut selection)?;
-            let pid = crate::current_core_status(Some(process.inner()), Some(config.port))
-                .ok()
-                .filter(|status| status.ready)
-                .and_then(|status| status.process_id);
-            if pid.is_none() {
-                return Err(DocumentError::StartCore);
-            }
+        Err(config) => {
             let api_result = match local_management_target(&config) {
                 Ok(target) => match read_yaml(&target).await {
                     Ok(mut document) => {
                         populate_remarks(&app, &state, &target, true, &mut document);
-                        selection.config_verification_revision = None;
-                        return Ok(document);
+                        Ok(document)
                     }
                     Err(error) => Err(error),
                 },
                 Err(error) => Err(error),
             };
             match api_result {
+                Ok(document) => document,
                 Err(error @ (DocumentError::Unavailable | DocumentError::Unsupported)) => {
                     if let Ok(path) = local_config_path() {
                         if let Ok(document) = read_local_yaml_document_at(Some(&app), &path) {
-                            selection.config_verification_revision = None;
+                            let mut selection = state.selection.lock().await;
+                            if selection.revision == revision {
+                                selection.config_verification_revision = None;
+                            }
                             return Ok(document);
                         }
                     }
-                    Err(error)
+                    return Err(error);
                 }
-                Err(error) => Err(error),
-                Ok(document) => Ok(document),
+                Err(error) => return Err(error),
             }
         }
-        Err(_) => Err(DocumentError::Unavailable),
+    };
+    let mut selection = state.selection.lock().await;
+    if selection.revision == revision {
+        selection.config_verification_revision = None;
     }
+    Ok(document)
 }
 
 fn local_changes(before: &str, after: &str) -> Result<(bool, Option<String>), DocumentError> {
