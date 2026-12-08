@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Package, Play, RefreshCw, Trash2, X } from 'lucide-react';
+import { Check, Download, ExternalLink, Layers, LoaderCircle, Package, Play, RefreshCw, Trash2, X } from 'lucide-react';
 import { FloatingNotice, MessageNotice, publishGlobalNotice, useAppNotice } from '../appNotice';
 import { useAppUpdate } from '../appUpdate';
 import { AppReleaseNotes } from '../components/AppReleaseNotes';
@@ -82,7 +82,6 @@ export function VersionManagementPage() {
   const [startingCore, setStartingCore] = useState(false);
   const [runtimeAppVer, setRuntimeAppVer] = useState(() => capabilities.appVersion || '');
   const [bundledCore, setBundledCore] = useState<BundledCoreInfo | null>(null);
-  const [bundledCoreError, setBundledCoreError] = useState('');
   const [coreVersions, setCoreVersions] = useState<CoreVersionOption[]>([]);
   const [coreVersionsLoading, setCoreVersionsLoading] = useState(false);
   const [coreVersionsError, setCoreVersionsError] = useState('');
@@ -90,13 +89,14 @@ export function VersionManagementPage() {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<CoreInstallTask | null>(null);
   const [installDialogOpen, setInstallDialogOpen] = useState(false);
-  const [confirmState, setConfirmState] = useState<{ open: boolean; version: string }>({ open: false, version: '' });
+  const [confirmState, setConfirmState] = useState<{ open: boolean; version: string; mode: 'selected' | 'latest' }>({ open: false, version: '', mode: 'latest' });
   const [cancellingInstall, setCancellingInstall] = useState(false);
   const [versionSource, setVersionSource] = useState<VersionSourceSettings | null>(null);
   const [sourceSaving, setSourceSaving] = useState(false);
   const [sourceError, setSourceError] = useState('');
   const [mirrorDraft, setMirrorDraft] = useState('');
   const [mirrorDialogOpen, setMirrorDialogOpen] = useState(false);
+  const [versionDialogOpen, setVersionDialogOpen] = useState(false);
 
   const mirrorInputRef = useRef<HTMLInputElement>(null), doneKeyRef = useRef(''), manualInstallRef = useRef(false), visitRef = useRef({}), appVisitRef = useRef({});
 
@@ -178,7 +178,7 @@ export function VersionManagementPage() {
       sub(onCoreInstallProgress(e => { applyInstallTask(e.payload, manualInstallRef.current, manualInstallRef.current); if (!e.payload.running) manualInstallRef.current = false; }));
       void getCoreInstallTask().then(task => applyInstallTask(task, false, false)).catch(() => undefined);
       void loadCoreVersions();
-      void detectBundledCore().then(info => { if (!disposed) setBundledCore(info); }).catch(err => { if (!disposed) setBundledCoreError(String(err)); });
+      void detectBundledCore().then(info => { if (!disposed) setBundledCore(info); }).catch(() => undefined);
     }
     sub(onConfigFilesChanged(() => { if (!disposed) { void loadSourceSettings(); void refreshStatus(); } }));
     void loadSourceSettings();
@@ -194,15 +194,14 @@ export function VersionManagementPage() {
   const latestAppVersion = appUpdate?.latestVersion ? displayAppVersion(appUpdate.latestVersion) : '';
   const appHasUpdate = Boolean(appUpdate?.updateAvailable);
   const showInstallNow = !external && Boolean(appUpdate?.updateAvailable && appUpdate.autoUpdateSupported);
-  const appDownloadLabel = isWebUiMode ? t('appUpdate.openRelease') : t('appUpdate.downloadStable');
-  const appDownloadTitle = isWebUiMode ? t('appUpdate.openRelease') : latestAppVersion ? [t('appUpdate.downloadTitle', { version: latestAppVersion }), appUpdate?.downloadFileName].filter(Boolean).join(' · ') : appDownloadLabel;
+  const appReleaseLabel = t('appUpdate.openRelease');
   const rawUnsupported = appUpdate?.unsupportedReason?.trim() || '';
   const appUnsupportedReason = rawUnsupported ? (UNSUPPORTED_KEYS[rawUnsupported] ? t(UNSUPPORTED_KEYS[rawUnsupported]) : rawUnsupported) : null;
-  const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : checkingApp ? t('appUpdate.phase.checking') : appUpdateError ? t(appUpdateTask.phase === 'failed' || appUpdate ? 'appUpdate.phase.failed' : 'kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : null;
-  const appStatusTone = appUpdateTask.running || checkingApp ? 'info' : appUpdateError ? 'error' : !appUpdate ? 'info' : appHasUpdate ? 'update' : 'neutral';
-  const coreStatusTone = coreRunning ? 'info' : latestError ? 'error' : coreHasUpdate ? 'update' : 'neutral';
+  const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : checkingApp ? t('appUpdate.phase.checking') : appUpdateError ? t(appUpdateTask.phase === 'failed' || appUpdate ? 'appUpdate.phase.failed' : 'kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : appUpdate ? t('appUpdate.upToDate') : null;
+  const appStatusTone = appUpdateTask.running || checkingApp ? 'info' : appUpdateError ? 'error' : !appUpdate ? 'info' : appHasUpdate ? 'update' : 'success';
+  const coreStatusTone = coreRunning || checkingLatest ? 'info' : latestError ? 'error' : coreHasUpdate ? 'update' : coreInstalled && latestVersion ? 'success' : 'neutral';
   const coreStatusLabel = coreRunning ? (cancellingInstall ? t('kernel.install.cancelling') : progress?.phase ? localizePhase(progress.phase, t) : t('kernel.install.inProgress'))
-    : latestError ? t('kernel.update.failed') : coreHasUpdate ? t('kernel.update.available') : !coreInstalled ? t('kernel.status.notInstalled') : null;
+    : checkingLatest ? t('kernel.update.checking') : latestError ? t('kernel.update.failed') : coreHasUpdate ? t('kernel.update.available') : !coreInstalled ? t('kernel.status.notInstalled') : latestVersion ? t('appUpdate.upToDate') : null;
   const showCoreUpdate = Boolean(!external && latestVersion && (!coreInstalled || coreHasUpdate));
 
   const computedPct = progress?.percent ?? (progress?.total && progress.total > 0 ? (progress.downloaded / progress.total) * 100 : null);
@@ -221,11 +220,14 @@ export function VersionManagementPage() {
     { value: 'gh-fast', label: t('kernel.versions.source.ghFast') },
     ...(versionSource?.customMirrors.map(u => ({ value: `custom:${u}`, label: downloadSourceLabel(`custom:${u}`, t) })) ?? []),
   ];
-  const coreVerOptions: SelectMenuOption[] = !coreVersions.length
-    ? [{ value: '', label: t(coreVersionsLoading ? 'kernel.versions.loadingVersions' : 'kernel.versions.noVersions'), disabled: true }]
-    : coreVersions.map(v => ({ value: v.version, label: `${v.version}${v.prerelease ? ` · ${t('kernel.versions.prerelease')}` : ''}` }));
+  const normalizeVer = (v: string) => v.trim().replace(/^v/i, '').toLowerCase();
+  const normalizedCurrentCore = normalizeVer(currentVersion);
   const closeMirrorDialog = () => { setMirrorDialogOpen(false); setMirrorDraft(''); setSourceError(''); };
-  const closeConfirm = () => setConfirmState({ open: false, version: '' });
+  const closeConfirm = () => setConfirmState({ open: false, version: '', mode: 'latest' });
+  const openVersionDialog = () => {
+    setVersionDialogOpen(true);
+    if (!coreVersions.length && !coreVersionsLoading) void loadCoreVersions();
+  };
 
   return (
     <section className="page management-page version-management-page">
@@ -257,17 +259,18 @@ export function VersionManagementPage() {
                 <div className="surface-section surface-muted version-metric-tile"><dt className="version-metric-label">{t('appUpdate.current')}</dt><dd className="version-metric-value">{currentAppVersion}</dd></div>
                 <div className={`surface-section surface-muted version-metric-tile ${appHasUpdate ? 'has-update' : ''}`}><dt className="version-metric-label">{t('appUpdate.latest')}</dt><dd className="version-metric-value">{latestAppVersion || t(checkingApp ? 'appUpdate.checking' : appUpdateError ? 'kernel.update.failed' : 'common.detecting')}</dd></div>
               </dl>
-              <div className="app-version-info-section">
-                <MessageNotice message={appUpdateError} />
-                <AutoUpdatePanel hostOnly={external} embedded appUnavailableHint={external ? t('remote.autoUpdateHost') : appUpdate && !appUpdate.autoUpdateSupported ? (appUnsupportedReason ?? t('appUpdate.manualFallback')) : undefined} />
-              </div>
+              {appUpdateError ? (
+                <div className="app-version-info-section">
+                  <MessageNotice message={appUpdateError} />
+                </div>
+              ) : null}
             </div>
             <div className={`version-card-actions app-actions actions-count-${showInstallNow ? 3 : 2}${showInstallNow ? ' has-install-now' : ''}`}>
               <button type="button" className="secondary-button" disabled={checkingApp || appUpdateTask.running} onClick={() => void checkAppUpdate()}><RefreshCw size={15} className={checkingApp ? 'spin' : ''} aria-hidden="true" /><span>{t(checkingApp ? 'appUpdate.checking' : 'appUpdate.check')}</span></button>
               {showInstallNow ? <button type="button" className="primary-button" disabled={appUpdateTask.running || checkingApp} onClick={() => { if (appUpdate) requestAppUpdate(appUpdate); }}><Download size={15} aria-hidden="true" /><span>{t('appUpdate.installNow')}</span></button> : null}
-              <button type="button" className={!appUpdate?.autoUpdateSupported && appHasUpdate ? 'primary-button' : 'secondary-button'} title={appDownloadTitle}
-                onClick={() => void openAppRelease(isWebUiMode ? (appUpdate?.releaseUrl || APP_RELEASE_URL) : resolveAppDownloadUrl(appUpdate))}>
-                <Download size={15} aria-hidden="true" /><span>{appDownloadLabel}</span>
+              <button type="button" className={!appUpdate?.autoUpdateSupported && appHasUpdate ? 'primary-button' : 'secondary-button'} title={appReleaseLabel}
+                onClick={() => void openAppRelease(appUpdate?.releaseUrl || APP_RELEASE_URL)}>
+                <ExternalLink size={15} aria-hidden="true" /><span>{appReleaseLabel}</span>
               </button>
             </div>
           </article>
@@ -300,33 +303,26 @@ export function VersionManagementPage() {
                 }><span>{t('ui.ux.versionCoreInstalledReadyHint')}</span></Notice>
               ) : null}
               {external && <p>{t('remote.versionHost')}</p>}
-              <div className="core-version-picker">
-                {latestError ? <MessageNotice message={latestError} /> : null}
-                <div className="core-version-picker-label"><span>{t('kernel.versions.chooseVersion')}</span></div>
-                <div className="core-version-picker-row">
-                  <div className="core-version-select-wrap">
-                    <SelectMenu className="core-version-select" value={selectedCoreVer} disabled={coreVersionsLoading || busy || !coreVersions.length}
-                      ariaLabel={t('kernel.versions.chooseVersion')} onChange={setSelectedCoreVer} options={coreVerOptions} maxDropdownHeight={280} />
-                  </div>
-                  <button type="button" className="secondary-button core-version-install-btn" disabled={!selectedCoreVer || busy}
-                    onClick={() => setConfirmState({ open: false, version: selectedCoreVer })}><Download size={15} aria-hidden="true" /><span>{t('kernel.versions.installSelected')}</span></button>
+              {latestError ? (
+                <div className="app-version-info-section">
+                  <MessageNotice message={latestError} />
                 </div>
-                {coreVersionsError ? <MessageNotice message={coreVersionsError} /> : null}
-              </div>
+              ) : null}
             </div>
             <div className={`version-card-actions core-actions actions-count-${showCoreUpdate ? 3 : 2}`}>
               <button type="button" className="secondary-button" disabled={external || busy} onClick={() => { void checkLatest(true); void loadCoreVersions(); }}><RefreshCw size={15} className={checkingLatest ? 'spin' : ''} aria-hidden="true" /><span>{t(checkingLatest ? 'kernel.update.checking' : 'kernel.versions.check')}</span></button>
               {showCoreUpdate ? (
                 <button type="button" className="primary-button" disabled={external || !latestVersion || busy}
                   title={latestVersion ? t('kernel.versions.stopAndUpdateVersion', { version: latestVersion }) : t('kernel.versions.installLatest')}
-                  onClick={() => setConfirmState({ open: true, version: latestVersion })}><Download size={15} aria-hidden="true" /><span>{t(!coreInstalled ? 'kernel.versions.installLatestMissing' : 'kernel.versions.installLatest')}</span></button>
+                  onClick={() => setConfirmState({ open: true, version: latestVersion, mode: 'latest' })}><Download size={15} aria-hidden="true" /><span>{t(!coreInstalled ? 'kernel.versions.installLatestMissing' : 'kernel.versions.installLatest')}</span></button>
               ) : null}
-              <button type="button" className="secondary-button" disabled={!bundledCore || installing || coreStarting}
-                title={bundledCoreError || (bundledCore ? t('kernel.versions.installBundledTitle', { version: bundledCore.version }) : t('kernel.versions.noBundled'))}
-                onClick={() => void installCore({ kind: 'bundled' })}><Package size={15} aria-hidden="true" /><span>{t('kernel.versions.installBundled')}</span></button>
+              <button type="button" className="secondary-button" disabled={external || busy} onClick={openVersionDialog}>
+                <Layers size={15} aria-hidden="true" /><span>{t('kernel.versions.chooseVersion')}</span>
+              </button>
             </div>
           </article>
         </div>
+        <AutoUpdatePanel hostOnly={external} appUnavailableHint={external ? t('remote.autoUpdateHost') : appUpdate && !appUpdate.autoUpdateSupported ? (appUnsupportedReason ?? t('appUpdate.manualFallback')) : undefined} />
         <AppReleaseNotes key={appUpdate?.latestVersion ?? 'pending'} info={appUpdate} checking={checkingApp} failed={Boolean(appUpdateError)} onOpenUrl={openAppRelease} />
       </section>
 
@@ -358,13 +354,82 @@ export function VersionManagementPage() {
         </Dialog>
       ) : null}
 
+      {versionDialogOpen ? (
+        <Dialog className="install-dialog app-update-dialog core-version-dialog" backdropClassName="install-dialog-backdrop"
+          labelledBy="core-version-dialog-title" onClose={() => setVersionDialogOpen(false)} dismissOnBackdrop>
+          <div className="install-dialog-heading core-version-dialog-heading">
+            <div className="core-version-dialog-title-group">
+              <span className="core-version-dialog-eyebrow">{t('kernel.versions.coreCardTitle')}</span>
+              <h2 id="core-version-dialog-title">{t('kernel.versions.chooseVersion')}</h2>
+            </div>
+            <div className="core-version-dialog-tools">
+              <button type="button" className="icon-button quiet small-button" disabled={coreVersionsLoading || busy} onClick={() => void loadCoreVersions()}
+                title={t('common.refresh')} aria-label={t('common.refresh')}><RefreshCw size={15} className={coreVersionsLoading ? 'spin' : ''} aria-hidden="true" /></button>
+              <button type="button" className="icon-button quiet small-button" onClick={() => setVersionDialogOpen(false)}
+                title={t('common.close')} aria-label={t('common.close')}><X size={16} aria-hidden="true" /></button>
+            </div>
+          </div>
+          {coreVersionsError ? <MessageNotice message={coreVersionsError} onDismiss={() => setCoreVersionsError('')} /> : null}
+          <div className="core-version-dialog-list" role="listbox" aria-label={t('kernel.versions.chooseVersion')}>
+            {coreVersionsLoading && !coreVersions.length ? (
+              <div className="core-version-dialog-empty"><LoaderCircle size={16} className="spin" aria-hidden="true" /><span>{t('kernel.versions.loadingVersions')}</span></div>
+            ) : !coreVersions.length ? (
+              <div className="core-version-dialog-empty"><span>{t('kernel.versions.noVersions')}</span></div>
+            ) : coreVersions.map((item) => {
+              const selected = item.version === selectedCoreVer;
+              const normalizedItem = normalizeVer(item.version);
+              const isCurrent = Boolean(normalizedCurrentCore && normalizedItem === normalizedCurrentCore);
+              const isLatest = Boolean(latestVersion && normalizedItem === normalizeVer(latestVersion));
+              return (
+                <button type="button" role="option" aria-selected={selected} key={item.version}
+                  className={`core-version-option${selected ? ' selected' : ''}`}
+                  onClick={() => setSelectedCoreVer(item.version)}
+                  onDoubleClick={() => { if (!busy) { setVersionDialogOpen(false); setConfirmState({ open: true, version: item.version, mode: 'selected' }); } }}>
+                  <span className="core-version-option-main">
+                    <strong>{item.version}</strong>
+                    {isLatest ? <span className="core-version-tag latest">{t('kernel.versions.latest')}</span> : null}
+                    {isCurrent ? <span className="core-version-tag current">{t('kernel.versions.current')}</span> : null}
+                    {item.prerelease ? <span className="core-version-tag prerelease">{t('kernel.versions.prerelease')}</span> : null}
+                  </span>
+                  <span className={`core-version-check${selected ? ' is-selected' : ''}`} aria-hidden="true">
+                    {selected ? <Check size={14} /> : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {bundledCore ? (
+            <div className="core-version-bundled-row surface-section surface-muted">
+              <div className="core-version-bundled-copy">
+                <div className="core-version-bundled-heading">
+                  <strong>{t('kernel.versions.installBundled')}</strong>
+                  <span className="core-version-tag">{bundledCore.version}</span>
+                </div>
+                <span>{t('kernel.versions.installBundledTitle', { version: bundledCore.version })}</span>
+              </div>
+              <button type="button" className="secondary-button compact-button" disabled={installing || coreStarting}
+                onClick={() => { setVersionDialogOpen(false); void installCore({ kind: 'bundled' }); }}>
+                <Package size={14} aria-hidden="true" /><span>{t('ecpaPlugins.install')}</span>
+              </button>
+            </div>
+          ) : null}
+          <div className="app-update-dialog-actions">
+            <button type="button" className="secondary-button" onClick={() => setVersionDialogOpen(false)}>{t('common.cancel')}</button>
+            <button type="button" className="primary-button" disabled={!selectedCoreVer || busy}
+              onClick={() => { setVersionDialogOpen(false); setConfirmState({ open: true, version: selectedCoreVer, mode: 'selected' }); }}>
+              <Download size={15} aria-hidden="true" /><span>{t('kernel.versions.installSelected')}</span>
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
+
       {confirmState.open || confirmState.version ? (
         <Dialog className="install-dialog app-update-dialog" backdropClassName="install-dialog-backdrop app-update-dialog-backdrop" labelledBy="core-update-confirm-title" onClose={closeConfirm}>
           <div className="install-dialog-heading"><span className="install-dialog-eyebrow">{t('kernel.dialog.install')}</span><h2 id="core-update-confirm-title">{t('kernel.versions.confirmUpdateTitle')}</h2></div>
           <p className="app-update-confirm-copy">{t('kernel.versions.stopAndConfirmDescription', { version: confirmState.version })}</p>
           <div className="app-update-dialog-actions">
             <button type="button" className="secondary-button" onClick={closeConfirm}>{t('common.cancel')}</button>
-            <button type="button" className="primary-button" onClick={() => { const version = confirmState.version; closeConfirm(); void installCore({ kind: 'release', version }); }}><Download size={15} aria-hidden="true" /><span>{t('kernel.versions.installLatest')}</span></button>
+            <button type="button" className="primary-button" onClick={() => { const version = confirmState.version; closeConfirm(); void installCore({ kind: 'release', version }); }}><Download size={15} aria-hidden="true" /><span>{t(confirmState.mode === 'selected' ? 'kernel.versions.installSelected' : 'kernel.versions.installLatest')}</span></button>
           </div>
         </Dialog>
       ) : null}

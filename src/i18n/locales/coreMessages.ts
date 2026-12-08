@@ -2106,7 +2106,7 @@ const coreTable: Record<string, CoreRow> = {
   "appUpdate.check": ["检查更新", "Check for Updates", "更新を確認", "Проверить обновления", "Verificar"],
   "appUpdate.checking": ["正在检查", "Checking", "確認中", "Проверка", "Verificando"],
   "appUpdate.installNow": ["立即升级", "Update Now", "今すぐ更新", "Обновить Now", "Atualizar agora"],
-  "appUpdate.openRelease": ["打开下载页面", "Open Download Page", "ダウンロードページを開く", "Open Скачать Page", "Abrir página de download"],
+  "appUpdate.openRelease": ["打开 GitHub 页面", "Open GitHub", "GitHub ページを開く", "Открыть GitHub", "Abrir no GitHub"],
   "appUpdate.notes.title": ["软件更新说明", "Release notes", "ソフトウェアの更新内容", "Примечания к выпуску", "Notas da versão"],
   "appUpdate.notes.expand": ["展开", "Expand", "展開", "Развернуть", "Expandir"],
   "appUpdate.notes.collapse": ["收起", "Collapse", "折りたたむ", "Свернуть", "Recolher"],
