@@ -48,6 +48,7 @@
 }
 .agent-model-trigger:hover:not(:disabled), .agent-model-picker.open .agent-model-trigger { border-color: var(--text-tertiary); background: var(--color-surface); }
 .agent-model-trigger:disabled { cursor: not-allowed; background: var(--color-surface-hover); opacity: 0.62; }
+.agent-model-trigger.agent-model-editable-trigger { grid-template-columns: minmax(0, 1fr) 24px; gap: 6px; padding-right: 7px; }
 .agent-model-editable-trigger input {
   width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit;
   font-size: var(--font-size-body);

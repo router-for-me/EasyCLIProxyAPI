@@ -203,6 +203,7 @@ export function ThinkingAliasesPage({ embedded = false }: { embedded?: boolean }
   };
 
   const handleModelSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && ed.pickerOpen) {
       event.preventDefault(); event.stopPropagation(); patchEd({ pickerOpen: false, search: '' });
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -418,7 +419,13 @@ export function ThinkingAliasesPage({ embedded = false }: { embedded?: boolean }
 
             <div className="thinking-alias-preview">
               {ed.fastEnabled && !normalizedEffort ? <Zap size={18} /> : <BrainCircuit size={18} />}
-              <div><span>{selectedSource?.model || t('aliases.notSelected')} <ArrowRight size={13} /> {ed.alias || t('aliases.enterAlias')}</span></div>
+              <div>
+                <span className="thinking-alias-preview-route">
+                  <span className="thinking-alias-preview-text" title={selectedSource?.model || undefined}>{selectedSource?.model || t('aliases.notSelected')}</span>
+                  <ArrowRight size={13} aria-hidden="true" />
+                  <span className="thinking-alias-preview-text" title={ed.alias || undefined}>{ed.alias || t('aliases.enterAlias')}</span>
+                </span>
+              </div>
             </div>
           </div>
 

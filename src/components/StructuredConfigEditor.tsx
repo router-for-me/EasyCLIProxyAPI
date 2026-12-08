@@ -135,7 +135,7 @@ export function StructuredConfigEditor({ shape, value, onChange, disabled = fals
         <div className="structured-map-add">
           <input className="text-input" aria-label={tx(TXT.newKeyLabel)} value={newKey} disabled={disabled} placeholder={tx(TXT.newKeyPlaceholder)}
             onChange={(e) => { setNewKey(e.currentTarget.value); setKeyError(''); }}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addMapEntry(); } }} />
+            onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); addMapEntry(); } }} />
           <button type="button" className="secondary-button compact-button" disabled={disabled || !newKey.trim()} onClick={addMapEntry}><Plus size={14} />{tx(TXT.add)}</button>
         </div>
         {keyError ? <p role="alert" className="structured-error">{keyError}</p> : null}
