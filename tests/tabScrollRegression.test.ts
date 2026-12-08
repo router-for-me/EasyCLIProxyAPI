@@ -42,9 +42,11 @@ describe('horizontal tab bar layout and scroll regressions', () => {
     expect(declValues(ranking, '.ranking-period-tabs.segmented-control', 'overflow-y')).toContain('hidden');
   });
 
-  it('allows tabbed page headers to wrap instead of clipping right-edge tabs', () => {
+  it('keeps tabbed page headers single-row by default and structures wrapped headers cleanly', () => {
     const header = parseCss('components/PageHeader.css');
-    expect(declValues(header, '.ui-page-header--tabs', 'flex-wrap')).toContain('wrap');
+    expect(declValues(header, '.ui-page-header--tabs', 'flex-wrap')).toContain('nowrap');
+    expect(declValues(header, ".ui-page-header--tabs[data-wrapped='true']", 'flex-wrap')).toContain('wrap');
+    expect(declValues(header, ".ui-page-header--tabs[data-wrapped='true'] > .ui-page-header-nav", 'border-bottom')).toContain('1px solid var(--border-secondary)');
     expect(declValues(header, '.ui-page-header--tabs .tabs-control.secondary-page-tabs', 'box-shadow')).toContain('none');
   });
 });

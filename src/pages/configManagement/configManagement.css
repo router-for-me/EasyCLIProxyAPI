@@ -10,6 +10,8 @@
 .mock-config-toolbar { justify-content: flex-end; flex: 0 1 auto; margin-left: auto; }
 .mock-config-navrow .mock-config-toolbar { flex-wrap: nowrap; gap: 8px; }
 .mock-config-navrow .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 0 1 168px; min-width: 128px; max-width: 210px; margin-right: 0; }
+.mock-config-navrow[data-wrapped='true'] .mock-config-toolbar { flex: 1 1 100%; margin-left: 0; flex-wrap: wrap; justify-content: space-between; }
+.mock-config-navrow[data-wrapped='true'] .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 1 1 200px; max-width: 340px; margin-right: auto; }
 .mock-config-navrow .mock-config-toolbar .input { height: 34px; min-height: 34px; }
 .mock-config-reload { flex: none; }
 .mock-config-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -161,8 +163,8 @@
   .mock-config-page .mock-config-tabs > button { padding-inline: 8px; }
 }
 @media (max-width: 860px) {
-  .mock-config-navrow .mock-config-toolbar { flex-wrap: wrap; }
-  .mock-config-navrow .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 1 1 160px; max-width: none; }
+  .mock-config-navrow .mock-config-toolbar { flex: 1 1 100%; margin-left: 0; flex-wrap: wrap; justify-content: space-between; }
+  .mock-config-navrow .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 1 1 160px; max-width: none; margin-right: auto; }
 }
 @media (max-width: 640px) {
   .mock-config-page { gap: 12px; }
