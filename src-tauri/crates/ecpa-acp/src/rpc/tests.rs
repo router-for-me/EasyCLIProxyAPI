@@ -146,6 +146,61 @@ fn unresponsive_server_helper() {
         std::io::stdout().flush().unwrap();
         return;
     }
+    if mode == "permission-call-mcp-tool" {
+        let prompt: Value = serde_json::from_str(&request).unwrap();
+        let cases = [
+            // Exact Antigravity CLI 1.5.26 call_mcp_tool payload for a declared api_client tool
+            json!({"name":"call_mcp_tool","title":"MCP Tool bash","rawInput":{"ServerName":"api_client","ToolName":"bash","Arguments":{"command":"uname -a"}}}),
+            // camelCase and snake_case rawInput variants
+            json!({"name":"call_mcp_tool","rawInput":{"serverName":"api_client","toolName":"bash"}}),
+            json!({"name":"call_mcp_tool","rawInput":{"server_name":"api_client","tool_name":"bash"}}),
+            // Eager mode title with "Run " prefix
+            json!({"title":"Run mcp_api_client_bash"}),
+            // Disallowed: different MCP server
+            json!({"name":"call_mcp_tool","title":"MCP Tool bash","rawInput":{"ServerName":"other_server","ToolName":"bash"}}),
+            // Disallowed: undeclared tool on api_client
+            json!({"name":"call_mcp_tool","title":"MCP Tool rm","rawInput":{"ServerName":"api_client","ToolName":"rm"}}),
+            // Disallowed: built-in tool with matching name
+            json!({"name":"run_command","title":"Run bash"}),
+        ];
+        let mut outcomes = Vec::new();
+        for (index, tool_call) in cases.into_iter().enumerate() {
+            let id = format!("mcp-{index}");
+            println!("{}", json!({
+                "jsonrpc":"2.0","id":id,"method":"session/request_permission",
+                "params":{"sessionId":"test","toolCall":tool_call,"options":[
+                    {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                    {"optionId":"deny","name":"Deny","kind":"reject_once"}
+                ]}
+            }));
+            std::io::stdout().flush().unwrap();
+            let mut reply = String::new();
+            std::io::stdin().read_line(&mut reply).unwrap();
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["id"], id);
+            outcomes.push(reply["result"]["outcome"].clone());
+        }
+        println!("{}", json!({"jsonrpc":"2.0","id":prompt["id"],"result":outcomes}));
+        std::io::stdout().flush().unwrap();
+        return;
+    }
+    if mode == "echo-params" {
+        let mut req: Value = serde_json::from_str(&request).unwrap();
+        loop {
+            let id = req["id"].clone();
+            let reply = if req["method"] == "initialize" {
+                json!({"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}})
+            } else {
+                req["params"].clone()
+            };
+            println!("{}", json!({"jsonrpc":"2.0","id":id,"result":reply}));
+            std::io::stdout().flush().unwrap();
+            request.clear();
+            if std::io::stdin().read_line(&mut request).unwrap() == 0 { break; }
+            req = serde_json::from_str(&request).unwrap();
+        }
+        return;
+    }
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(15) {
         if mode == "updates" {
@@ -176,6 +231,47 @@ fn only_the_active_prompt_can_request_its_declared_tool() {
         .call_with_timeout("session/prompt", json!({"sessionId":"test"}), &Arc::new(AtomicBool::new(false)), Duration::from_secs(3), |_| {})
         .unwrap();
     assert_eq!(outcomes, json!([{"outcome":"cancelled"},{"outcome":"cancelled"},{"outcome":"selected","optionId":"once"}]));
+    assert!(client.cancelled_permission());
+}
+
+#[test]
+fn call_mcp_tool_permission_matches_only_declared_api_client_tools() {
+    let mut client = unresponsive_client("permission-call-mcp-tool");
+    client.allow_api_tools(&[json!({"function":{"name":"bash"}})]);
+    let outcomes = client
+        .call_with_timeout("session/prompt", json!({"sessionId":"test"}), &Arc::new(AtomicBool::new(false)), Duration::from_secs(3), |_| {})
+        .unwrap();
+    assert_eq!(outcomes, json!([
+        {"outcome":"selected","optionId":"allow"},
+        {"outcome":"selected","optionId":"allow"},
+        {"outcome":"selected","optionId":"allow"},
+        {"outcome":"selected","optionId":"allow"},
+        {"outcome":"cancelled"},
+        {"outcome":"cancelled"},
+        {"outcome":"cancelled"}
+    ]));
+    assert!(client.cancelled_permission());
+}
+
+#[test]
+fn api_session_requests_eager_schemas_for_api_client_server() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut client = unresponsive_client("echo-params");
+    client.initialize(&cancel).unwrap();
+    let without_tools = client.api_session(Path::new("/tmp/acp-test"), "be concise", &[], &cancel).unwrap();
+    assert_eq!(without_tools["_meta"]["antigravity"]["systemPrompt"]["append"], "be concise");
+    assert!(without_tools["_meta"]["antigravity"].get("eagerMcpServers").is_none());
+    assert!(without_tools["_meta"]["agy"]["disabledTools"].is_array());
+
+    let with_tools = client.api_session(
+        Path::new("/tmp/acp-test"),
+        "be concise",
+        &[json!({"name":"api_client","command":"ecpa","args":["--cpa-acp-tools"],"env":[]})],
+        &cancel,
+    ).unwrap();
+    assert_eq!(with_tools["_meta"]["antigravity"]["systemPrompt"]["append"], "be concise");
+    assert_eq!(with_tools["_meta"]["antigravity"]["eagerMcpServers"], json!(["api_client"]));
+    assert!(with_tools["_meta"]["agy"]["disabledTools"].is_array());
 }
 
 #[test]

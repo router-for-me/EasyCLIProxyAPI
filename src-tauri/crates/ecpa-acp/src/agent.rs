@@ -328,7 +328,7 @@ impl Sessions {
                     None
                 } else {
                     client.allow_api_tools(&tools);
-                    instructions.push_str("\n\nThe API client provides tools through the api_client MCP server. For a client tool named X, use its MCP tool mcp_api_client_X, even when Antigravity has a built-in tool named X. For example, if the client declares run_command, call mcp_api_client_run_command. Do not use local built-in tools. Their results will arrive from the API client; wait for each result before continuing.");
+                    instructions.push_str("\n\nThe API client provides tools through the api_client MCP server. For a client tool named X, use its MCP tool mcp_api_client_X (or call_mcp_tool with ServerName \"api_client\" and ToolName \"X\" when tools are lazy-loaded), even when Antigravity has a built-in tool named X. For example, if the client declares run_command, call mcp_api_client_run_command. Do not use local built-in tools. Their results will arrive from the API client; wait for each result before continuing.");
                     Some(Transport::start(&tools, events.clone(), cancel.clone())?)
                 };
                 let servers: Vec<_> = transport.iter().map(|t| t.config.clone()).collect();
@@ -352,10 +352,21 @@ impl Sessions {
                             }
                         })?;
                         if res["stopReason"] != "end_turn" {
+                            if client.cancelled_permission() {
+                                return Err(bridge::RunError::PermissionDeniedByBridge(format!(
+                                    "ACP agent turn stopped ({}) after the bridge rejected a disallowed tool permission request",
+                                    res["stopReason"]
+                                )));
+                            }
                             return Err(format!("ACP agent turn stopped: {}", res["stopReason"]).into());
                         }
                         let cur_gen = tool_gen.load(Ordering::Acquire);
                         let has_visible = visible_gen == Some(cur_gen);
+                        if !has_visible && client.cancelled_permission() {
+                            return Err(bridge::RunError::PermissionDeniedByBridge(
+                                "ACP session/prompt returned end_turn without assistant text or a client tool call after the bridge rejected a disallowed tool permission request".into(),
+                            ));
+                        }
                         let recover = should_recover_empty_turn(visible_gen, last_tool_gen, cur_gen, recovery_attempts);
                         last_tool_gen = cur_gen;
                         if recover {
