@@ -68,12 +68,15 @@
 .sidebar .cpa-target-menu > button:active { background: var(--sidebar-press-bg); }
 .sidebar > .cpa-target-switcher { flex-shrink: 0; margin-bottom: 10px; }
 @media (min-width: 901px) and (max-width: 1100px) {
-  .sidebar .cpa-target-trigger { justify-content: center; padding-inline: 5px; gap: 4px; }
+  .sidebar .cpa-target-trigger { justify-content: center; padding: 0; gap: 0; }
+  .sidebar .cpa-target-trigger > svg:last-child { display: none; }
   .sidebar .cpa-target-trigger-text, .sidebar .cpa-target-runtime-badge {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
 }
 @media (min-width: 1101px) {
+  .app-shell.app-shell-sidebar-collapsed .sidebar .cpa-target-trigger { justify-content: center; padding: 0; gap: 0; }
+  .app-shell.app-shell-sidebar-collapsed .sidebar .cpa-target-trigger > svg:last-child { display: none; }
   .app-shell.app-shell-sidebar-collapsed .sidebar .cpa-target-runtime-badge {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
