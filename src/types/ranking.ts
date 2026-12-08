@@ -1,6 +1,6 @@
 import type { BadgeTone } from '../components/Badge';
 
-export const RANKING_BOARDS = ['usage', 'cost', 'overall', 'cache', 'success', 'ttft'] as const;
+export const RANKING_BOARDS = ['overall', 'usage', 'cost', 'cache', 'success', 'ttft'] as const;
 export type RankingBoard = (typeof RANKING_BOARDS)[number];
 
 export const RANKING_PERIODS = ['today', 'yesterday', 'week', 'month', 'year', 'all'] as const;

@@ -69,7 +69,7 @@ function useVisibleNowMs(): number {
 
 export function RankingPage() {
   const { t, locale } = useI18n();
-  const [board, setBoard] = useState<RankingBoard>('usage');
+  const [board, setBoard] = useState<RankingBoard>('overall');
   const [period, setPeriod] = useState<RankingPeriod>('today');
   const [searchText, setSearchText] = useState('');
   const [joinModalMode, setJoinModalMode] = useState<JoinMode | null>(null);
