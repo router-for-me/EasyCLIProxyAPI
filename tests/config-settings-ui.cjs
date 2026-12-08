@@ -32,13 +32,35 @@ const { openNav } = require('./support/sidebarNav.cjs');
       const group = id => panel.locator(`#config-group-${id}`);
 
       // 1. General: native quick cards present, low-level server/management template bloat absent
-      for (const id of ['keys', 'network', 'system-proxy', 'tls']) {
-        const selector = id === 'system-proxy' ? '#config-system-proxy' : `#config-native-${id}`;
+      for (const id of ['keys', 'network', 'system-proxy', 'github-token', 'tls']) {
+        const selector = id === 'system-proxy' || id === 'github-token' ? `#config-${id}` : `#config-native-${id}`;
         await panel.locator(selector).waitFor();
         assert.equal(await panel.locator(selector).count(), 1);
       }
       assert.equal(await group('server').count(), 0);
       assert.equal(await group('management').count(), 0);
+
+      // GitHub token quick card: toggle visibility, aligned button height, save & clear
+      const ghCard = panel.locator('#config-github-token');
+      const ghInput = ghCard.locator('#config-input-github-token');
+      const ghToggle = ghCard.locator('.config-github-token-toggle');
+      const ghCreate = ghCard.locator('.config-github-token-create-button');
+      assert.equal(await ghInput.getAttribute('type'), 'password');
+      assert.equal(await ghToggle.evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+      const [ghInputBox, ghCreateBox] = await Promise.all([ghInput.boundingBox(), ghCreate.boundingBox()]);
+      assert.ok(ghInputBox && ghCreateBox && Math.abs(ghInputBox.height - ghCreateBox.height) <= 1, `Quick settings GitHub input (${ghInputBox?.height}) and button (${ghCreateBox?.height}) heights must match`);
+      await ghToggle.click();
+      assert.equal(await ghInput.getAttribute('type'), 'text');
+      await ghToggle.click();
+      assert.equal(await ghInput.getAttribute('type'), 'password');
+      await ghInput.fill('ghp_quick_settings_fixture');
+      await ghCard.locator('button[type="submit"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('#config-github-token button[type="submit"]').length === 0);
+      assert.equal(await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('get_extended_core_config')).server['github-token']), 'ghp_quick_settings_fixture');
+      await ghInput.fill('');
+      await ghCard.locator('button[type="submit"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('#config-github-token button[type="submit"]').length === 0);
+      assert.equal(await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('get_extended_core_config')).server['github-token'] ?? ''), '');
 
       // Outbound proxy toggle & manual save
       const systemToggle = panel.locator('#config-system-proxy input[type="checkbox"]');

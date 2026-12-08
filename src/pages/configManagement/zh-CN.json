@@ -212,7 +212,11 @@
         },
         "server": {
           "github_token": "全局 GitHub 令牌",
-          "github_token_hint": "用于面板更新、插件下载等服务端 GitHub 请求。优先于 GITHUB_TOKEN；留空时使用环境变量凭据，未设置凭据则匿名请求。插件商店匹配的认证规则优先。",
+          "github_token_hint": "用于插件商店、面板更新、内核版本列表、模型目录及敏感词云端导入等 GitHub API 请求。优先于 GITHUB_TOKEN 环境变量，仅向 api.github.com 发送；留空时使用环境变量凭据，未设置则匿名请求。插件商店匹配的认证规则优先。",
+          "github_token_create": "创建令牌",
+          "github_token_create_hint": "无需任何权限：在打开的页面中选择有效期，权限（Select scopes）全部保持不勾选，点击底部 Generate token，再将 ghp_ 开头的令牌粘贴到上方。",
+          "github_token_show": "显示令牌",
+          "github_token_hide": "隐藏令牌",
           "host": "主机地址",
           "port": "端口"
         },

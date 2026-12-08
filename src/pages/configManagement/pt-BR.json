@@ -212,7 +212,11 @@
         },
         "server": {
           "github_token": "Token global do GitHub",
-          "github_token_hint": "Usado nas requisições do servidor ao GitHub, como atualizações do painel e downloads de plugins. Tem prioridade sobre GITHUB_TOKEN; deixe em branco para usar as credenciais do ambiente, ou requisições sem autenticação se não houver nenhuma. As regras de autenticação da loja de plugins que corresponderem têm prioridade.",
+          "github_token_hint": "Usado nas requisições à API do GitHub da loja de plugins, atualizações do painel, lista de versões do núcleo, catálogo de modelos e importação de termos sensíveis. Tem prioridade sobre GITHUB_TOKEN e só é enviado para api.github.com; deixe em branco para usar as credenciais do ambiente, ou requisições sem autenticação se não houver nenhuma. As regras de autenticação da loja de plugins que corresponderem têm prioridade.",
+          "github_token_create": "Criar token",
+          "github_token_create_hint": "Nenhuma permissão é necessária. Na página aberta, escolha uma validade, deixe todos os escopos desmarcados, clique em Generate token no fim da página e cole acima o token que começa com ghp_.",
+          "github_token_show": "Mostrar token",
+          "github_token_hide": "Ocultar token",
           "host": "Endereço do host",
           "port": "Porta"
         },

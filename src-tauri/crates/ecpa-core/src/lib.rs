@@ -76,6 +76,7 @@ const RELEASE_ATOM_URL: &str = "https://github.com/router-for-me/CLIProxyAPI/rel
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/router-for-me/CLIProxyAPI/releases/download/";
 const CORE_RELEASES_API_URL: &str = "https://api.github.com/repos/router-for-me/CLIProxyAPI/releases?per_page=100";
 pub const CODEX_MODEL_CATALOG_URL: &str = "https://raw.githubusercontent.com/router-for-me/EasyCLIProxyAPI/main/src-tauri/resources/codex_models/model-catalog.json";
+pub const CODEX_MODEL_CATALOG_API_URL: &str = "https://api.github.com/repos/router-for-me/EasyCLIProxyAPI/contents/src-tauri/resources/codex_models/model-catalog.json?ref=main";
 pub const CODEX_MODEL_CATALOG_OVERRIDE_DIR: &str = "codex_models";
 pub const CODEX_MODEL_CATALOG_SOURCE_FILE: &str = "model-catalog.json";
 const CORE_INSTALL_PROGRESS_EVENT: &str = "core-install-progress";

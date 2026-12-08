@@ -1,15 +1,17 @@
 import { FormEvent, useState } from 'react';
-import { AlertCircle, Check, Link2, Network } from 'lucide-react';
+import { AlertCircle, Check, ExternalLink, Eye, EyeOff, KeyRound, Link2, Network } from 'lucide-react';
 import { Notice } from '../../components/Notice';
 import { SettingsHelp } from '../../components/SettingsHelp';
 import { Switch } from '../../components/Switch';
 import { FloatingNotice, useAppNotice } from '../../appNotice';
 import { useI18n } from '../../i18n';
 import { templateMessages, templateText } from '../../i18n/templateConfig';
+import { openExternalUrl } from '../../services/appSettings';
 import { formatListenAddress, webUiManagementUrl } from '../../services/clientAccess';
 import type { CoreConfigSettings, CoreTlsSettings } from '../../services/coreSettings';
 import { webAuth, type WebUiNetworkSettings } from '../../services/platform';
 import { settingsMessages } from '../../services/settingsNavigation';
+import { GITHUB_TOKEN_CREATE_URL } from '../configManagement/components/blocks/GitHubTokenField';
 import { DirtyActions, NativeSkeleton, SecretInput } from './SettingsPrimitives';
 
 function WebUiPasswordRow({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) => void }) {
@@ -159,6 +161,15 @@ export function GeneralServiceCards({
   outboundProxyFeedback,
   onOutboundProxyChange,
   onOutboundProxySave,
+  githubTokenDraft,
+  githubTokenDirty,
+  githubTokenDisabled,
+  githubTokenLoading,
+  githubTokenError,
+  githubTokenFeedback,
+  onGithubTokenChange,
+  onGithubTokenDiscard,
+  onGithubTokenSave,
 }: {
   settings: CoreConfigSettings | null;
   tlsSettings: CoreTlsSettings | null;
@@ -202,9 +213,20 @@ export function GeneralServiceCards({
   outboundProxyFeedback: ReturnType<typeof useAppNotice>;
   onOutboundProxyChange: (draft: Pick<CoreConfigSettings, 'proxyUrl' | 'proxyOverride'> | null) => void;
   onOutboundProxySave: (e: FormEvent) => void;
+  githubTokenDraft: string;
+  githubTokenDirty: boolean;
+  githubTokenDisabled: boolean;
+  githubTokenLoading: boolean;
+  githubTokenError: string;
+  githubTokenFeedback: ReturnType<typeof useAppNotice>;
+  onGithubTokenChange: (value: string) => void;
+  onGithubTokenDiscard: () => void;
+  onGithubTokenSave: (e: FormEvent) => void;
 }) {
   const { t, locale } = useI18n();
   const st = (k: keyof typeof settingsMessages) => templateText(settingsMessages[k], locale);
+  const [githubTokenRevealed, setGithubTokenRevealed] = useState(false);
+  const [githubTokenOpenError, setGithubTokenOpenError] = useState('');
   const normHost = hostDraft.trim().replace(/^\[|\]$/g, '').toLowerCase();
   const allowLan = normHost === '0.0.0.0' || normHost === '::';
   const normWebHost = webUiHostDraft.trim().replace(/^\[|\]$/g, '');
@@ -358,6 +380,75 @@ export function GeneralServiceCards({
           <FloatingNotice key={outboundProxyFeedback.revision} notice={outboundProxyFeedback.notice} onDismiss={outboundProxyFeedback.clearNotice} />
         </section>
       )}
+      <section id="config-github-token" tabIndex={-1} className="panel surface-card config-github-token-section" aria-labelledby="config-github-token-title">
+        <form className="config-outbound-proxy-form" onSubmit={onGithubTokenSave}>
+          <div className="config-panel-heading">
+            <div className="config-heading-title">
+              <KeyRound size={16} aria-hidden="true" />
+              <h2 id="config-github-token-title">{st('githubTokenTitle')}</h2>
+              <SettingsHelp label={st('githubTokenTitle')}>{st('githubTokenHelp')}</SettingsHelp>
+            </div>
+            <div className="config-heading-actions">
+              {busyAction === 'github-token' ? <span className="state-pill">{t('common.saving')}</span> : null}
+            </div>
+          </div>
+          {githubTokenLoading ? <NativeSkeleton /> : (
+            <div className="config-github-token-body">
+              <div className="config-github-token-row">
+                <div className="config-github-token-input-wrap">
+                  <label className="sr-only" htmlFor="config-input-github-token">{st('githubTokenTitle')}</label>
+                  <input
+                    id="config-input-github-token"
+                    className={`config-network-input config-github-token-input${githubTokenError ? ' error' : ''}`}
+                    type={githubTokenRevealed ? 'text' : 'password'}
+                    spellCheck={false}
+                    autoComplete="new-password"
+                    placeholder="ghp_…"
+                    value={githubTokenDraft}
+                    disabled={githubTokenDisabled}
+                    aria-invalid={Boolean(githubTokenError)}
+                    aria-describedby="config-github-token-hint"
+                    onChange={(e) => { onGithubTokenChange(e.currentTarget.value); setGithubTokenOpenError(''); }}
+                  />
+                  <button
+                    type="button"
+                    className={`config-github-token-toggle${githubTokenRevealed ? ' is-revealed' : ''}`}
+                    disabled={githubTokenDisabled}
+                    aria-pressed={githubTokenRevealed}
+                    aria-label={st(githubTokenRevealed ? 'githubTokenHide' : 'githubTokenShow')}
+                    title={st(githubTokenRevealed ? 'githubTokenHide' : 'githubTokenShow')}
+                    onClick={() => setGithubTokenRevealed((current) => !current)}
+                  >
+                    {githubTokenRevealed ? <Eye size={15} strokeWidth={1.75} aria-hidden="true" /> : <EyeOff size={15} strokeWidth={1.75} aria-hidden="true" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="secondary-button config-github-token-create-button"
+                  onClick={() => {
+                    setGithubTokenOpenError('');
+                    void openExternalUrl({ url: GITHUB_TOKEN_CREATE_URL }).catch((cause) => {
+                      setGithubTokenOpenError(cause instanceof Error ? cause.message : String(cause));
+                    });
+                  }}
+                >
+                  <ExternalLink size={15} aria-hidden="true" />
+                  {st('githubTokenCreate')}
+                </button>
+              </div>
+              <p id="config-github-token-hint" className="config-github-token-hint">{st('githubTokenCreateHint')}</p>
+              {githubTokenError ? <Notice tone="error" variant="text" className="config-field-error">{githubTokenError}</Notice> : null}
+              {githubTokenOpenError ? <Notice tone="error" variant="text" className="config-field-error">{githubTokenOpenError}</Notice> : null}
+            </div>
+          )}
+          {githubTokenDirty ? (
+            <div className="config-card-dirty-footer">
+              <DirtyActions submit disabled={githubTokenDisabled} saving={busyAction === 'github-token'} discardLabel={t('agents.catalog.discard')} saveLabel={t('common.save')} savingLabel={t('common.saving')} onDiscard={onGithubTokenDiscard} />
+            </div>
+          ) : null}
+        </form>
+        <FloatingNotice key={githubTokenFeedback.revision} notice={githubTokenFeedback.notice} onDismiss={githubTokenFeedback.clearNotice} />
+      </section>
     </>
   );
 }

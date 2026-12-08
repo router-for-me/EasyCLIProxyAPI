@@ -212,7 +212,11 @@
         },
         "server": {
           "github_token": "全域 GitHub 權杖",
-          "github_token_hint": "用於面板更新、外掛下載等伺服器端 GitHub 請求。優先於 GITHUB_TOKEN；留空時使用環境變數憑證，未設定憑證則匿名請求。外掛商店符合的驗證規則優先。",
+          "github_token_hint": "用於外掛商店、面板更新、核心版本清單、模型目錄及敏感詞雲端匯入等 GitHub API 請求。優先於 GITHUB_TOKEN 環境變數，僅傳送至 api.github.com；留空時使用環境變數憑證，未設定則匿名請求。外掛商店符合的驗證規則優先。",
+          "github_token_create": "建立權杖",
+          "github_token_create_hint": "無需任何權限：在開啟的頁面中選擇有效期限，權限（Select scopes）全部保持不勾選，點擊底部 Generate token，再將 ghp_ 開頭的權杖貼到上方。",
+          "github_token_show": "顯示權杖",
+          "github_token_hide": "隱藏權杖",
           "host": "主機位址",
           "port": "連接埠"
         },

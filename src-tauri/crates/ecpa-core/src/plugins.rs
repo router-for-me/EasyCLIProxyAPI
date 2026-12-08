@@ -1,7 +1,7 @@
 use super::{
-    core_origin, current_core_tls_settings, format_management_request_error,
+    core_origin, current_core_tls_settings, format_management_request_error, lock_core_config_file,
     management_api::{is_safe_path_segment, local_management_request, target_request, trim_non_empty},
-    read_management_value, GuiConfigFile, GuiConfigState,
+    nested_yaml_value, read_core_config_document, read_management_value, GuiConfigFile, GuiConfigState,
 };
 use futures_util::StreamExt;
 use reqwest::Method;
@@ -16,9 +16,7 @@ pub(crate) async fn get_plugin_latest_releases(
     gui_config_state: crate::runtime::State<'_, GuiConfigState>, repositories: Vec<String>,
 ) -> Result<Vec<PluginLatestRelease>, String> {
     let config = gui_config_state.snapshot()?;
-    let response = local_management_request(&config, Method::GET, "config/server")?.send().await
-        .map_err(|_| "Failed to read GitHub settings".to_string())?;
-    let token = plugin_github_token(&read_plugin_github_settings(response).await?, std::env::var("GITHUB_TOKEN").ok());
+    let token = resolve_github_token(&config).await;
     let client = super::shared_http_client(&config.proxy_url, false, false)
         .map_err(|e| format!("Failed to create GitHub client: {e}"))?;
     let (client, token) = (&client, token.as_deref());
@@ -30,6 +28,48 @@ pub(crate) async fn get_plugin_latest_releases(
 
 pub async fn read_plugin_github_settings(response: reqwest::Response) -> Result<serde_json::Value, String> {
     if response.status() == reqwest::StatusCode::NOT_FOUND { Ok(serde_json::Value::Null) } else { read_management_value(response).await }
+}
+
+pub fn configured_github_token_from_yaml(document: &serde_norway::Value, environment: Option<String>) -> Option<String> {
+    let value = document.as_mapping().and_then(|root| {
+        nested_yaml_value(root, &["server", "github-token"])
+            .or_else(|| nested_yaml_value(root, &["github-token"]))
+            .and_then(serde_norway::Value::as_str)
+    });
+    plugin_github_token(&serde_json::json!({"github-token": value}), environment)
+}
+
+pub fn configured_github_token() -> Option<String> {
+    let doc = lock_core_config_file().ok().and_then(|_| read_core_config_document().ok().map(|(_, d)| d));
+    configured_github_token_from_yaml(doc.as_ref().unwrap_or(&serde_norway::Value::Null), std::env::var("GITHUB_TOKEN").ok())
+}
+
+pub async fn resolve_github_token(config: &GuiConfigFile) -> Option<String> {
+    if let Ok(req) = local_management_request(config, Method::GET, "config/server") {
+        if let Ok(response) = req.send().await {
+            if let Ok(settings) = read_plugin_github_settings(response).await {
+                if let Some(token) = plugin_github_token(&settings, None) {
+                    return Some(token);
+                }
+            }
+        }
+    }
+    configured_github_token()
+}
+
+pub fn is_github_api_url(url: &str) -> bool {
+    reqwest::Url::parse(url).ok().is_some_and(|parsed| {
+        parsed.scheme() == "https"
+            && parsed.host_str().is_some_and(|host| host.eq_ignore_ascii_case("api.github.com"))
+            && parsed.port().is_none()
+    })
+}
+
+pub fn apply_github_api_auth(req: reqwest::RequestBuilder, url: &str, token: Option<&str>) -> reqwest::RequestBuilder {
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(token) if is_github_api_url(url) => req.bearer_auth(token),
+        _ => req,
+    }
 }
 
 async fn fetch_plugin_release(client: &reqwest::Client, repository: &str, token: Option<&str>) -> Result<String, String> {
@@ -44,9 +84,10 @@ pub fn plugin_github_token(settings: &serde_json::Value, environment: Option<Str
 }
 
 fn plugin_release_request(client: &reqwest::Client, repository: &str, token: Option<&str>) -> Result<reqwest::RequestBuilder, String> {
-    let req = client.get(plugin_release_url(repository)?)
+    let url = plugin_release_url(repository)?;
+    let req = client.get(&url)
         .header("User-Agent", "EasyCLIProxyAPI").header("Accept", "application/vnd.github+json").header("Cache-Control", "no-cache");
-    Ok(if let Some(token) = token { req.bearer_auth(token) } else { req })
+    Ok(apply_github_api_auth(req, &url, token))
 }
 
 fn plugin_release_url(repository: &str) -> Result<String, String> {
@@ -241,6 +282,25 @@ mod tests {
         }
         for path in ["https://example.com/page", "//example.com/page", "/\\example.com/page", "javascript:alert(1)", "/page\n"] {
             assert!(resolve_plugin_resource_url("http://127.0.0.1:8317", path).is_err());
+        }
+    }
+
+    #[test]
+    fn github_api_auth_is_only_attached_to_https_api_github_com() {
+        let client = reqwest::Client::new();
+        let api_url = "https://api.github.com/repos/router-for-me/CLIProxyAPI/releases?per_page=100";
+        let api_req = apply_github_api_auth(client.get(api_url), api_url, Some(" ghp_test ")).build().unwrap();
+        assert_eq!(api_req.headers()["authorization"].to_str().unwrap(), "Bearer ghp_test");
+
+        for untrusted in [
+            "http://api.github.com/repos/router-for-me/CLIProxyAPI/releases",
+            "https://api.github.com:8443/repos/router-for-me/CLIProxyAPI/releases",
+            "https://mirror.example.com/https://api.github.com/repos/router-for-me/CLIProxyAPI/releases",
+            "https://api.gitcode.com/api/v5/repos/lzt404/CLIProxyAPI/releases",
+            "https://raw.githubusercontent.com/router-for-me/EasyCLIProxyAPI/main/file.json",
+        ] {
+            let req = apply_github_api_auth(client.get(untrusted), untrusted, Some("ghp_test")).build().unwrap();
+            assert!(!req.headers().contains_key("authorization"), "token must not be sent to {untrusted}");
         }
     }
 }

@@ -25,6 +25,7 @@ import {
 } from '../fields/FieldPrimitives';
 import { ApiKeysCardEditor } from '../blocks/ApiKeysCardEditor';
 import { CodexLiveICEServersEditor } from '../blocks/CodexLiveICEServersEditor';
+import { GitHubTokenField } from '../blocks/GitHubTokenField';
 import { PayloadFilterRulesEditor, PayloadRulesEditor } from '../blocks/PayloadRulesEditor';
 import { PayloadReplaceRulesEditor } from '../blocks/PayloadReplaceRulesEditor';
 import { PluginStoreAuthEditor } from '../blocks/PluginStoreAuthEditor';
@@ -411,11 +412,22 @@ export function ConfigSection({ section, ...props }: ConfigSectionProps & { sect
             </SettingList>
             <ApiKeysBlock values={values} disabled={disabled} onChange={onChange} />
             <SettingList>
+              <BlockSetting
+                fieldId="githubToken"
+                label={t(V('sections.server.github_token'))}
+                description={t(V('sections.server.github_token_hint'))}
+              >
+                {({ describedBy }) => (
+                  <GitHubTokenField
+                    value={values.githubToken}
+                    disabled={disabled}
+                    describedBy={describedBy}
+                    onChange={(githubToken) => onChange({ githubToken })}
+                  />
+                )}
+              </BlockSetting>
               {renderSpecs(
-                [
-                  { kind: 'text', key: 'githubToken', type: 'password', autoComplete: 'new-password', label: V('sections.server.github_token'), desc: V('sections.server.github_token_hint') },
-                  srvSpec('list', 'trustedProxies', { keepDesc: true, placeholder: '192.168.0.0/24', err: 'trustedProxies' }),
-                ],
+                [srvSpec('list', 'trustedProxies', { keepDesc: true, placeholder: '192.168.0.0/24', err: 'trustedProxies' })],
                 ctx,
               )}
             </SettingList>
