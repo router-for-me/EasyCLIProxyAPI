@@ -495,6 +495,7 @@ export function AccountSwitchPage({ remoteCpaActive = false }: { remoteCpaActive
           onChange={(e) => setInlineRenameValue(e.target.value)}
           onBlur={() => void handleCommitInlineRename(account)}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter') { e.preventDefault(); void handleCommitInlineRename(account); }
             else if (e.key === 'Escape') { e.stopPropagation(); setInlineRenameId(null); }
           }}

@@ -52,6 +52,13 @@
 .credential-settings-dialog textarea { resize: vertical; }
 .credential-settings-dialog textarea.credential-settings-json { font-family: var(--font-family-mono); font-size: var(--font-size-meta); line-height: var(--line-height-relaxed); }
 .credential-settings-dialog :is(input, textarea, select, summary):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.credential-settings-dialog .agent-model-editable-trigger input {
+  padding: 0; border: 0; border-radius: var(--radius-none); background: transparent; outline: 0;
+}
+.credential-settings-dialog .agent-model-editable-trigger input:focus-visible { outline: 0; }
+.credential-settings-dialog .agent-model-editable-trigger:focus-within {
+  border-color: var(--primary-color); outline: 2px solid var(--primary-color); outline-offset: 1px; box-shadow: none;
+}
 .credential-settings-catalog { margin-top: 12px; padding: 11px 12px; font-size: var(--font-size-meta); }
 .credential-settings-catalog summary { cursor: pointer; color: var(--text-secondary); }
 .credential-settings-catalog[open] summary { margin-bottom: 12px; }
@@ -77,6 +84,10 @@
 .credential-alias-card { display: grid; gap: 8px; }
 .credential-alias-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .credential-alias-row input, .credential-alias-row .agent-model-picker { min-width: 0; }
+.credential-alias-row > input { min-height: 40px; }
+.credential-alias-row .agent-model-editable-trigger {
+  box-sizing: border-box; min-height: 40px; padding: 6px 6px 6px 11px; border-color: var(--border-color); background: var(--bg-primary);
+}
 .credential-alias-row-actions { display: flex; align-items: center; gap: 4px; }
 .credential-alias-row-actions .is-expanded { transform: rotate(180deg); }
 .credential-alias-details { display: grid; gap: 10px; padding: 12px; }
