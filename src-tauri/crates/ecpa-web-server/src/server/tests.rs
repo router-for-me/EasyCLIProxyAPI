@@ -675,6 +675,42 @@ async fn serve_http_with_shutdown_bounds_stuck_connections() {
     drop(stream);
 }
 
+#[tokio::test]
+async fn static_favicon_and_icon_assets_are_served_without_auth() {
+    fn icon_embedded_asset(path: &str) -> Option<Cow<'static, [u8]>> {
+        match path {
+            "favicon.ico" => Some(Cow::Borrowed(b"\x00\x00\x01\x00")),
+            "favicon-32x32.png" | "apple-touch-icon.png" | "icon-192.png" => {
+                Some(Cow::Borrowed(b"\x89PNG\r\n\x1a\n"))
+            }
+            _ => None,
+        }
+    }
+
+    let (mut state, _dir) = test_state();
+    state.embedded_asset = icon_embedded_asset;
+    let router = build_router(state);
+
+    for (uri, expected_mime_prefix) in [
+        ("/favicon.ico", "image/"),
+        ("/favicon-32x32.png", "image/png"),
+        ("/icon-192.png", "image/png"),
+        ("/apple-touch-icon.png", "image/png"),
+    ] {
+        let resp = send(&router, Method::GET, uri, &[], Body::empty()).await;
+        assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+        let content_type = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            content_type.starts_with(expected_mime_prefix),
+            "uri={uri}, content_type={content_type}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "microbenchmark for before/after auth p99 tail, PBKDF2, static asset, and proxy latency"]
 async fn bench_web_auth_and_proxy() {
