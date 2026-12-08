@@ -40,7 +40,7 @@
   border-bottom: 1px solid var(--color-border-default);
 }
 .as-platform-pills {
-  display: flex; flex-wrap: nowrap; align-items: stretch; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; padding: 0;
+  display: flex; flex-wrap: nowrap; align-items: stretch; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; padding: 0;
   margin-bottom: -1px; scrollbar-width: none;
 }
 .as-platform-pills::-webkit-scrollbar { display: none; }
@@ -59,7 +59,7 @@
 .as-plat-pill.is-active::after { background: var(--color-text-primary); }
 @media (max-width: 1120px) {
   .as-platform-strip { align-items: flex-end; gap: 8px; }
-  .as-platform-pills { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; }
+  .as-platform-pills { flex-wrap: wrap; overflow-x: visible; overflow-y: visible; row-gap: 2px; }
   .as-plat-pill { height: 36px; padding: 0 10px 2px; gap: 5px; font-size: 13px; }
 }
 .fd-switcher { position: relative; flex: none; }

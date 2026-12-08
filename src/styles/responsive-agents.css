@@ -44,7 +44,7 @@
   .agent-status-grid > div + div, .agent-status-grid.quad-status-grid > div + div {
     border-left: 0; border-top: 1px solid var(--surface-section-border, var(--color-border-default));
   }
-  .agent-subpage-tabs { width: fit-content; overflow-x: auto; }
+  .agent-subpage-tabs { width: fit-content; overflow-x: auto; overflow-y: hidden; }
   .agent-subpage-tabs button { flex: none; width: auto; padding-inline: 10px; }
   .agent-signin-explanation dl > div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .codex-session-meta, .codex-session-row:has(.codex-session-checkbox) .codex-session-meta { grid-template-columns: auto minmax(0, 1fr); gap: 6px; }

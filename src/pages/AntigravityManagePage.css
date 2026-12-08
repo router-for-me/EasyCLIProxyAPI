@@ -34,7 +34,7 @@
 .agy-sync-merge-head { gap: 8px; font-size: 13.5px; color: var(--text-primary); }
 .agy-sync-merge-actions { display: flex; justify-content: flex-start; padding-top: 2px; }
 .agy-tabs-bar { display: flex; align-items: flex-end; border-bottom: 1px solid var(--border-color); min-width: 0; }
-.agy-page-tabs.tabs-control.secondary-page-tabs { border-bottom: 0; gap: 6px; }
+.agy-page-tabs.tabs-control.secondary-page-tabs { border-bottom: 0; box-shadow: none; gap: 6px; }
 .agy-tab-label { gap: 6px; }
 .agy-tab-count {
   justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-full);
