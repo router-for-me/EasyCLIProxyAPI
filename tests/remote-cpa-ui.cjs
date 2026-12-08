@@ -231,7 +231,7 @@ async function assertMenuBounds(page, menu) {
     await openNav(page, 'Version Management');
     await page.getByText(/Update this external kernel on its host/).waitFor();
     const calls = await page.evaluate(() => window.remoteTestCalls);
-    assert.ok(calls.includes('check_app_version_display'));
+    assert.ok(calls.includes('check_app_update'));
     for (const cmd of ['detect_bundled_core','list_core_versions','get_core_install_task','get_auto_update_status','check_latest_core']) assert.ok(!calls.includes(cmd), cmd);
     await activeExternal.click();
     await menu.getByRole('menuitemradio', {name:savedB.slice(0,-1), exact:true}).click();

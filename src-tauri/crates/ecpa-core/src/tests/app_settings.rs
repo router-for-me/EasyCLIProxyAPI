@@ -96,18 +96,6 @@ fn gui_field_edit_preserves_comments_and_unknown_configuration() {
 }
 
 #[test]
-fn app_update_channel_round_trips_through_gui_config_writes() {
-    let home = TempHome::new("app-version-channel");
-    let path = home.config_path();
-    let mut config = GuiConfigFile::default();
-    for channel in ["stable", "preview", "preview-20261103-1929", "stable"] {
-        config.update_channel = channel.into();
-        let loaded: GuiConfigFile = toml::from_str(&write_and_read(&config, &path)).unwrap();
-        assert_eq!(loaded.update_channel, channel);
-    }
-}
-
-#[test]
 fn software_write_hash_suppresses_only_the_matching_file_content() {
     let home = TempHome::new("write-hash");
     let path = home.config_path();

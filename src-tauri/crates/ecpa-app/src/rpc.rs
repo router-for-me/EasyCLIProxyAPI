@@ -86,8 +86,7 @@ ecpa_core::runtime::rpc_routes! {
             antigravity_bridge_merge_history_to_original, antigravity_bridge_get_diagnostics,
         ],
         ecpa_updater::app_update => [
-            check_app_version_display, get_update_channel, get_app_version_baselines, check_app_update,
-            get_app_update_task, get_version_source_settings, open_external_url,
+            check_app_update, get_app_update_task, get_version_source_settings, open_external_url,
         ],
         ecpa_core::sensitive_words => [fetch_latest_sensitive_word_rules],
         ecpa_tools::desktop_theme => [
@@ -170,8 +169,7 @@ ecpa_core::runtime::rpc_routes! {
         ecpa_core::management_api => [open_auth_files_directory, open_core_logs_directory],
         ecpa_updater::app_update => [
             set_download_source, add_custom_download_mirror, remove_custom_download_mirror,
-            set_prefer_gitcode_downloads, list_update_channels, set_update_channel, start_app_update,
-            cancel_app_update,
+            set_prefer_gitcode_downloads, start_app_update, cancel_app_update,
         ],
         ecpa_updater::auto_update => [
             get_auto_update_status, set_auto_update_settings, retry_auto_update,

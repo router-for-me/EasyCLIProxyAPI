@@ -2,7 +2,6 @@ extern crate self as ecpa_core;
 
 pub mod agent_shared;
 pub mod app_settings;
-pub mod app_version_series;
 pub mod auto_update_settings;
 pub mod build_info {
     pub use ecpa_runtime::build_info::*;
@@ -347,8 +346,6 @@ pub struct GuiConfigFile {
     pub management_secret_key: String,
     pub management_secret_key_unmanaged: bool,
     pub debug: bool,
-    #[serde(default = "default_update_channel")]
-    pub update_channel: String,
     pub commercial_mode: bool,
     pub auto_update: AutoUpdateSettings,
     pub logging_to_file: bool,
@@ -585,7 +582,6 @@ impl Default for GuiConfigFile {
             management_secret_key: LEGACY_DEFAULT_MANAGEMENT_SECRET_KEY.to_string(),
             management_secret_key_unmanaged: false,
             debug: false,
-            update_channel: default_update_channel(),
             commercial_mode: false,
             auto_update: AutoUpdateSettings::default(),
             logging_to_file: false,
@@ -812,15 +808,6 @@ impl ClaudeDesktopModelMapping {
 pub fn default_claude_code_max_context_tokens() -> u64 { DEFAULT_CLAUDE_CONTEXT_WINDOW }
 pub fn default_claude_auto_compact_pct() -> u8 { DEFAULT_CLAUDE_AUTO_COMPACT_PCT }
 pub fn default_true() -> bool { true }
-
-fn default_update_channel() -> String {
-    let info = build_info();
-    let preview = info.release_family.map_or_else(
-        || app_version_series::is_preview_package(info.app_version),
-        |f| f == "preview",
-    );
-    if preview { "preview" } else { "stable" }.to_string()
-}
 
 impl ClaudeDesktopModelMappings {
     pub fn all(model: &str) -> Self {
@@ -1429,10 +1416,6 @@ impl GuiConfigState {
 
     pub fn set_download_source(&self, source: VersionDownloadSource) -> Result<GuiConfigFile, String> {
         self.set_download_candidate(VersionDownloadCandidate::builtin(source))
-    }
-
-    pub fn set_update_channel(&self, update_channel: &str) -> Result<GuiConfigFile, String> {
-        self.update(|c| { c.update_channel = update_channel.to_string(); Ok(()) })
     }
 
     pub fn set_download_candidate(&self, candidate: VersionDownloadCandidate) -> Result<GuiConfigFile, String> {

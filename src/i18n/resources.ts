@@ -117,7 +117,6 @@ export const zhTW: Record<MessageKey, string> = {
   'app.contact.label': '加入 Discord 伺服器',
   'config.diagnostics.description': '啟用後將記錄呼叫出錯的請求，成功的請求不會記錄，請及時關閉「**寫入日誌檔案**」，避免占用過多儲存空間。',
   'appUpdate.notes.collapse': '收合',
-  'appUpdate.publishedAt': '最新編譯：{date}',
   'appUpdate.unsupported.notPortable': '目前應用程式不是支援應用內自動升級的便攜版本，請先手動下載受支援的版本',
   'appUpdate.unsupported.platformArch': '更新清單未包含目前系統平台或架構的安裝包',
   'appUpdate.unsupported.webui': '無頭 WebUI 模式不支援應用內自動升級，請更新 ecpa-web 執行檔或容器映像',

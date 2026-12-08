@@ -36,9 +36,6 @@ on:
           - macos-15
           - macos-15-intel
           - macos-26
-  push:
-    branches:
-      - preview
 
 concurrency:
   group: portable-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || inputs.release_tag || (github.event_name == 'push' && github.ref_type == 'branch' && 'cache' || 'release') }}
@@ -57,11 +54,7 @@ jobs:
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
-      release_family: ${{ steps.resolve.outputs.release_family }}
       build_matrix: ${{ steps.matrix.outputs.matrix }}
-      is_preview: ${{ steps.matrix.outputs.is_preview }}
-      stable_series_version: ${{ steps.resolve.outputs.stable_series_version }}
-      preview_series_version: ${{ steps.resolve.outputs.preview_series_version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,91 +66,36 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ (github.ref_type == 'tag' && github.ref_name) || inputs.release_tag }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          MANUAL_PRERELEASE: ${{ inputs.prerelease }}
           EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
 
           source_version="$(node scripts/version.mjs)"
           release_tag="$REQUESTED_VERSION"
           event_name="${EVENT_NAME:-${GITHUB_EVENT_NAME:-}}"
-          ref_type="${REF_TYPE:-${GITHUB_REF_TYPE:-}}"
-          ref_name="${REF_NAME:-${GITHUB_REF_NAME:-}}"
-
-          is_preview_run=false
-          if [[ "$event_name" == "push" && "$ref_type" == "branch" && "$ref_name" == "preview" ]]; then
-            is_preview_run=true
-          elif [[ "$ref_type" == "tag" && "$ref_name" == preview-* ]]; then
-            is_preview_run=true
-          elif [[ "$release_tag" == preview-* ]]; then
-            is_preview_run=true
-          fi
 
           if [[ "$event_name" == "pull_request" ]]; then
             # Replace any existing prerelease/build suffix for an unambiguous test version.
             base_version="${source_version%%[-+]*}"
             release_tag="v${base_version}-pr.${PR_NUMBER}.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
             version="$(node scripts/version.mjs "${release_tag#v}")"
-          elif [[ "$is_preview_run" == "true" ]]; then
-            base_version="${source_version%%[-+]*}"
-            # A supplied timestamp identifies the exact source ref and authored notes.
-            if [[ "$release_tag" =~ ^preview-([0-9]{8}-[0-9]{4})$ ]]; then
-              preview_stamp="${BASH_REMATCH[1]}"
-            else
-              preview_stamp="$(node scripts/preview-tag.mjs --stamp)"
-              release_tag="preview-${preview_stamp}"
-            fi
-            version="${base_version}-preview.${preview_stamp}"
           elif [ -z "$release_tag" ]; then
             release_tag="v$source_version"
             version="$source_version"
           else
-            # Custom release tag supplied
-            # If it's a valid semver or v<semver>, parse with scripts/version.mjs
-            # If it's a tag like 'only-preview' (not semver), use source_version with preview suffix for binary package version
             tag_version="${release_tag#v}"
-            if node scripts/version.mjs "$tag_version" >/dev/null 2>&1; then
-              version="$(node scripts/version.mjs "$tag_version")"
-              case "$release_tag" in
-                v*) ;;
-                *) release_tag="v$release_tag" ;;
-              esac
-            else
-              base_version="${source_version%%[-+]*}"
-              version="${base_version}-preview.$(date -u +%Y%m%d)-$(date -u +%H%M)"
-            fi
+            version="$(node scripts/version.mjs "$tag_version")"
+            case "$release_tag" in
+              v*) ;;
+              *) release_tag="v$release_tag" ;;
+            esac
           fi
 
-          # A published package carries its own release identity plus the other series'
-          # source-pinned reference. Neither reference changes the package version.
-          release_family=unknown
-          stable_series_version=""
-          preview_series_version=""
-          if [[ "$version" =~ -preview($|[.+]) ]]; then
-            release_family=preview
-            if [[ "$version" =~ -preview\.([0-9]{8}-[0-9]{4})$ ]]; then
-              preview_series_version="${BASH_REMATCH[1]}"
-            fi
-            stable_series_version="$(node scripts/app-version-anchors.mjs stable)"
-          elif [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
-            { [[ "$ref_type" == "tag" ]] ||
-              [[ "$event_name" == "workflow_dispatch" && -n "$REQUESTED_VERSION" && "${MANUAL_PRERELEASE:-true}" == "false" ]]; }; then
-            release_family=stable
-            stable_series_version="$version"
-            preview_series_version="$(node scripts/app-version-anchors.mjs preview)"
-          fi
-          echo "release_family=$release_family" >> "$GITHUB_OUTPUT"
-          echo "stable_series_version=$stable_series_version" >> "$GITHUB_OUTPUT"
-          echo "preview_series_version=$preview_series_version" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$release_tag" >> "$GITHUB_OUTPUT"
       - name: Resolve build matrix
         id: matrix
         env:
-          RESOLVED_VERSION: ${{ steps.resolve.outputs.version }}
-          EVENT_NAME: ${{ github.event_name }}
           MACOS_RUNNER: ${{ inputs.macos_runner || '' }}
         run: node scripts/release-matrix.mjs >> "$GITHUB_OUTPUT"
 
@@ -193,7 +131,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Save built frontend dist cache
-        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.dist-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.dist-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: dist
@@ -218,8 +156,8 @@ jobs:
     env:
       RUST_TARGET: ${{ matrix.rust_target || '' }}
       TAURI_RELEASE_DIR: ${{ matrix.rust_target && format('src-tauri/target/{0}/release', matrix.rust_target) || 'src-tauri/target/release' }}
-      PACKAGE_RELEASE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_name == 'preview') }}
-      BUILD_WEBUI: ${{ needs.version.outputs.is_preview != 'true' }}
+      PACKAGE_RELEASE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || github.event_name == 'pull_request' }}
+      BUILD_WEBUI: 'true'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -302,7 +240,7 @@ jobs:
           shared-key: ${{ matrix.runner }}-${{ matrix.arch }}
           workspaces: src-tauri -> target
           cache-workspace-crates: false
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compute workspace crate cache key
         id: ws-cache-key
         shell: bash
@@ -351,9 +289,6 @@ jobs:
       - name: Build release binaries
         shell: bash
         env:
-          ECPA_RELEASE_FAMILY: ${{ needs.version.outputs.release_family }}
-          ECPA_STABLE_SERIES_VERSION: ${{ needs.version.outputs.stable_series_version || 'unknown' }}
-          ECPA_PREVIEW_SERIES_VERSION: ${{ needs.version.outputs.preview_series_version || 'unknown' }}
           GITCODE_GUI_REPOSITORY: ${{ vars.GITCODE_GUI_REPOSITORY }}
           GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
         run: |
@@ -388,10 +323,10 @@ jobs:
             exit 1
           fi
       - name: Stage workspace crate build cache
-        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.ws-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.ws-cache.outputs.cache-hit != 'true' }}
         run: node scripts/workspace-cache.mjs stage
       - name: Save workspace crate build cache
-        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.ws-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.ws-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: src-tauri/.ws-cache
@@ -421,13 +356,13 @@ jobs:
           --download true
         shell: bash
       - name: Save Bun packages
-        if: ${{ matrix.os == 'darwin' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.bun-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.os == 'darwin' && github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ~/.bun/install/cache
           key: ${{ steps.bun-cache.outputs.cache-primary-key }}
       - name: Save bundled core archive
-        if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview') && steps.core-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.core-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: cpa-core
@@ -639,7 +574,7 @@ jobs:
       && github.event_name != 'pull_request'
       && needs.version.result == 'success'
       && needs.build.result == 'success'
-      && (startsWith(github.ref, 'refs/tags/') || inputs.release_tag != '' || github.ref == 'refs/heads/preview')
+      && (startsWith(github.ref, 'refs/tags/') || inputs.release_tag != '')
     needs:
       - version
       - build
@@ -671,19 +606,13 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.version.outputs.tag }}
-          IS_PREVIEW: ${{ needs.version.outputs.is_preview }}
         run: |
           set -euo pipefail
-          if ! node scripts/version.mjs "${RELEASE_TAG#v}" >/dev/null 2>&1 \
-            && [ "$RELEASE_TAG" != "only-preview" ] \
-            && [[ "$RELEASE_TAG" != preview-* ]]; then
+          if ! node scripts/version.mjs "${RELEASE_TAG#v}" >/dev/null 2>&1; then
             echo "Skipping portable update manifests for non-semver release tag: $RELEASE_TAG"
             exit 0
           fi
           platforms=(windows linux darwin)
-          if [[ "$IS_PREVIEW" == "true" ]]; then
-            platforms=(windows)
-          fi
           for platform in "${platforms[@]}"; do
             node scripts/manifest.mjs \
               --directory artifacts \
@@ -707,10 +636,6 @@ jobs:
           set -euo pipefail
 
           target_sha="${TARGET_SHA:-$GITHUB_SHA}"
-          is_unique_preview=false
-          if [[ "$RELEASE_TAG" =~ ^preview-[0-9]{8}-[0-9]{4}$ ]]; then
-            is_unique_preview=true
-          fi
 
           if node scripts/version.mjs "${RELEASE_TAG#v}" >/dev/null 2>&1; then
             case "$RELEASE_TAG" in
@@ -721,10 +646,7 @@ jobs:
 
           prerelease="$MANUAL_PRERELEASE"
           release_args=(--title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/easycli-release-notes.md")
-          if [[ "$is_unique_preview" == "true" ]]; then
-            prerelease=true
-            release_args+=(--target "$target_sha" --latest=false)
-          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             if [[ "$RELEASE_TAG" == *-* ]]; then
               prerelease=true
             elif ! node scripts/version.mjs "${RELEASE_TAG#v}" >/dev/null 2>&1; then
@@ -739,7 +661,7 @@ jobs:
             release_args+=(--prerelease)
           fi
 
-          if [[ "$GITHUB_REF_TYPE" != "tag" && "${FROM_TAG_PUSH:-false}" != "true" && "$is_unique_preview" != "true" ]]; then
+          if [[ "$GITHUB_REF_TYPE" != "tag" && "${FROM_TAG_PUSH:-false}" != "true" ]]; then
             gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$RELEASE_TAG" \
               -f sha="$target_sha" -F force=true 2>/dev/null || true
           fi
@@ -750,38 +672,9 @@ jobs:
             if [[ "$prerelease" == "true" ]]; then
               edit_args+=(--prerelease)
             fi
-            if [[ "$is_unique_preview" == "true" ]]; then
-              edit_args+=(--latest=false)
-            fi
             gh release edit "$RELEASE_TAG" "${edit_args[@]}"
-
-            if [[ "$is_unique_preview" == "true" ]]; then
-              gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" \
-                --jq '.assets[] | [.id, .name] | @tsv' 2>/dev/null > "$RUNNER_TEMP/preview-assets.tsv" || true
-              if [ -s "$RUNNER_TEMP/preview-assets.tsv" ]; then
-                while IFS=$'\t' read -r asset_id asset_name; do
-                  if [ ! -f "artifacts/$asset_name" ]; then
-                    gh api --method DELETE "repos/$GH_REPO/releases/assets/$asset_id" || true
-                  fi
-                done < "$RUNNER_TEMP/preview-assets.tsv"
-              fi
-            fi
           else
             gh release create "$RELEASE_TAG" "${release_args[@]}" artifacts/*
-          fi
-
-          # Publishing an explicit tag must not remove unrelated releases.
-          if [[ "$is_unique_preview" == "true" && "$GITHUB_REF_TYPE" != "tag" && "${FROM_TAG_PUSH:-false}" != "true" ]]; then
-            older_tags="$(gh release list --limit 200 --json tagName --jq '.[].tagName' 2>/dev/null \
-              | grep -E '^preview-[0-9]{8}-[0-9]{4}$' \
-              | sort -r \
-              | tail -n +9 || true)"
-            if [ -n "$older_tags" ]; then
-              while IFS= read -r old_tag; do
-                [ -n "$old_tag" ] || continue
-                gh release delete "$old_tag" --cleanup-tag --yes
-              done <<< "$older_tags"
-            fi
           fi
       - name: Prune superseded CI caches
         continue-on-error: true

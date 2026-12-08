@@ -74,7 +74,6 @@ import {
   type PluginNavLayout,
 } from './services/pluginNavigation';
 import { languageOptions, useI18n } from './i18n';
-import type { AppVersionSeries } from './services/appUpdates';
 import { AppUpdateDialog, AppUpdateProvider, useAppUpdate } from './appUpdate';
 import { appUpdateIndicatorState } from './appUpdateModel';
 import { forgetUpdatedPlugins, pluginUpdateIndicatorState } from './pluginUpdateModel';
@@ -312,8 +311,6 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const remote = connection.remoteActive;
   const { locale, setLocale, t } = useI18n();
   const { info: appUpdateInfo, hasUpdate, processing: appUpdateProcessing } = useAppUpdate();
-  const [appVersionDisplay, setAppVersionDisplay] = useState<AppVersionSeries>('stable');
-  const logoLabel = t(appVersionDisplay === 'stable' ? 'appUpdate.logoShowPreview' : 'appUpdate.logoShowStable');
   const { latest: coreLatest, hasUpdate: coreHasUpdate } = useCoreUpdate();
   const [active, setActive] = useState<AppPageId>('home');
   const [sidebarRailCollapsed, setSidebarRailCollapsed] = useState<boolean>(
@@ -1023,9 +1020,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           >
             <div className="sidebar-header">
               <div className="sidebar-brand" title="EasyCLIProxyAPI">
-                <button type="button" className="brand-logo-button" aria-label={logoLabel} title={logoLabel} onClick={() => setAppVersionDisplay(current => current === 'stable' ? 'preview' : 'stable')}>
-                  <img src={appLogo} alt="" className="brand-mark brand-logo" />
-                </button>
+                <img src={appLogo} alt="" className="brand-mark brand-logo" />
                 <div className="sidebar-brand-text">
                   <strong>EasyCLIProxyAPI</strong>
                 </div>
@@ -1259,7 +1254,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                 ) : active === 'account-switching' ? (
                   <AccountSwitchPage remoteCpaActive={remote} />
                 ) : active === 'versions' ? (
-                  <VersionManagementPage displaySeries={appVersionDisplay} />
+                  <VersionManagementPage />
                 ) : active === 'plugins' ? (
                   <PluginsPage
                     key={`${pluginsNavIntent.key}:${pluginsNavIntent.tab ?? 'installed'}`}

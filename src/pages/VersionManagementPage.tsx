@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Package, Play, RefreshCw, Trash2, X } from 'lucide-react';
 import { FloatingNotice, MessageNotice, publishGlobalNotice, useAppNotice } from '../appNotice';
 import { useAppUpdate } from '../appUpdate';
@@ -12,7 +12,7 @@ import { useCoreUpdate } from '../coreUpdate';
 import { useI18n } from '../i18n';
 import type { MessageKey } from '../i18n/resources';
 import { openExternalUrl } from '../services/appSettings';
-import { checkAppVersionDisplay, getAppVersionBaselines, type AppUpdateInfo, type AppVersionBaselines, type AppVersionSeries } from '../services/appUpdates';
+import type { AppUpdateInfo } from '../services/appUpdates';
 import { startCoreProcess } from '../services/coreLifecycle';
 import {
   addCustomDownloadMirror, cancelCoreInstall, detectBundledCore, getCoreInstallTask, getVersionSourceSettings,
@@ -30,8 +30,6 @@ import '../styles/responsive-settings.css';
 export type { CoreInstallResult, CoreInstallTask, VersionDownloadSource, VersionSourceSettings } from '../services/coreVersions';
 export type MessageType = 'info' | 'success' | 'error';
 export const APP_RELEASE_URL = 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest';
-export const APP_PREVIEW_RELEASES_URL = 'https://github.com/router-for-me/EasyCLIProxyAPI/releases?q=preview-&expanded=true';
-export const APP_RELEASE_TAG_BASE_URL = 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag';
 export const DEFAULT_VERSION_DOWNLOAD_SOURCE = 'github';
 
 const SOURCE_KEYS: Record<string, MessageKey> = {
@@ -58,21 +56,9 @@ const downloadSourceLabel = (src: VersionDownloadSource, t: Translate) => {
   try { return `${t('kernel.versions.source.custom')} · ${new URL(src.slice(7)).host}`; }
   catch { return t('kernel.versions.source.custom'); }
 };
-export const getAppReleaseUrl = (ch = 'stable') => {
-  const n = ch.trim();
-  return n === 'preview' ? APP_PREVIEW_RELEASES_URL : n.startsWith('preview-') ? `${APP_RELEASE_TAG_BASE_URL}/${n}` : APP_RELEASE_URL;
-};
-export const resolveAppDownloadUrl = (info: Pick<AppUpdateInfo, 'downloadUrl' | 'releaseUrl' | 'updateChannel'> | null | undefined, ch = 'stable') =>
-  info?.downloadUrl?.trim() || info?.releaseUrl?.trim() || getAppReleaseUrl(ch || info?.updateChannel || 'stable');
+export const resolveAppDownloadUrl = (info: Pick<AppUpdateInfo, 'downloadUrl' | 'releaseUrl'> | null | undefined) =>
+  info?.downloadUrl?.trim() || info?.releaseUrl?.trim() || APP_RELEASE_URL;
 export const displayAppVersion = (v: string) => (v.trim().startsWith('v') ? v.trim() : `v${v.trim()}`);
-export function selectAppVersionComparison(ch: string, baselines: AppVersionBaselines | null, info: AppUpdateInfo | null) {
-  const preview = ch === 'preview' || ch.startsWith('preview-');
-  const comparison = info?.updateChannel === ch ? info : null;
-  return {
-    preview, installed: (comparison?.installedSeries ?? baselines?.installedSeries) === (preview ? 'preview' : 'stable'),
-    current: comparison ? comparison.currentVersion : baselines?.[preview ? 'preview' : 'stable'] ?? null, comparison,
-  };
-}
 const localizePhase = (p: string, t: Translate) => {
   if (PHASE_KEYS[p]) return t(PHASE_KEYS[p]);
   if (p === 'Preparing to install the latest version') return t('kernel.install.installingLatest');
@@ -81,21 +67,19 @@ const localizePhase = (p: string, t: Translate) => {
 };
 const formatBytes = (b: number) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`;
 
-export function VersionManagementPage({ displaySeries = 'stable' }: { displaySeries?: AppVersionSeries }) {
+export function VersionManagementPage() {
   const external = Boolean(selectedRemoteEndpoint());
   const capabilities = useRuntimeCapabilities();
   const isWebUiMode = capabilities.mode === 'webui';
   const { t } = useI18n();
-  const { task: appUpdateTask, requestInstall: requestAppUpdate } = useAppUpdate();
+  const { info: appUpdate, task: appUpdateTask, error: appUpdateError, checking: checkingApp, check: checkAppUpdate, requestInstall: requestAppUpdate } = useAppUpdate();
   const { status: coreStatus, refreshStatus, publishStatus } = useCoreRuntime();
   const { latest, error: latestError, checking: checkingLatest, hasUpdate: coreHasUpdate, check: checkLatest, reset: resetLatest } = useCoreUpdate();
   const feedback = useAppNotice();
   const { showNotice } = feedback;
 
   const [startingCore, setStartingCore] = useState(false);
-  const [appBaselines, setAppBaselines] = useState<AppVersionBaselines | null>(null);
   const [runtimeAppVer, setRuntimeAppVer] = useState(() => capabilities.appVersion || '');
-  const [appCheck, setAppCheck] = useState<{ series: AppVersionSeries; info: AppUpdateInfo | null; error: string } | null>(null);
   const [bundledCore, setBundledCore] = useState<BundledCoreInfo | null>(null);
   const [bundledCoreError, setBundledCoreError] = useState('');
   const [coreVersions, setCoreVersions] = useState<CoreVersionOption[]>([]);
@@ -113,19 +97,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const [mirrorDraft, setMirrorDraft] = useState('');
   const [mirrorDialogOpen, setMirrorDialogOpen] = useState(false);
 
-  const reqSeq = useRef(0), mirrorInputRef = useRef<HTMLInputElement>(null), doneKeyRef = useRef(''), manualInstallRef = useRef(false), visitRef = useRef({});
-
-  const checkAppUpdate = useCallback(async () => {
-    const seq = ++reqSeq.current;
-    setAppCheck(null);
-    try { const info = await checkAppVersionDisplay(displaySeries); if (seq === reqSeq.current) setAppCheck({ series: displaySeries, info, error: '' }); }
-    catch (err) { if (seq === reqSeq.current) setAppCheck({ series: displaySeries, info: null, error: String(err) }); }
-  }, [displaySeries]);
-
-  const activeCheck = appCheck?.series === displaySeries ? appCheck : null;
-  const checkingApp = activeCheck === null;
-  const appUpdateError = activeCheck?.error || '';
-  const { preview: appIsPreview, current: resolvedAppVer, comparison: appUpdate } = selectAppVersionComparison(displaySeries, appBaselines, activeCheck?.info ?? null);
+  const mirrorInputRef = useRef<HTMLInputElement>(null), doneKeyRef = useRef(''), manualInstallRef = useRef(false), visitRef = useRef({});
 
   const resetProgressUi = () => { setInstallDialogOpen(false); setProgress(null); setCancellingInstall(false); };
   const showInstallDone = (res: CoreInstallResult, msg?: string | null) => {
@@ -191,11 +163,11 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
     try { await cancelCoreInstall(); } catch (err) { setCancellingInstall(false); showNotice(String(err), 'error'); }
   };
   const openAppRelease = async (url?: string) => {
-    try { await openExternalUrl({ url: url || appUpdate?.releaseUrl || getAppReleaseUrl(displaySeries) }); }
+    try { await openExternalUrl({ url: url || appUpdate?.releaseUrl || APP_RELEASE_URL }); }
     catch (err) { showNotice({ key: 'kernel.error.openUpdate', variables: { error: String(err) } }, 'error'); }
   };
 
-  useEffect(() => { void checkAppUpdate(); return () => { reqSeq.current += 1; }; }, [checkAppUpdate]);
+  useEffect(() => { void checkAppUpdate(); }, [checkAppUpdate]);
   useEffect(() => { if (!external && recordVisit(visitRef.current) && !checkingLatest) void checkLatest(); }, [checkLatest, checkingLatest]);
   useEffect(() => {
     let disposed = false;
@@ -209,7 +181,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
     }
     sub(onConfigFilesChanged(() => { if (!disposed) { void loadSourceSettings(); void refreshStatus(); } }));
     void loadSourceSettings();
-    void getAppVersionBaselines().then(v => { if (!disposed) setAppBaselines(v); }).catch(() => undefined);
     void getVersion().then(v => { if (!disposed && v) setRuntimeAppVer(v); }).catch(() => undefined);
     return () => { disposed = true; cleanups.forEach(fn => fn()); };
   }, []);
@@ -217,19 +188,16 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const latestVersion = latest?.version ?? '', currentVersion = coreStatus?.currentVersion ?? '';
   const coreInstalled = Boolean(coreStatus?.installed), coreStarting = Boolean(coreStatus?.starting);
   const busy = checkingLatest || installing || coreStarting, coreRunning = installing || Boolean(progress?.running);
-  const installedSeries = appUpdate?.installedSeries ?? appBaselines?.installedSeries ?? null;
-  const fallbackStable = !appIsPreview && !external && installedSeries !== 'preview' && runtimeAppVer.trim() && !runtimeAppVer.includes('-preview') ? runtimeAppVer.trim() : null;
-  const effectiveAppVer = resolvedAppVer ?? fallbackStable;
-  const currentAppVersion = effectiveAppVer ? (appIsPreview ? effectiveAppVer : displayAppVersion(effectiveAppVer)) : t(appBaselines || appUpdate ? 'appUpdate.baselineUnknown' : 'common.detecting');
-  const latestPkgVer = appUpdate?.latestVersion ? displayAppVersion(appUpdate.latestVersion) : '';
-  const latestAppVersion = appUpdate?.latestSeriesVersion ? (appIsPreview ? appUpdate.latestSeriesVersion : displayAppVersion(appUpdate.latestSeriesVersion)) : '';
+  const effectiveAppVer = appUpdate?.currentVersion?.trim() || runtimeAppVer.trim() || null;
+  const currentAppVersion = effectiveAppVer ? displayAppVersion(effectiveAppVer) : t('common.detecting');
+  const latestAppVersion = appUpdate?.latestVersion ? displayAppVersion(appUpdate.latestVersion) : '';
   const appHasUpdate = Boolean(appUpdate?.updateAvailable);
-  const showInstallNow = !external && Boolean(appUpdate?.installAvailable && appUpdate.autoUpdateSupported);
-  const appDownloadLabel = isWebUiMode ? t('appUpdate.openRelease') : t(appIsPreview ? 'appUpdate.downloadPreview' : 'appUpdate.downloadStable');
-  const appDownloadTitle = isWebUiMode ? t('appUpdate.openRelease') : latestPkgVer ? [t('appUpdate.downloadTitle', { version: latestPkgVer }), appUpdate?.downloadFileName].filter(Boolean).join(' · ') : appDownloadLabel;
+  const showInstallNow = !external && Boolean(appUpdate?.updateAvailable && appUpdate.autoUpdateSupported);
+  const appDownloadLabel = isWebUiMode ? t('appUpdate.openRelease') : t('appUpdate.downloadStable');
+  const appDownloadTitle = isWebUiMode ? t('appUpdate.openRelease') : latestAppVersion ? [t('appUpdate.downloadTitle', { version: latestAppVersion }), appUpdate?.downloadFileName].filter(Boolean).join(' · ') : appDownloadLabel;
   const rawUnsupported = appUpdate?.unsupportedReason?.trim() || '';
   const appUnsupportedReason = rawUnsupported ? (UNSUPPORTED_KEYS[rawUnsupported] ? t(UNSUPPORTED_KEYS[rawUnsupported]) : rawUnsupported) : null;
-  const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : appUpdateError ? t('kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : checkingApp ? t('appUpdate.phase.checking') : null;
+  const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : appUpdateError ? t(appUpdateTask.phase === 'failed' || appUpdate ? 'appUpdate.phase.failed' : 'kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : checkingApp ? t('appUpdate.phase.checking') : null;
   const appStatusTone = appUpdateError ? 'error' : appUpdateTask.running || checkingApp || !appUpdate ? 'info' : appHasUpdate ? 'update' : 'neutral';
   const coreStatusTone = coreRunning ? 'info' : latestError ? 'error' : coreHasUpdate ? 'update' : 'neutral';
   const coreStatusLabel = coreRunning ? (cancellingInstall ? t('kernel.install.cancelling') : progress?.phase ? localizePhase(progress.phase, t) : t('kernel.install.inProgress'))
@@ -297,7 +265,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
               <button type="button" className="secondary-button" disabled={checkingApp || appUpdateTask.running} onClick={() => void checkAppUpdate()}><RefreshCw size={15} className={checkingApp ? 'spin' : ''} aria-hidden="true" /><span>{t(checkingApp ? 'appUpdate.checking' : 'appUpdate.check')}</span></button>
               {showInstallNow ? <button type="button" className="primary-button" disabled={appUpdateTask.running || checkingApp} onClick={() => { if (appUpdate) requestAppUpdate(appUpdate); }}><Download size={15} aria-hidden="true" /><span>{t('appUpdate.installNow')}</span></button> : null}
               <button type="button" className={!appUpdate?.autoUpdateSupported && appHasUpdate ? 'primary-button' : 'secondary-button'} title={appDownloadTitle}
-                onClick={() => void openAppRelease(isWebUiMode ? (appUpdate?.releaseUrl || getAppReleaseUrl(displaySeries)) : resolveAppDownloadUrl(appUpdate, displaySeries))}>
+                onClick={() => void openAppRelease(isWebUiMode ? (appUpdate?.releaseUrl || APP_RELEASE_URL) : resolveAppDownloadUrl(appUpdate))}>
                 <Download size={15} aria-hidden="true" /><span>{appDownloadLabel}</span>
               </button>
             </div>

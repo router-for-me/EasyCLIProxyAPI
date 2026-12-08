@@ -4,8 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-      - 'only-preview'
-      - 'preview-*'
 
 permissions:
   actions: write
@@ -29,7 +27,7 @@ jobs:
           set -euo pipefail
 
           # Mirror release.yml's tag classification: only pure stable semver tags
-          # (vX.Y.Z) publish as stable; prerelease and preview tags stay prerelease.
+          # (vX.Y.Z) publish as stable; prerelease tags stay prerelease.
           prerelease="true"
           if [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             prerelease="false"

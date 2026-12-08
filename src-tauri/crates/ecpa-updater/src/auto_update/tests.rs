@@ -149,14 +149,14 @@ fn malformed_or_mismatched_cache_records_are_not_accepted() {
 }
 
 #[test]
-fn download_identity_tracks_source_channel_and_proxy_only() {
+fn download_identity_tracks_source_and_proxy_only() {
     let config = GuiConfigFile::default();
     let orig = prepared::origin(&config, "app");
     let mut changed = config.clone();
     changed.download_source = VersionDownloadSource::GhFast;
     assert_ne!(orig, prepared::origin(&changed, "app"));
     changed = config.clone();
-    changed.update_channel = "preview".into();
+    changed.proxy_url = "http://127.0.0.1:7890".into();
     assert_ne!(orig, prepared::origin(&changed, "app"));
     changed = config.clone();
     changed.auto_update.enabled = true;
@@ -207,27 +207,11 @@ fn saving_settings_never_panics_on_a_hand_edited_section() {
 }
 
 #[test]
-fn automatic_app_update_compares_only_the_configured_series() {
-    let mut config = GuiConfigFile::default();
-    assert!(target_newer(&config, "app", "1.2.9", "1.2.10"));
-    assert!(!target_newer(&config, "app", "1.2.9-preview.20261103-1929", "1.2.10"));
-    config.update_channel = "preview".into();
-    assert!(!target_newer(&config, "app", "1.2.9", "8.2.10-preview.20261104-1929"));
-    assert!(target_newer(&config, "app", "8.2.10-preview.20261103-1929", "1.2.9-preview.20261104-1929"));
-    assert!(!target_newer(&config, "app", "1.2.9-preview.20261104-1929", "8.2.10-preview.20261103-1929"));
-    assert!(target_newer(&config, "core", "1.2.9", "1.2.10"));
-}
-
-#[test]
-fn automatic_update_cannot_use_the_uninstalled_family_reference_or_a_pin() {
-    use crate::app_version_series::AppVersionBaselines;
-    for (family, package, selected) in [
-        ("stable", "1.2.10", "preview"),
-        ("preview", "8.1.0-preview.20261103-1929", "stable"),
-    ] {
-        let baselines = AppVersionBaselines::from_local(Some(family), Some("1.2.10"), Some("20261103-1929"), package, None);
-        assert!(automatic_app_baseline(&baselines, family).is_some());
-        assert!(automatic_app_baseline(&baselines, selected).is_none());
-        assert!(automatic_app_baseline(&baselines, "preview-20261104-1929").is_none());
-    }
+fn automatic_app_update_requires_newer_stable_semver() {
+    assert!(target_newer("app", "1.2.9", "1.2.10"));
+    assert!(target_newer("app", "1.2.10-pr.4", "1.2.10"));
+    assert!(!target_newer("app", "1.2.10", "1.2.10"));
+    assert!(!target_newer("app", "1.2.10", "1.2.9"));
+    assert!(!target_newer("app", "1.2.9", "1.2.10-rc.1"));
+    assert!(target_newer("core", "1.2.9", "1.2.10"));
 }

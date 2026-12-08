@@ -4,16 +4,11 @@ import { createBrowserMockRuntime } from '../src/mocks/browserMockRuntime';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import {
-  APP_PREVIEW_RELEASES_URL,
-  APP_RELEASE_TAG_BASE_URL,
   APP_RELEASE_URL,
   DEFAULT_VERSION_DOWNLOAD_SOURCE,
   displayAppVersion,
-  getAppReleaseUrl,
   resolveAppDownloadUrl,
-  selectAppVersionComparison,
 } from '../src/pages/VersionManagementPage';
-import type { AppUpdateInfo } from '../src/services/appUpdates';
 import { coreUpdateAvailable } from '../src/coreUpdate';
 import { appUpdateIndicatorState } from '../src/appUpdateModel';
 import { createVersionManagementVisitTracker } from '../src/services/versionManagementVisits';
@@ -118,25 +113,18 @@ describe('VersionManagement helper functions', () => {
     expect(displayAppVersion('  v3.4.5  ')).toBe('v3.4.5');
   });
 
-  it('prefers direct package download URL over release page and channel fallback', () => {
+  it('prefers direct package download URL over release page and fallback', () => {
     expect(resolveAppDownloadUrl({
       downloadUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v0.3.0/EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip',
       releaseUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/v0.3.0',
-      updateChannel: 'stable',
-    }, 'stable')).toBe('https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v0.3.0/EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip');
+    })).toBe('https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v0.3.0/EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip');
 
     expect(resolveAppDownloadUrl({
       downloadUrl: null,
-      releaseUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/preview-20261104-1623',
-      updateChannel: 'preview',
-    }, 'preview')).toBe('https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/preview-20261104-1623');
+      releaseUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/v0.3.1',
+    })).toBe('https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/v0.3.1');
 
-    expect(resolveAppDownloadUrl(null, 'stable')).toBe(APP_RELEASE_URL);
-    expect(resolveAppDownloadUrl(null, 'preview')).toBe(APP_PREVIEW_RELEASES_URL);
-    expect(resolveAppDownloadUrl(null, 'preview-20261104-1623')).toBe(`${APP_RELEASE_TAG_BASE_URL}/preview-20261104-1623`);
-    expect(getAppReleaseUrl('stable')).toBe(APP_RELEASE_URL);
-    expect(getAppReleaseUrl('preview')).toBe(APP_PREVIEW_RELEASES_URL);
-    expect(getAppReleaseUrl('preview-20261104-1623')).toBe(`${APP_RELEASE_TAG_BASE_URL}/preview-20261104-1623`);
+    expect(resolveAppDownloadUrl(null)).toBe(APP_RELEASE_URL);
   });
 
   it('resolves update indicators based on availability and processing state', () => {
@@ -203,29 +191,8 @@ describe('VersionManagement helper functions', () => {
 });
 
 
-describe('VersionManagement app version series', () => {
-  it('switches stable → preview → stable without reusing another series or pinned result', () => {
-    const baselines = { stable: '1.2.10', preview: '20261103-1929', installedSeries: 'stable' as const };
-    const stable = { updateChannel: 'stable', currentVersion: baselines.stable, latestVersion: '1.2.11' } as AppUpdateInfo;
-    const preview = { updateChannel: 'preview', currentVersion: baselines.preview, latestVersion: '0.3.6-preview.20261104-1120' } as AppUpdateInfo;
-    expect(selectAppVersionComparison('stable', baselines, stable)).toEqual({ preview: false, installed: true, current: baselines.stable, comparison: stable });
-    expect(selectAppVersionComparison('preview', baselines, stable)).toEqual({ preview: true, installed: false, current: baselines.preview, comparison: null });
-    expect(selectAppVersionComparison('preview', baselines, preview)).toEqual({ preview: true, installed: false, current: baselines.preview, comparison: preview });
-    expect(selectAppVersionComparison('preview-20261103-1929', baselines, preview)).toEqual({ preview: true, installed: false, current: baselines.preview, comparison: null });
-    expect(selectAppVersionComparison('stable', baselines, preview)).toEqual({ preview: false, installed: true, current: baselines.stable, comparison: null });
-    expect(selectAppVersionComparison('stable', baselines, stable)).toEqual({ preview: false, installed: true, current: baselines.stable, comparison: stable });
-  });
-
-  it('keeps unknown local baselines absent even when the latest version is known', () => {
-    const stable = { updateChannel: 'stable', currentVersion: null, latestVersion: '1.2.11' } as AppUpdateInfo;
-    expect(selectAppVersionComparison('stable', { stable: null, preview: '20261103-1929', installedSeries: 'preview' }, stable).current).toBeNull();
-    expect(selectAppVersionComparison('stable', { stable: '1.2.9', preview: null, installedSeries: null }, stable).current).toBeNull();
-  });
-});
-
-
-describe('VersionManagement logo display', () => {
-  it('uses the same two version labels and has no in-card mode, channel or preview picker', () => {
+describe('VersionManagement card structure', () => {
+  it('uses the two version labels and has no preview or channel switching UI', () => {
     const source = readFileSync(new URL('../src/pages/VersionManagementPage.tsx', import.meta.url), 'utf8');
     const card = source.slice(source.indexOf('app-module-card surface-panel'), source.indexOf('core-module-card surface-panel'));
     expect(card.match(/className="version-metric-label"/g)).toHaveLength(2);
@@ -235,29 +202,15 @@ describe('VersionManagement logo display', () => {
     expect(translate('zh-CN', 'appUpdate.current')).toBe('当前版本');
     expect(translate('zh-CN', 'appUpdate.latest')).toBe('最新版本');
     const shell = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-    expect(shell).toMatch(/<button type="button" className="brand-logo-button" aria-label=\{logoLabel\}[\s\S]*?setAppVersionDisplay[\s\S]*?<img src=\{appLogo\}/);
-    expect(shell).toContain('<VersionManagementPage displaySeries={appVersionDisplay}');
-    expect(shell).not.toMatch(/setUpdateChannel|handleLogoTap/);
+    expect(shell).not.toMatch(/brand-logo-button|appVersionDisplay|setAppVersionDisplay|setUpdateChannel|handleLogoTap/);
+    expect(shell).toContain('<VersionManagementPage />');
   });
 
-  it('reads Stable → Preview → Stable without mutating any saved channel or the manual update task', async () => {
+  it('checks stable app updates through browser mock runtime', async () => {
     const runtime = createBrowserMockRuntime('stopped');
-    await runtime.invoke('set_update_channel', { channel: 'preview-20261104-1623' });
-    const before = await runtime.invoke('get_app_update_task');
-    const saved = await runtime.invoke('get_update_channel');
-    const baselines = await runtime.invoke('get_app_version_baselines') as Parameters<typeof selectAppVersionComparison>[1];
-    let previous = null;
-    for (const series of ['stable', 'preview', 'stable'] as const) {
-      expect(selectAppVersionComparison(series, baselines, previous).comparison).toBeNull();
-      const result = await runtime.invoke('check_app_version_display', { series }) as AppUpdateInfo;
-      expect(result.updateChannel).toBe(series);
-      expect(result.currentVersion).toBe(baselines![series]);
-      expect(selectAppVersionComparison(series, baselines, result).comparison).toBe(result);
-      expect(resolveAppDownloadUrl(result, series)).toContain(series === 'preview' ? '/preview-' : '/v0.3.0/');
-      expect(await runtime.invoke('get_update_channel')).toBe(saved);
-      expect(await runtime.invoke('get_app_update_task')).toEqual(before);
-      previous = result;
-    }
-    await expect(runtime.invoke('check_app_version_display', { series: 'preview-20261104-1623' })).rejects.toThrow();
+    const result = await runtime.invoke('check_app_update') as { currentVersion: string; latestVersion: string; downloadUrl: string | null; releaseUrl: string };
+    expect(result.currentVersion).toBe('0.2.97');
+    expect(result.latestVersion).toBe('0.3.0');
+    expect(resolveAppDownloadUrl(result)).toContain('/v0.3.0/');
   });
 });
