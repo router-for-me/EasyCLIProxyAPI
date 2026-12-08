@@ -220,7 +220,8 @@ pub(crate) async fn list_core_versions(gui_config_state: State<'_, GuiConfigStat
     let repository = configured_gitcode_core_repository();
     let source = config.selected_download_candidate();
     validate_version_download_source(&source, repository.is_some())?;
-    let releases = fetch_core_versions_from_source(&client, &source, repository)
+    let token = plugins::resolve_github_token(&config).await;
+    let releases = fetch_core_versions_from_source_with_token(&client, &source, repository, token.as_deref())
         .await
         .map_err(|error| format!("{} kernel version list failed: {error}", source.display_name()))?;
     let versions = core_version_options(releases, &platform);
@@ -235,11 +236,20 @@ pub async fn fetch_core_versions_from_source(
     source: &VersionDownloadCandidate,
     repository: Option<&str>,
 ) -> Result<Vec<CoreReleaseVersion>, String> {
+    fetch_core_versions_from_source_with_token(client, source, repository, None).await
+}
+
+pub async fn fetch_core_versions_from_source_with_token(
+    client: &reqwest::Client,
+    source: &VersionDownloadCandidate,
+    repository: Option<&str>,
+    github_token: Option<&str>,
+) -> Result<Vec<CoreReleaseVersion>, String> {
     if source.source == VersionDownloadSource::Gitcode {
         let repo = repository.ok_or("GitCode kernel repository is not configured")?;
-        return fetch_release_json(client, &format!("https://api.gitcode.com/api/v5/repos/{repo}/releases?per_page=100"), "CPA kernel versions").await;
+        return fetch_release_json(client, &format!("https://api.gitcode.com/api/v5/repos/{repo}/releases?per_page=100"), "CPA kernel versions", None).await;
     }
-    let api_error = match fetch_release_json::<Vec<CoreReleaseVersion>>(client, &version_source_url(source, CORE_RELEASES_API_URL), "CPA kernel versions").await {
+    let api_error = match fetch_release_json::<Vec<CoreReleaseVersion>>(client, &version_source_url(source, CORE_RELEASES_API_URL), "CPA kernel versions", github_token).await {
         Ok(releases) if releases.iter().any(|r| !r.draft && parse_semver(&r.tag_name).is_some()) => return Ok(releases),
         Ok(_) => "No selectable kernel versions".to_string(),
         Err(error) => error,
@@ -260,15 +270,16 @@ pub async fn fetch_core_versions_from_source(
     atom_result.map_err(|error| format!("Release API failed: {api_error}; Atom feed failed: {error}"))
 }
 
-async fn send_release_get(client: &reqwest::Client, url: &str, accept: &str, send_error: &str) -> Result<reqwest::Response, String> {
-    client.get(url)
+async fn send_release_get(client: &reqwest::Client, url: &str, accept: &str, send_error: &str, github_token: Option<&str>) -> Result<reqwest::Response, String> {
+    let req = client.get(url)
         .header(reqwest::header::ACCEPT, accept)
-        .header(reqwest::header::USER_AGENT, cpa_user_agent())
+        .header(reqwest::header::USER_AGENT, cpa_user_agent());
+    plugins::apply_github_api_auth(req, url, github_token)
         .send().await.ctx(send_error)
 }
 
-async fn fetch_release_json<T: serde::de::DeserializeOwned>(client: &reqwest::Client, url: &str, label: &str) -> Result<T, String> {
-    send_release_get(client, url, "application/json", &format!("Failed to query {label}"))
+async fn fetch_release_json<T: serde::de::DeserializeOwned>(client: &reqwest::Client, url: &str, label: &str, github_token: Option<&str>) -> Result<T, String> {
+    send_release_get(client, url, "application/json", &format!("Failed to query {label}"), github_token)
         .await?
         .error_for_status().ctx(&format!("Failed to read {label}"))?
         .json::<T>().await.ctx(&format!("Failed to parse {label}"))
@@ -706,7 +717,7 @@ pub(crate) async fn fetch_release_from_github(client: &reqwest::Client, source: 
 
 pub(crate) async fn fetch_release_from_gitcode(client: &reqwest::Client, repository: &str) -> Result<GithubRelease, String> {
     let url = format!("https://api.gitcode.com/api/v5/repos/{repository}/releases/latest");
-    let release: GitcodeRelease = fetch_release_json(client, &url, "latest GitCode kernel release").await?;
+    let release: GitcodeRelease = fetch_release_json(client, &url, "latest GitCode kernel release", None).await?;
     validate_release_tag(&release.tag_name)?;
     Ok(release_from_gitcode_tag(&release.tag_name, repository))
 }
@@ -719,7 +730,7 @@ async fn fetch_github_release_by(
     label: &str,
     from_body: bool,
 ) -> Result<GithubRelease, String> {
-    let response = send_release_get(client, &version_source_url(source, url_path), accept, &format!("{label} request failed")).await?;
+    let response = send_release_get(client, &version_source_url(source, url_path), accept, &format!("{label} request failed"), None).await?;
     let (status, final_url) = (response.status(), response.url().clone());
     let tag = if from_body {
         let body = response.text().await.ctx(&format!("Failed to read {label}"))?;

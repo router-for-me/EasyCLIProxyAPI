@@ -229,6 +229,23 @@ export const settingsMessages = {
     '有効な待受 IP（127.0.0.1、0.0.0.0、::1 など）または localhost を入力してください',
     "Informe um IP de escuta válido (como 127.0.0.1, 0.0.0.0, ::1) ou localhost"
   ),
+  githubTokenTitle: text('全局 GitHub 令牌', 'Global GitHub Token', 'グローバル GitHub トークン', 'Token global do GitHub'),
+  githubTokenHelp: text(
+    '用于插件商店、面板更新、内核版本列表、模型目录及敏感词云端导入等 GitHub 请求，避免匿名 60 次/小时限流。优先于 GITHUB_TOKEN 环境变量，仅向 api.github.com 发送；留空则使用环境变量或匿名请求。',
+    'Used for GitHub API requests across the plugin store, panel updates, kernel version list, model catalog, and cloud sensitive-word imports to avoid the 60/hour anonymous rate limit. Takes precedence over GITHUB_TOKEN and is sent only to api.github.com; leave blank to fall back to the environment variable or anonymous requests.',
+    'プラグインストア、パネル更新、コアバージョン一覧、モデルカタログ、機密語のクラウドインポートなどの GitHub API リクエストで使用し、匿名 60 回/時間の制限を回避します。GITHUB_TOKEN 環境変数より優先され、api.github.com にのみ送信されます。',
+    'Usado nas requisições à API do GitHub da loja de plugins, atualizações do painel, lista de versões do núcleo, catálogo de modelos e importação de termos sensíveis para evitar o limite anônimo de 60/hora. Tem prioridade sobre GITHUB_TOKEN e só é enviado para api.github.com.'
+  ),
+  githubTokenCreate: text('创建令牌', 'Create token', 'トークンを作成', 'Criar token'),
+  githubTokenCreateHint: text(
+    '无需任何权限：在打开的页面中选择有效期，权限（Select scopes）全部保持不勾选，点击底部 Generate token，再将 ghp_ 开头的令牌粘贴到上方。',
+    'No permissions needed: on the page that opens, choose an expiration, leave every scope unchecked, click Generate token at the bottom, then paste the ghp_ token above.',
+    '権限は不要です。開いたページで有効期限を選び、スコープ（Select scopes）はすべて未選択のまま下部の Generate token をクリックし、ghp_ で始まるトークンを上に貼り付けてください。',
+    'Nenhuma permissão é necessária. Na página aberta, escolha uma validade, deixe todos os escopos desmarcados, clique em Generate token no fim da página e cole acima o token que começa com ghp_.'
+  ),
+  githubTokenShow: text('显示令牌', 'Show token', 'トークンを表示', 'Mostrar token'),
+  githubTokenHide: text('隐藏令牌', 'Hide token', 'トークンを隠す', 'Ocultar token'),
+  githubTokenSaved: text('GitHub 令牌已保存', 'GitHub token saved', 'GitHub トークンを保存しました', 'Token do GitHub salvo'),
 } satisfies Record<string, TemplateText>;
 
 const isReverseProxyPort = (value: number): boolean =>
@@ -253,6 +270,9 @@ export const openSettingField = (path: readonly string[]) => {
 export const takeRequestedSettingField = () => {
   const path = requestedSettingPath;
   requestedSettingPath = null;
+  if (path === 'server.github-token') {
+    return { category: 'general' as const, target: 'config-github-token', field: 'config-input-github-token' };
+  }
   for (const category of settingsCategories) for (const group of settingsTemplateGroups[category.id]) {
     const index = group.fields.findIndex(field => field.path.join('.') === path);
     if (index >= 0) return { category: category.id, target: `config-group-${group.id}`, field: `template-field-${group.id}-${index}` };

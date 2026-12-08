@@ -265,6 +265,70 @@
 .config-page #config-template-panel > .template-config-section > .template-config-card:not([hidden]) { gap: 0; }
 .config-page #config-template-panel > .template-config-section > .template-config-card > .template-config-actions { margin-top: auto; padding-top: 8px; }
 .config-page .config-outbound-proxy-form { display: flex; flex-direction: column; flex: 1 1 auto; gap: 8px; min-width: 0; padding: 0; }
+.config-page .config-github-token-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.config-page .config-github-token-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.config-page .config-github-token-input-wrap { position: relative; display: flex; align-items: center; flex: 1 1 320px; max-width: 520px; min-width: 0; }
+.config-page .config-github-token-input {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 36px 0 11px;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+.config-page .config-github-token-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.config-page .config-github-token-toggle:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-tertiary) 12%, transparent);
+  color: var(--text-primary);
+}
+.config-page .config-github-token-toggle:focus-visible {
+  outline: 2px solid var(--color-border-focus, var(--ui-accent));
+  outline-offset: -1px;
+}
+.config-page .config-github-token-toggle:disabled { opacity: 0.45; cursor: not-allowed; }
+.config-page .config-github-token-toggle.is-revealed {
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+}
+.config-page .config-github-token-create-button {
+  flex: 0 0 auto;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1;
+}
+.config-page .config-github-token-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+@media (max-width: 720px) {
+  .config-page .config-github-token-input-wrap { max-width: none; }
+  .config-page .config-github-token-create-button { width: 100%; justify-content: center; }
+}
 .config-page .config-settings-cards .config-network-input { height: 36px; }
 .config-page .config-settings-content .config-proxy-system-toggle {
   display: inline-flex; align-items: center; gap: 8px; margin: 0; width: auto; font-size: 12.5px; font-weight: 500;

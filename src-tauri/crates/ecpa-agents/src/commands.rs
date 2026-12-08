@@ -368,26 +368,22 @@ pub(crate) fn check_codex_oauth_login(app: AppHandle, config_directories: Option
     with_agent_dirs_sync(config_directories, || validate_codex_oauth_login(&home_dir(&app)?))
 }
 
-#[ecpa_macros::ecpa_command]
-pub(crate) async fn update_codex_model_catalog(app: AppHandle) -> Result<CodexModelCatalogUpdateResult, String> {
-    let _update_guard = CODEX_CATALOG_UPDATE_LOCK.lock().await;
-    let proxy_url = app.state::<GuiConfigState>().snapshot()?.proxy_url;
-    let client = build_http_client_with_proxy(
-        reqwest::Client::builder()
-            .redirect(github_https_redirect_policy())
-            .connect_timeout(Duration::from_secs(8))
-            .read_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(25)),
-        &proxy_url,
-        "Failed to create Codex model catalog update client",
-    )?;
-    let response = client
-        .get(CODEX_MODEL_CATALOG_URL)
-        .header(reqwest::header::ACCEPT, "application/json")
+fn codex_catalog_request(client: &reqwest::Client, api: bool, token: Option<&str>) -> reqwest::RequestBuilder {
+    let url = if api { CODEX_MODEL_CATALOG_API_URL } else { CODEX_MODEL_CATALOG_URL };
+    let mut req = client.get(url)
         .header(reqwest::header::USER_AGENT, app_user_agent())
-        .send()
-        .await
-        .map_err(|e| format!("Failed to read Codex model catalog from GitHub: {e}"))?;
+        .header(reqwest::header::CACHE_CONTROL, "no-cache");
+    if api {
+        req = req
+            .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        ecpa_core::plugins::apply_github_api_auth(req, url, token)
+    } else {
+        req.header(reqwest::header::ACCEPT, "application/json")
+    }
+}
+
+async fn read_codex_catalog_response(response: reqwest::Response) -> Result<String, String> {
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Failed to read Codex model catalog from GitHub: HTTP {}", status.as_u16()));
@@ -402,7 +398,46 @@ pub(crate) async fn update_codex_model_catalog(app: AppHandle) -> Result<CodexMo
         if bytes.len().saturating_add(chunk.len()) > MAX_CODEX_MODEL_CATALOG_BYTES { return Err(too_large()); }
         bytes.extend_from_slice(&chunk);
     }
-    let catalog_json = String::from_utf8(bytes).map_err(|_| "GitHub Codex model catalog is not a valid UTF-8 file")?;
+    String::from_utf8(bytes).map_err(|_| "GitHub Codex model catalog is not a valid UTF-8 file".into())
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn update_codex_model_catalog(app: AppHandle) -> Result<CodexModelCatalogUpdateResult, String> {
+    let _update_guard = CODEX_CATALOG_UPDATE_LOCK.lock().await;
+    let gui_config = app.state::<GuiConfigState>().snapshot()?;
+    let github_token = ecpa_core::plugins::resolve_github_token(&gui_config).await;
+    let client = build_http_client_with_proxy(
+        reqwest::Client::builder()
+            .redirect(github_https_redirect_policy())
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(25)),
+        &gui_config.proxy_url,
+        "Failed to create Codex model catalog update client",
+    )?;
+    let catalog_json = if github_token.is_some() {
+        let api_result = async {
+            let res = codex_catalog_request(&client, true, github_token.as_deref())
+                .send().await
+                .map_err(|e| format!("Failed to read Codex model catalog from GitHub API: {e}"))?;
+            read_codex_catalog_response(res).await
+        }
+        .await;
+        match api_result {
+            Ok(json) => json,
+            Err(_) => {
+                let raw = codex_catalog_request(&client, false, None)
+                    .send().await
+                    .map_err(|e| format!("Failed to read Codex model catalog from GitHub: {e}"))?;
+                read_codex_catalog_response(raw).await?
+            }
+        }
+    } else {
+        let raw = codex_catalog_request(&client, false, None)
+            .send().await
+            .map_err(|e| format!("Failed to read Codex model catalog from GitHub: {e}"))?;
+        read_codex_catalog_response(raw).await?
+    };
     let revision = codex_catalog::validate_catalog_json(&catalog_json)
         .map_err(|e| format!("GitHub Codex model catalog verification failed: {e}"))?;
     let _sync_guard = CODEX_CATALOG_SYNC_LOCK.lock().await;

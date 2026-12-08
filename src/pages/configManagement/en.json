@@ -212,7 +212,11 @@
         },
         "server": {
           "github_token": "Global GitHub Token",
-          "github_token_hint": "Used for server-side GitHub requests, such as panel updates and plugin downloads. Takes precedence over GITHUB_TOKEN; leave empty to use environment credentials, or unauthenticated requests if none are set. Matching plugin store authentication rules take precedence.",
+          "github_token_hint": "Used for GitHub API requests across the plugin store, panel updates, kernel version list, model catalog, and cloud sensitive-word imports. Takes precedence over GITHUB_TOKEN and is sent only to api.github.com; leave empty to use environment credentials, or unauthenticated requests if none are set. Matching plugin store authentication rules take precedence.",
+          "github_token_create": "Create token",
+          "github_token_create_hint": "No permissions needed: on the page that opens, choose an expiration, leave every scope unchecked, click Generate token at the bottom, then paste the ghp_ token above.",
+          "github_token_show": "Show token",
+          "github_token_hide": "Hide token",
           "host": "Host Address",
           "port": "Port"
         },

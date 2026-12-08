@@ -63,18 +63,9 @@ fn parse_catalog(content: &[u8]) -> Result<Catalog, String> {
     Ok(Catalog { rules })
 }
 
+#[cfg(test)]
 fn configured_token(document: &serde_norway::Value, environment: Option<String>) -> Option<String> {
-    let value = document.as_mapping().and_then(|root| {
-        nested_yaml_value(root, &["server", "github-token"])
-            .or_else(|| nested_yaml_value(root, &["github-token"]))
-            .and_then(serde_norway::Value::as_str)
-    });
-    crate::plugins::plugin_github_token(&serde_json::json!({"github-token": value}), environment)
-}
-
-fn github_token() -> Option<String> {
-    let doc = lock_core_config_file().ok().and_then(|_| read_core_config_document().ok().map(|(_, d)| d));
-    configured_token(doc.as_ref().unwrap_or(&serde_norway::Value::Null), std::env::var("GITHUB_TOKEN").ok())
+    crate::plugins::configured_github_token_from_yaml(document, environment)
 }
 
 fn catalog_request(client: &reqwest::Client, api: bool, token: Option<&str>) -> reqwest::RequestBuilder {
@@ -106,7 +97,7 @@ async fn download_catalog(proxy_url: &str, token: Option<&str>) -> Result<Catalo
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn fetch_latest_sensitive_word_rules(gui_config_state: crate::runtime::State<'_, GuiConfigState>) -> Result<Catalog, String> {
     let config = gui_config_state.snapshot()?;
-    let token = github_token();
+    let token = crate::plugins::resolve_github_token(&config).await;
     download_catalog(&config.proxy_url, token.as_deref()).await
 }
 

@@ -33,6 +33,63 @@
 .ruleCardTitle { color: var(--text-primary); font-size: 14px; font-weight: 700; line-height: 1.25; }
 .stringList { display: flex; flex-direction: column; gap: 8px; }
 .stringListRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.githubTokenField { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.githubTokenRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.secretInputWrap { position: relative; display: flex; align-items: center; flex: 1 1 320px; max-width: 520px; min-width: 0; }
+.secretInput {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding-right: 36px !important;
+  font-family: $font-mono;
+  letter-spacing: 0.01em;
+}
+.secretToggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background-color var(--dur-hover, 160ms) ease, color var(--dur-hover, 160ms) ease;
+  &:hover:not(:disabled) { background: color-mix(in srgb, var(--text-tertiary) 12%, transparent); color: var(--text-primary); }
+  &:focus-visible { outline: 2px solid var(--color-border-focus, var(--ui-accent)); outline-offset: -1px; }
+  &:disabled { opacity: 0.45; cursor: not-allowed; }
+}
+.secretToggleRevealed {
+  color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 10%, transparent);
+}
+.githubTokenCreateButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-height: 36px !important;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.githubTokenHint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
 .apiKeys { display: flex; flex-direction: column; gap: 12px; }
 .apiKeysHeader { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .apiKeysTitle { min-width: 0; color: var(--text-primary); font-size: 13.5px; font-weight: 600; line-height: 1.4; }
@@ -151,6 +208,8 @@
   .stringListRow :global(.btn) { width: 100%; justify-content: center; }
   .actionRow { justify-content: stretch; }
   .stringListRow { align-items: stretch; }
+  .secretInputWrap { max-width: none; }
+  .githubTokenCreateButton { width: 100%; justify-content: center; }
   .apiKeysHeader { flex-wrap: wrap; }
   .apiKeyRow { grid-template-columns: auto minmax(0, 1fr); row-gap: 4px; }
   .apiKeyMeta { flex-direction: column; gap: 2px; }

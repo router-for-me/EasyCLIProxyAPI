@@ -33,6 +33,7 @@ import { hasWebServerNetworkSettings, open, useRuntimeCapabilities, useWebAuthSt
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { applyReverseProxyConfig, getReverseProxyState, reverseProxyPathErrors, type ReverseProxyConfig, type ReverseProxyPathField, type ReverseProxyState } from '../services/reverseProxy';
 import { allSettingsTemplateGroups, getLanIpv4, resolveReverseProxySaveConfig, settingsCategories, settingsMessages, settingsTemplateGroups, takeRequestedSettingField, type SettingsCategory } from '../services/settingsNavigation';
+import { getExtendedCoreConfig, readTemplatePath, saveExtendedCoreConfig } from '../services/templateConfig';
 import { pollWhileActive } from '../services/windowActivity';
 import type { SensitiveWordsPageHandle } from './SensitiveWordsPage';
 import { ApiKeySection } from './configPanel/ApiKeySection';
@@ -49,7 +50,7 @@ const ThinkingAliasesPage = lazy(() => import('./ThinkingAliasesPage').then((m) 
 const DiagnosticsSubpage = lazy(() => import('./configPanel/DiagnosticsSubpage').then((m) => ({ default: m.DiagnosticsSubpage })));
 const SoftwareSubpage = lazy(() => import('./configPanel/SoftwareSubpage').then((m) => ({ default: m.SoftwareSubpage })));
 
-type ConfigAction = 'add-key' | 'update-key' | 'delete-key' | 'outbound-proxy' | 'logging' | 'open-logs' | 'routing' | 'network' | 'webui-network' | 'webui-password' | 'retry' | 'tls' | null;
+type ConfigAction = 'add-key' | 'update-key' | 'delete-key' | 'outbound-proxy' | 'github-token' | 'logging' | 'open-logs' | 'routing' | 'network' | 'webui-network' | 'webui-password' | 'retry' | 'tls' | null;
 type ConfigSubpage = SettingsCategory;
 type SettingDestination = { category: ConfigSubpage; target: string; field?: string };
 type SettingSearchEntry = SettingDestination & { title: string; context: string; keywords: string };
@@ -109,6 +110,11 @@ export function ConfigPanelPage() {
   const [outboundProxyDraft, setOutboundProxyDraft] = useState<Pick<CoreConfigSettings, 'proxyUrl' | 'proxyOverride'> | null>(null);
   const [outboundProxyError, setOutboundProxyError] = useState(false);
 
+  const [githubTokenState, setGithubTokenState] = useState<{ exists: boolean; value: string; raw: unknown } | null>(null);
+  const [githubTokenLoading, setGithubTokenLoading] = useState(true);
+  const [githubTokenDraft, setGithubTokenDraft] = useState('');
+  const [githubTokenError, setGithubTokenError] = useState('');
+
   const [tlsSettings, setTlsSettings] = useState<CoreTlsSettings | null>(null);
   const [tlsSettingsLoading, setTlsSettingsLoading] = useState(true);
   const [tlsDraft, setTlsDraft] = useState({ enabled: false, cert: '', key: '' });
@@ -151,6 +157,7 @@ export function ConfigPanelPage() {
   const networkFeedback = useAppNotice();
   const webUiNetworkFeedback = useAppNotice();
   const outboundProxyFeedback = useAppNotice();
+  const githubTokenFeedback = useAppNotice();
   const routingFeedback = useAppNotice();
   const retryFeedback = useAppNotice();
   const tlsFeedback = useAppNotice();
@@ -165,6 +172,7 @@ export function ConfigPanelPage() {
   const netDirtyRef = useRef<Record<NetworkDraftField, boolean>>(cleanNetDirty());
   const logDirtyRef = useRef(false);
   const tlsDirtyRef = useRef(false);
+  const githubTokenDirtyRef = useRef(false);
   const mountedRef = useRef(true);
   const proxyFileSelectingRef = useRef(false);
   const proxyLoadedRef = useRef(false);
@@ -211,6 +219,28 @@ export function ConfigPanelPage() {
       setTlsSettings(result); setTlsDraft({ enabled: result.enabled, cert: result.cert, key: result.key }); setTlsError('');
     } catch (err) { setTlsSettings(null); setTlsError(String(err)); }
     finally { setTlsSettingsLoading(false); }
+  }
+
+  const readServerGitHubToken = (extended: Record<string, unknown>) => {
+    const entry = readTemplatePath(extended, ['server', 'github-token']);
+    return { exists: entry.exists, value: typeof entry.value === 'string' ? entry.value : '', raw: entry.value };
+  };
+
+  async function loadGithubToken(mode: DraftRefreshMode = 'replace') {
+    if (mode === 'replace') setGithubTokenLoading(true);
+    try {
+      const tokenState = readServerGitHubToken(await getExtendedCoreConfig());
+      if (!mountedRef.current) return;
+      setGithubTokenState(tokenState);
+      if (mode === 'preserve' && githubTokenDirtyRef.current) return;
+      setGithubTokenDraft(tokenState.value);
+      setGithubTokenError('');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (mode === 'replace') { setGithubTokenState(null); setGithubTokenError(String(err)); }
+    } finally {
+      if (mountedRef.current) setGithubTokenLoading(false);
+    }
   }
 
   async function loadWebUiNetwork() {
@@ -350,9 +380,9 @@ export function ConfigPanelPage() {
     mountedRef.current = true;
     let disposed = false;
     let stop: (() => void) | null = null;
-    void loadSettings(); void loadTlsSettings();
+    void loadSettings(); void loadTlsSettings(); void loadGithubToken();
     if (webUiNetworkSupported) void loadWebUiNetwork();
-    void onConfigFilesChanged(() => { if (!disposed) { void loadSettings('preserve'); void loadTlsSettings('preserve'); } }).then((u) => { if (disposed) u(); else stop = u; });
+    void onConfigFilesChanged(() => { if (!disposed) { void loadSettings('preserve'); void loadTlsSettings('preserve'); void loadGithubToken('preserve'); } }).then((u) => { if (disposed) u(); else stop = u; });
     return () => { mountedRef.current = false; disposed = true; stop?.(); };
   }, []);
 
@@ -442,6 +472,49 @@ export function ConfigPanelPage() {
     const saved = await runMutation('outbound-proxy', () => saveCoreProxySettings(proxyUrl, outboundProxy.proxyOverride), st('outboundProxySaved'), outboundProxyFeedback);
     if (saved) setOutboundProxyDraft(null);
     return saved;
+  };
+
+  const githubTokenDirty = githubTokenState !== null && githubTokenDraft.trim() !== githubTokenState.value.trim();
+  githubTokenDirtyRef.current = githubTokenDirty;
+  const githubTokenDisabled = githubTokenLoading || githubTokenState === null || busyAction !== null;
+
+  const discardGithubTokenDraft = () => {
+    setGithubTokenDraft(githubTokenState?.value ?? '');
+    setGithubTokenError('');
+    githubTokenFeedback.clearNotice();
+  };
+
+  const saveGithubToken = async (): Promise<boolean> => {
+    if (githubTokenDisabled || !githubTokenDirty || !githubTokenState) return false;
+    setBusyAction('github-token');
+    setGithubTokenError('');
+    githubTokenFeedback.clearNotice();
+    try {
+      const trimmed = githubTokenDraft.trim();
+      const result = await saveExtendedCoreConfig({
+        changes: [{
+          path: ['server', 'github-token'],
+          value: trimmed,
+          remove: trimmed === '',
+          expected: githubTokenState.exists ? githubTokenState.raw : null,
+          expectedExists: githubTokenState.exists,
+        }],
+      });
+      const next = readServerGitHubToken(result.config);
+      githubTokenDirtyRef.current = false;
+      setGithubTokenState(next);
+      setGithubTokenDraft(next.value);
+      githubTokenFeedback.showNotice(st('githubTokenSaved'), 'success');
+      return true;
+    } catch (error) {
+      const message = String(error);
+      setGithubTokenError(message);
+      githubTokenFeedback.showNotice({ key: 'config.error.saveFailed', variables: { error: message } }, 'error');
+      void loadGithubToken('preserve');
+      return false;
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const saveCoreLoggingSettings = async (): Promise<boolean> => {
@@ -663,6 +736,7 @@ export function ConfigPanelPage() {
       ...(webUiNetworkSupported ? [{ category: 'general' as const, target: 'config-webui-network', title: st('webUiNetworkTitle'), context: 'config.toml [webui]', keywords: `${t('config.network.port')} ${t('config.network.listenHost')} ${t('kernel.control.allowLan')} webui ecpa-web config.toml host port LAN 9317 127.0.0.1 0.0.0.0 允许局域网 监听 地址 端口` }] : []),
       ...(webUiPasswordSupported ? [{ category: 'general' as const, target: 'config-webui-password', title: st('webUiPasswordTitle'), context: 'config.toml [webui]', keywords: 'webui ecpa-web password login secret 登录密码 登录密钥 访问密码 密码 密钥 config.toml' }] : []),
       ...(!external ? [{ category: 'general' as const, target: 'config-system-proxy', title: st('outboundProxyTitle'), context: t('config.network.systemProxy'), keywords: 'IP proxy HTTP SOCKS 代理 URL 系统代理' }] : []),
+      { category: 'general', target: 'config-github-token', field: 'config-input-github-token', title: st('githubTokenTitle'), context: 'server.github-token', keywords: 'GitHub token GITHUB_TOKEN ghp 令牌 限流 插件 面板 更新 版本' },
       { category: 'general', target: 'config-native-tls', title: t('config.tls.enable'), context: '', keywords: `${t('config.tls.cert')} ${t('config.tls.key')} TLS HTTPS cert key certificate 证书 私钥 加密` },
       { category: 'proxy', target: 'config-native-reverse-proxy', title: st('reverseProxyTitle'), context: '', keywords: `${st('reverseProxyListenHost')} ${st('reverseProxyListenPort')} ${st('reverseProxyTargetPort')} ${st('reverseProxyCertPath')} ${st('reverseProxyKeyPath')} reverse proxy 反向代理 HTTPS 转发 监听 端口` },
       { category: 'routing', target: 'config-native-routing', title: st('nativeRouting'), context: '', keywords: `${t('config.network.sessionAffinity')} ${t('config.network.sessionTtl')} ${t('config.routing.title')} session affinity ttl routing strategy round-robin 会话 粘性 加权 轮询` },
@@ -696,6 +770,7 @@ export function ConfigPanelPage() {
     { key: 'network', dirty: networkSettingsDirty, category: 'general' as const, target: 'config-native-network', label: st('nativeNetwork'), save: saveNetworkEndpointSettings, discard: discardNetworkEndpointDraft },
     { key: 'webui-network', dirty: webUiNetworkDirty, category: 'general' as const, target: 'config-webui-network', label: st('webUiNetworkTitle'), save: saveWebUiNetworkSettings, discard: discardWebUiNetworkDraft },
     { key: 'outbound-proxy', dirty: !external && outboundProxyDirty, category: 'general' as const, target: 'config-system-proxy', label: st('outboundProxyTitle'), save: performSaveOutboundProxy, discard: () => updateOutboundProxy(null) },
+    { key: 'github-token', dirty: githubTokenDirty, category: 'general' as const, target: 'config-github-token', label: st('githubTokenTitle'), save: saveGithubToken, discard: discardGithubTokenDraft },
     { key: 'tls', dirty: tlsSettingsDirty, category: 'general' as const, target: 'config-native-tls', label: t('config.tls.enable'), save: saveTlsSettings, discard: discardTlsDraft },
     { key: 'proxy', dirty: proxyDirty, category: 'proxy' as const, target: 'config-native-reverse-proxy', label: st('reverseProxyTitle'), save: handleProxySave, discard: discardProxyDraft },
     { key: 'routing', dirty: sessionRoutingDirty, category: 'routing' as const, target: 'config-native-routing', label: st('nativeRouting'), save: saveSessionRoutingSettings, discard: discardSessionRoutingDraft },
@@ -817,6 +892,11 @@ export function ConfigPanelPage() {
                   outboundProxy={outboundProxy} detectedProxyUrl={detectedProxyUrl} outboundProxyDirty={outboundProxyDirty} outboundProxyDisabled={outboundProxyDisabled}
                   outboundProxyError={outboundProxyError} outboundProxyFeedback={outboundProxyFeedback} onOutboundProxyChange={updateOutboundProxy}
                   onOutboundProxySave={(e: FormEvent) => { e.preventDefault(); void performSaveOutboundProxy(); }}
+                  githubTokenDraft={githubTokenDraft} githubTokenDirty={githubTokenDirty} githubTokenDisabled={githubTokenDisabled}
+                  githubTokenLoading={githubTokenLoading} githubTokenError={githubTokenError} githubTokenFeedback={githubTokenFeedback}
+                  onGithubTokenChange={(value) => { setGithubTokenDraft(value); setGithubTokenError(''); githubTokenFeedback.clearNotice(); }}
+                  onGithubTokenDiscard={discardGithubTokenDraft}
+                  onGithubTokenSave={(e: FormEvent) => { e.preventDefault(); void saveGithubToken(); }}
                 />
                 <section id="config-native-tls" tabIndex={-1} className="surface-card config-network-section" aria-labelledby="config-tls-section-title">
                   <div className="config-network-section-heading config-tls-section-heading">

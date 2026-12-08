@@ -90,6 +90,41 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await search.fill('trusted-proxies');
     await search.press('Enter');
     await config.locator('#cfg-field-trustedProxies.mock-config-field-highlight').waitFor();
+    const githubTokenField = config.locator('#cfg-field-githubToken');
+    const githubTokenInput = githubTokenField.locator('input');
+    const githubToggleButton = githubTokenField.getByRole('button', { name: 'Show token', exact: true });
+    const githubCreateButton = githubTokenField.getByRole('button', { name: 'Create token', exact: true });
+    assert.equal(await githubTokenInput.getAttribute('placeholder'), 'ghp_…');
+    assert.equal(await githubTokenInput.getAttribute('type'), 'password');
+    assert.equal(await githubToggleButton.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px');
+    const [tokenInputBox, tokenCreateBox] = await Promise.all([githubTokenInput.boundingBox(), githubCreateButton.boundingBox()]);
+    assert.ok(tokenInputBox && tokenCreateBox && Math.abs(tokenInputBox.height - tokenCreateBox.height) <= 1, `Expected input height (${tokenInputBox?.height}) to match button height (${tokenCreateBox?.height})`);
+    await githubToggleButton.click();
+    assert.equal(await githubTokenInput.getAttribute('type'), 'text');
+    await githubTokenField.getByRole('button', { name: 'Hide token', exact: true }).click();
+    assert.equal(await githubTokenInput.getAttribute('type'), 'password');
+    assert.match(await githubTokenField.innerText(), /No permissions needed.*Generate token/);
+    await page.evaluate(() => {
+      window.__openedExternalUrls = [];
+      const originalOpen = window.open;
+      window.open = (url) => { window.__openedExternalUrls.push(String(url)); return null; };
+      window.__restoreOpen = () => { window.open = originalOpen; };
+      if (window.__TAURI_INTERNALS__?.invoke) {
+        const originalInvoke = window.__TAURI_INTERNALS__.invoke;
+        window.__restoreInvoke = () => { window.__TAURI_INTERNALS__.invoke = originalInvoke; };
+        window.__TAURI_INTERNALS__.invoke = async (command, payload, options) => {
+          if (command === 'open_external_url') { window.__openedExternalUrls.push(String(payload?.url ?? '')); return null; }
+          return originalInvoke(command, payload, options);
+        };
+      }
+    });
+    await githubCreateButton.click();
+    const openedUrls = await page.evaluate(() => {
+      window.__restoreOpen?.();
+      window.__restoreInvoke?.();
+      return window.__openedExternalUrls;
+    });
+    assert.deepEqual(openedUrls, ['https://github.com/settings/tokens/new?description=EasyCLIProxyAPI']);
 
     await mode('Source').click();
     await yaml.waitFor();
