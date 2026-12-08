@@ -113,6 +113,10 @@ impl RequestTimer {
         match kind {
             TimingLine::Boundary => {
                 self.last_boundary_ms = self.last_boundary_ms.max(Some(ts_ms));
+                self.request_start_ms = None;
+                self.last_model_output_ms = None;
+                self.tool_output_after_model_output_ms = None;
+                self.usage_record = None;
             }
             TimingLine::ToolOutput => {
                 self.last_boundary_ms = self.last_boundary_ms.max(Some(ts_ms));
@@ -621,5 +625,13 @@ mod speed_tests {
         timer.last_model_output_ms = Some(1_000);
         timer.observe(i64::MIN, TimingLine::ToolOutput);
         assert_eq!(timer.finish_request(Some(i64::MAX), None), None);
+
+        // Boundary (e.g., new user turn without task_started) must clear stale request_start_ms
+        let mut turn_timer = RequestTimer::default();
+        turn_timer.observe(1_000, TimingLine::Boundary);
+        turn_timer.observe(2_000, TimingLine::ModelOutput); // orphaned output without token_count
+        turn_timer.observe(600_000, TimingLine::Boundary); // 10 minutes later: new user turn
+        turn_timer.observe(602_000, TimingLine::ModelOutput);
+        assert_eq!(turn_timer.finish_request(Some(603_500), None), Some(3_500));
     }
 }

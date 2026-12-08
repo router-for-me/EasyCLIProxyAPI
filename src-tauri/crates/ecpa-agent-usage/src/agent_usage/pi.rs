@@ -77,16 +77,16 @@ fn extract_latency_ms(carrier: &Map<String, Value>, entry_end_src: Option<&Map<S
     if matches!(carrier.get("stopReason").and_then(Value::as_str), Some("error" | "aborted")) {
         return None;
     }
-    carrier.get("duration")
-        .and_then(Value::as_f64)
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .and_then(|d| estimated_latency_ms(0, d.round() as i64))
-        .or_else(|| {
-            let entry = entry_end_src?;
-            let start = carrier.get("timestamp").and_then(parse_timestamp_value)?.timestamp_millis();
-            let end = entry.get("timestamp").and_then(parse_timestamp_value)?.timestamp_millis();
-            estimated_latency_ms(start, end)
-        })
+    if let Some(raw_duration) = carrier.get("duration").filter(|v| !v.is_null()) {
+        return raw_duration
+            .as_f64()
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .and_then(|d| estimated_latency_ms(0, d.round() as i64));
+    }
+    let entry = entry_end_src?;
+    let start = carrier.get("timestamp").and_then(parse_timestamp_value)?.timestamp_millis();
+    let end = entry.get("timestamp").and_then(parse_timestamp_value)?.timestamp_millis();
+    estimated_latency_ms(start, end)
 }
 
 fn record_usage_map(
@@ -236,12 +236,21 @@ mod speed_tests {
                     }]}
                 }
             }),
+            // Explicit out-of-range native duration (50ms) must not fall back to entry.timestamp - message.timestamp
+            json!({
+                "type": "message", "timestamp": end_rfc3339,
+                "message": {
+                    "role": "assistant", "model": "claude-sonnet-4-5",
+                    "timestamp": start_ms, "duration": 50, "stopReason": "stop",
+                    "usage": {"input": 100, "output": 210, "cacheRead": 0, "cacheWrite": 0}
+                }
+            }),
         ];
         fs::write(&pi_path, pi_lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
         let mut pi_delta = FileDelta::default();
         read_pi_file(&pi_path, &SourceSyncContext::default(), &mut pi_delta).unwrap();
         let pc = pi_delta.daily.get(&("2026-10-29".into(), "claude-sonnet-4-5".into())).unwrap();
-        assert_eq!(pc.output_tokens, 550);
+        assert_eq!(pc.output_tokens, 760);
         assert_eq!(pc.est_speed_output_tokens, 300);
         assert_eq!(pc.est_speed_duration_ms, 4500);
         assert_eq!((pc.speed_output_tokens, pc.speed_generation_ms), (0, 0));

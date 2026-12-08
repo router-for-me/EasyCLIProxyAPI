@@ -123,9 +123,15 @@ fn save_attempts(attempts: &Attempts) -> Result<(), String> {
     write_bytes_atomically(&attempts_path()?, &serde_json::to_vec(attempts).map_err(|e| e.to_string())?)
 }
 
+fn is_pr_test_version(version: &str) -> bool {
+    semver::Version::parse(version.trim().trim_start_matches('v'))
+        .is_ok_and(|ver| ver.pre.as_str().starts_with("pr."))
+}
+
 fn current_version(target: &str) -> Result<Option<String>, String> {
     if target == "app" {
-        Ok(Some(normalize_version(crate::app_version())))
+        let ver = normalize_version(crate::app_version());
+        Ok((!is_pr_test_version(&ver)).then_some(ver))
     } else {
         Ok(read_core_metadata(&core_install_dir()?).map(|meta| meta.version))
     }
@@ -170,7 +176,7 @@ pub(crate) fn cache_application(
 
 fn target_newer(target: &str, current: &str, candidate: &str) -> bool {
     if target == "app" {
-        app_update::is_app_update_available(current, candidate)
+        !is_pr_test_version(current) && app_update::is_app_update_available(current, candidate)
     } else {
         newer(current, candidate)
     }

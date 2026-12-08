@@ -109,7 +109,7 @@ export function I18nProvider({ children, syncNativeLocale = true }: { children: 
 
   useEffect(() => {
     if (getSyncLocaleDictionary(locale)) {
-      if (readyLocale !== locale) setReadyLocale(locale);
+      setReadyLocale((cur) => (cur === locale ? cur : locale));
       return;
     }
     const reqId = ++localeReqRef.current;
@@ -124,7 +124,7 @@ export function I18nProvider({ children, syncNativeLocale = true }: { children: 
     return () => {
       if (localeReqRef.current === reqId) localeReqRef.current += 1;
     };
-  }, [locale, readyLocale]);
+  }, [locale]);
 
   const setLocale = useCallback((nextLocale: AppLocale) => {
     const normalized = normalizeLocale(nextLocale);

@@ -481,7 +481,11 @@ const AddModelsDialog = memo(function AddModelsDialog({
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     prevOpenRef.current = open;
-    if (!open) { fetchReqIdRef.current += 1; return; }
+    if (!open) {
+      fetchReqIdRef.current += 1;
+      setDiscovery((prev) => (prev.loading ? { ...prev, loading: false } : prev));
+      return;
+    }
     if (!justOpened) return;
     setSelectedIds(new Set());
     setModelFilter('');

@@ -624,20 +624,28 @@ fn proxy_codex_delta_extracts_exact_and_estimated_speed() {
             reasoning_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL,
             cache_creation_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
             latency_ms INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER,
+            failed INTEGER NOT NULL DEFAULT 0, canceled INTEGER NOT NULL DEFAULT 0,
             source TEXT NOT NULL DEFAULT 'codex', executor_type TEXT NOT NULL DEFAULT 'CodexExecutor'
         );
         CREATE TABLE model_prices (model TEXT PRIMARY KEY, source_model_id TEXT NOT NULL, prompt_per_1m REAL NOT NULL, completion_per_1m REAL NOT NULL, cache_read_per_1m REAL NOT NULL, cache_creation_per_1m REAL NOT NULL);",
         |c| {
             // 1. Exact generation: latency=2500, ttft=500 -> gen=2000ms, output=400
-            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 400, 0, 0, 0, 500, 2500, 500, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms]).unwrap();
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 400, 0, 0, 0, 500, 2500, 500, 0, 0, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms]).unwrap();
             // 2. Estimated (no TTFT): latency=3000, ttft=NULL, output=300
-            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 300, 0, 0, 0, 400, 3000, NULL, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 1]).unwrap();
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 300, 0, 0, 0, 400, 3000, NULL, 0, 0, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 1]).unwrap();
             // 3. Buffered burst with TTFT (gen=50ms < 100ms): excluded from exact AND does not fall back to estimated
-            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 300, 0, 0, 0, 400, 1000, 950, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 2]).unwrap();
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 300, 0, 0, 0, 400, 1000, 950, 0, 0, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 2]).unwrap();
+            // 4. ttft_ms=0 must fall back to estimated (not exact)
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 250, 0, 0, 0, 350, 2000, 0, 0, 0, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 3]).unwrap();
+            // 5. latency_ms == ttft_ms (>0) must be excluded from both exact and estimated
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 250, 0, 0, 0, 350, 1500, 1500, 0, 0, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 4]).unwrap();
+            // 6. Failed / canceled rows count tokens but never contribute to speed
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 260, 0, 0, 0, 360, 2000, 400, 1, 0, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 5]).unwrap();
+            c.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 100, 240, 0, 0, 0, 340, 2000, NULL, 0, 1, 'codex', 'CodexExecutor')", rusqlite::params![ts_str, ts_ms + 6]).unwrap();
         },
     );
     let tot = delta_total(&proxy_codex_delta(&proxy_db).unwrap());
-    assert_eq!(tot.output_tokens, 1000);
+    assert_eq!(tot.output_tokens, 2000);
     assert_eq!((tot.speed_output_tokens, tot.speed_generation_ms), (400, 2000));
-    assert_eq!((tot.est_speed_output_tokens, tot.est_speed_duration_ms), (300, 3000));
+    assert_eq!((tot.est_speed_output_tokens, tot.est_speed_duration_ms), (550, 5000));
 }

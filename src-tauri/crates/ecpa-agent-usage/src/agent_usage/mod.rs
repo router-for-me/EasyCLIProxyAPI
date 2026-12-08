@@ -438,8 +438,10 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
     let mut delta = FileDelta::default();
     let latency_expr = if sqlite_has_column(&conn, "usage_events", "latency_ms") { "latency_ms" } else { "0" };
     let ttft_expr = if sqlite_has_column(&conn, "usage_events", "ttft_ms") { "ttft_ms" } else { "NULL" };
+    let failed_expr = if sqlite_has_column(&conn, "usage_events", "failed") { "failed" } else { "0" };
+    let canceled_expr = if sqlite_has_column(&conn, "usage_events", "canceled") { "canceled" } else { "0" };
     let sql = format!(
-        "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, {latency_expr}, {ttft_expr} FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex') OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC"
+        "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, {latency_expr}, {ttft_expr}, {failed_expr}, {canceled_expr} FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex') OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC"
     );
     for_each_sqlite_row(
         &conn, &sql,
@@ -450,8 +452,10 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
             [row_u64(r, 3), row_u64(r, 4), row_u64(r, 5), row_u64(r, 6), row_u64(r, 7), row_u64(r, 8)],
             r.get::<_, Option<i64>>(9).ok().flatten().unwrap_or(0),
             r.get::<_, Option<i64>>(10).ok().flatten(),
+            r.get::<_, Option<i64>>(11).ok().flatten().unwrap_or(0) != 0,
+            r.get::<_, Option<i64>>(12).ok().flatten().unwrap_or(0) != 0,
         )),
-        |(ts, model, resp, [input, output, reasoning, cache_read, cache_creation, total], latency_ms, ttft_ms)| {
+        |(ts, model, resp, [input, output, reasoning, cache_read, cache_creation, total], latency_ms, ttft_ms, failed, canceled)| {
             let Ok(time) = DateTime::parse_from_rfc3339(&ts).map(|t| t.with_timezone(&Local)) else { return };
             let model = if model.trim().is_empty() { resp } else { model };
             let fresh = input.saturating_sub(cache_read.saturating_add(cache_creation));
@@ -464,12 +468,18 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
                 total_tokens: if total == 0 { input.saturating_add(output) } else { total },
                 cost_usd, samples: 1, ..Default::default()
             };
-            counter = match ttft_ms {
-                Some(ttft) if ttft >= 0 && latency_ms > ttft => {
-                    counter.with_exact_generation_ms(Some((latency_ms - ttft) as u64))
-                }
-                _ => counter.with_estimated_latency_ms((latency_ms > 0).then_some(latency_ms as u64)),
-            };
+            if !failed && !canceled {
+                counter = match ttft_ms {
+                    Some(ttft) if ttft > 0 => {
+                        if latency_ms > ttft {
+                            counter.with_exact_generation_ms(Some((latency_ms - ttft) as u64))
+                        } else {
+                            counter
+                        }
+                    }
+                    _ => counter.with_estimated_latency_ms((latency_ms > 0).then_some(latency_ms as u64)),
+                };
+            }
             record_sample(&mut delta, time, Some(model), counter);
         },
     ).ok()?;

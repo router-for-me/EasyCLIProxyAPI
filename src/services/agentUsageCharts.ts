@@ -148,7 +148,9 @@ export function resolveAgentTps(metrics: Partial<AgentUsageSpeedMetrics> | null 
 
 export function formatAgentTpsNumber(tps: number): string {
   if (!Number.isFinite(tps) || tps <= 0) return '0';
-  return tps >= 1 ? String(Math.round(tps)) : tps.toFixed(1);
+  if (tps >= 0.95) return String(Math.round(tps));
+  if (tps < 0.1) return '<0.1';
+  return tps.toFixed(1);
 }
 
 export const periodChange = (current: number, previous: number): number | null => (previous > 0 ? (current - previous) / previous : null);

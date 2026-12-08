@@ -84,12 +84,16 @@ impl RequestIndex {
                         if self.step.as_ref().is_some_and(|s| ev["uuid"].as_str() != Some(s.uuid.as_str())) { return; }
                         let step = self.step.take().unwrap_or_default();
                         let Some(id) = ev["messageId"].as_str().filter(|id| !id.is_empty()) else { return };
+                        let has_native = ev.get("llmFirstTokenLatencyMs").is_some_and(|v| !v.is_null())
+                            && ev.get("llmStreamDurationMs").is_some_and(|v| !v.is_null());
                         let native_lat = duration_ms(&ev["llmFirstTokenLatencyMs"])
                             .zip(duration_ms(&ev["llmStreamDurationMs"]))
                             .and_then(|(f, s)| f.checked_add(s))
                             .and_then(|total| estimated_latency_ms(0, total));
                         let end_ms = step.response_ms.or_else(|| (!step.has_tools).then(|| timestamp_ms(&record["time"])).flatten());
-                        let est_lat = step.request_ms.zip(end_ms).and_then(|(s, e)| estimated_latency_ms(s, e));
+                        let est_lat = (!has_native)
+                            .then(|| step.request_ms.zip(end_ms).and_then(|(s, e)| estimated_latency_ms(s, e)))
+                            .flatten();
                         let info = self.messages.entry(id.into()).or_default();
                         info.model = step.model.or_else(|| info.model.take());
                         info.request_ms = step.request_ms.or(info.request_ms);
@@ -227,13 +231,21 @@ mod speed_tests {
                 "type": "step.end", "uuid": "s2", "messageId": "m2",
                 "usage": {"inputOther": 400, "output": 250, "inputCacheRead": 0, "inputCacheCreation": 0}
             }}),
+            // Request 3: explicit out-of-range native duration (10 + 20 = 30ms < 100ms) must not fall back to wall-clock diff
+            json!({"type": "context.append_loop_event", "time": base_ms + 50_000, "event": {"type": "step.begin", "uuid": "s3", "turnId": "t1", "step": 3}}),
+            json!({"type": "llm.request", "time": base_ms + 50_100, "kind": "loop", "turnStep": "t1.3", "model": "kimi-k2.5"}),
+            json!({"type": "context.append_loop_event", "time": base_ms + 54_100, "event": {
+                "type": "step.end", "uuid": "s3", "messageId": "m3",
+                "llmFirstTokenLatencyMs": 10, "llmStreamDurationMs": 20,
+                "usage": {"inputOther": 200, "output": 210, "inputCacheRead": 0, "inputCacheCreation": 0}
+            }}),
         ];
         std::fs::write(&wire, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
 
         let (mut ctx, mut delta) = (SourceSyncContext::default(), FileDelta::default());
         read_file(&wire, &mut ctx, &mut delta).unwrap();
         let c = delta.daily.get(&("2026-10-29".into(), "kimi-k2.5".into())).unwrap();
-        assert_eq!(c.output_tokens, 550);
+        assert_eq!(c.output_tokens, 760);
         assert_eq!(c.est_speed_output_tokens, 550);
         assert_eq!(c.est_speed_duration_ms, 7_000);
         assert_eq!((c.speed_output_tokens, c.speed_generation_ms), (0, 0));
