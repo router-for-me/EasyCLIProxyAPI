@@ -1,6 +1,6 @@
 .tabs-control[data-variant='segmented'] {
   display: inline-flex; flex-wrap: nowrap; align-items: stretch; width: fit-content; max-width: 100%; gap: 3px; padding: 4px;
-  border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-tertiary); overflow-x: auto;
+  border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-tertiary); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
 }
 .tabs-control[data-variant='segmented'] > button {
   flex: 0 0 auto; width: auto; height: 32px; min-height: 32px; margin: 0; padding: 0 14px; border: 1px solid transparent;
@@ -23,21 +23,21 @@
 .oauth-management-page, .usage-records-page, .config-page .config-settings-layout { gap: 16px; align-content: start; }
 .tabs-control.secondary-page-tabs {
   display: inline-flex; align-items: stretch; flex: 0 1 auto; gap: 4px; width: fit-content; min-width: 0; max-width: 100%;
-  margin: 0; padding: 0; border: 0; border-bottom: 1px solid var(--border-color); border-radius: var(--radius-none);
-  background: transparent; box-shadow: none; overflow-x: auto; scroll-padding-inline: 24px; scrollbar-width: none;
+  margin: 0; padding: 0; border: 0; border-radius: var(--radius-none);
+  background: transparent; box-shadow: inset 0 -1px 0 var(--border-color); overflow-x: auto; overflow-y: hidden; scroll-padding-inline: 24px; overscroll-behavior-x: contain; scrollbar-width: none;
 }
 .tabs-control.secondary-page-tabs::-webkit-scrollbar { display: none; }
 .tabs-control.secondary-page-tabs[data-overflowing='true'][data-at-start='true']:not([data-at-end='true']) {
-  -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent 100%);
-  mask-image: linear-gradient(to right, currentColor calc(100% - 32px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, currentColor calc(100% - 24px), transparent 100%);
 }
 .tabs-control.secondary-page-tabs[data-overflowing='true']:not([data-at-start='true'])[data-at-end='true'] {
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, currentColor 32px);
-  mask-image: linear-gradient(to right, transparent 0%, currentColor 32px);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, currentColor 24px);
+  mask-image: linear-gradient(to right, transparent 0%, currentColor 24px);
 }
 .tabs-control.secondary-page-tabs[data-overflowing='true']:not([data-at-start='true']):not([data-at-end='true']) {
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, currentColor 28px, currentColor calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0%, currentColor 28px, currentColor calc(100% - 28px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, currentColor 20px, currentColor calc(100% - 20px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, currentColor 20px, currentColor calc(100% - 20px), transparent 100%);
 }
 .tabs-control.secondary-page-tabs > button {
   display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 38px; min-height: 38px;
@@ -48,7 +48,7 @@
 }
 .tabs-control.secondary-page-tabs > button:hover:not(:disabled) { background: transparent; color: var(--text-primary); }
 .tabs-control.secondary-page-tabs > button.active {
-  margin-bottom: -1px; border-bottom-color: var(--ui-accent); background: transparent; color: var(--text-primary);
+  border-bottom-color: var(--ui-accent); background: transparent; color: var(--text-primary);
   box-shadow: none; font-weight: var(--font-weight-semibold);
 }
 @media (prefers-reduced-motion: reduce) {

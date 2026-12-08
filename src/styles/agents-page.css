@@ -39,7 +39,7 @@
 .agent-client-icon .provider-logo { object-fit: contain; }
 .agent-config-panel { gap: 14px; padding: 0; container-type: inline-size; container-name: agent-panel; }
 .agent-config-scroll-region { display: grid; min-width: 0; min-height: 0; align-content: start; grid-auto-rows: max-content; gap: 14px; }
-.agent-subpage-tabs { grid-auto-flow: column; justify-self: start; overflow-x: auto; }
+.agent-subpage-tabs { grid-auto-flow: column; justify-self: start; overflow-x: auto; overflow-y: hidden; }
 .agent-subpage-tabs button { display: inline-flex; align-items: center; justify-content: center; border: 0; white-space: nowrap; }
 .agent-core-config { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; align-content: start; gap: 12px; }
 .agent-sessions-page { display: grid; min-width: 0; min-height: 360px; align-content: start; }

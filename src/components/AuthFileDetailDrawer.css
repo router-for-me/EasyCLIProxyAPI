@@ -28,7 +28,7 @@
 .auth-drawer-copy-chip:hover { border-color: var(--primary-color); color: var(--primary-color); }
 .auth-drawer-tabs {
   display: flex; align-items: center; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--border-color);
-  background: color-mix(in srgb, var(--bg-secondary) 45%, var(--bg-card)); flex-shrink: 0; overflow-x: auto;
+  background: color-mix(in srgb, var(--bg-secondary) 45%, var(--bg-card)); flex-shrink: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
 }
 .auth-drawer-tab {
   position: relative; padding: 10px 12px; border: 0; border-radius: var(--radius-none); background: transparent;

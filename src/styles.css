@@ -605,7 +605,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .button-row { grid-auto-columns: auto; grid-auto-flow: row; grid-template-columns: 1fr; }
   .primary-button, .secondary-button, .danger-button { width: 100%; }
   .management-header, .management-panel-heading { align-items: start; flex-direction: column; }
-  .usage-tabs { width: 100%; max-width: 100%; display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .usage-tabs { width: 100%; max-width: 100%; display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .usage-tabs button { flex: 0 0 auto; min-width: max-content; padding: 0 12px; }
   .usage-topbar-actions { width: 100%; }
   .oauth-card { grid-template-rows: auto auto auto; min-height: 0; }
@@ -650,7 +650,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @keyframes targetPulse { 0% { opacity: 0.55; transform: scale(1); } 100% { opacity: 1; transform: scale(1.01); } }
 @container workspace (max-width: 760px) {
   .config-network-grid, .config-tls-fields, .oauth-grid, .real-quota-grid { grid-template-columns: 1fr; }
-  .usage-tabs { display: flex; width: 100%; max-width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .usage-tabs { display: flex; width: 100%; max-width: 100%; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .usage-tabs button { flex: 0 0 auto; min-width: max-content; padding-inline: 12px; }
   .usage-events-summary-left, .usage-events-summary-right { width: 100%; justify-content: space-between; }
   .real-auth-file-row { grid-template-columns: 34px minmax(0, 1fr); }

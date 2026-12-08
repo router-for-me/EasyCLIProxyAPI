@@ -39,7 +39,8 @@ body, html, #root { background: var(--bg-secondary); }
 }
 .agent-subpage-tabs {
   display: inline-flex; align-items: stretch; gap: 4px; width: fit-content; max-width: 100%; padding: 0; border: 0;
-  border-bottom: 1px solid var(--border-color); border-radius: var(--radius-none); background: transparent; box-shadow: none;
+  border-radius: var(--radius-none); background: transparent; box-shadow: inset 0 -1px 0 var(--border-color);
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
 }
 .agent-subpage-tabs button, .agent-subpage-tabs button:hover, .agent-subpage-tabs button.active {
   min-width: 0; height: 38px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-none);
@@ -48,7 +49,7 @@ body, html, #root { background: var(--bg-secondary); }
 }
 .agent-subpage-tabs button:hover { color: var(--text-primary); }
 .agent-subpage-tabs button.active {
-  margin-bottom: -1px; border-bottom-color: var(--ui-accent); color: var(--text-primary);
+  border-bottom-color: var(--ui-accent); color: var(--text-primary);
   font-weight: var(--font-weight-semibold);
 }
 .oauth-management-page .management-header h1 { display: none; }

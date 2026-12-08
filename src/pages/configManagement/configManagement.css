@@ -9,7 +9,7 @@
 .mock-config-preview-hint, .mock-config-footer > [role='status'] { color: var(--text-secondary); margin: 0; font-size: 12.5px; }
 .mock-config-toolbar { justify-content: flex-end; flex: 0 1 auto; margin-left: auto; }
 .mock-config-navrow .mock-config-toolbar { flex-wrap: nowrap; gap: 8px; }
-.mock-config-navrow .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 0 1 190px; min-width: 136px; max-width: 210px; margin-right: 0; }
+.mock-config-navrow .mock-config-toolbar > :first-child:not(.mock-config-modes) { flex: 0 1 168px; min-width: 128px; max-width: 210px; margin-right: 0; }
 .mock-config-navrow .mock-config-toolbar .input { height: 34px; min-height: 34px; }
 .mock-config-reload { flex: none; }
 .mock-config-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -24,7 +24,8 @@
 .mock-config-modes [aria-pressed='true'] { color: var(--text-primary); border-color: var(--border-color); background: var(--bg-primary); font-weight: 600; }
 .mock-config-modes button:disabled { opacity: .55; cursor: not-allowed; }
 .mock-config-tabs { min-width: 0; }
-.mock-config-page .mock-config-tabs > button { padding-inline: 11px; }
+.mock-config-page .mock-config-tabs { gap: 2px; }
+.mock-config-page .mock-config-tabs > button { padding-inline: 9px; }
 .mock-config-tab-error, .mock-config-tab-dirty { margin-inline-start: 5px; font-weight: 700; }
 .mock-config-tab-error, .mock-config-error { color: var(--error-color); }
 .mock-config-tab-dirty { color: var(--ui-accent); }
@@ -153,8 +154,11 @@
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%);
   white-space: nowrap;
 }
+@container workspace (max-width: 1060px) {
+  .mock-config-page .mock-config-tabs > button { padding-inline: 8px; }
+}
 @media (max-width: 1180px) {
-  .mock-config-page .mock-config-tabs > button { padding-inline: 9px; }
+  .mock-config-page .mock-config-tabs > button { padding-inline: 8px; }
 }
 @media (max-width: 860px) {
   .mock-config-navrow .mock-config-toolbar { flex-wrap: wrap; }

@@ -1,11 +1,11 @@
 @layer components {
 .ui-page-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; min-width: 0; min-height: 40px; }
 .ui-page-header--tabs {
-  position: relative; z-index: 6; align-items: stretch; flex-wrap: nowrap; gap: 8px 14px; min-height: 46px; padding: 0 12px;
+  position: relative; z-index: 6; align-items: stretch; flex-wrap: wrap; gap: 0 12px; min-height: 46px; padding: 0 12px;
   border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-card);
 }
 .ui-page-header--tabs > .ui-page-header-nav { display: flex; align-items: stretch; flex: 1 1 auto; min-width: 0; }
-.ui-page-header--tabs .tabs-control.secondary-page-tabs { align-self: stretch; border-bottom: 0; }
+.ui-page-header--tabs .tabs-control.secondary-page-tabs { align-self: stretch; border-bottom: 0; box-shadow: none; }
 .ui-page-header--tabs .tabs-control.secondary-page-tabs > button { height: auto; min-height: 44px; }
 .ui-page-header-copy, .ui-page-header-nav { min-width: 0; max-width: 100%; }
 .ui-page-header-copy h1 {
