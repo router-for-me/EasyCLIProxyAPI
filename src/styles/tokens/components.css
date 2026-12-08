@@ -105,7 +105,7 @@
   --control-thumb: #ffffff;
   --scrim: rgba(45, 42, 38, 0.4196078431);
 
-  --switch-track-bg: var(--color-border-subtle);
+  --switch-track-bg: var(--color-border-default);
 
   --panel-bg: var(--color-surface);
   --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%232d2a26' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");

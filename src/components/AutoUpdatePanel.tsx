@@ -3,6 +3,7 @@ import { useI18n } from '../i18n';
 import { InlineNotice } from '../appNotice';
 import { Switch } from './Switch';
 import { Checkbox } from './Checkbox';
+import { useRuntimeCapabilities } from '../services/platform';
 import { pollWhileActive } from '../services/windowActivity';
 import {
   getAutoUpdateStatus, saveAutoUpdateSettings, retryAutoUpdate,
@@ -14,6 +15,7 @@ type AutoUpdatePanelProps = { embedded?: boolean; hostOnly?: boolean; appUnavail
 
 export function AutoUpdatePanel({ embedded = false, hostOnly = false, appUnavailableHint }: AutoUpdatePanelProps = {}) {
   const { t } = useI18n();
+  const isWebUiMode = useRuntimeCapabilities().mode === 'webui';
   const [status, setStatus] = useState<AutoUpdateStatus | null>(null);
   const [draft, setDraft] = useState<AutoUpdateSettings | null>(null);
   const [error, setError] = useState('');
@@ -90,7 +92,7 @@ export function AutoUpdatePanel({ embedded = false, hostOnly = false, appUnavail
           </div>
         ) : null}
       </div>
-      <p className="auto-update-note">{appUnavailableHint || t('autoUpdate.hint')}</p>
+      <p className="auto-update-note">{appUnavailableHint || t(isWebUiMode ? 'autoUpdate.hintWebui' : 'autoUpdate.hint')}</p>
       <InlineNotice notice={error || readError ? { owner: 'auto-update-settings', message: error || readError, tone: 'error' } : null} onDismiss={() => { setError(''); setReadError(''); }} />
       {draft && status?.settings.enabled ? (
         <div className="auto-update-status" aria-live="polite">
