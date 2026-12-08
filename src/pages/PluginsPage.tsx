@@ -252,7 +252,12 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, in
         if (mounted.current && completed.size) { onPluginUpdatesResolved?.([...completed.keys()]); setLocalUpdates(p => applyCompleted(p, completed)); }
         if (mounted.current) { reportStatus(anyRestart ? "restart" : finalStatus, `${pt("updateAllSuccess")} (${completed.size})`); await load("installed"); }
       } catch (r) {
-        if (mounted.current && completed.size) { setLocalUpdates(p => applyCompleted(p, completed)); await load("installed"); }
+        if (mounted.current && completed.size) {
+          setLocalUpdates(p => applyCompleted(p, completed));
+          await load("installed");
+          if (mounted.current) setError(errorMessage(r));
+          return;
+        }
         throw r;
       }
     });
@@ -317,7 +322,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, in
           {restartRequired && <PluginRestartNotice message={pt("restart")} buttonLabel={pt("restartButton")} disabled={locked} onRestart={async () => {
             if (await askConfirmation({ title: pt("restartButton"), message: pt("restartConfirm") })) void mutate(async () => { await restartCoreProcess(); if (mounted.current) setRestartRequired(false); }, pt("saved"));
           }} />}
-          {tab !== "settings" && !loading && storeAllTags.length > 0 ? (
+          {tab === "store" && !loading && storeAllTags.length > 0 ? (
             <PluginResultsBar className="plugin-store-results-bar" allTags={storeAllTags} selectedTags={storeTags} onToggle={toggleStoreTag} onClear={clearStoreTags}
               label={pt("tagFilter")} allLabel={pt("tagAll")} pickerLabel={pt("moreTags")} clearLabel={pt("clearTags")} emptyLabel={pt("noTags")}
               hasActiveFilter={Boolean(search || storeTags.length)} clearFiltersLabel={pt("clearFilters")} onClearFilters={() => { setSearch(""); clearStoreTags(); }}

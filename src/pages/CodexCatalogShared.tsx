@@ -62,7 +62,7 @@ export function CodexActionDialog({
     <Dialog alert={alert} className={`config-dialog ${className}`} labelledBy={titleId} describedBy={describedBy} onClose={onClose} closeDisabled={busy}>
       <div className="config-dialog-heading">
         <div>{icon}<h2 id={titleId}>{title}</h2></div>
-        {showClose ? <button type="button" className="icon-button quiet ghost tiny-button" aria-label={t('common.close')} onClick={onClose}><X size={16} /></button> : null}
+        {showClose ? <button type="button" className="icon-button quiet ghost tiny-button" aria-label={t('common.close')} disabled={busy} onClick={onClose}><X size={16} /></button> : null}
       </div>
       {children}
       <div className="config-dialog-actions two-actions">

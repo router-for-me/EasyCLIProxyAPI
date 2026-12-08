@@ -175,7 +175,7 @@ export function CodexModelCatalogDialog({ onClose, onSaved }: CodexModelCatalogD
             <div className="codex-catalog-field" role="group" aria-labelledby="codex-catalog-modalities-label">
               <span id="codex-catalog-modalities-label">{t('agents.catalog.modalities')}</span>
               <div className="codex-catalog-checkboxes">
-                {(['text', 'image'] as const).map((mod) => <label key={mod}><Checkbox checked={cfg.input_modalities.includes(mod)} onChange={(e) => updateActive((c) => ({ ...c, input_modalities: (['text', 'image'] as const).filter((x) => (x === mod ? e.currentTarget.checked : c.input_modalities.includes(x))) }))} />{t(`agents.catalog.${mod}`)}</label>)}
+                {(['text', 'image'] as const).map((mod) => <label key={mod}><Checkbox checked={cfg.input_modalities.includes(mod)} onChange={(e) => { const checked = e.currentTarget.checked; updateActive((c) => ({ ...c, input_modalities: (['text', 'image'] as const).filter((x) => (x === mod ? checked : c.input_modalities.includes(x))) })); }} />{t(`agents.catalog.${mod}`)}</label>)}
               </div>
             </div>
             <label className="codex-catalog-option"><Switch checked={cfg.visibility === 'list'} onChange={(e) => updateField('visibility', e.currentTarget.checked ? 'list' : 'hide')} /><span>{t('agents.catalog.visible')}</span></label>

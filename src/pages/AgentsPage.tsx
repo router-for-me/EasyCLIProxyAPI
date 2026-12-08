@@ -700,6 +700,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
     if (selected === 'claude-code') {
       editClaudeModelMappings((cur) => ({
         ...cur,
+        fable: resolveAgentModelForAliasMode(models, cur.fable, enabled),
         opus: resolveAgentModelForAliasMode(models, cur.opus, enabled),
         sonnet: resolveAgentModelForAliasMode(models, cur.sonnet, enabled),
         haiku: resolveAgentModelForAliasMode(models, cur.haiku, enabled),
@@ -912,18 +913,23 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
       const picked = await open({ directory: false, multiple: false, title: t('agents.executablePath.dialogTitle') });
       if (typeof picked !== 'string' || !picked.trim()) return;
       const next = { ...executablePaths, [desktop ? `${selected}:app` : selected]: picked.trim() };
+      const reqId = ++statusRequestRef.current;
       setExecutablePaths(next);
       writeJsonStorage(KEYS.execPaths, next);
-      setStatuses(await agentApi.refreshAgentConfigStatuses({ executableOverrides: next }));
+      const nextStatuses = await agentApi.refreshAgentConfigStatuses({ executableOverrides: next });
+      if (reqId === statusRequestRef.current) setStatuses(nextStatuses);
       setConfigurationNotice(t('agents.executablePath.saved'));
     } catch (err) { setConfigurationError(String(err)); }
   };
   const clearExecutablePath = (desktop = false) => {
     const next = { ...executablePaths };
     delete next[desktop ? `${selected}:app` as const : selected];
+    const reqId = ++statusRequestRef.current;
     setExecutablePaths(next);
     writeJsonStorage(KEYS.execPaths, next);
-    void agentApi.refreshAgentConfigStatuses({ executableOverrides: next }).then(setStatuses);
+    void agentApi.refreshAgentConfigStatuses({ executableOverrides: next })
+      .then((nextStatuses) => { if (reqId === statusRequestRef.current) setStatuses(nextStatuses); })
+      .catch((err) => setConfigurationError(String(err)));
   };
 
   const chooseLaunchDirectory = () => {
@@ -1407,7 +1413,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                         <div className="agent-claude-code-number-field">
                           <span>{t('agents.claudeCodeRuntime.maxContextTokens')}</span>
                           <input type="number" min={100_000} max={1_000_000} step={1_000} value={claudeModelMappingsDraft.maxContextTokens}
-                            onChange={(e) => editClaudeModelMappings((cur) => ({ ...cur, maxContextTokens: Math.trunc(e.currentTarget.valueAsNumber || 0) }))}
+                            onChange={(e) => { const maxContextTokens = Math.trunc(e.currentTarget.valueAsNumber || 0); editClaudeModelMappings((cur) => ({ ...cur, maxContextTokens })); }}
                             disabled={busy || loading || modelLoading} aria-label={t('agents.claudeCodeRuntime.maxContextTokens')} aria-describedby="claude-code-max-context-hint" />
                           <small id="claude-code-max-context-hint">{t('agents.claudeCodeRuntime.maxContextTokensHint')}</small>
                         </div>
@@ -1415,7 +1421,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                           <span>{t('agents.claudeCodeRuntime.autoCompactPct')}</span>
                           <div className="agent-claude-code-percent-input">
                             <input type="number" min={1} max={100} step={1} value={claudeModelMappingsDraft.autoCompactPct}
-                              onChange={(e) => editClaudeModelMappings((cur) => ({ ...cur, autoCompactPct: Math.trunc(e.currentTarget.valueAsNumber || 0) }))}
+                              onChange={(e) => { const autoCompactPct = Math.trunc(e.currentTarget.valueAsNumber || 0); editClaudeModelMappings((cur) => ({ ...cur, autoCompactPct })); }}
                               disabled={busy || loading || modelLoading || claudeModelMappingsDraft.disableAutoCompact} aria-describedby="claude-code-auto-compact-hint" />
                             <span>%</span>
                           </div>
@@ -1424,7 +1430,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                         <label className="agent-claude-code-disable-compact" title={t('agents.claudeCodeRuntime.disableAutoCompactHint')}>
                           <span><strong>{t('agents.claudeCodeRuntime.disableAutoCompact')}</strong><small>{t('agents.claudeCodeRuntime.disableAutoCompactHint')}</small></span>
                           <Switch checked={claudeModelMappingsDraft.disableAutoCompact} disabled={busy || loading || modelLoading}
-                            onChange={(e) => editClaudeModelMappings((cur) => ({ ...cur, disableAutoCompact: e.currentTarget.checked }))} />
+                            onChange={(e) => { const disableAutoCompact = e.currentTarget.checked; editClaudeModelMappings((cur) => ({ ...cur, disableAutoCompact })); }} />
                         </label>
                       </div>
                     </details>

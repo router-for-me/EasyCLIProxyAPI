@@ -450,6 +450,7 @@ const AddModelsDialog = memo(function AddModelsDialog({
   });
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [modelFilter, setModelFilter] = useState('');
+  const fetchReqIdRef = useRef(0);
 
   const fetchModelsFor = useCallback(async (
     targetSource: ConnectionSource,
@@ -457,6 +458,7 @@ const AddModelsDialog = memo(function AddModelsDialog({
   ) => {
     const baseUrl = opts?.baseUrl ?? customBaseUrl;
     if (targetSource === 'custom' && !baseUrl.trim()) return;
+    const reqId = ++fetchReqIdRef.current;
     setDiscovery((prev) => ({ ...prev, loading: true, queried: false }));
     try {
       const items = await bridge.discoverAntigravityModels({
@@ -465,9 +467,11 @@ const AddModelsDialog = memo(function AddModelsDialog({
         apiKey: targetSource === 'custom' ? (opts?.apiKey ?? customApiKey) : undefined,
         cpaApiKey: targetSource === 'cpa' ? (opts?.cpaApiKey ?? status?.cpa.selectedApiKey) : undefined,
       });
+      if (reqId !== fetchReqIdRef.current) return;
       setDiscovery({ items, queried: true, loading: false });
       setSelectedIds(new Set());
     } catch (error) {
+      if (reqId !== fetchReqIdRef.current) return;
       setDiscovery((prev) => ({ ...prev, loading: false }));
       showNotice(errMsg(error), 'error');
     }
@@ -477,6 +481,7 @@ const AddModelsDialog = memo(function AddModelsDialog({
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     prevOpenRef.current = open;
+    if (!open) { fetchReqIdRef.current += 1; return; }
     if (!justOpened) return;
     setSelectedIds(new Set());
     setModelFilter('');
@@ -532,6 +537,7 @@ const AddModelsDialog = memo(function AddModelsDialog({
 
   const handleSourceKindChange = (nextKind: ConnectionSource) => {
     if (nextKind === sourceKind) return;
+    fetchReqIdRef.current += 1;
     setSourceKind(nextKind);
     setDiscovery({ items: [], queried: false, loading: false });
     setSelectedIds(new Set());
@@ -540,11 +546,13 @@ const AddModelsDialog = memo(function AddModelsDialog({
   };
 
   const handleAddSelected = () => {
+    if (anyBusy || (sourceKind === 'custom' && !customBaseUrl.trim())) return;
     const chosen = discovery.items.filter((m) => selectedIds.has(m.id));
     if (chosen.length) addModels('add-models', chosen.map(({ id, reasoningEfforts, contextTokens }) => ({ id, reasoningEfforts, contextTokens })), () => { setSelectedIds(new Set()); onClose(); });
   };
 
   const handleManualAdd = () => {
+    if (anyBusy || (sourceKind === 'custom' && !customBaseUrl.trim())) return;
     const id = manualModelId.trim();
     if (id) addModels('manual-add', [{ id }], () => setManualModelId(''));
   };
@@ -573,7 +581,7 @@ const AddModelsDialog = memo(function AddModelsDialog({
           </div>
           <div className="agy-dialog-action-buttons">
             <Button variant="secondary" size="sm" onClick={onClose}>{t('close')}</Button>
-            <Button variant="primary" size="sm" icon={<Plus size={14} />} loading={busyAction === 'add-models'} disabled={selectedIds.size === 0 || anyBusy} onClick={handleAddSelected}>
+            <Button variant="primary" size="sm" icon={<Plus size={14} />} loading={busyAction === 'add-models'} disabled={selectedIds.size === 0 || anyBusy || (sourceKind === 'custom' && !customBaseUrl.trim())} onClick={handleAddSelected}>
               {busyAction === 'add-models' ? t('addingModels') : selectedIds.size > 0 ? t('addSelectedModelsCount', { count: selectedIds.size }) : t('addSelectedModels')}
             </Button>
           </div>

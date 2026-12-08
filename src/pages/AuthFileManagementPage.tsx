@@ -715,7 +715,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
           </div>
           <label className="auth-model-rules" htmlFor="oauth-model-rules">
             <span>{t('authFiles.models.rulesLabel')}</span>
-            <textarea id="oauth-model-rules" rows={3} spellCheck={false} value={oauthModal.rulesText} disabled={oauthModal.loading || oauthModal.saving || !oauthModal.settings} onChange={(e) => setOauthModal((c) => c && { ...c, rulesText: e.currentTarget.value })} placeholder={t('authFiles.models.rulesPlaceholder')} aria-describedby="oauth-model-rules-hint" />
+            <textarea id="oauth-model-rules" rows={3} spellCheck={false} value={oauthModal.rulesText} disabled={oauthModal.loading || oauthModal.saving || !oauthModal.settings} onChange={(e) => { const rulesText = e.currentTarget.value; setOauthModal((c) => c && { ...c, rulesText }); }} placeholder={t('authFiles.models.rulesPlaceholder')} aria-describedby="oauth-model-rules-hint" />
             <small id="oauth-model-rules-hint">{t('authFiles.models.rulesHint')}</small>
           </label>
           <div className="model-discovery-actions">

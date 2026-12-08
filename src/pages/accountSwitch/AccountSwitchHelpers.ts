@@ -219,7 +219,11 @@ export function sortAccountSummaries(accounts: readonly AccountSummary[], sortBy
     sortBy === 'quota'
       ? (averageRemainingQuota(l) - averageRemainingQuota(r)) * dir
       : sortBy === 'expires_at'
-        ? (effectiveExpiryMs(l) - effectiveExpiryMs(r)) * (sortDir === 'desc' ? 1 : -1)
+        ? (() => {
+            const a = effectiveExpiryMs(l);
+            const b = effectiveExpiryMs(r);
+            return a === b ? 0 : (a < b ? -1 : 1) * (sortDir === 'desc' ? 1 : -1);
+          })()
         : sortBy === 'last_used'
           ? ((l.lastUsedAt ?? 0) - (r.lastUsedAt ?? 0)) * dir
           : l.label.localeCompare(r.label) * dir,

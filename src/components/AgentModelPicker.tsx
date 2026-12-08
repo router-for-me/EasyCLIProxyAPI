@@ -125,11 +125,21 @@ export function AgentModelPicker({
   }, [open, editable]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
     if (!editable) setSearch('');
-    const selectedIndex = choices.findIndex((model) => model.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase());
+    const list = editable
+      ? choices
+      : [
+          ...(emptyOption ? [{ name: '' }] : []),
+          ...models.map((model) => ({ name: model.name })),
+        ];
+    const selectedIndex = list.findIndex((model) => model.name.toLocaleLowerCase() === value.trim().toLocaleLowerCase());
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
-    if (!editable) requestAnimationFrame(() => searchRef.current?.focus());
+    if (!editable) {
+      const frame = requestAnimationFrame(() => searchRef.current?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
   }, [open]);
 
   useEffect(() => {
@@ -138,6 +148,7 @@ export function AgentModelPicker({
 
   const choose = (name: string) => { onChange(name); setOpen(false); if (editable) valueRef.current?.focus(); };
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!open) setOpen(true);

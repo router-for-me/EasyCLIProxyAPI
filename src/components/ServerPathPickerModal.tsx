@@ -20,22 +20,25 @@ export function ServerPathPickerHost() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const pendingRef = useRef<PendingRequest | null>(null);
+  const requestSeqRef = useRef(0);
 
   const directoriesOnly = Boolean(request?.options.directory);
   const extensions = request?.options.filters?.flatMap((f) => f.extensions) ?? [];
   const extensionsKey = extensions.join(',');
 
   const loadDirectory = useCallback(async (targetPath: string | null | undefined, dirsOnly: boolean, exts: string[]) => {
+    const seq = ++requestSeqRef.current;
     setLoading(true); setError('');
     try {
       const result = await browseServerPath({ path: targetPath || null, directoriesOnly: dirsOnly, extensions: exts.length ? exts : undefined });
+      if (seq !== requestSeqRef.current) return;
       setListing(result);
       setPathInput(result.currentPath);
       setSelectedPath(dirsOnly ? result.currentPath : null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (seq === requestSeqRef.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -47,6 +50,7 @@ export function ServerPathPickerHost() {
       setRequest(next);
     }));
     return () => {
+      requestSeqRef.current += 1;
       registerServerPathPicker(null);
       pendingRef.current?.resolve(null);
       pendingRef.current = null;
@@ -61,6 +65,7 @@ export function ServerPathPickerHost() {
   if (!request) return null;
 
   const finish = (value: string | null) => {
+    requestSeqRef.current += 1;
     const active = pendingRef.current;
     pendingRef.current = null;
     setRequest(null); setListing(null); setSelectedPath(null); setError('');

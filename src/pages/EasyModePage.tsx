@@ -102,6 +102,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
   const oauthGeneration = useRef(0);
 
   const [api, setApi] = useState<ApiFormState>(INITIAL_API_FORM);
+  const apiTestReqRef = useRef(0);
   const apiFeedback = useAppNotice();
   const { showNotice: showApiNotice, clearNotice: clearApiNotice } = apiFeedback;
 
@@ -149,8 +150,13 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
 
   useEffect(() => {
     void refreshSourceStatus();
-    return () => { ++oauthGeneration.current; if (oauthPollTimer.current !== null) window.clearTimeout(oauthPollTimer.current); };
   }, [refreshSourceStatus, coreReady]);
+
+  useEffect(() => () => {
+    ++oauthGeneration.current;
+    ++apiTestReqRef.current;
+    if (oauthPollTimer.current !== null) window.clearTimeout(oauthPollTimer.current);
+  }, []);
 
   const handleEasyStartCore = async () => {
     if (startingCore) return;
@@ -246,25 +252,30 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
   };
 
   const handleApiSectionChange = (sec: ApiSection) => {
+    ++apiTestReqRef.current;
     const opt = API_SECTION_OPTIONS.find((o) => o.id === sec);
-    patchApi({ section: sec, ...(opt ? { baseUrl: opt.defaultBaseUrl } : {}), testedModels: [], selectedModels: [], modelsReady: false, error: '' });
+    patchApi({ section: sec, ...(opt ? { baseUrl: opt.defaultBaseUrl } : {}), testedModels: [], selectedModels: [], modelsReady: false, testing: false, error: '' });
     clearApiNotice(); patchGuide({ apiSaved: false, apiModelsFetched: false });
   };
 
   const handleTestApi = async () => {
     if (!api.baseUrl.trim()) { patchApi({ error: { key: 'easyMode.api.baseUrlRequired' } }); return; }
     if (!api.apiKey.trim()) { patchApi({ error: { key: 'easyMode.api.apiKeyRequired' } }); return; }
+    let proxyUrl: string;
+    try { proxyUrl = normalizeProviderProxyUrl(api.proxyUrl); } catch { patchApi({ error: { key: 'apiAccess.error.proxyUrlInvalid' } }); return; }
+    const reqId = ++apiTestReqRef.current;
     patchApi({ testing: true, error: '' }); patchGuide({ apiSaved: false });
     const providerType = API_SECTION_OPTIONS.find((o) => o.id === api.section)?.provider ?? 'openai';
     try {
-      const models = await fetchModels(providerType, api.baseUrl.trim(), api.apiKey.trim(), undefined, {}, 10000);
+      const models = await fetchModels(providerType, api.baseUrl.trim(), api.apiKey.trim(), undefined, {}, 10000, proxyUrl || undefined);
+      if (reqId !== apiTestReqRef.current) return;
       if (models.length > 0) {
         const merged = mergeModelOptions(models);
         const selectedNames = reconcileModelSelection(merged, [], api.selectedModels.map((m) => m.name), api.modelsReady ? 'refresh' : 'initial');
         patchApi({ testedModels: merged, selectedModels: merged.filter((m) => selectedNames.has(m.name.trim().toLowerCase())), modelsReady: true });
         patchGuide({ apiModelsFetched: true });
       } else patchApi({ error: { key: 'easyMode.api.noModelsFound' } });
-    } catch (err) { patchApi({ error: String(err) }); } finally { patchApi({ testing: false }); }
+    } catch (err) { if (reqId === apiTestReqRef.current) patchApi({ error: String(err) }); } finally { if (reqId === apiTestReqRef.current) patchApi({ testing: false }); }
   };
 
   const handleToggleApiModel = (model: ModelOption) => {
@@ -547,10 +558,10 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
                 <SegmentedControl className="simple-mode-api-platforms" aria-label={t('easyMode.api.platform')} value={api.section} onChange={handleApiSectionChange} buttonClassName="secondary-button simple-mode-api-platform" items={apiPlatformItems} />
                 {renderApiField(t('easyMode.api.name'), api.remark, (remark) => { patchApi({ remark }); patchGuide({ apiSaved: false }); }, t('easyMode.api.namePlaceholder'))}
                 <div className="simple-mode-api-fields">
-                  {renderApiField(t('easyMode.api.baseUrl'), api.baseUrl, (baseUrl) => { patchApi({ baseUrl, modelsReady: false }); patchGuide({ apiModelsFetched: false, apiSaved: false }); }, 'https://...')}
-                  {renderApiField(t('easyMode.api.apiKey'), api.apiKey, (apiKey) => { patchApi({ apiKey, modelsReady: false }); patchGuide({ apiModelsFetched: false, apiSaved: false }); }, 'sk-...', 'password')}
+                  {renderApiField(t('easyMode.api.baseUrl'), api.baseUrl, (baseUrl) => { ++apiTestReqRef.current; patchApi({ baseUrl, modelsReady: false, testing: false }); patchGuide({ apiModelsFetched: false, apiSaved: false }); }, 'https://...')}
+                  {renderApiField(t('easyMode.api.apiKey'), api.apiKey, (apiKey) => { ++apiTestReqRef.current; patchApi({ apiKey, modelsReady: false, testing: false }); patchGuide({ apiModelsFetched: false, apiSaved: false }); }, 'sk-...', 'password')}
                 </div>
-                {renderApiField(t('apiAccess.field.proxyUrl'), api.proxyUrl, (proxyUrl) => { patchApi({ proxyUrl }); patchGuide({ apiSaved: false }); }, 'socks5://127.0.0.1:1080')}
+                {renderApiField(t('apiAccess.field.proxyUrl'), api.proxyUrl, (proxyUrl) => { ++apiTestReqRef.current; patchApi({ proxyUrl, testing: false }); patchGuide({ apiSaved: false }); }, 'socks5://127.0.0.1:1080')}
                 <div className="simple-mode-api-model-card">
                   {api.testedModels.length === 0 ? (
                     <div className="simple-mode-api-model-fetch">

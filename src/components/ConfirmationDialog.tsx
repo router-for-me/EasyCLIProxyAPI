@@ -70,17 +70,18 @@ export function ConfirmationDialog({
   );
 }
 
-type PendingConfirmation = { options: ConfirmationOptions; resolve: (confirmed: boolean) => void };
+type PendingConfirmation = { id: number; options: ConfirmationOptions; resolve: (confirmed: boolean) => void };
 
 export function useConfirmation() {
   const pendingRef = useRef<PendingConfirmation | null>(null);
+  const nextIdRef = useRef(1);
   const mountedRef = useRef(true);
   const [pending, setPending] = useState<PendingConfirmation | null>(null);
   const askConfirmation = useCallback((options: ConfirmationOptions): Promise<boolean> => {
     if (!mountedRef.current) return Promise.resolve(false);
     pendingRef.current?.resolve(false);
     return new Promise((resolve) => {
-      const request = { options, resolve };
+      const request = { id: nextIdRef.current++, options, resolve };
       pendingRef.current = request;
       setPending(request);
     });
@@ -96,7 +97,7 @@ export function useConfirmation() {
   }, []);
   return {
     askConfirmation,
-    confirmationDialog: pending ? <ConfirmationDialog {...pending.options} onDecision={decide} /> : null,
+    confirmationDialog: pending ? <ConfirmationDialog key={pending.id} {...pending.options} onDecision={decide} /> : null,
   };
 }
 

@@ -74,7 +74,7 @@ export function RankingPreviewModal({ open, onClose }: { open: boolean; onClose:
           ) : null}
         </div>
         <div className="ranking-preview-body" data-fetching={loading && preview ? 'true' : undefined}>
-          {error && !preview ? (
+          {error ? (
             <RankingErrorNotice title={t('ranking.table.load_error_title')} actionLabel={t('ranking.action.refresh')} detail={error} onRetry={() => setRetryTick(v => v + 1)} />
           ) : loading && !preview ? <div className="ranking-loading-placeholder" />
             : previewShares.length > 0 ? <RankingPreviewRows shares={previewShares} />

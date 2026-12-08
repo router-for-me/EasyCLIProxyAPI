@@ -75,6 +75,16 @@ export function ZCodeModelCatalogDialog({ onClose, onSaved }: { onClose: () => v
 
   const save = async () => {
     if (!snapshot || !dirty || loading || saving) return;
+    for (const model of models) {
+      for (const [field, label] of NUMBER_FIELDS) {
+        const val = model.configuration[field];
+        if (val != null && (!Number.isSafeInteger(val) || val < 1)) {
+          setSelectedId(model.id);
+          setError(`${model.id}: ${label} >= 1`);
+          return;
+        }
+      }
+    }
     setSaving(true); clear();
     try {
       const next = await saveZCodeModelCatalogEditor({ models, modelOrder });
@@ -117,7 +127,7 @@ export function ZCodeModelCatalogDialog({ onClose, onSaved }: { onClose: () => v
         <div className="codex-catalog-form">
           <div className="codex-catalog-model-heading" style={{ gridColumn: '1 / -1' }}><div><h3>{selectedModel.id}</h3><span className="customized">已由 CPA 代管下发规格（ZCode 软件端显示为手动自定义配置，关闭其内部默认配置）</span></div></div>
           {NUMBER_FIELDS.map(([key, label, placeholder]) => (
-            <label key={key}><span>{label}</span><input type="number" min={1} step={1024} value={selectedModel.configuration[key] ?? ''} placeholder={placeholder} onChange={(e) => editSelectedConfig((p) => ({ ...p, [key]: e.target.value ? Number(e.target.value) : undefined }))} /></label>
+            <label key={key}><span>{label}</span><input type="number" min={1} step={1024} value={selectedModel.configuration[key] ?? ''} placeholder={placeholder} onChange={(e) => { const raw = e.currentTarget.value; editSelectedConfig((p) => ({ ...p, [key]: raw ? Number(raw) : undefined })); }} /></label>
           ))}
           <CatalogChoiceChips legend="思考等级 (reasoningLevel)" options={availableReasoningLevels} selected={activeLevels} onToggle={(level) => { toggleReasoningLevel(level); clear(); }} />
           {FEATURE_GROUPS.map(({ legend, fixedText, items }) => (
@@ -125,7 +135,7 @@ export function ZCodeModelCatalogDialog({ onClose, onSaved }: { onClose: () => v
               <legend>{legend}</legend>
               <div className="codex-catalog-checkboxes">
                 {fixedText ? <label><Checkbox checked disabled onChange={() => undefined} /><span>{fixedText}</span></label> : null}
-                {items.map(([key, label]) => <label key={key}><Checkbox checked={selectedModel.configuration[key]} onChange={(e) => editSelectedConfig((p) => ({ ...p, [key]: e?.target?.checked ?? !selectedModel.configuration[key] }))} /><span>{label}</span></label>)}
+                {items.map(([key, label]) => <label key={key}><Checkbox checked={selectedModel.configuration[key]} onChange={(e) => { const checked = e.currentTarget.checked; editSelectedConfig((p) => ({ ...p, [key]: checked })); }} /><span>{label}</span></label>)}
               </div>
             </fieldset>
           ))}

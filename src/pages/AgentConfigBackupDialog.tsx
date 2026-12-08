@@ -31,8 +31,11 @@ export function AgentConfigBackupDialog({ client, onClose, onRestored }: {
     return () => { disposed = true; };
   }, [client]);
 
-  const date = (v: AgentConfigBackupVersion) =>
-    v.createdAt ? formatDate(v.createdAt, { dateStyle: 'short', timeStyle: 'medium' }) : v.id;
+  const date = (v: AgentConfigBackupVersion) => {
+    if (!v.createdAt) return v.id;
+    const parsed = new Date(v.createdAt);
+    return Number.isNaN(parsed.getTime()) ? v.id : formatDate(parsed, { dateStyle: 'short', timeStyle: 'medium' });
+  };
 
   const choose = async (version: AgentConfigBackupVersion) => {
     setBusy(true); setError(''); setSelected(version); setPreview(null);
