@@ -51,6 +51,7 @@ const path = require('node:path');
     await hubToggle('agents').click();
     await hubToggle('usage').click();
     await pluginToggle().click();
+    await pluginChildren().first().waitFor();
 
     assert.equal(await hubToggle('access').getAttribute('aria-expanded'), 'true');
     assert.equal(await hubToggle('agents').getAttribute('aria-expanded'), 'true');
@@ -112,6 +113,39 @@ const path = require('node:path');
 
     assert.equal(await hubToggle('access').getAttribute('aria-expanded'), 'true');
     assert.equal(await hubToggle('agents').getAttribute('aria-expanded'), 'true');
+
+    // Collapsing the sidebar hides inline submenus, serves flyout navigation, and restores expanded groups on expand.
+    await pluginToggle().click();
+    await pluginChildren().first().waitFor();
+    const railToggle = page.locator('.sidebar-rail-toggle.sidebar-toggle-floating');
+    await railToggle.click();
+    assert.equal(await page.locator('.nav-hub-children').count(), 0);
+    assert.equal(await page.locator('.nav-plugin-children').count(), 0);
+
+    await hubToggle('agents').hover();
+    const agentsFlyout = page.locator('#nav-rail-flyout[data-rail-flyout="agents"]');
+    await agentsFlyout.waitFor();
+    assert.equal(await agentsFlyout.locator('.nav-rail-flyout-item').count(), 3);
+    await agentsFlyout.locator('.nav-rail-flyout-item').nth(1).click();
+    await agentsFlyout.waitFor({ state: 'detached' });
+    assert.equal(await hubToggle('agents').evaluate((el) => el.classList.contains('active')), true);
+
+    // Reload while collapsed: collapsed rail state itself must persist across reloads.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('.app-shell').waitFor();
+    assert.equal(await railToggle.getAttribute('aria-pressed'), 'true');
+    const persistedCollapsedWidth = await page.locator('.sidebar').evaluate((el) => el.getBoundingClientRect().width);
+    assert.ok(persistedCollapsedWidth <= 64, `Collapsed sidebar should persist after reload, got ${persistedCollapsedWidth}`);
+    assert.equal(await page.locator('.nav-hub-children').count(), 0);
+    assert.equal(await page.locator('.nav-plugin-children').count(), 0);
+
+    await railToggle.click();
+    await hubChildren('access').waitFor();
+    await pluginChildren().first().waitFor();
+    assert.equal(await railToggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(await hubToggle('access').getAttribute('aria-expanded'), 'true');
+    assert.equal(await hubToggle('agents').getAttribute('aria-expanded'), 'true');
+    assert.equal(await pluginToggle().getAttribute('aria-expanded'), 'true');
 
     assert.deepEqual(errors, []);
     console.log('PASS: sidebar multi-hub and plugin submenu expansion persists across reloads and core stop/start.');

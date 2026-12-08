@@ -6,11 +6,14 @@ import {
   ACCOUNT_SWITCHING_ENTRY_VISIBLE,
   readSidebarExpandedHubs,
   readSidebarPluginNavExpanded,
+  readSidebarRailCollapsed,
   SIDEBAR_EXPANDED_HUBS_KEY,
   SIDEBAR_HUBS,
   SIDEBAR_PLUGIN_EXPANDED_KEY,
+  SIDEBAR_RAIL_KEY,
   writeSidebarExpandedHubs,
   writeSidebarPluginNavExpanded,
+  writeSidebarRailCollapsed,
   type SidebarHubId,
 } from '../src/components/SidebarNavConfig';
 
@@ -130,6 +133,21 @@ describe('侧边栏展开状态持久化', () => {
     expect([...readSidebarExpandedHubs()]).toEqual([]);
   });
 
+  test('侧边栏收缩状态可读写且默认展开', () => {
+    expect(readSidebarRailCollapsed()).toBe(false);
+
+    writeSidebarRailCollapsed(true);
+    expect(store.get(SIDEBAR_RAIL_KEY)).toBe('true');
+    expect(readSidebarRailCollapsed()).toBe(true);
+
+    writeSidebarRailCollapsed(false);
+    expect(store.get(SIDEBAR_RAIL_KEY)).toBe('false');
+    expect(readSidebarRailCollapsed()).toBe(false);
+
+    store.set(SIDEBAR_RAIL_KEY, 'unexpected');
+    expect(readSidebarRailCollapsed()).toBe(false);
+  });
+
   test('插件子导航展开状态可读写且默认折叠', () => {
     expect(readSidebarPluginNavExpanded()).toBe(false);
 
@@ -152,8 +170,10 @@ describe('侧边栏展开状态持久化', () => {
       },
     };
     expect([...readSidebarExpandedHubs()]).toEqual([]);
+    expect(readSidebarRailCollapsed()).toBe(false);
     expect(readSidebarPluginNavExpanded()).toBe(false);
     expect(() => writeSidebarExpandedHubs(['access', 'usage'])).not.toThrow();
+    expect(() => writeSidebarRailCollapsed(true)).not.toThrow();
     expect(() => writeSidebarPluginNavExpanded(true)).not.toThrow();
   });
 });

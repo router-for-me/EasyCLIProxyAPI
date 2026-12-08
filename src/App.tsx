@@ -13,6 +13,7 @@ import { ThemeSelector } from './components/ThemeSelector';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SyntheticEvent } from 'react';
 import {
   Activity,
+  AppWindow,
   ArrowLeftRight,
   Bot,
   Cable,
@@ -71,6 +72,8 @@ import { useCredentialSignInWatch, useSignInAlerts } from './components/useCrede
 import {
   findPluginNavEntry,
   isPluginRoute,
+  orderPluginNavEntries,
+  readPluginNavOrder,
   type PluginNavLayout,
 } from './services/pluginNavigation';
 import { languageOptions, useI18n } from './i18n';
@@ -86,7 +89,7 @@ import { usePrivacyMode } from './privacy';
 import { ConfirmationProvider } from './components/ConfirmationDialog';
 import { Dialog } from './components/Dialog';
 import { Notice } from './components/Notice';
-import { registerOverlay } from './components/overlayStack';
+import { clampCoord, registerOverlay } from './components/overlayStack';
 import { WorkspaceScrollbars } from './components/WorkspaceScrollbars';
 import { EmptyState } from './components/EmptyState';
 import { PageLoadingSkeleton } from './components/Skeleton';
@@ -334,6 +337,15 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     meta?: string;
     top: number;
   } | null>(null);
+  const [railFlyout, setRailFlyout] = useState<{
+    id: SidebarHubId;
+    anchorTop: number;
+    top: number;
+    pinned: boolean;
+  } | null>(null);
+  const railFlyoutRef = useRef<HTMLDivElement>(null);
+  const railFlyoutTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const railFlyoutCloseTimerRef = useRef<number | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [agentUsageInterval, setAgentUsageInterval] = useState<AgentUsageRefreshInterval>(loadAgentUsageRefreshInterval);
   const [agentUsageNoticeDismissed, setAgentUsageNoticeDismissed] = useState<boolean>(isAgentUsageAutoSyncNoticeDismissed);
@@ -383,9 +395,47 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     return () => window.removeEventListener('keydown', handlePaletteKeyDown);
   }, []);
 
+  const cancelRailFlyoutClose = useCallback(() => {
+    if (railFlyoutCloseTimerRef.current !== null) {
+      window.clearTimeout(railFlyoutCloseTimerRef.current);
+      railFlyoutCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const closeRailFlyout = useCallback((restoreFocus = false) => {
+    cancelRailFlyoutClose();
+    setRailFlyout(null);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => railFlyoutTriggerRef.current?.focus({ preventScroll: true }));
+    }
+  }, [cancelRailFlyoutClose]);
+
+  const scheduleRailFlyoutClose = useCallback(() => {
+    cancelRailFlyoutClose();
+    railFlyoutCloseTimerRef.current = window.setTimeout(() => {
+      railFlyoutCloseTimerRef.current = null;
+      setRailFlyout((current) => (current && !current.pinned ? null : current));
+    }, 150);
+  }, [cancelRailFlyoutClose]);
+
+  const openRailFlyout = useCallback((trigger: HTMLButtonElement, id: SidebarHubId, pinned: boolean) => {
+    cancelRailFlyoutClose();
+    setRailTooltip(null);
+    railFlyoutTriggerRef.current = trigger;
+    const anchorTop = trigger.getBoundingClientRect().top;
+    setRailFlyout((current) => ({
+      id,
+      anchorTop,
+      top: Math.max(12, anchorTop - 6),
+      pinned: pinned || (current?.id === id ? current.pinned : false),
+    }));
+  }, [cancelRailFlyoutClose]);
+
   const hideRailTooltip = useCallback(() => setRailTooltip(null), []);
   const showRailTooltip = useCallback(
     (event: SyntheticEvent<HTMLElement>, targetId: string, label: string, meta?: string) => {
+      cancelRailFlyoutClose();
+      setRailFlyout(null);
       const rect = event.currentTarget.getBoundingClientRect();
       setRailTooltip({
         targetId,
@@ -394,21 +444,32 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         top: Math.max(24, Math.min(window.innerHeight - 24, rect.top + rect.height / 2)),
       });
     },
-    [],
+    [cancelRailFlyoutClose],
   );
+
+  useEffect(() => {
+    if (!isRailMode) {
+      closeRailFlyout();
+      setRailTooltip(null);
+    }
+  }, [isRailMode, closeRailFlyout]);
+
+  useEffect(() => () => cancelRailFlyoutClose(), [cancelRailFlyoutClose]);
 
   const toggleSidebarRail = useCallback(() => {
     setRailTooltip(null);
+    closeRailFlyout();
     if (isDrawerMode) {
       setMobileDrawerOpen((current) => !current);
       return;
     }
+    if (sidebarViewport === 'rail') return;
     setSidebarRailCollapsed((current) => {
       const next = !current;
       writeSidebarRailCollapsed(next);
       return next;
     });
-  }, [isDrawerMode]);
+  }, [isDrawerMode, sidebarViewport, closeRailFlyout]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -628,6 +689,61 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     };
   }, [isDrawerMode, mobileDrawerOpen, closeMobileDrawer]);
 
+  useLayoutEffect(() => {
+    if (!railFlyout || !railFlyoutRef.current) return;
+    const height = railFlyoutRef.current.getBoundingClientRect().height;
+    const clampedTop = clampCoord(railFlyout.anchorTop - 6, height, window.innerHeight, 12);
+    if (Math.abs(clampedTop - railFlyout.top) > 1) {
+      setRailFlyout((current) => (current && current.id === railFlyout.id ? { ...current, top: clampedTop } : current));
+    }
+  }, [railFlyout?.id, railFlyout?.anchorTop, railFlyout?.top, pluginEntries.length]);
+
+  useEffect(() => {
+    if (!railFlyout) return undefined;
+    const unregisterOverlay = registerOverlay({
+      kind: 'menu',
+      element: () => railFlyoutRef.current,
+      onEscape: () => closeRailFlyout(true),
+    });
+    const closeFromOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (railFlyoutRef.current?.contains(target) || railFlyoutTriggerRef.current?.contains(target)) return;
+      closeRailFlyout();
+    };
+    const closeOnLayoutShift = () => closeRailFlyout();
+    document.addEventListener('pointerdown', closeFromOutside);
+    window.addEventListener('resize', closeOnLayoutShift);
+    navElement?.addEventListener('scroll', closeOnLayoutShift, { passive: true });
+    return () => {
+      unregisterOverlay();
+      document.removeEventListener('pointerdown', closeFromOutside);
+      window.removeEventListener('resize', closeOnLayoutShift);
+      navElement?.removeEventListener('scroll', closeOnLayoutShift);
+    };
+  }, [railFlyout, closeRailFlyout, navElement]);
+
+  const handleRailFlyoutKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      closeRailFlyout(true);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? items.length - 1
+        : event.key === 'ArrowDown'
+          ? (Math.max(current, -1) + 1) % items.length
+          : (current <= 0 ? items.length : current) - 1;
+    event.preventDefault();
+    items[next]?.focus();
+  };
+
   const select = useCallback((pageId: AppPageId, options?: { preservePluginsIntent?: boolean }) => {
     if (
       (pageId === 'config-management' && !configManagementAvailable) ||
@@ -636,13 +752,15 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     ) {
       return;
     }
+    closeRailFlyout();
+    setRailTooltip(null);
     setMobileDrawerOpen(false);
     if (pageId === 'plugins' && !options?.preservePluginsIntent) {
       setPluginsNavIntent((prev) => (prev.tab ? { key: prev.key + 1 } : prev));
     }
     if (pageId !== active) requestAppNavigation(() => setActive(pageId));
     else if (isPluginRoute(pageId)) setPluginReload((value) => value + 1);
-  }, [active, coreReady, configManagementAvailable]);
+  }, [active, coreReady, configManagementAvailable, closeRailFlyout]);
 
   const openSettingsCategoryFromPalette = useCallback((category: SettingsCategory) => {
     try {
@@ -791,23 +909,52 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         }
       : {};
 
+  const navigateToPage = (pageId: NavPage['id']) => {
+    hideRailTooltip();
+    if (pageId === 'auth-files') {
+      setAuthFilesNavIntent((prev) => ({
+        key: prev.key + 1,
+        provider: undefined,
+        focusAlerts: signInAlerts.length > 0,
+      }));
+    }
+    select(pageId);
+  };
+
+  const focusFirstFlyoutItem = () => {
+    window.requestAnimationFrame(() => {
+      railFlyoutRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    });
+  };
+
   const renderNavPageRow = (page: NavPage, extraClass?: string) => {
     const Icon = page.icon;
     const hasPluginChildren = page.id === 'plugins' && pluginEntries.length > 0;
+    const inlinePluginNavOpen = !isRailMode && pluginNavOpen;
+    const pluginFlyoutOpen = isRailMode && hasPluginChildren && railFlyout?.id === 'plugins';
     const isActive =
-      page.id === active || (hasPluginChildren && !pluginNavOpen && pluginChildActive);
+      page.id === active || (hasPluginChildren && !inlinePluginNavOpen && pluginChildActive);
     const locked = !canOpenAppPage(page.id, coreReady);
     const labelText = t(page.labelKey);
     const lockedHint = locked ? t('app.nav.lockedHint') : undefined;
     const directHint = page.id === 'account-switching' ? t('ui.ux.navDirectHint') : undefined;
     const indicator = pageIndicator(page.id);
     const metaHint = lockedHint ?? (indicator.state ? indicator.label : directHint);
+    const usePluginRailFlyout = isRailMode && hasPluginChildren && !locked;
     const row = (
       <button
         key={page.id}
         type="button"
-        className={[extraClass ?? '', isActive ? 'active' : '', locked ? 'locked' : ''].filter(Boolean).join(' ')}
+        className={[
+          extraClass ?? '',
+          isActive ? 'active' : '',
+          pluginFlyoutOpen ? 'flyout-open' : '',
+          locked ? 'locked' : '',
+        ].filter(Boolean).join(' ')}
         aria-current={page.id === active ? 'page' : undefined}
+        aria-haspopup={usePluginRailFlyout ? 'menu' : undefined}
+        aria-expanded={usePluginRailFlyout ? pluginFlyoutOpen : undefined}
+        aria-controls={pluginFlyoutOpen ? 'nav-rail-flyout' : undefined}
         disabled={locked}
         title={
           isRailMode
@@ -817,21 +964,29 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
               : rowTitle(labelText, lockedHint, indicator)
         }
         onClick={() => {
-          hideRailTooltip();
-          if (page.id === 'auth-files') {
-            setAuthFilesNavIntent((prev) => ({
-              key: prev.key + 1,
-              provider: undefined,
-              focusAlerts: signInAlerts.length > 0,
-            }));
-          }
-          if (hasPluginChildren && page.id === active) {
+          if (hasPluginChildren && !isRailMode && page.id === active) {
+            hideRailTooltip();
             togglePluginNavExpanded();
             return;
           }
-          select(page.id);
+          navigateToPage(page.id);
         }}
-        {...railTooltipHandlers(`nav-${page.id}`, labelText, metaHint)}
+        {...(usePluginRailFlyout
+          ? {
+              onMouseEnter: (event: SyntheticEvent<HTMLButtonElement>) => openRailFlyout(event.currentTarget, 'plugins', false),
+              onMouseLeave: scheduleRailFlyoutClose,
+              onFocus: (event: SyntheticEvent<HTMLElement>) => {
+                if (railFlyout?.id !== 'plugins') showRailTooltip(event, `nav-${page.id}`, labelText, metaHint);
+              },
+              onBlur: hideRailTooltip,
+              onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+                if (event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                openRailFlyout(event.currentTarget, 'plugins', true);
+                focusFirstFlyoutItem();
+              },
+            }
+          : railTooltipHandlers(`nav-${page.id}`, labelText, metaHint))}
       >
         <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
         <span>{labelText}</span>
@@ -850,7 +1005,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           <button
             type="button"
             className="nav-plugin-toggle"
-            aria-expanded={pluginNavOpen}
+            aria-expanded={inlinePluginNavOpen}
             aria-controls={PLUGIN_CHILDREN_ID}
             aria-label={t('app.nav.pluginPages')}
             onClick={togglePluginNavExpanded}
@@ -858,7 +1013,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             <ChevronRight size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
-        {pluginNavOpen ? (
+        {inlinePluginNavOpen ? (
           <Suspense fallback={null}>
             <PluginNavChildren
               entries={pluginEntries}
@@ -872,20 +1027,16 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     );
   };
 
-  const openHub = (hubPages: NavPage[]) => {
-    const target = hubPages.find((page) => canOpenAppPage(page.id, coreReady));
-    if (target) select(target.id);
-  };
-
   const renderHub = ({ hub, pages: hubPages }: (typeof hubEntries)[number]) => {
     if (hubPages.length === 1 || !hub.labelKey) return renderNavPageRow(hubPages[0]);
     const HubIcon = HUB_ICONS[hub.id] ?? hubPages[0].icon;
     const label = t(hub.labelKey);
     const hasActiveChild = hub.id === activeHubId;
     const locked = hubPages.every((page) => !canOpenAppPage(page.id, coreReady));
-    const expanded = !locked && expandedHubIds.has(hub.id);
+    const inlineExpanded = !isRailMode && !locked && expandedHubIds.has(hub.id);
+    const hubFlyoutOpen = isRailMode && !locked && railFlyout?.id === hub.id;
     const lockedHint = locked ? t('app.nav.lockedHint') : undefined;
-    const indicator = expanded
+    const indicator = inlineExpanded
       ? undefined
       : hubPages.map((page) => pageIndicator(page.id)).find((item) => item.state);
     const childrenId = `nav-hub-children-${hub.id}`;
@@ -897,19 +1048,29 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
           className={[
             'nav-hub-toggle',
             hasActiveChild ? 'has-active-child' : '',
-            hasActiveChild && !expanded ? 'active' : '',
+            hasActiveChild && !inlineExpanded ? 'active' : '',
+            hubFlyoutOpen ? 'flyout-open' : '',
             locked ? 'locked' : '',
           ]
             .filter(Boolean)
             .join(' ')}
           data-nav-hub={hub.id}
-          aria-expanded={expanded}
-          aria-controls={expanded ? childrenId : undefined}
+          aria-haspopup={isRailMode ? 'menu' : undefined}
+          aria-expanded={isRailMode ? hubFlyoutOpen : inlineExpanded}
+          aria-controls={isRailMode ? (hubFlyoutOpen ? 'nav-rail-flyout' : undefined) : (inlineExpanded ? childrenId : undefined)}
           disabled={locked}
           title={rowTitle(label, lockedHint, indicator)}
-          onClick={() => {
+          onClick={(event) => {
             hideRailTooltip();
-            if (expanded) {
+            if (isRailMode) {
+              if (hubFlyoutOpen && railFlyout?.pinned) {
+                closeRailFlyout();
+              } else {
+                openRailFlyout(event.currentTarget, hub.id, true);
+              }
+              return;
+            }
+            if (inlineExpanded) {
               setExpandedHubIds((current) => {
                 if (!current.has(hub.id)) return current;
                 const next = new Set(current);
@@ -926,11 +1087,23 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
               writeSidebarExpandedHubs(next);
               return next;
             });
-            if (isRailMode && !hasActiveChild) {
-              openHub(hubPages);
-            }
           }}
-          {...railTooltipHandlers(`hub-${hub.id}`, label, tooltipMeta)}
+          {...(isRailMode && !locked
+            ? {
+                onMouseEnter: (event: SyntheticEvent<HTMLButtonElement>) => openRailFlyout(event.currentTarget, hub.id, false),
+                onMouseLeave: scheduleRailFlyoutClose,
+                onFocus: (event: SyntheticEvent<HTMLElement>) => {
+                  if (railFlyout?.id !== hub.id) showRailTooltip(event, `hub-${hub.id}`, label, tooltipMeta);
+                },
+                onBlur: hideRailTooltip,
+                onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+                  if (event.key !== 'ArrowRight') return;
+                  event.preventDefault();
+                  openRailFlyout(event.currentTarget, hub.id, true);
+                  focusFirstFlyoutItem();
+                },
+              }
+            : railTooltipHandlers(`hub-${hub.id}`, label, tooltipMeta))}
         >
           <HubIcon size={16} strokeWidth={1.75} aria-hidden="true" />
           <span>{label}</span>
@@ -943,12 +1116,133 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             </>
           )}
         </button>
-        {expanded ? (
+        {inlineExpanded ? (
           <div id={childrenId} className="nav-hub-children" role="group" aria-label={label} data-nav-hub-children={hub.id}>
             {hubPages.map((page) => renderNavPageRow(page, 'nav-hub-entry'))}
           </div>
         ) : null}
       </Fragment>
+    );
+  };
+
+  const renderRailFlyout = () => {
+    if (!isRailMode || !railFlyout) return null;
+    if (railFlyout.id === 'plugins') {
+      if (pluginEntries.length === 0) return null;
+      const pluginsPage = navPages.find((page) => page.id === 'plugins');
+      if (!pluginsPage) return null;
+      const pluginsLabel = t(pluginsPage.labelKey);
+      const pluginsIndicator = pageIndicator('plugins');
+      const sortedPlugins = orderPluginNavEntries(pluginEntries, readPluginNavOrder());
+      const pluginsLocked = !canOpenAppPage('plugins', coreReady);
+      return (
+        <div
+          id="nav-rail-flyout"
+          ref={railFlyoutRef}
+          className="nav-rail-flyout"
+          data-rail-flyout="plugins"
+          style={{ top: railFlyout.top }}
+          onMouseEnter={cancelRailFlyoutClose}
+          onMouseLeave={scheduleRailFlyoutClose}
+        >
+          <div
+            className="nav-rail-flyout-panel"
+            data-theme-surface="overlay"
+            role="menu"
+            aria-label={pluginsLabel}
+            onKeyDown={handleRailFlyoutKeyDown}
+          >
+            <div className="nav-rail-flyout-title">{pluginsLabel}</div>
+            <button
+              type="button"
+              role="menuitem"
+              className={['nav-rail-flyout-item', active === 'plugins' ? 'active' : '', pluginsLocked ? 'locked' : ''].filter(Boolean).join(' ')}
+              disabled={pluginsLocked}
+              onClick={() => navigateToPage('plugins')}
+            >
+              <Puzzle size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>{pluginsLabel}</span>
+              {pluginsLocked ? (
+                <Lock size={12} strokeWidth={1.75} className="nav-lock-icon" aria-hidden="true" />
+              ) : (
+                renderIndicator(pluginsIndicator)
+              )}
+            </button>
+            <div className="nav-rail-flyout-divider" role="separator" />
+            {sortedPlugins.map((entry) => {
+              const entryActive = entry.route === active;
+              const entryLocked = !coreReady;
+              return (
+                <button
+                  key={entry.route}
+                  type="button"
+                  role="menuitem"
+                  className={['nav-rail-flyout-item', entryActive ? 'active' : '', entryLocked ? 'locked' : ''].filter(Boolean).join(' ')}
+                  data-plugin-route={entry.route}
+                  disabled={entryLocked}
+                  title={entryLocked ? t('app.nav.lockedHint') : entry.description}
+                  onClick={() => select(entry.route as AppPageId)}
+                >
+                  <AppWindow size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{entry.label}</span>
+                  {entryLocked ? <Lock size={12} strokeWidth={1.75} className="nav-lock-icon" aria-hidden="true" /> : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    const entry = hubEntries.find((item) => item.hub.id === railFlyout.id && item.pages.length > 1 && item.hub.labelKey);
+    if (!entry || !entry.hub.labelKey) return null;
+    const hubLabel = t(entry.hub.labelKey);
+    return (
+      <div
+        id="nav-rail-flyout"
+        ref={railFlyoutRef}
+        className="nav-rail-flyout"
+        data-rail-flyout={entry.hub.id}
+        style={{ top: railFlyout.top }}
+        onMouseEnter={cancelRailFlyoutClose}
+        onMouseLeave={scheduleRailFlyoutClose}
+      >
+        <div
+          className="nav-rail-flyout-panel"
+          data-theme-surface="overlay"
+          role="menu"
+          aria-label={hubLabel}
+          onKeyDown={handleRailFlyoutKeyDown}
+        >
+          <div className="nav-rail-flyout-title">{hubLabel}</div>
+          {entry.pages.map((page) => {
+            const Icon = page.icon;
+            const isPageActive = page.id === active;
+            const pageLocked = !canOpenAppPage(page.id, coreReady);
+            const indicator = pageIndicator(page.id);
+            return (
+              <button
+                key={page.id}
+                type="button"
+                role="menuitem"
+                className={['nav-rail-flyout-item', isPageActive ? 'active' : '', pageLocked ? 'locked' : ''].filter(Boolean).join(' ')}
+                aria-current={isPageActive ? 'page' : undefined}
+                disabled={pageLocked}
+                title={pageLocked ? t('app.nav.lockedHint') : undefined}
+                onClick={() => navigateToPage(page.id)}
+              >
+                <Icon size={15} strokeWidth={1.75} aria-hidden="true" />
+                <span>{t(page.labelKey)}</span>
+                {pageLocked ? (
+                  <Lock size={12} strokeWidth={1.75} className="nav-lock-icon" aria-hidden="true" />
+                ) : (
+                  renderIndicator(indicator)
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
     );
   };
 
@@ -1191,7 +1485,8 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
               ? <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
               : <ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />}
           </button>
-          {railTooltip ? (
+          {renderRailFlyout()}
+          {railTooltip && !railFlyout ? (
             <div
               className="nav-tooltip"
               role="tooltip"
