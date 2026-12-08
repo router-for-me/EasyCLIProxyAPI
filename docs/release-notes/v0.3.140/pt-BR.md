@@ -1,0 +1,6 @@
+- Se você tiver dúvidas, sugestões ou encontrar algum problema no software, envie seu feedback pelo [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues) ou pelo [Discord](https://discord.gg/PxvX4D9kgs) e responderemos o mais rápido possível.
+
+## Correções
+
+- **Corrigida a falha de todas as chamadas de ferramentas do cliente ACP (HTTP 502) com o Antigravity CLI 1.5.26**: adaptado ao carregamento preguiçoso de ferramentas MCP via `call_mcp_tool` no Antigravity CLI 1.5.26, aprovando solicitações de permissão destinadas ao servidor `api_client` para ferramentas declaradas na sessão ativa (bem como títulos de ferramentas com prefixo `Run `) e solicitando carregamento imediato de esquemas para `api_client` ao iniciar sessões com ferramentas para evitar leituras extras de esquema. Ferramentas não declaradas e outros servidores MCP continuam bloqueados.
+- **Corrigido o resfriamento indevido do pool de contas ACP (HTTP 429) após rejeição de permissão pela própria ponte**: quando um turno termina vazio ou é interrompido porque a própria ponte rejeitou uma solicitação de permissão de ferramenta não permitida, o erro não é mais tratado como falha repetível de upstream, sem acionar failover nem colocar contas saudáveis do pool em cooldown.
