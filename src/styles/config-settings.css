@@ -1,6 +1,6 @@
 @layer components {
 .config-page { min-width: 0; }
-.config-page .config-settings-search.search-control[data-size] { flex: 0 1 210px; min-width: 148px; height: 34px; min-height: 34px; }
+.config-page .config-settings-search.search-control[data-size] { flex: 0 1 164px; min-width: 128px; height: 34px; min-height: 34px; }
 .config-settings-search > svg { flex: none; }
 .config-settings-search input::-webkit-search-cancel-button { display: none; }
 .config-settings-search button { flex: none; }
@@ -10,10 +10,12 @@
 }
 .config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-width: 0; }
 .config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 6; }
-.config-page .tabs-control.config-subpage-tabs { gap: 4px; }
-.config-page .tabs-control.config-subpage-tabs > button { padding-inline: 12px; font-size: var(--font-size-label); }
+.config-page .tabs-control.config-subpage-tabs { gap: 2px; }
+.config-page .tabs-control.config-subpage-tabs > button { padding-inline: 8px; font-size: var(--font-size-label); }
+.config-page .config-settings-topnav[data-wrapped='true'] > .ui-page-header-actions { justify-content: flex-start; }
+.config-page .config-settings-topnav[data-wrapped='true'] .config-settings-search.search-control[data-size] { flex: 1 1 240px; max-width: 360px; }
 @media (max-width: 1180px) {
-  .config-page .tabs-control.config-subpage-tabs > button { padding-inline: 9px; } }
+  .config-page .tabs-control.config-subpage-tabs > button { padding-inline: 7px; } }
 .config-nav-dirty { flex: none; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--primary-color); }
 .config-settings-content { min-width: 0; }
 .config-page .config-settings-cards > section, .config-page #config-template-panel > .template-config-section > .template-config-card,
