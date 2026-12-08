@@ -42,13 +42,7 @@ struct ClaudeMetaLine {
     #[serde(default)]
     timestamp: Option<Value>,
     #[serde(default)]
-    message: Option<ClaudeMetaMessage>,
-}
-
-#[derive(Deserialize)]
-struct ClaudeMetaMessage {
-    #[serde(default)]
-    id: Option<String>,
+    message: Option<Value>,
 }
 
 fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
@@ -194,7 +188,7 @@ pub(super) fn parse_file_candidates(path: &Path) -> Result<Vec<ClaudeCandidate>,
                 meta.request_ref.as_deref(),
                 meta.api_block_index,
                 ts_ms,
-                meta.message.as_ref().and_then(|m| m.id.as_deref()),
+                meta.message.as_ref().and_then(|m| m.get("id")).and_then(Value::as_str),
             );
         }
     })?;
@@ -255,15 +249,19 @@ mod speed_tests {
             json!({"type": "user", "uuid": "u3", "parentUuid": "a2-0", "timestamp": ts(30_000)}),
             json!({"type": "assistant", "uuid": "a3-0", "parentUuid": "u3", "apiBlockIndex": 0, "timestamp": ts(35_000),
                 "message": {"id": "msg_3", "model": "claude-sonnet-4-5", "usage": {"input_tokens": 200, "output": 240}}}),
+            // Turn 4: intermediate non-object "message" node must not break parentUuid chain
+            json!({"type": "user", "uuid": "u4", "parentUuid": "a3-0", "timestamp": ts(40_000), "message": "plain string user message"}),
+            json!({"type": "assistant", "uuid": "a4-0", "parentUuid": "u4", "apiBlockIndex": 0, "timestamp": ts(42_500),
+                "message": {"id": "msg_4", "model": "claude-sonnet-4-5", "stop_reason": "end_turn", "usage": {"input_tokens": 300, "output_tokens": 210}}}),
         ];
         std::fs::write(&path, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
 
         let (mut ctx, mut delta) = (SourceSyncContext::default(), FileDelta::default());
         read_file(&path, &mut ctx, &mut delta).unwrap();
         let c = delta.daily.get(&("2026-10-29".into(), "claude-sonnet-4-5".into())).unwrap();
-        assert_eq!(c.output_tokens, 790);
-        assert_eq!(c.est_speed_output_tokens, 550);
-        assert_eq!(c.est_speed_duration_ms, 7_000);
+        assert_eq!(c.output_tokens, 1_000);
+        assert_eq!(c.est_speed_output_tokens, 760);
+        assert_eq!(c.est_speed_duration_ms, 9_500);
         assert_eq!((c.speed_output_tokens, c.speed_generation_ms), (0, 0));
         let _ = std::fs::remove_dir_all(&dir);
     }

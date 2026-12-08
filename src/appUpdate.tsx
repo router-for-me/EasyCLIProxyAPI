@@ -35,6 +35,7 @@ type AppUpdateContextValue = {
   hasUpdate: boolean;
   processing: boolean;
   check: () => Promise<void>;
+  reset: () => void;
   requestInstall: (offer: AppUpdateInfo) => void;
   dismissConfirm: () => void;
   install: (preserveCore?: boolean) => Promise<void>;
@@ -63,6 +64,15 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
   const confirmOpen = installOffer !== null;
   const startupCheckStarted = useRef(false);
   const checkSequence = useRef(0);
+
+  const reset = useCallback(() => {
+    checkSequence.current += 1;
+    setInfo(null);
+    setError('');
+    setChecking(false);
+    setInstallOffer(null);
+    setTask((current) => (current.running ? current : idleTask));
+  }, []);
 
   const check = useCallback(async () => {
     const sequence = ++checkSequence.current;
@@ -210,11 +220,12 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     hasUpdate: enabled && Boolean(info?.updateAvailable),
     processing: task.running,
     check,
+    reset,
     requestInstall: (offer) => setInstallOffer(offer),
     dismissConfirm: () => setInstallOffer(null),
     install,
     cancel,
-  }), [cancel, check, checking, confirmOpen, enabled, error, info, install, installOffer, task]);
+  }), [cancel, check, checking, confirmOpen, enabled, error, info, install, installOffer, reset, task]);
 
   return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
 }

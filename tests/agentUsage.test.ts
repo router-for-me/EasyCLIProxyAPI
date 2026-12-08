@@ -310,7 +310,10 @@ describe('Agent usage chart helpers', () => {
     expect(resolveAgentTps(null)).toBeNull();
     expect(formatAgentTpsNumber(45.6)).toBe('46');
     expect(formatAgentTpsNumber(1)).toBe('1');
+    expect(formatAgentTpsNumber(0.96)).toBe('1');
     expect(formatAgentTpsNumber(0.54)).toBe('0.5');
+    expect(formatAgentTpsNumber(0.1)).toBe('0.1');
+    expect(formatAgentTpsNumber(0.03)).toBe('<0.1');
     expect(formatAgentTpsNumber(0)).toBe('0');
   });
 

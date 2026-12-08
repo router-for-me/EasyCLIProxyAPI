@@ -211,27 +211,38 @@ pub(crate) fn open_store() -> Result<Connection, String> { open_store_at(&store_
 
 pub(crate) fn open_store_at(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(err("create agent usage directory"))?; }
-    let conn = Connection::open(path).map_err(err("open agent usage database"))?;
+    let mut conn = Connection::open(path).map_err(err("open agent usage database"))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(err("configure agent usage database"))?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -2048; PRAGMA mmap_size = 0;")
         .map_err(err("configure agent usage pragmas"))?;
-    initialize_schema(&conn)?;
+    initialize_schema(&mut conn)?;
     Ok(conn)
 }
 
-fn initialize_schema(conn: &Connection) -> Result<(), String> {
+fn initialize_schema(conn: &mut Connection) -> Result<(), String> {
     let prev: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap_or(0);
     if prev == STORE_SCHEMA_VERSION {
         let has_idx: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_agent_usage_daily_day')", [], |r| r.get(0),
         ).unwrap_or(false);
-        if !has_idx {
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_usage_daily_day ON agent_usage_daily(day)", [])
-                .map_err(err("create agent usage daily index"))?;
+        if has_idx {
+            return Ok(());
         }
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_usage_daily_day ON agent_usage_daily(day)", [])
+            .map_err(err("create agent usage daily index"))?;
         return Ok(());
     }
-    conn.execute_batch(
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(err("begin agent usage schema transaction"))?;
+    let prev: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap_or(0);
+    if prev == STORE_SCHEMA_VERSION {
+        tx.execute("CREATE INDEX IF NOT EXISTS idx_agent_usage_daily_day ON agent_usage_daily(day)", [])
+            .map_err(err("create agent usage daily index"))?;
+        tx.commit().map_err(err("commit agent usage schema transaction"))?;
+        return Ok(());
+    }
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_usage_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS agent_usage_sources (
              source TEXT PRIMARY KEY NOT NULL, last_present_at INTEGER NOT NULL DEFAULT 0,
@@ -277,19 +288,20 @@ fn initialize_schema(conn: &Connection) -> Result<(), String> {
                 ("est_speed_output_tokens", "INTEGER NOT NULL DEFAULT 0"),
                 ("est_speed_duration_ms", "INTEGER NOT NULL DEFAULT 0"),
             ] {
-                if !sqlite_has_column(conn, table, col) {
-                    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"), [])
+                if !sqlite_has_column(&tx, table, col) {
+                    tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"), [])
                         .map_err(|e| format!("Failed to add column {col} to agent usage table {table}: {e}"))?;
                 }
             }
         }
         if prev < 2 {
-            migrate_v1_keys_and_retire_duplicates(conn)?;
+            migrate_v1_keys_and_retire_duplicates(&tx)?;
         }
-        conn.execute("UPDATE agent_usage_files SET size = -1, mtime_ns = -1", [])
+        tx.execute("UPDATE agent_usage_files SET size = -1, mtime_ns = -1", [])
             .map_err(err("schedule agent usage rescan"))?;
     }
-    conn.pragma_update(None, "user_version", STORE_SCHEMA_VERSION).map_err(err("update agent usage schema version"))
+    tx.pragma_update(None, "user_version", STORE_SCHEMA_VERSION).map_err(err("update agent usage schema version"))?;
+    tx.commit().map_err(err("commit agent usage schema transaction"))
 }
 
 fn clean_legacy_antigravity_files(conn: &Connection, ctx: &str) -> Result<(), String> {
@@ -1111,5 +1123,40 @@ mod speed_tests {
             "cacheReadTokens": 0, "reasoningTokens": 0, "totalTokens": 30, "costUSD": 0.1
         })).unwrap();
         assert_eq!((legacy.speed_output_tokens, legacy.speed_generation_ms, legacy.est_speed_output_tokens, legacy.est_speed_duration_ms), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn concurrent_v2_to_v3_migration_is_race_free() {
+        let root = temp_dir("concurrent-v2-v3");
+        let db_path = root.0.join("agent_usage.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE agent_usage_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 CREATE TABLE agent_usage_sources (source TEXT PRIMARY KEY NOT NULL, last_present_at INTEGER NOT NULL DEFAULT 0, last_scan_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'empty', error TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE agent_usage_files (file_key TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, scanned_at INTEGER NOT NULL, present INTEGER NOT NULL DEFAULT 1);
+                 CREATE TABLE agent_usage_daily (file_key TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0, reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_key, day, model)) WITHOUT ROWID;
+                 CREATE TABLE agent_usage_hourly (file_key TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0, reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_key, day, hour, model)) WITHOUT ROWID;
+                 CREATE TABLE agent_usage_seen_ids (source TEXT NOT NULL, msg_id TEXT NOT NULL, owner_file_key TEXT NOT NULL, PRIMARY KEY (source, msg_id)) WITHOUT ROWID;
+                 PRAGMA user_version = 2;",
+            ).unwrap();
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let path = db_path.clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    open_store_at(&path)
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().expect("concurrent migration should succeed");
+        }
+        let conn = open_store_at(&db_path).unwrap();
+        let ver: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(ver, STORE_SCHEMA_VERSION);
     }
 }

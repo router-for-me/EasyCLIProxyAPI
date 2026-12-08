@@ -77,21 +77,19 @@ impl<'a> HistoryModels<'a> {
 
 struct MessageTimings {
     by_tokens: HashMap<(String, u64, u64), Vec<(Option<String>, i64, Option<u64>)>>,
+    has_turn_id: bool,
 }
 
 impl MessageTimings {
     /// Preloads assistant message request durations from `local_runtime_message_rows` in one query.
     /// Matches assistant rows by `(session_id, turn_id, created_at_ms >= ts, input_tokens, output_tokens)`.
-    fn load(conn: &Connection) -> Self {
+    fn load(conn: &Connection) -> Result<Self, ()> {
         let mut by_tokens: HashMap<(String, u64, u64), Vec<(Option<String>, i64, Option<u64>)>> = HashMap::new();
         if !sqlite_table_exists(conn, "local_runtime_message_rows") {
-            return Self { by_tokens };
+            return Ok(Self { by_tokens, has_turn_id: false });
         }
-        let turn_expr = if sqlite_has_column(conn, "local_runtime_message_rows", "turn_id") {
-            "turn_id"
-        } else {
-            "NULL"
-        };
+        let has_turn_id = sqlite_has_column(conn, "local_runtime_message_rows", "turn_id");
+        let turn_expr = if has_turn_id { "turn_id" } else { "NULL" };
         let sql = format!(
             "SELECT session_id, {turn_expr}, created_at_ms, \
                     json_extract(data_json, '$.usage.input_tokens'), \
@@ -117,7 +115,7 @@ impl MessageTimings {
                         .map(|v| v.round() as u64)
                 })
         };
-        let _ = for_each_sqlite_row(
+        for_each_sqlite_row(
             conn,
             &sql,
             |r| {
@@ -140,8 +138,9 @@ impl MessageTimings {
                     .or_default()
                     .push((turn_id, created_at_ms, duration));
             },
-        );
-        Self { by_tokens }
+        )
+        .map_err(|_| ())?;
+        Ok(Self { by_tokens, has_turn_id })
     }
 
     fn lookup(&self, session_id: &str, turn_id: Option<&str>, ts: i64, input: u64, output: u64) -> Option<u64> {
@@ -150,10 +149,11 @@ impl MessageTimings {
             .iter()
             .find(|(row_turn, created_at_ms, _)| {
                 *created_at_ms >= ts
-                    && match turn_id {
-                        None => true,
-                        Some(tid) => row_turn.as_deref() == Some(tid),
-                    }
+                    && (!self.has_turn_id
+                        || match turn_id {
+                            None => true,
+                            Some(tid) => row_turn.as_deref() == Some(tid),
+                        })
             })
             .and_then(|(_, _, duration)| *duration)
     }
@@ -162,7 +162,7 @@ impl MessageTimings {
 fn read_sqlite_conn(conn: &Connection, delta: &mut FileDelta) -> Result<(), ()> {
     if !sqlite_table_exists(conn, "local_runtime_token_usage") { return Ok(()); }
     let mut history = HistoryModels::new(conn);
-    let timings = MessageTimings::load(conn);
+    let timings = MessageTimings::load(conn)?;
     let turn_expr = if sqlite_has_column(conn, "local_runtime_token_usage", "turn_id") {
         "turn_id"
     } else {
@@ -303,5 +303,24 @@ mod speed_tests {
             (total.est_speed_output_tokens, total.est_speed_duration_ms),
             (384 + 250, 16_616 + 8_880)
         );
+
+        // Asymmetric schema: token_usage has turn_id while message_rows lacks turn_id.
+        let legacy_conn = Connection::open_in_memory().unwrap();
+        legacy_conn.execute_batch(
+            "CREATE TABLE local_runtime_token_usage (id INTEGER PRIMARY KEY, session_id TEXT, turn_id TEXT, model TEXT, ts INTEGER, input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost_usd REAL);
+             CREATE TABLE local_runtime_message_rows (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, created_at_ms INTEGER, data_json TEXT);",
+        ).unwrap();
+        legacy_conn.execute(
+            "INSERT INTO local_runtime_token_usage VALUES (1, 's1', 't1', 'custom:p/k1', ?1, 300, 220, 0, 0, 0, 0.0)",
+            [ts],
+        ).unwrap();
+        legacy_conn.execute(
+            "INSERT INTO local_runtime_message_rows (session_id, role, created_at_ms, data_json) VALUES ('s1', 'assistant', ?1, ?2)",
+            rusqlite::params![ts + 3_000, r#"{"usage":{"input_tokens":300,"output_tokens":220,"request_duration_ms":3200}}"#],
+        ).unwrap();
+        let mut legacy_delta = FileDelta::default();
+        read_sqlite_conn(&legacy_conn, &mut legacy_delta).unwrap();
+        let legacy_total: UsageCounter = legacy_delta.daily.values().fold(UsageCounter::default(), |mut acc, c| { add_counter(&mut acc, c); acc });
+        assert_eq!((legacy_total.est_speed_output_tokens, legacy_total.est_speed_duration_ms), (220, 3_200));
     }
 }

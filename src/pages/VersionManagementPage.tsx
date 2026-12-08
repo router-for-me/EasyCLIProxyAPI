@@ -49,6 +49,7 @@ const PHASE_KEYS: Record<string, MessageKey> = {
   'Installation failed': 'kernel.phase.failed', Canceled: 'kernel.phase.cancelled',
 };
 const recordVisit = createVersionManagementVisitTracker();
+const recordAppVisit = createVersionManagementVisitTracker();
 type Translate = ReturnType<typeof useI18n>['t'];
 
 const downloadSourceLabel = (src: VersionDownloadSource, t: Translate) => {
@@ -72,7 +73,7 @@ export function VersionManagementPage() {
   const capabilities = useRuntimeCapabilities();
   const isWebUiMode = capabilities.mode === 'webui';
   const { t } = useI18n();
-  const { info: appUpdate, task: appUpdateTask, error: appUpdateError, checking: checkingApp, check: checkAppUpdate, requestInstall: requestAppUpdate } = useAppUpdate();
+  const { info: appUpdate, task: appUpdateTask, error: appUpdateError, checking: checkingApp, check: checkAppUpdate, reset: resetAppUpdate, requestInstall: requestAppUpdate } = useAppUpdate();
   const { status: coreStatus, refreshStatus, publishStatus } = useCoreRuntime();
   const { latest, error: latestError, checking: checkingLatest, hasUpdate: coreHasUpdate, check: checkLatest, reset: resetLatest } = useCoreUpdate();
   const feedback = useAppNotice();
@@ -97,7 +98,7 @@ export function VersionManagementPage() {
   const [mirrorDraft, setMirrorDraft] = useState('');
   const [mirrorDialogOpen, setMirrorDialogOpen] = useState(false);
 
-  const mirrorInputRef = useRef<HTMLInputElement>(null), doneKeyRef = useRef(''), manualInstallRef = useRef(false), visitRef = useRef({});
+  const mirrorInputRef = useRef<HTMLInputElement>(null), doneKeyRef = useRef(''), manualInstallRef = useRef(false), visitRef = useRef({}), appVisitRef = useRef({});
 
   const resetProgressUi = () => { setInstallDialogOpen(false); setProgress(null); setCancellingInstall(false); };
   const showInstallDone = (res: CoreInstallResult, msg?: string | null) => {
@@ -129,7 +130,7 @@ export function VersionManagementPage() {
     setSourceSaving(true); setSourceError('');
     try {
       const settings = await setDownloadSource({ source });
-      setVersionSource(settings); resetLatest(); void loadCoreVersions();
+      setVersionSource(settings); resetAppUpdate(); resetLatest(); void loadCoreVersions();
       showNotice({ key: 'kernel.versions.sourceSwitched', variables: { source: downloadSourceLabel(settings.source, t) } }, 'info');
     } catch (err) {
       await loadSourceSettings();
@@ -167,7 +168,7 @@ export function VersionManagementPage() {
     catch (err) { showNotice({ key: 'kernel.error.openUpdate', variables: { error: String(err) } }, 'error'); }
   };
 
-  useEffect(() => { void checkAppUpdate(); }, [checkAppUpdate]);
+  useEffect(() => { if (!external && recordAppVisit(appVisitRef.current) && !checkingApp && !appUpdateTask.running) void checkAppUpdate(); }, [appUpdateTask.running, checkAppUpdate, checkingApp, external]);
   useEffect(() => { if (!external && recordVisit(visitRef.current) && !checkingLatest) void checkLatest(); }, [checkLatest, checkingLatest]);
   useEffect(() => {
     let disposed = false;
@@ -197,8 +198,8 @@ export function VersionManagementPage() {
   const appDownloadTitle = isWebUiMode ? t('appUpdate.openRelease') : latestAppVersion ? [t('appUpdate.downloadTitle', { version: latestAppVersion }), appUpdate?.downloadFileName].filter(Boolean).join(' · ') : appDownloadLabel;
   const rawUnsupported = appUpdate?.unsupportedReason?.trim() || '';
   const appUnsupportedReason = rawUnsupported ? (UNSUPPORTED_KEYS[rawUnsupported] ? t(UNSUPPORTED_KEYS[rawUnsupported]) : rawUnsupported) : null;
-  const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : appUpdateError ? t(appUpdateTask.phase === 'failed' || appUpdate ? 'appUpdate.phase.failed' : 'kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : checkingApp ? t('appUpdate.phase.checking') : null;
-  const appStatusTone = appUpdateError ? 'error' : appUpdateTask.running || checkingApp || !appUpdate ? 'info' : appHasUpdate ? 'update' : 'neutral';
+  const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : checkingApp ? t('appUpdate.phase.checking') : appUpdateError ? t(appUpdateTask.phase === 'failed' || appUpdate ? 'appUpdate.phase.failed' : 'kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : null;
+  const appStatusTone = appUpdateTask.running || checkingApp ? 'info' : appUpdateError ? 'error' : !appUpdate ? 'info' : appHasUpdate ? 'update' : 'neutral';
   const coreStatusTone = coreRunning ? 'info' : latestError ? 'error' : coreHasUpdate ? 'update' : 'neutral';
   const coreStatusLabel = coreRunning ? (cancellingInstall ? t('kernel.install.cancelling') : progress?.phase ? localizePhase(progress.phase, t) : t('kernel.install.inProgress'))
     : latestError ? t('kernel.update.failed') : coreHasUpdate ? t('kernel.update.available') : !coreInstalled ? t('kernel.status.notInstalled') : null;
@@ -332,7 +333,7 @@ export function VersionManagementPage() {
       {mirrorDialogOpen ? (
         <Dialog as="form" className="install-dialog app-update-dialog custom-mirror-dialog" backdropClassName="install-dialog-backdrop custom-mirror-dialog-backdrop"
           labelledBy="custom-mirror-dialog-title" initialFocusRef={mirrorInputRef} onClose={closeMirrorDialog} closeDisabled={sourceSaving}
-          onSubmit={e => { e.preventDefault(); const url = mirrorDraft.trim(); if (url) void runMirrorOp(() => addCustomDownloadMirror({ url }), 'kernel.versions.customMirrorAdded', 'kernel.versions.customMirrorAddFailed', () => { setMirrorDraft(''); setMirrorDialogOpen(false); resetLatest(); }); }}>
+          onSubmit={e => { e.preventDefault(); const url = mirrorDraft.trim(); if (url) void runMirrorOp(() => addCustomDownloadMirror({ url }), 'kernel.versions.customMirrorAdded', 'kernel.versions.customMirrorAddFailed', () => { setMirrorDraft(''); setMirrorDialogOpen(false); resetAppUpdate(); resetLatest(); }); }}>
           <div className="install-dialog-heading">
             <div><span>{t('kernel.versions.downloadSource')}</span><h2 id="custom-mirror-dialog-title">{t('kernel.versions.customMirrorDialogTitle')}</h2></div>
             <button type="button" className="icon-button quiet" onClick={closeMirrorDialog} disabled={sourceSaving} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
@@ -345,7 +346,7 @@ export function VersionManagementPage() {
               {versionSource.customMirrors.map(url => (
                 <div key={url}><span title={url}>{url}</span>
                   <button type="button" className="icon-button danger ghost small-button" disabled={sourceSaving} title={t('kernel.versions.customMirrorRemove')} aria-label={t('kernel.versions.customMirrorRemove')}
-                    onClick={() => void runMirrorOp(() => removeCustomDownloadMirror({ url }), 'kernel.versions.customMirrorRemoved', 'kernel.versions.customMirrorRemoveFailed', () => { if (versionSource?.source === `custom:${url}`) resetLatest(); })}><Trash2 size={15} aria-hidden="true" /></button>
+                    onClick={() => void runMirrorOp(() => removeCustomDownloadMirror({ url }), 'kernel.versions.customMirrorRemoved', 'kernel.versions.customMirrorRemoveFailed', () => { if (versionSource?.source === `custom:${url}`) { resetAppUpdate(); resetLatest(); } })}><Trash2 size={15} aria-hidden="true" /></button>
                 </div>
               ))}
             </div>

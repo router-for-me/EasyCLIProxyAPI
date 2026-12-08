@@ -209,7 +209,9 @@ fn saving_settings_never_panics_on_a_hand_edited_section() {
 #[test]
 fn automatic_app_update_requires_newer_stable_semver() {
     assert!(target_newer("app", "1.2.9", "1.2.10"));
-    assert!(target_newer("app", "1.2.10-pr.4", "1.2.10"));
+    assert!(target_newer("app", "1.2.10-preview.4", "1.2.10"));
+    assert!(!target_newer("app", "1.2.10-pr.4", "1.2.10"));
+    assert!(!target_newer("app", "1.2.10-pr.42.10.1", "1.2.11"));
     assert!(!target_newer("app", "1.2.10", "1.2.10"));
     assert!(!target_newer("app", "1.2.10", "1.2.9"));
     assert!(!target_newer("app", "1.2.9", "1.2.10-rc.1"));
