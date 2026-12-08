@@ -119,7 +119,7 @@ export function createRankingMock(scenario: BrowserMockScenario) {
           return { data_url: key ? makeMockAvatarDataUrl(key) : '' };
         }
         case 'get_ranking_leaderboard': {
-          const board = (str(payload.board) || 'usage') as RankingBoard;
+          const board = (str(payload.board) || 'overall') as RankingBoard;
           const period = (str(payload.period) || 'today') as RankingPeriod;
           const entries = projectForBoard(board);
           const myClientId = status.client_id || undefined;
