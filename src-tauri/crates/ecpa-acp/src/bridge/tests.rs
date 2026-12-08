@@ -622,6 +622,101 @@ fn disable_removes_stale_provider_entries_from_both_paths_in_a_mixed_config() {
 }
 
 #[test]
+fn provider_registration_preserves_routing_priority_weight_and_position_in_both_schemas() {
+    for v8 in [false, true] {
+        let key_field = if v8 { "keys" } else { "api-key-entries" };
+        for priority in [42_i64, -5_i64] {
+            let mut acp_entry = json!({
+                "name": PROVIDER,
+                "priority": priority,
+                "prefix": "custom",
+                "proxy-url": "direct",
+                "base-url": "http://127.0.0.1:11111/v1",
+                "disabled": false,
+                "models": [{"name": "acp/stale-model"}]
+            });
+            acp_entry[key_field] = json!([{"api-key": "old-key", "proxy-url": "http://bad.proxy", "weight": 7}]);
+            let providers = json!([
+                acp_entry,
+                {"name": "other", "base-url": "https://example.test"}
+            ]);
+            let mut document: serde_norway::Value = serde_norway::to_value(if v8 {
+                json!({"config-version": 8, "api-keys": {"openai-compatibility": providers}})
+            } else {
+                json!({"openai-compatibility": providers})
+            }).unwrap();
+
+            let updated = provider_entry("http://127.0.0.1:22222/v1", "new-key", &models(), v8).unwrap();
+            assert!(patch_provider(&mut document, Some(updated.clone())).unwrap());
+            assert!(!patch_provider(&mut document, Some(updated)).unwrap());
+
+            let groups = if v8 { &document["api-keys"]["openai-compatibility"] } else { &document["openai-compatibility"] };
+            let seq = groups.as_sequence().unwrap();
+            assert_eq!(seq.len(), 2);
+            assert_eq!(seq[0]["name"].as_str(), Some(PROVIDER));
+            assert_eq!(seq[1]["name"].as_str(), Some("other"));
+            assert_eq!(seq[0]["priority"].as_i64(), Some(priority));
+            assert_eq!(seq[0]["prefix"].as_str(), Some("custom"));
+            assert!(seq[0].get("proxy-url").is_none());
+            assert_eq!(seq[0]["base-url"].as_str(), Some("http://127.0.0.1:22222/v1"));
+            assert_eq!(seq[0]["disabled"].as_bool(), Some(false));
+            assert_eq!(seq[0][key_field][0]["api-key"].as_str(), Some("new-key"));
+            assert_eq!(seq[0][key_field][0]["proxy-url"].as_str(), Some("direct"));
+            assert_eq!(seq[0][key_field][0]["weight"].as_i64(), Some(7));
+            assert_eq!(seq[0]["models"][0], serde_norway::to_value(json!({"name": "acp/test-model"})).unwrap());
+
+            assert!(disable_provider_in_doc(&mut document).unwrap());
+            assert!(!disable_provider_in_doc(&mut document).unwrap());
+            let groups = if v8 { &document["api-keys"]["openai-compatibility"] } else { &document["openai-compatibility"] };
+            assert_eq!(groups[0]["priority"].as_i64(), Some(priority));
+            assert_eq!(groups[0]["disabled"].as_bool(), Some(true));
+            assert!(groups[0]["models"].as_sequence().unwrap().is_empty());
+            assert_eq!(groups[0][key_field][0]["weight"].as_i64(), Some(7));
+        }
+    }
+}
+
+#[tokio::test]
+async fn restore_and_sync_models_preserve_saved_routing_priority_and_weight() {
+    for v8 in [false, true] {
+        let (app, directory) = bridge_fixture();
+        let config = directory.join("config.yaml");
+        let key_field = if v8 { "keys" } else { "api-key-entries" };
+        let initial = if v8 {
+            "config-version: 8\napi-keys:\n  openai-compatibility:\n    - name: ecpa-antigravity-acp\n      priority: 100\n      base-url: http://127.0.0.1:19999/v1\n      disabled: false\n      keys:\n        - api-key: old-key\n          proxy-url: direct\n          weight: 5\n      models:\n        - name: acp/old-model\n    - name: other\n      base-url: https://example.test\n"
+        } else {
+            "openai-compatibility:\n  - name: ecpa-antigravity-acp\n    priority: 100\n    base-url: http://127.0.0.1:19999/v1\n    disabled: false\n    api-key-entries:\n      - api-key: old-key\n        proxy-url: direct\n        weight: 5\n    models:\n      - name: acp/old-model\n  - name: other\n    base-url: https://example.test\n"
+        };
+        std::fs::write(&config, initial).unwrap();
+        save_settings(&directory, &Settings { enabled: true, port: 0, ..Default::default() }).unwrap();
+
+        let restored = set_enabled(app.handle(), &directory, &config, true, true).await.unwrap();
+        assert!(restored.upstream_enabled);
+        let doc: serde_norway::Value = serde_norway::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let groups = if v8 { &doc["api-keys"]["openai-compatibility"] } else { &doc["openai-compatibility"] };
+        assert_eq!(groups[0]["name"].as_str(), Some(PROVIDER));
+        assert_eq!(groups[0]["priority"].as_i64(), Some(100));
+        assert_eq!(groups[0]["disabled"].as_bool(), Some(false));
+        assert_eq!(groups[0][key_field][0]["weight"].as_i64(), Some(5));
+        assert_eq!(groups[1]["name"].as_str(), Some("other"));
+
+        sync_models(app.state::<AcpState>().inner()).unwrap();
+        let doc: serde_norway::Value = serde_norway::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let groups = if v8 { &doc["api-keys"]["openai-compatibility"] } else { &doc["openai-compatibility"] };
+        assert_eq!(groups[0]["priority"].as_i64(), Some(100));
+        assert_eq!(groups[0][key_field][0]["weight"].as_i64(), Some(5));
+
+        set_enabled(app.handle(), &directory, &config, false, false).await.unwrap();
+        let doc: serde_norway::Value = serde_norway::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+        let groups = if v8 { &doc["api-keys"]["openai-compatibility"] } else { &doc["openai-compatibility"] };
+        assert_eq!(groups.as_sequence().unwrap().len(), 1);
+        assert_eq!(groups[0]["name"].as_str(), Some("other"));
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn unsupported_inputs_are_rejected_without_dropping_parameters() {
     assert!(parse_completion(&request(false), &models()).is_ok());
     for extra in [
