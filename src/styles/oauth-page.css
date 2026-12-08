@@ -12,7 +12,8 @@
 .oauth-callback-row { display: grid; grid-template-columns: minmax(0, 1fr) 96px; align-items: center; gap: 10px; min-width: 0; }
 .oauth-callback-row input:disabled { cursor: not-allowed; background: var(--color-surface-hover); }
 .oauth-callback-row > span { min-width: 0; color: var(--color-text-muted); font-size: var(--font-size-body); }
-.oauth-management-page, .oauth-subpage-panel { display: grid; min-width: 0; gap: 18px; }
+.oauth-management-page, .oauth-subpage-panel { display: grid; min-width: 0; }
+.oauth-subpage-panel { gap: 18px; }
 @media (max-width: 760px) {
   .oauth-grid { grid-template-columns: 1fr; }
 }

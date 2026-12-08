@@ -1,6 +1,6 @@
 @layer components {
 
-.version-management-page { margin: 0 auto; }
+.version-management-page { display: flex; flex-direction: column; margin: 0 auto; }
 .version-list { display: grid; gap: 12px; padding: 0; }
 .version-source-row { grid-template-columns: minmax(0, 1fr) auto; min-height: 68px; align-items: center; padding: 16px 20px; }
 .version-source-copy strong, .version-card-top h2 {

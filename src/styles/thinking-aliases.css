@@ -4,7 +4,7 @@
 .management-loading { gap: 8px; min-height: 240px; color: var(--color-text-muted); }
 .thinking-alias-page { grid-template-rows: auto; gap: 12px; }
 .thinking-alias-editor-panel, .thinking-alias-list-panel { height: clamp(600px, calc(100vh - 250px), 720px); min-height: 600px; }
-.thinking-alias-editor-panel { position: relative; z-index: 2; gap: 12px; padding: 16px; overflow: visible; }
+.thinking-alias-editor-panel { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 12px; padding: 16px; overflow: visible; }
 .management-dialog.thinking-alias-dialog {
   display: grid; grid-template-rows: auto minmax(0, 1fr) auto; width: min(640px, calc(100vw - 32px)); height: auto; min-height: 0;
   max-height: min(780px, calc(100vh - 40px)); padding: 0; gap: 0; overflow: hidden; border-radius: var(--radius-lg);
