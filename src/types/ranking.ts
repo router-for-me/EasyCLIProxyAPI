@@ -1,6 +1,6 @@
 import type { BadgeTone } from '../components/Badge';
 
-export const RANKING_BOARDS = ['overall', 'usage', 'cache', 'success', 'ttft'] as const;
+export const RANKING_BOARDS = ['usage', 'cost', 'overall', 'cache', 'success', 'ttft'] as const;
 export type RankingBoard = (typeof RANKING_BOARDS)[number];
 
 export const RANKING_PERIODS = ['today', 'yesterday', 'week', 'month', 'year', 'all'] as const;
@@ -209,11 +209,12 @@ export function parseRankingRpcError(error: unknown): RankingRpcError {
   };
 }
 
-export type RankingMetricKind = 'points' | 'count' | 'percent' | 'duration';
+export type RankingMetricKind = 'points' | 'count' | 'currency' | 'percent' | 'duration';
 
 export const BOARD_METRIC_KIND: Readonly<Record<RankingBoard, RankingMetricKind>> = {
-  overall: 'points',
   usage: 'count',
+  cost: 'currency',
+  overall: 'points',
   cache: 'percent',
   success: 'points',
   ttft: 'duration',
@@ -336,6 +337,52 @@ export function formatRankingExactCount(raw: string | null | undefined): string 
   return BigInt(raw).toLocaleString('en-US');
 }
 
+export function parseRankingCurrencyCents(raw: string | null | undefined): bigint | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const [whole, fraction = ''] = trimmed.split('.');
+  const padded = `${fraction}000`;
+  let cents = BigInt(whole) * 100n + BigInt(padded.slice(0, 2));
+  if (padded[2] >= '5') cents += 1n;
+  return cents;
+}
+
+export function formatRankingCurrency(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw === '') return '—';
+  const cents = parseRankingCurrencyCents(raw);
+  if (cents === null) return raw;
+  const dollars = cents / 100n;
+  if (dollars < 1_000_000n) {
+    return `$${dollars.toLocaleString('en-US')}.${String(cents % 100n).padStart(2, '0')}`;
+  }
+  const units: readonly { base: bigint; suffix: string }[] = [
+    { base: 100_000_000n, suffix: 'M' },
+    { base: 100_000_000_000n, suffix: 'B' },
+    { base: 100_000_000_000_000n, suffix: 'T' },
+  ];
+  let index = 0;
+  for (let i = units.length - 1; i >= 0; i--) {
+    if (cents >= units[i].base) {
+      index = i;
+      break;
+    }
+  }
+  let scaled = (cents * 100n + units[index].base / 2n) / units[index].base;
+  if (scaled >= 100_000n && index < units.length - 1) {
+    index += 1;
+    scaled = (cents * 100n + units[index].base / 2n) / units[index].base;
+  }
+  return `$${scaled / 100n}.${String(scaled % 100n).padStart(2, '0')} ${units[index].suffix}`;
+}
+
+export function formatRankingExactCurrency(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw === '') return '—';
+  const cents = parseRankingCurrencyCents(raw);
+  if (cents === null) return raw;
+  return `$${(cents / 100n).toLocaleString('en-US')}.${String(cents % 100n).padStart(2, '0')} USD`;
+}
+
 export function formatRankingDuration(raw: string | number | null | undefined): string {
   if (raw === null || raw === undefined || raw === '') return '—';
   const text = typeof raw === 'number' ? (Number.isFinite(raw) ? raw.toFixed(2) : '') : raw.trim();
@@ -400,6 +447,8 @@ export function formatRankingMetric(
   switch (kind) {
     case 'count':
       return formatRankingCount(raw, options.locale);
+    case 'currency':
+      return formatRankingCurrency(raw);
     case 'duration':
       return formatRankingDuration(raw);
     case 'percent':
@@ -418,6 +467,8 @@ export function formatRankingExactMetric(
   switch (kind) {
     case 'count':
       return formatRankingExactCount(raw);
+    case 'currency':
+      return formatRankingExactCurrency(raw);
     case 'duration':
       return `${raw} ms`;
     case 'percent':
@@ -501,6 +552,13 @@ export function computeRankingMetricRatio(
     const val = BigInt(entryMetric);
     const max = BigInt(leaderMetric);
     if (val <= 0n || max <= 0n) return 0;
+    if (val >= max) return 1;
+    return clampUnit(Number((val * 1000n) / max) / 1000);
+  }
+  if (board === 'cost') {
+    const val = parseRankingCurrencyCents(entryMetric);
+    const max = parseRankingCurrencyCents(leaderMetric);
+    if (val === null || max === null || val <= 0n || max <= 0n) return 0;
     if (val >= max) return 1;
     return clampUnit(Number((val * 1000n) / max) / 1000);
   }

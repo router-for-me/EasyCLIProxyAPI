@@ -69,7 +69,7 @@ function useVisibleNowMs(): number {
 
 export function RankingPage() {
   const { t, locale } = useI18n();
-  const [board, setBoard] = useState<RankingBoard>('overall');
+  const [board, setBoard] = useState<RankingBoard>('usage');
   const [period, setPeriod] = useState<RankingPeriod>('today');
   const [searchText, setSearchText] = useState('');
   const [joinModalMode, setJoinModalMode] = useState<JoinMode | null>(null);
@@ -243,13 +243,27 @@ export function RankingPage() {
   const updatedTime = leaderboard?.generated_at ? formatLocalHourMinute(leaderboard.generated_at) : '';
   const scheduleTip = status ? (!status.usage_ingest_active && !status.reporting_enabled ? t('ranking.strip.ingest_disabled_notice') : t(status.reporting_enabled ? 'ranking.schedule.header_tip_on' : 'ranking.schedule.header_tip_off', { interval: syncIntervalText })) : undefined;
 
-  const todayTooltip = useMemo(() => status ? (
-    <RankingTipCard heading={`${t('ranking.drawer.today_label')} (${status.today.utc_day})`} note={t('ranking.strip.local_scope_note')} rows={[
-      { label: t('ranking.table.tokens'), value: formatRankingExactCount(String(status.today.local_tokens)) },
-      { label: t('ranking.table.requests'), value: formatEnCount(status.today.local_requests) },
-      { label: t('ranking.drawer.committed_stats'), value: status.today.committed_revision > 0 ? formatRankingExactCount(String(status.today.committed_tokens)) : t('ranking.drawer.not_synced_yet') },
-    ]} />
-  ) : null, [status, t]);
+  const todayTooltip = useMemo(() => {
+    if (!status) return null;
+    const utcStartMs = Date.parse(`${status.today.utc_day}T00:00:00Z`);
+    const localRows = Number.isFinite(utcStartMs)
+      ? (() => {
+        const off = formatLocalTimeZoneOffset(utcStartMs);
+        if (off === 'UTC+0' || off === 'UTC-0') return [];
+        const localStart = formatLocalMonthDayTime(utcStartMs);
+        const localEnd = formatLocalMonthDayTime(utcStartMs + 86_400_000);
+        return [{ label: off, value: `${localStart} – ${localEnd}` }];
+      })()
+      : [];
+    return (
+      <RankingTipCard heading={`${t('ranking.drawer.today_label')} (${status.today.utc_day})`} note={t('ranking.strip.local_scope_note')} rows={[
+        ...localRows,
+        { label: t('ranking.table.tokens'), value: formatRankingExactCount(String(status.today.local_tokens)) },
+        { label: t('ranking.table.requests'), value: formatEnCount(status.today.local_requests) },
+        { label: t('ranking.drawer.committed_stats'), value: status.today.committed_revision > 0 ? formatRankingExactCount(String(status.today.committed_tokens)) : t('ranking.drawer.not_synced_yet') },
+      ]} />
+    );
+  }, [status, t]);
 
   const rolloverTooltip = useMemo(() => {
     if (!rollover) return null;

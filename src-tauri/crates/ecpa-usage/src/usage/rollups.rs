@@ -13,7 +13,8 @@ use super::{
     USAGE_UPSTREAM_SQL,
 };
 
-pub(super) const ROLLUP_CHECKPOINT_NAME: &str = "usage_rollups_v1";
+pub(super) const ROLLUP_CHECKPOINT_NAME: &str = "usage_rollups_v2";
+const LEGACY_ROLLUP_CHECKPOINT_NAME: &str = "usage_rollups_v1";
 const BUCKET_30M_MS: i64 = 1_800_000;
 const BUCKET_ANALYSIS_MS: i64 = 21_600_000;
 
@@ -47,12 +48,14 @@ CREATE TABLE IF NOT EXISTS usage_rollups_analysis (
 "#;
 
 pub(super) const ROLLUP_TRIGGERS_SQL: &str = r#"
-CREATE TRIGGER IF NOT EXISTS trg_usage_events_rollup_dirty_del AFTER DELETE ON usage_events
-WHEN EXISTS (SELECT 1 FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v1' AND last_usage_event_id >= 0)
-BEGIN UPDATE usage_aggregation_checkpoints SET last_usage_event_id = -1, updated_at = '' WHERE name = 'usage_rollups_v1'; END;
-CREATE TRIGGER IF NOT EXISTS trg_usage_events_rollup_dirty_upd AFTER UPDATE ON usage_events
-WHEN EXISTS (SELECT 1 FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v1' AND last_usage_event_id >= 0)
-BEGIN UPDATE usage_aggregation_checkpoints SET last_usage_event_id = -1, updated_at = '' WHERE name = 'usage_rollups_v1'; END;
+DROP TRIGGER IF EXISTS trg_usage_events_rollup_dirty_del;
+DROP TRIGGER IF EXISTS trg_usage_events_rollup_dirty_upd;
+CREATE TRIGGER trg_usage_events_rollup_dirty_del AFTER DELETE ON usage_events
+WHEN EXISTS (SELECT 1 FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v2' AND last_usage_event_id >= 0)
+BEGIN UPDATE usage_aggregation_checkpoints SET last_usage_event_id = -1, updated_at = '' WHERE name = 'usage_rollups_v2'; END;
+CREATE TRIGGER trg_usage_events_rollup_dirty_upd AFTER UPDATE ON usage_events
+WHEN EXISTS (SELECT 1 FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v2' AND last_usage_event_id >= 0)
+BEGIN UPDATE usage_aggregation_checkpoints SET last_usage_event_id = -1, updated_at = '' WHERE name = 'usage_rollups_v2'; END;
 "#;
 
 const ROLLUP_30M_COLS: &str = "\
@@ -69,7 +72,8 @@ pub(super) fn ensure_usage_rollup_triggers(connection: &Connection) -> Result<()
 pub(super) fn clear_usage_rollups(connection: &Connection) -> Result<(), String> {
     connection.execute_batch(
         "DELETE FROM usage_rollups_30m; DELETE FROM usage_rollups_analysis; \
-         INSERT INTO usage_aggregation_checkpoints (name, last_usage_event_id, updated_at) VALUES ('usage_rollups_v1', -1, '') \
+         DELETE FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v1'; \
+         INSERT INTO usage_aggregation_checkpoints (name, last_usage_event_id, updated_at) VALUES ('usage_rollups_v2', -1, '') \
          ON CONFLICT(name) DO UPDATE SET last_usage_event_id = -1, updated_at = '';",
     ).map_err(db_err("Failed to clear usage rollup tables"))
 }
@@ -118,13 +122,20 @@ pub(super) fn sync_usage_rollups(connection: &Connection) -> Result<bool, String
     let Ok(max_id) = connection.query_row("SELECT COALESCE(MAX(id), 0) FROM usage_events", [], |r| r.get::<_, i64>(0)) else { return Ok(false); };
     let Ok(checkpoint) = connection.query_row("SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1", params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0)).optional() else { return Ok(false); };
     if checkpoint == Some(max_id) && max_id >= 0 { return Ok(true); }
-    let need_rebuild = !matches!(checkpoint, Some(id) if id >= 0 && id <= max_id);
-    let from_id = if need_rebuild { 0 } else { checkpoint.unwrap_or(0) };
-    if connection.execute_batch("SAVEPOINT usage_rollup_sync").is_err() { return Ok(false); }
+    let use_immediate = connection.is_autocommit();
+    if connection.execute_batch(if use_immediate { "BEGIN IMMEDIATE" } else { "SAVEPOINT usage_rollup_sync" }).is_err() {
+        return Ok(false);
+    }
     let res = (|| -> rusqlite::Result<()> {
+        let max_id = connection.query_row("SELECT COALESCE(MAX(id), 0) FROM usage_events", [], |r| r.get::<_, i64>(0))?;
+        let checkpoint = connection.query_row("SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1", params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0)).optional()?;
+        if checkpoint == Some(max_id) && max_id >= 0 { return Ok(()); }
+        let need_rebuild = !matches!(checkpoint, Some(id) if id >= 0 && id <= max_id);
+        let from_id = if need_rebuild { 0 } else { checkpoint.unwrap_or(0) };
         if need_rebuild {
             connection.execute("DELETE FROM usage_rollups_30m", [])?;
             connection.execute("DELETE FROM usage_rollups_analysis", [])?;
+            connection.execute("DELETE FROM usage_aggregation_checkpoints WHERE name = ?1", params![LEGACY_ROLLUP_CHECKPOINT_NAME])?;
         }
         if max_id > from_id {
             let sum_cols = [
@@ -154,8 +165,10 @@ pub(super) fn sync_usage_rollups(connection: &Connection) -> Result<bool, String
             .execute(params![ROLLUP_CHECKPOINT_NAME, max_id, Local::now().to_rfc3339()])?;
         Ok(())
     })();
-    if res.is_ok() && connection.execute_batch("RELEASE SAVEPOINT usage_rollup_sync").is_ok() { Ok(true) } else {
-        let _ = connection.execute_batch("ROLLBACK TO SAVEPOINT usage_rollup_sync; RELEASE SAVEPOINT usage_rollup_sync;");
+    let commit_sql = if use_immediate { "COMMIT" } else { "RELEASE SAVEPOINT usage_rollup_sync" };
+    if res.is_ok() && connection.execute_batch(commit_sql).is_ok() { Ok(true) } else {
+        let rollback_sql = if use_immediate { "ROLLBACK" } else { "ROLLBACK TO SAVEPOINT usage_rollup_sync; RELEASE SAVEPOINT usage_rollup_sync;" };
+        let _ = connection.execute_batch(rollback_sql);
         Ok(false)
     }
 }
@@ -598,6 +611,97 @@ mod tests {
         let after = load_usage_overview(&conn, &UsageQuery::default()).unwrap();
         assert_overview_eq(&after, &load_raw_overview(&conn, &UsageQuery::default()).unwrap());
         assert_eq!(after.total_requests, 6);
+    }
+
+    #[test]
+    fn concurrent_rollup_sync_never_double_counts_or_rewinds_checkpoint() {
+        use std::sync::{Arc, Barrier};
+        use crate::usage::{initialize_usage_storage_at, open_usage_database_at};
+
+        let dir = std::env::temp_dir().join(format!("ecpa-rollup-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        initialize_usage_storage_at(&dir).unwrap();
+
+        let make_batch = |prefix: &str, count: usize| -> Vec<_> {
+            (0..count).map(|i| {
+                let mut r = sample_record(&format!("{prefix}-{i}"), "2026-09-25T01:15:00Z", "gpt-5");
+                r.provider = "openai".into();
+                r.tokens.input_tokens = 1_000;
+                r.tokens.output_tokens = 250;
+                r.tokens.total_tokens = 1_250;
+                r
+            }).collect()
+        };
+
+        let mut writer = open_usage_database_at(&dir).unwrap();
+        insert_usage_records(&mut writer, &make_batch("seed", 10)).unwrap();
+        let seed_ov = load_usage_overview(&writer, &UsageQuery::default()).unwrap();
+        assert_eq!(seed_ov.total_requests, 10);
+
+        for round in 0..12 {
+            insert_usage_records(&mut writer, &make_batch(&format!("r{round}"), 5)).unwrap();
+            let barrier = Arc::new(Barrier::new(4));
+            let handles: Vec<_> = (0..4).map(|_| {
+                let (d, b) = (dir.clone(), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    let conn = open_usage_database_at(&d).unwrap();
+                    b.wait();
+                    assert!(sync_usage_rollups(&conn).unwrap());
+                })
+            }).collect();
+            for h in handles { h.join().unwrap(); }
+        }
+
+        let fast = load_usage_overview(&writer, &UsageQuery::default()).unwrap();
+        let raw = load_raw_overview(&writer, &UsageQuery::default()).unwrap();
+        let an = load_usage_analysis_with_notes(&writer, &UsageQuery::default(), &GuiConfigFile::default(), &HashMap::new()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(fast.total_requests, 70);
+        assert_eq!(fast.total_tokens, 70 * 1_250);
+        assert_overview_eq(&fast, &raw);
+        assert_eq!(an.models.iter().map(|m| m.requests).sum::<u64>(), 70);
+        assert_eq!(an.models.iter().map(|m| m.tokens).sum::<u64>(), 70 * 1_250);
+    }
+
+    #[test]
+    fn legacy_v1_rollups_and_triggers_rebuild_cleanly_on_upgrade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        initialize_usage_schema(&conn).unwrap();
+        let mut r = sample_record("legacy-1", "2026-09-25T01:15:00Z", "gpt-5");
+        r.tokens.input_tokens = 1_000;
+        r.tokens.output_tokens = 250;
+        r.tokens.total_tokens = 1_250;
+        insert_usage_records(&mut conn, &[r]).unwrap();
+
+        // Simulate a database previously corrupted under usage_rollups_v1 with v1 triggers.
+        let _ = load_usage_overview(&conn, &UsageQuery::default()).unwrap();
+        conn.execute_batch(
+            "UPDATE usage_rollups_30m SET requests = requests * 3, total_tokens = total_tokens * 3; \
+             UPDATE usage_rollups_analysis SET requests = requests * 3, tokens = tokens * 3; \
+             DELETE FROM usage_aggregation_checkpoints; \
+             INSERT INTO usage_aggregation_checkpoints (name, last_usage_event_id, updated_at) VALUES ('usage_rollups_v1', 1, '2026-09-25T01:15:00Z'); \
+             DROP TRIGGER IF EXISTS trg_usage_events_rollup_dirty_del; \
+             DROP TRIGGER IF EXISTS trg_usage_events_rollup_dirty_upd; \
+             CREATE TRIGGER trg_usage_events_rollup_dirty_del AFTER DELETE ON usage_events \
+             WHEN EXISTS (SELECT 1 FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v1' AND last_usage_event_id >= 0) \
+             BEGIN UPDATE usage_aggregation_checkpoints SET last_usage_event_id = -1, updated_at = '' WHERE name = 'usage_rollups_v1'; END; \
+             CREATE TRIGGER trg_usage_events_rollup_dirty_upd AFTER UPDATE ON usage_events \
+             WHEN EXISTS (SELECT 1 FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v1' AND last_usage_event_id >= 0) \
+             BEGIN UPDATE usage_aggregation_checkpoints SET last_usage_event_id = -1, updated_at = '' WHERE name = 'usage_rollups_v1'; END;",
+        ).unwrap();
+
+        // Schema initialization replaces v1 triggers and the next query rebuilds exact v2 rollups.
+        initialize_usage_schema(&conn).unwrap();
+        let ov = load_usage_overview(&conn, &UsageQuery::default()).unwrap();
+        assert_eq!((ov.total_requests, ov.total_tokens), (1, 1_250));
+        let legacy_left: i64 = conn.query_row("SELECT COUNT(*) FROM usage_aggregation_checkpoints WHERE name = 'usage_rollups_v1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(legacy_left, 0);
+
+        // Upgraded trigger invalidates v2 checkpoint on subsequent UPDATE/DELETE.
+        conn.execute("UPDATE usage_events SET total_tokens = 2000 WHERE event_key = 'legacy-1'", []).unwrap();
+        let after = load_usage_overview(&conn, &UsageQuery::default()).unwrap();
+        assert_eq!((after.total_requests, after.total_tokens), (1, 2_000));
     }
 
     #[test]
