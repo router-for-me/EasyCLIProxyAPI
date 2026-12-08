@@ -30,7 +30,10 @@ export function CpaTargetSwitcher(props: Props) {
   const menuId = useId();
   const mode = t(props.remote ? 'remote.remote' : 'remote.localLabel');
   const endpoint = props.remote ? props.endpoint : null;
-  const host = endpoint ? new URL(endpoint).host : undefined;
+  let host: string | undefined;
+  if (endpoint) {
+    try { host = new URL(endpoint).host || endpoint; } catch { host = endpoint; }
+  }
   const Icon = props.remote ? Server : Monitor;
 
   const items: DropdownMenuItem[] = [

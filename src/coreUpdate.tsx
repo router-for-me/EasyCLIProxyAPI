@@ -124,10 +124,10 @@ export function CoreUpdateProvider({ children, enabled = true }: { children: Rea
     latest,
     error,
     checking,
-    hasUpdate: coreUpdateAvailable(status?.currentVersion, latest?.version),
+    hasUpdate: enabled && coreUpdateAvailable(status?.currentVersion, latest?.version),
     check,
     reset,
-  }), [check, checking, error, latest, reset, status?.currentVersion]);
+  }), [check, checking, enabled, error, latest, reset, status?.currentVersion]);
 
   return <CoreUpdateContext.Provider value={value}>{children}</CoreUpdateContext.Provider>;
 }

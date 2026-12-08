@@ -489,7 +489,7 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
       const csv = usageEventsCsv(items);
       if (capabilities.supportsNativeDialog && path) await saveUsageEventsExport({ path, contents: csv });
       else {
-        const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
+        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
         const a = document.createElement('a');
         a.href = url; a.download = exportFileName; document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -585,11 +585,11 @@ export function EventsView({ events, pageSize, query, onPage, onPageSizeChange, 
           <div className="usage-column-dialog-controls">
             <label className="usage-error-collapse-setting">
               <span><strong>{t('usage.events.collapseErrors')}</strong><small>{t('usage.events.collapseErrorsHint')}</small></span>
-              <Switch checked={colDraft.collapseErrors} aria-label={t('usage.events.collapseErrors')} onChange={(e) => setColDraft((c) => c && { ...c, collapseErrors: e.currentTarget.checked })} />
+              <Switch checked={colDraft.collapseErrors} aria-label={t('usage.events.collapseErrors')} onChange={(e) => { const collapseErrors = e.currentTarget.checked; setColDraft((c) => c && { ...c, collapseErrors }); }} />
             </label>
             <div className="usage-error-collapse-setting">
               <span><strong>{t('usage.events.speedMode')}</strong><small>{t('usage.events.speedModeHint')}</small></span>
-              <Select value={colDraft.speedMode} onChange={(e) => setColDraft((c) => c && { ...c, speedMode: e.currentTarget.value as GenerationSpeedMode })} aria-label={t('usage.events.speedMode')}>
+              <Select value={colDraft.speedMode} onChange={(e) => { const speedMode = e.currentTarget.value as GenerationSpeedMode; setColDraft((c) => c && { ...c, speedMode }); }} aria-label={t('usage.events.speedMode')}>
                 <option value="total">{t('usage.events.speedModeTotal')}</option>
                 <option value="ttft">{t('usage.events.speedModeTtft')}</option>
               </Select>

@@ -129,6 +129,8 @@ export function AcpAccessPage() {
   const [testAccountId, setTestAccountId] = useState('');
   const [poolDraft, setPoolDraft] = useState<AcpPoolSettings>(DEFAULT_ACP_POOL_SETTINGS);
   const [poolDirty, setPoolDirty] = useState(false);
+  const poolDirtyRef = useRef(poolDirty);
+  poolDirtyRef.current = poolDirty;
   const [poolSavedNotice, setPoolSavedNotice] = useState(false);
   const [poolSaving, setPoolSaving] = useState(false);
   const { askConfirmation, confirmationDialog } = useConfirmation();
@@ -142,11 +144,11 @@ export function AcpAccessPage() {
     if (mounted.current) {
       setStatus(next);
       if (next.poolSettings) {
-        setPoolDraft(current => (poolDirty ? current : next.poolSettings || current));
+        setPoolDraft(current => (poolDirtyRef.current ? current : next.poolSettings || current));
       }
     }
     return next;
-  }, [poolDirty]);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -201,7 +203,10 @@ export function AcpAccessPage() {
         if (showSavedToast) setPoolSavedNotice(true);
       }
     } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
+      if (mounted.current) {
+        if (!poolDirtyRef.current && status?.poolSettings) setPoolDraft(status.poolSettings);
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
       if (mounted.current) setPoolSaving(false);
     }

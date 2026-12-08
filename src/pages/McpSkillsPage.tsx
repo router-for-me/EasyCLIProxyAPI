@@ -258,10 +258,10 @@ function McpDialogShell({
 }) {
   const t = useMcpT();
   return (
-    <Dialog className="config-dialog mcp-form-dialog" labelledBy={titleId} onClose={onClose} dismissOnBackdrop>
+    <Dialog className="config-dialog mcp-form-dialog" labelledBy={titleId} onClose={onClose} closeDisabled={cancelDisabled} dismissOnBackdrop>
       <div className="mcp-dialog-header">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon-button quiet" onClick={onClose} aria-label={t('close')}><X size={18} aria-hidden="true" /></button>
+        <button type="button" className="icon-button quiet" onClick={onClose} disabled={cancelDisabled} aria-label={t('close')}><X size={18} aria-hidden="true" /></button>
       </div>
       <div className="mcp-dialog-scroll-body">{children}</div>
       <div className="config-dialog-actions two-actions">
@@ -612,7 +612,7 @@ const ImportServersDialog = memo(function ImportServersDialog({ servers, onClose
 
   return (
     <McpDialogShell titleId="mcp-import-title" title={t('importTitle')} onClose={onClose}
-      cancelKey={result ? 'close' : 'cancel'} submitKey={result ? undefined : importing ? 'saving' : 'importAction'}
+      cancelKey={result ? 'close' : 'cancel'} cancelDisabled={importing} submitKey={result ? undefined : importing ? 'saving' : 'importAction'}
       submitDisabled={!raw.trim() || importing} onSubmit={() => void handleSubmit()}>
       <p className="mcp-field-hint">{t('importHint')}</p>
       {error && <Notice tone="error">{error}</Notice>}
@@ -750,11 +750,8 @@ export function McpSkillsPage() {
   const handleDeleteServer = useCallback(async (id: string) => {
     try {
       await withPreviewFallback(() => deleteMcpServer(id), () => undefined);
-      setServers((prev) => {
-        const remaining = prev.filter((s) => s.id !== id);
-        setSelectedServerId((curr) => (curr === id ? (remaining[0]?.id ?? null) : curr));
-        return remaining;
-      });
+      setServers((prev) => prev.filter((s) => s.id !== id));
+      setSelectedServerId((curr) => (curr === id ? null : curr));
       setConfirmingDeleteServerId(null);
       notify('success', t('serverDeleted'));
     } catch (err) { notify('error', `${t('delete')}: ${errorMessage(err)}`); }
@@ -843,17 +840,19 @@ export function McpSkillsPage() {
                   {exportCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                   <span>{t(exportCopied ? 'copied' : 'export')}</span>
                 </button>
-                <div className="mcp-more-menu-wrap" ref={moreMenuRef}>
-                  <button ref={moreButtonRef} type="button" className="secondary-button compact-button"
-                    aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}
-                    onKeyDown={(e) => { if (!moreOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setMoreOpen(true); } }}>
-                    <span>{t('more')}</span><ChevronDown size={13} aria-hidden="true" />
-                  </button>
-                  <DropdownMenu open={moreOpen && capabilities.canOpenFileManager}
-                    onClose={(restore) => { setMoreOpen(false); if (restore) moreButtonRef.current?.focus(); }}
-                    triggerRef={moreButtonRef} containerRef={moreMenuRef} ariaLabel={t('more')}
-                    className="mcp-more-dropdown surface-panel" itemClassName="mcp-menu-item" items={moreItems} />
-                </div>
+                {capabilities.canOpenFileManager ? (
+                  <div className="mcp-more-menu-wrap" ref={moreMenuRef}>
+                    <button ref={moreButtonRef} type="button" className="secondary-button compact-button"
+                      aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)}
+                      onKeyDown={(e) => { if (!moreOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setMoreOpen(true); } }}>
+                      <span>{t('more')}</span><ChevronDown size={13} aria-hidden="true" />
+                    </button>
+                    <DropdownMenu open={moreOpen}
+                      onClose={(restore) => { setMoreOpen(false); if (restore) moreButtonRef.current?.focus(); }}
+                      triggerRef={moreButtonRef} containerRef={moreMenuRef} ariaLabel={t('more')}
+                      className="mcp-more-dropdown surface-panel" itemClassName="mcp-menu-item" items={moreItems} />
+                  </div>
+                ) : null}
               </div>
               {servers.length > 0 && (
                 <>

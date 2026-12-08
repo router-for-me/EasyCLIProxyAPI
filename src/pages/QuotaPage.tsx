@@ -124,8 +124,13 @@ export function QuotaPage() {
     const credentialName = readString(file, 'name');
     if (!credentialName) return;
     const trimmed = nextNote.trim();
-    await managementApi.patch('/credentials/fields', { name: credentialName, note: trimmed });
-    setFiles((cur) => cur.map((item) => (readString(item, 'name') === credentialName ? { ...item, note: trimmed } : item)));
+    try {
+      await managementApi.patch('/credentials/fields', { name: credentialName, note: trimmed });
+      setFiles((cur) => cur.map((item) => (readString(item, 'name') === credentialName ? { ...item, note: trimmed } : item)));
+    } catch (e) {
+      setError(String(e));
+      throw e;
+    }
   }, []);
 
   const loadFiles = useCallback(async () => {
@@ -358,7 +363,7 @@ export const QuotaCard = memo(function QuotaCard({ file, quota, windowUsage, onR
   const commitNote = async () => {
     if (!onSaveNote || savingNote) return;
     setSavingNote(true);
-    try { await onSaveNote(noteDraft); setEditingNote(false); } finally { setSavingNote(false); }
+    try { await onSaveNote(noteDraft); setEditingNote(false); } catch { /* error surfaced by parent */ } finally { setSavingNote(false); }
   };
 
   const hasCreditBalance = Boolean(quota.creditsUnlimited) || quota.creditBalance !== undefined;

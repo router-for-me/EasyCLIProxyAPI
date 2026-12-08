@@ -128,7 +128,7 @@ export function CodexSessionsPanel() {
         kind: failed.length ? (res.deletedCount > 0 ? 'warning' : 'error') : partial.length ? 'warning' : 'success',
         message: t('agents.sessions.deleteResult', { deleted: res.deletedCount, failed: res.failedCount, details: details ? ` ${details}` : '', backup: backupPath ? t('agents.sessions.backupAt', { path: backupPath }) : '' }),
       });
-      setSelectedIds(new Set()); await loadPage(currentOffset, true);
+      setSelectedIds(new Set()); setSelectionMode(false); await loadPage(currentOffset, true);
     });
   };
 
@@ -193,11 +193,11 @@ export function CodexSessionsPanel() {
           <div className="codex-session-selection-actions">
             {selectionMode ? <>
               <span>{t('agents.sessions.selected', { count: selectedSessions.length })}</span>
-              <button type="button" className="secondary-button small-button" disabled={busy || (sessions.length > 0 && selectedSessions.length === sessions.length)} onClick={() => setSelectedIds(new Set(sessions.map((s) => s.id)))}>{t('agents.sessions.selectAll')}</button>
+              <button type="button" className="secondary-button small-button" disabled={busy || !sessions.length || selectedSessions.length === sessions.length} onClick={() => setSelectedIds(new Set(sessions.map((s) => s.id)))}>{t('agents.sessions.selectAll')}</button>
               <button type="button" className="secondary-button small-button" disabled={busy || !selectedIds.size} onClick={() => setSelectedIds(new Set())}>{t('agents.sessions.clearSelection')}</button>
               <button type="button" className="danger-button small-button" disabled={busy || !selectedSessions.length} onClick={() => requestDelete(selectedSessions)}><Trash2 size={14} />{t('agents.sessions.deleteSelected')}</button>
             </> : null}
-            <button type="button" className="secondary-button small-button" disabled={busy || !sessions.length} onClick={() => { setSelectionMode((c) => !c); setSelectedIds(new Set()); }}>{t(selectionMode ? 'common.cancel' : 'agents.sessions.multiSelect')}</button>
+            <button type="button" className="secondary-button small-button" disabled={busy || (!selectionMode && !sessions.length)} onClick={() => { setSelectionMode((c) => !c); setSelectedIds(new Set()); }}>{t(selectionMode ? 'common.cancel' : 'agents.sessions.multiSelect')}</button>
           </div>
         </div>
         {loading ? <EmptyState variant="box" className="codex-session-empty" icon={<LoaderCircle size={22} className="spin" />}>{t('agents.sessions.loading')}</EmptyState>
@@ -213,7 +213,7 @@ export function CodexSessionsPanel() {
       {pendingDelete ? <CodexActionDialog alert className="codex-session-dialog" titleId="codex-session-delete-title" icon={<TriangleAlert size={19} />} title={pendingDelete.title} busy={operation === 'delete'} confirmLabel={<><Trash2 size={15} />{t(pendingDelete.backup ? 'agents.sessions.confirmDelete' : 'agents.sessions.confirmDeleteWithoutBackup')}</>} onClose={() => setPendingDelete(null)} onConfirm={confirmDelete}>
         <div className="codex-session-delete-content">
           <p>{pendingDelete.description}</p>
-          <label className="codex-session-delete-backup"><Checkbox checked={pendingDelete.backup} onChange={(e) => setPendingDelete((p) => (p ? { ...p, backup: e.currentTarget.checked } : p))} /><span>{t('agents.sessions.backupBeforeDelete')}</span></label>
+          <label className="codex-session-delete-backup"><Checkbox checked={pendingDelete.backup} onChange={(e) => { const backup = e.currentTarget.checked; setPendingDelete((p) => (p ? { ...p, backup } : p)); }} /><span>{t('agents.sessions.backupBeforeDelete')}</span></label>
           {!pendingDelete.backup ? <p>{t('agents.sessions.deleteWithoutBackupWarning')}</p> : null}
         </div>
       </CodexActionDialog> : null}
@@ -221,11 +221,11 @@ export function CodexSessionsPanel() {
       {cleanup ? <CodexActionDialog className="codex-session-cleanup-dialog" titleId="codex-session-cleanup-title" icon={<TriangleAlert size={19} />} title={t('agents.sessions.cleanupTitle')} showClose busy={operation === 'cleanup'} confirmDisabled={!cleanup.selected.size} confirmLabel={<>{operation === 'cleanup' ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}{t('agents.sessions.cleanupConfirm', { count: cleanup.selected.size })}</>} onClose={() => setCleanup(null)} onConfirm={applyCleanup}>
         <p>{t('agents.sessions.cleanupDescription', { count: cleanup.preview.candidates.length })}</p>
         <label className="codex-session-cleanup-select-all">
-          <Checkbox checked={cleanup.selected.size === cleanup.preview.candidates.length && cleanup.preview.candidates.length > 0} indeterminate={cleanup.selected.size > 0 && cleanup.selected.size < cleanup.preview.candidates.length} onChange={(e) => setCleanup((c) => (c ? { ...c, selected: e.currentTarget.checked ? new Set(c.preview.candidates.map((x) => x.id)) : new Set() } : c))} />
+          <Checkbox checked={cleanup.selected.size === cleanup.preview.candidates.length && cleanup.preview.candidates.length > 0} indeterminate={cleanup.selected.size > 0 && cleanup.selected.size < cleanup.preview.candidates.length} onChange={(e) => { const checked = e.currentTarget.checked; setCleanup((c) => (c ? { ...c, selected: checked ? new Set(c.preview.candidates.map((x) => x.id)) : new Set() } : c)); }} />
           <span>{t('agents.sessions.cleanupSelectAll')}</span>
         </label>
         <div className="surface-section codex-session-cleanup-list">
-          {cleanup.preview.candidates.map((item) => <label key={item.id}><Checkbox checked={cleanup.selected.has(item.id)} onChange={(e) => setCleanup((c) => (c ? { ...c, selected: toggleSetItem(c.selected, item.id, e.currentTarget.checked) } : c))} /><span><strong>{item.threadName || t('agents.sessions.untitled')}</strong><code>{item.id}</code><small>{item.updatedAt}</small></span></label>)}
+          {cleanup.preview.candidates.map((item) => <label key={item.id}><Checkbox checked={cleanup.selected.has(item.id)} onChange={(e) => { const checked = e.currentTarget.checked; setCleanup((c) => (c ? { ...c, selected: toggleSetItem(c.selected, item.id, checked) } : c)); }} /><span><strong>{item.threadName || t('agents.sessions.untitled')}</strong><code>{item.id}</code><small>{item.updatedAt}</small></span></label>)}
         </div>
       </CodexActionDialog> : null}
     </div>

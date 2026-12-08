@@ -829,7 +829,7 @@ export function ConfigPanelPage() {
                       {tlsSettingsDirty ? <DirtyActions {...dirtyLabels} disabled={tlsControlsDisabled || tlsFileSelecting !== null} saving={busyAction === 'tls'} onDiscard={discardTlsDraft} onSave={() => void saveTlsSettings()} />
                         : busyAction === 'tls' ? <span className="state-pill">{t('common.saving')}</span>
                         : tlsStatusLabel ? <span className={`state-pill ${tlsStatusIsSaved ? 'success' : ''}`}>{tlsStatusLabel}</span> : null}
-                      <Switch title={t('config.tls.enable')} aria-label={t('config.tls.enable')} checked={tlsDraft.enabled} disabled={tlsControlsDisabled} onChange={(e) => { setTlsSavedStatusVisible(false); setTlsError(''); setTlsDraft((p) => ({ ...p, enabled: e.currentTarget.checked })); }} />
+                      <Switch title={t('config.tls.enable')} aria-label={t('config.tls.enable')} checked={tlsDraft.enabled} disabled={tlsControlsDisabled} onChange={(e) => { const enabled = e.currentTarget.checked; setTlsSavedStatusVisible(false); setTlsError(''); setTlsDraft((p) => ({ ...p, enabled })); }} />
                     </div>
                   </div>
                   {nativeSectionsPending ? <NativeSkeleton /> : (
@@ -847,7 +847,7 @@ export function ConfigPanelPage() {
                                   <div className="config-tls-path-control">
                                     <input className={`config-network-input ${tlsError && !tlsDraft[kind].trim() ? 'error' : ''}`} type="text" value={tlsDraft[kind]} aria-label={t(`config.tls.${kind}`)}
                                       disabled={tlsControlsDisabled || tlsFileSelecting !== null} placeholder={t(`config.tls.${kind}Placeholder`)}
-                                      onChange={(e) => { setTlsSavedStatusVisible(false); setTlsError(''); setTlsDraft((p) => ({ ...p, [kind]: e.currentTarget.value })); }} />
+                                      onChange={(e) => { const value = e.currentTarget.value; setTlsSavedStatusVisible(false); setTlsError(''); setTlsDraft((p) => ({ ...p, [kind]: value })); }} />
                                     <button type="button" className="secondary-button compact-button config-tls-browse-button" disabled={Boolean(selectedRemoteEndpoint()) || tlsControlsDisabled || tlsFileSelecting !== null}
                                       title={t(selectedRemoteEndpoint() ? 'remote.serverFilePath' : (kind === 'cert' ? 'config.tls.selectCertTitle' : 'config.tls.selectKeyTitle'))} onClick={() => void selectTlsFile(kind)}>
                                       <FolderOpen size={16} aria-hidden="true" />{tlsFileSelecting === kind ? t('common.processing') : t('config.tls.browse')}
@@ -1093,7 +1093,7 @@ export function ConfigPanelPage() {
         ) : null}
       </div>
 
-      {external && serverLogs !== null && (
+      {(external || !capabilities.canOpenFileManager) && serverLogs !== null && (
         <Dialog title={st('readLogs')} onClose={() => setServerLogs(null)}>
           <pre style={{ maxHeight: '60vh', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{serverLogs.join('\n') || st('emptyLogs')}</pre>
         </Dialog>

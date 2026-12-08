@@ -148,8 +148,12 @@ export function AgentUsagePage() {
                       daily: formatCachedNumber(locale, agentStorage.dailyRows, INT_OPTS),
                       hourly: formatCachedNumber(locale, agentStorage.hourlyRows, INT_OPTS),
                     }) : '',
-                    agentStorage?.lastSyncAt ? t('usage.dataManagement.agentStorageLastSync', { time: formatCachedDate(locale, new Date(agentStorage.lastSyncAt), DT_SHORT_OPTS) })
-                      : t('usage.dataManagement.agentStorageNeverSynced'),
+                    (() => {
+                      const d = agentStorage?.lastSyncAt ? new Date(agentStorage.lastSyncAt) : null;
+                      return d && !Number.isNaN(d.getTime())
+                        ? t('usage.dataManagement.agentStorageLastSync', { time: formatCachedDate(locale, d, DT_SHORT_OPTS) })
+                        : t('usage.dataManagement.agentStorageNeverSynced');
+                    })(),
                   ].filter(Boolean).join(' · ')}
                 </small>
               </div>

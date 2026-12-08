@@ -140,6 +140,7 @@ export function CommandPalette({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const len = filteredItems.length;
     if (event.key === 'Enter' && activeItem) { event.preventDefault(); triggerItem(activeItem); return; }
     const next = event.key === 'ArrowDown' ? (safeActiveIndex + 1) % len

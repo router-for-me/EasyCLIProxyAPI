@@ -102,7 +102,10 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setInstallOffer(null);
+      return;
+    }
     let disposed = false;
     let stopListening: (() => void) | undefined;
 
@@ -123,7 +126,7 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     }).then((stop) => {
       if (disposed) stop();
       else stopListening = stop;
-    });
+    }).catch(() => undefined);
 
     if (!startupCheckStarted.current) {
       startupCheckStarted.current = true;
@@ -204,14 +207,14 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     checking,
     installOffer,
     confirmOpen,
-    hasUpdate: Boolean(info?.updateAvailable),
+    hasUpdate: enabled && Boolean(info?.updateAvailable),
     processing: task.running,
     check,
     requestInstall: (offer) => setInstallOffer(offer),
     dismissConfirm: () => setInstallOffer(null),
     install,
     cancel,
-  }), [cancel, check, checking, confirmOpen, error, info, install, installOffer, task]);
+  }), [cancel, check, checking, confirmOpen, enabled, error, info, install, installOffer, task]);
 
   return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
 }

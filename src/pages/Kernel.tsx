@@ -66,6 +66,10 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
       </Suspense>
     );
   }
+  return <KernelHomeView />;
+}
+
+function KernelHomeView() {
 
   const { t } = useI18n();
   const { info: appUpdate } = useAppUpdate();

@@ -53,7 +53,7 @@ export const sensitivePatternsShape: ConfigShape = { type: 'array', item: { type
 
 // Mirrors the core's duration parser: it accepts the ns/us/ms/s/m/h units in any
 // order with an optional sign, while a non-positive window simply means disabled.
-const tosPauseParts = /([+-]?)([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)/g;
+const tosPauseParts = /([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)/g;
 const tosPauseScale: Record<string, number> = { ns: 1e-6, us: 1e-3, 'µs': 1e-3, 'μs': 1e-3, ms: 1, s: 1e3, m: 6e4, h: 3.6e6 };
 // The core stores durations as int64 nanoseconds, so a value past that bound is
 // not a duration it can represent; reject it here instead of saving a value the
@@ -66,7 +66,7 @@ const tosPauseMillis = (value: string): number | null => {
   let total = 0;
   for (const part of body.matchAll(tosPauseParts)) {
     if (part.index !== end) return null;
-    total += Number(part[2]) * tosPauseScale[part[3]];
+    total += Number(part[1]) * tosPauseScale[part[2]];
     if (!Number.isFinite(total) || total > tosPauseMaxMillis) return null;
     end = part.index + part[0].length;
   }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Select } from '../components/Select';
 import { useI18n } from '../i18n';
 import { claudeResponseLanguageMode, claudeResponseLanguageOptions } from '../services/claudeResponseLanguage';
@@ -9,7 +9,10 @@ export function ClaudeResponseLanguage({ value, disabled, onChange }: {
   onChange: (value: string | null) => void;
 }) {
   const { t, locale } = useI18n();
-  const [custom, setCustom] = useState(false);
+  const [custom, setCustom] = useState(() => claudeResponseLanguageMode(value) === 'custom');
+  useEffect(() => {
+    if (value == null) setCustom(false);
+  }, [value]);
   const mode = custom ? 'custom' : claudeResponseLanguageMode(value);
   const hint = t('agents.responseLanguage.hint');
   return (
@@ -33,7 +36,7 @@ export function ClaudeResponseLanguage({ value, disabled, onChange }: {
         <input type="text" value={value ?? ''} disabled={disabled}
           aria-label={t('agents.responseLanguage.custom')}
           title={hint}
-          onChange={(event) => onChange(event.currentTarget.value)} />
+          onChange={(event) => { setCustom(true); onChange(event.currentTarget.value); }} />
       ) : null}
     </div>
   );

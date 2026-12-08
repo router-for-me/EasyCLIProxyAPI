@@ -42,7 +42,7 @@ import '../styles/usage-subpages.css';
 
 type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'data-management';
 type SyncPriceDraft = { selected: boolean; price: ModelPrice; prompt: string; completion: string; cacheRead: string; cacheCreation: string };
-type PriceDraft = { model: string; prompt: string; completion: string; cacheRead: string; cacheCreation: string };
+type PriceDraft = { model: string; prompt: string; completion: string; cacheRead: string; cacheCreation: string; isNew: boolean };
 
 const USAGE_TABS: readonly { value: UsageTab; labelKey: MessageKey }[] = [
   { value: 'overview', labelKey: 'usage.tab.overview' }, { value: 'live-routing', labelKey: 'routing.live' },
@@ -109,7 +109,7 @@ export function UsageRecordsPage() {
   const [status, setStatus] = useState<CollectorStatus | null>(null);
   const [overview, setOverview] = useState<UsageOverview | null>(null);
   const [overviewRange, setOverviewRange] = useState<Pick<UsageQuery, 'start' | 'end'>>({});
-  const [analysis, setAnalysis] = useState<UsageAnalysis>(emptyAnalysis);
+  const [analysis, setAnalysis] = useState<UsageAnalysis | null>(null);
   const [optionsAnalysis, setOptionsAnalysis] = useState<UsageAnalysis>(emptyAnalysis);
   const [events, setEvents] = useState<UsageEventPage | null>(null);
   const [pricing, setPricing] = useState<UsagePricing | null>(null);
@@ -198,7 +198,7 @@ export function UsageRecordsPage() {
   const changeFilter = (setter: (value: string) => void, value: string) => { setter(value); setPage(1); };
   const collectorTone = status?.state === 'error' ? 'error' : status?.state === 'collecting' ? 'success' : '';
   const showInitialLoading = activeTab !== 'data-management' && !error && loading
-    && ((activeTab === 'overview' && !overview) || (activeTab === 'analysis' && !overview && !analysis) || (activeTab === 'events' && !events) || (activeTab === 'pricing' && !pricing));
+    && ((activeTab === 'overview' && !overview) || (activeTab === 'analysis' && (!overview || !analysis)) || (activeTab === 'events' && !events) || (activeTab === 'pricing' && !pricing));
 
   const modelOptions = filterOptions(optionsAnalysis.models);
   const sourceOptions = [...(optionsAnalysis.upstreams ?? [])].sort((a, b) => a.label.localeCompare(b.label));
@@ -264,7 +264,7 @@ export function UsageRecordsPage() {
         {showInitialLoading && activeTab !== 'events' ? <EmptyState className="usage-initial-loading" icon={<Database size={22} />}>{t('usage.loading')}</EmptyState> : null}
         {activeTab === 'live-routing' ? <RoutingPanel /> : null}
         {activeTab === 'overview' && overview ? <OverviewView overview={overview} range={overviewRange} /> : null}
-        {activeTab === 'analysis' && (analysis || overview) ? <UsageAnalysisView analysis={analysis} overview={overview} range={overviewRange} /> : null}
+        {activeTab === 'analysis' && analysis && overview ? <UsageAnalysisView analysis={analysis} overview={overview} range={overviewRange} /> : null}
         {activeTab === 'events' ? (
           <EventsView events={events ?? { items: [], total: 0, page, pageSize, totalPages: 1 }} loading={!events} pageSize={pageSize} query={currentQuery}
             onPage={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
@@ -657,16 +657,15 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
   );
 }
 
-const emptyPriceDraft = (): PriceDraft => ({ model: '', prompt: '', completion: '', cacheRead: '', cacheCreation: '' });
+const emptyPriceDraft = (): PriceDraft => ({ model: '', prompt: '', completion: '', cacheRead: '', cacheCreation: '', isNew: true });
 const priceDraftFor = (model = '', p?: ModelPrice | null): PriceDraft => ({
-  model, prompt: p ? String(p.prompt) : '', completion: p ? String(p.completion) : '', cacheRead: p ? String(p.cacheRead) : '', cacheCreation: p ? String(p.cacheCreation) : '',
+  model, prompt: p ? String(p.prompt) : '', completion: p ? String(p.completion) : '', cacheRead: p ? String(p.cacheRead) : '', cacheCreation: p ? String(p.cacheCreation) : '', isNew: false,
 });
 const parsePrice = (v: string) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
 const formatRate = (v: number | undefined) => (Number.isFinite(v) ? `$${Number(v).toFixed(4)}` : '—');
 const formatMicroUsd = (a: number) => (!Number.isFinite(a) ? '—' : `$${a.toFixed(a >= 0.01 ? 4 : a >= 0.0001 ? 6 : 8)}`);
 const realisedUnitPrice = (cost: number, tokens: number) => (tokens > 0 && Number.isFinite(cost) ? formatMicroUsd((cost / tokens) * 1000) : null);
 const priceStatus = (p: ModelPrice | null): 'manual' | 'synced' | 'unpriced' => (!p ? 'unpriced' : p.source === 'manual' ? 'manual' : 'synced');
-const emptyDraft = (d: PriceDraft) => !d.model && !d.prompt && !d.completion && !d.cacheRead && !d.cacheCreation;
 
 const RATE_FIELDS = [
   { key: 'prompt', labelKey: 'usage.pricing.prompt', shortKey: 'usage.pricing.shortPrompt', required: true },
@@ -696,7 +695,7 @@ function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; que
   const visibleRows = pricing.rows.filter((r) => !keyword || r.model.toLowerCase().includes(keyword));
   const unpricedCount = pricing.rows.filter((r) => !r.price).length;
   const coverageRatio = pricing.totalRequests > 0 ? Math.min(1, Math.max(0, pricing.pricedRequests / pricing.totalRequests)) : 0;
-  const creatingPrice = draft ? emptyDraft(draft) : false;
+  const creatingPrice = Boolean(draft?.isNew);
   useLayoutEffect(() => { if (creatingPrice) modelInputRef.current?.focus(); }, [creatingPrice]);
 
   const savePrice = async () => {

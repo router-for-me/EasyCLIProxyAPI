@@ -153,7 +153,7 @@ export function useOutsideDismiss(
 }
 
 function handleWindowKeyDown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || stack.length === 0) return;
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || stack.length === 0) return;
   for (let index = stack.length - 1; index >= 0; index -= 1) {
     const entry = stack[index];
     if (entry.element && !isElementVisible(entry.element())) continue;

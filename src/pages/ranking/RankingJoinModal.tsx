@@ -42,7 +42,7 @@ export function RankingJoinModal({ open, mode, status, onClose, onStatusUpdated,
   const rescheduleRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    epochRef.current += 1; completingRef.current = false;
+    epochRef.current += 1; completingRef.current = false; setChecking(false);
     if (open) { settledRef.current = false; setIsPreviewExpanded(false); setPreviewData(null); setIsAgreed(false); delayRef.current = POLL_MS; }
   }, [open]);
 
@@ -55,7 +55,7 @@ export function RankingJoinModal({ open, mode, status, onClose, onStatusUpdated,
 
   const handleOutcome = useCallback((res: RankingCompleteOutcome) => {
     if (settledRef.current) return;
-    if (res.outcome !== 'pending' && !res.status.pending_oauth) { epochRef.current += 1; settledRef.current = true; completingRef.current = false; }
+    if (res.outcome !== 'pending' && !res.status.pending_oauth) { epochRef.current += 1; settledRef.current = true; completingRef.current = false; setChecking(false); }
     onStatusUpdated(res.status);
     if (res.outcome === 'pending') { delayRef.current = retryDelay(res.retry_after_seconds); return; }
     if (res.outcome === 'completed') { onLeaderboardDirty(); publishGlobalNotice(t(isSync ? 'ranking.toast.profile_synced' : 'ranking.toast.joined'), 'success'); onClose(); return; }
@@ -81,7 +81,13 @@ export function RankingJoinModal({ open, mode, status, onClose, onStatusUpdated,
           if (!(next.pending_oauth && !next.pending_oauth.is_expired)) settledRef.current = true;
           onStatusUpdated(next);
           if (!isSync && next.client_id && (next.participation_state === 'active' || next.participation_state === 'paused')) { onLeaderboardDirty(); onClose(); }
-        }).catch(e => publishGlobalNotice(parseRankingRpcError(e).message, 'error'));
+        }).catch(e => {
+          if (nextEpoch === epochRef.current) publishGlobalNotice(parseRankingRpcError(e).message, 'error');
+        }).finally(() => {
+          if (nextEpoch !== epochRef.current) return;
+          completingRef.current = false; setChecking(false);
+          if (!settledRef.current) rescheduleRef.current?.();
+        });
       })
       .finally(() => {
         if (epoch !== epochRef.current) return;
@@ -109,7 +115,7 @@ export function RankingJoinModal({ open, mode, status, onClose, onStatusUpdated,
     setBusy(true);
     try {
       const next = await op();
-      epochRef.current += 1; settledRef.current = settled; completingRef.current = false;
+      epochRef.current += 1; settledRef.current = settled; completingRef.current = false; setChecking(false);
       if (!settled) delayRef.current = POLL_MS;
       onStatusUpdated(next);
       if (!settled && next.pending_oauth?.authorize_url) void openExternalUrl({ url: next.pending_oauth.authorize_url });

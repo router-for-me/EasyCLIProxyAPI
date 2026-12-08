@@ -25,7 +25,7 @@ const HEAT_PITCH = HEAT_CELL + HEAT_GAP;
 
 const USD_2_OPTS: Intl.NumberFormatOptions = { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 };
 const USD_4_OPTS: Intl.NumberFormatOptions = { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 };
-const WEEKDAY_OPTS: Intl.DateTimeFormatOptions = { weekday: 'short' };
+const WEEKDAY_OPTS: Intl.DateTimeFormatOptions = { weekday: 'short', timeZone: 'UTC' };
 const MONTH_UTC_OPTS: Intl.DateTimeFormatOptions = { month: 'short', timeZone: 'UTC' };
 const YEAR_MONTH_UTC_OPTS: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', timeZone: 'UTC' };
 

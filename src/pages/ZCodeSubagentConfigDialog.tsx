@@ -78,7 +78,7 @@ export function ZCodeSubagentConfigDialog({ onClose, onSaved }: { onClose: () =>
   const filteredSubagents = useMemo(() => { const q = search.trim().toLowerCase(); return q ? subagents.filter((s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q)) : subagents; }, [search, subagents]);
 
   const save = async () => {
-    if (loading || saving) return;
+    if (loading || saving || !snapshot || loadError) return;
     setSaving(true); setError('');
     try { await saveZCodeSubagentConfig({ defaultSubagentModel: defaultModel || null, defaultThoughtLevel: defaultThoughtLevel || null, subagents }); await onSaved(); onClose(); }
     catch (e) { setError(String(e)); } finally { setSaving(false); }
@@ -114,7 +114,7 @@ export function ZCodeSubagentConfigDialog({ onClose, onSaved }: { onClose: () =>
       <MessageNotice tone="error" message={error} />
       <footer className="config-dialog-actions" style={S.footer}>
         <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>{t('common.cancel')}</button>
-        <button type="button" className="primary-button" onClick={() => void save()} disabled={loading || saving}>{saving ? <LoaderCircle size={16} className="spin" /> : null}{t(saving ? 'common.saving' : 'common.save')}</button>
+        <button type="button" className="primary-button" onClick={() => void save()} disabled={loading || saving || !snapshot || Boolean(loadError)}>{saving ? <LoaderCircle size={16} className="spin" /> : null}{t(saving ? 'common.saving' : 'common.save')}</button>
       </footer>
     </Dialog>
   );

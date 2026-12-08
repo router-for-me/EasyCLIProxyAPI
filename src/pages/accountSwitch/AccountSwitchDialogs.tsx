@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Check, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Eye, EyeOff,
   KeyRound, LoaderCircle, Pencil, Plus, RefreshCw, ShieldAlert, Sparkles, Tag, Trash2, X,
@@ -75,22 +75,26 @@ export function AddAccountDialog({
     }
   };
 
+  const cpaReqRef = useRef(0);
   const loadCpaPreview = async () => {
+    const reqId = ++cpaReqRef.current;
     setCpaLoading(true);
     setError(null);
     try {
       const items = await accountSwitchApi.previewCpaOauth(status.supportsCpaImport ? platform : undefined);
+      if (reqId !== cpaReqRef.current) return;
       setCpaCandidates(items);
       setSelectedPaths(new Set(items.map((item) => item.filePath)));
     } catch (err) {
-      setError(errorText(err));
+      if (reqId === cpaReqRef.current) setError(errorText(err));
     } finally {
-      setCpaLoading(false);
+      if (reqId === cpaReqRef.current) setCpaLoading(false);
     }
   };
 
   useEffect(() => {
     if (tab === 'cpa') void loadCpaPreview();
+    return () => { cpaReqRef.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, platform]);
 
@@ -367,6 +371,7 @@ export function EditAccountMetaDialog({
   const [tagDraft, setTagDraft] = useState('');
   const [notes, setNotes] = useState(account.notes ?? '');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const suggestedTags = useMemo(() => {
     const existing = new Set(tags.map((item) => item.toLowerCase()));
@@ -388,8 +393,10 @@ export function EditAccountMetaDialog({
       onSubmit={(e) => {
         e.preventDefault();
         setBusy(true);
+        setError(null);
         void onSave({ label: label.trim() || account.label, groupId: groupId || null, tags: mergeTagTokens(tags, tagDraft), notes: notes.trim() || null })
           .then(onClose)
+          .catch((err) => setError(errorText(err)))
           .finally(() => setBusy(false));
       }}
       actions={
@@ -400,6 +407,7 @@ export function EditAccountMetaDialog({
       }
     >
       <div className="as-dialog-body as-form-grid">
+        {error ? <div className="as-inline-error" role="alert">{error}</div> : null}
         <label className="as-field">
           <span>{t('accountSwitch.metaDialog.label')}</span>
           <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} required />
@@ -471,13 +479,17 @@ export function ManageGroupsDialog({
   const [renameValue, setRenameValue] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const runGroupAction = async (action: GroupAction, after?: () => void) => {
     setBusy(true);
+    setError(null);
     try {
       const next = await accountSwitchApi.manageGroups(action);
       after?.();
       onChanged(next);
+    } catch (err) {
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -501,6 +513,7 @@ export function ManageGroupsDialog({
   return (
     <Dialog title={t('accountSwitch.groupDialog.title')} className="config-dialog account-switch-dialog" onClose={onClose} dismissOnBackdrop>
       <div className="as-dialog-body">
+        {error ? <div className="as-inline-error" role="alert">{error}</div> : null}
         <form
           className="as-group-create-box"
           onSubmit={(e) => {

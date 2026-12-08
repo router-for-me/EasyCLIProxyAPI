@@ -1,6 +1,6 @@
 import { setAppLocale } from '../services/appSettings';
 import { formatCachedDate, formatCachedNumber } from '../services/intlCache';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { MessageKey, MessageVariables } from './resources';
 import { getSyncLocaleDictionary, loadLocaleDictionary } from './localeLoader';
 
@@ -98,31 +98,51 @@ export function I18nProvider({ children, syncNativeLocale = true }: { children: 
   const [readyLocale, setReadyLocale] = useState<AppLocale | null>(() =>
     getSyncLocaleDictionary(locale) ? locale : null,
   );
+  const mountedRef = useRef(true);
+  const localeReqRef = useRef(0);
   setCurrentLocale(locale);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; localeReqRef.current += 1; };
+  }, []);
 
   useEffect(() => {
     if (getSyncLocaleDictionary(locale)) {
       if (readyLocale !== locale) setReadyLocale(locale);
       return;
     }
-    let cancelled = false;
-    void ensureLocaleLoaded(locale).then(() => {
-      if (!cancelled) setReadyLocale(locale);
-    });
-    return () => { cancelled = true; };
+    const reqId = ++localeReqRef.current;
+    void ensureLocaleLoaded(locale)
+      .then(() => {
+        if (mountedRef.current && reqId === localeReqRef.current) setReadyLocale(locale);
+      })
+      .catch((error) => {
+        console.warn('Failed to load locale dictionary', locale, error);
+        if (mountedRef.current && reqId === localeReqRef.current) setReadyLocale((cur) => cur ?? locale);
+      });
+    return () => {
+      if (localeReqRef.current === reqId) localeReqRef.current += 1;
+    };
   }, [locale, readyLocale]);
 
   const setLocale = useCallback((nextLocale: AppLocale) => {
     const normalized = normalizeLocale(nextLocale);
+    const reqId = ++localeReqRef.current;
     if (getSyncLocaleDictionary(normalized)) {
       updateLocale(normalized);
       setReadyLocale(normalized);
       return;
     }
-    void ensureLocaleLoaded(normalized).then(() => {
-      updateLocale(normalized);
-      setReadyLocale(normalized);
-    });
+    void ensureLocaleLoaded(normalized)
+      .then(() => {
+        if (!mountedRef.current || reqId !== localeReqRef.current) return;
+        updateLocale(normalized);
+        setReadyLocale(normalized);
+      })
+      .catch((error) => {
+        console.warn('Failed to switch locale dictionary', normalized, error);
+      });
   }, []);
 
   useEffect(() => {
