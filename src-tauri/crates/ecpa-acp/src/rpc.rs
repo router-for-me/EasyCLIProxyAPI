@@ -74,6 +74,7 @@ pub(super) struct Client {
     supports_prompt_images: bool,
     system_prompt: SystemPromptSupport,
     api_tools: Vec<String>,
+    cancelled_permission: bool,
     started: std::time::SystemTime,
 }
 
@@ -137,9 +138,36 @@ pub(super) fn command_with_args(executable: &Path, profile: &Path, proxy: &str, 
 }
 
 fn matches_api_tool(label: &str, name: &str) -> bool {
+    let label = label.strip_prefix("Run ").unwrap_or(label);
     ["api_client/", "api_client__", "mcp_api_client_", "mcp__api_client__"]
         .iter()
         .any(|prefix| label.strip_prefix(prefix) == Some(name))
+}
+
+fn is_permitted_api_tool_call(tool: &Value, api_tools: &[String]) -> bool {
+    if api_tools.iter().any(|name| {
+        [tool["name"].as_str(), tool["title"].as_str()]
+            .into_iter()
+            .flatten()
+            .any(|label| matches_api_tool(label, name))
+    }) {
+        return true;
+    }
+    if tool["name"].as_str() == Some("call_mcp_tool") {
+        let raw = &tool["rawInput"];
+        let server = raw["ServerName"]
+            .as_str()
+            .or_else(|| raw["serverName"].as_str())
+            .or_else(|| raw["server_name"].as_str());
+        let tool_name = raw["ToolName"]
+            .as_str()
+            .or_else(|| raw["toolName"].as_str())
+            .or_else(|| raw["tool_name"].as_str());
+        if server == Some("api_client") {
+            return tool_name.is_some_and(|name| api_tools.iter().any(|allowed| allowed == name));
+        }
+    }
+    false
 }
 
 impl Client {
@@ -204,7 +232,7 @@ impl Client {
         Ok(Self {
             child, input, output, next_id: 0, supports_logout: false,
             supports_prompt_images: false, system_prompt: SystemPromptSupport::default(),
-            api_tools: Vec::new(), started,
+            api_tools: Vec::new(), cancelled_permission: false, started,
         })
     }
 
@@ -243,6 +271,7 @@ impl Client {
     }
 
     fn receive_response<F: FnMut(Value)>(&mut self, method: &str, params: Value, cancel: &Arc<AtomicBool>, timeout: Duration, mut update: F) -> Result<Value, RpcFailure> {
+        self.cancelled_permission = false;
         if cancel.load(Ordering::Acquire) { return Err("ACP request cancelled".into()); }
         let deadline = Instant::now() + timeout;
         let session = params["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
@@ -265,13 +294,16 @@ impl Client {
                 if let Some(req_id) = msg.get("id") {
                     let reply = if msg["method"] == "session/request_permission" {
                         let tool = &msg["params"]["toolCall"];
-                        let permitted = current_session && method == "session/prompt" && self.api_tools.iter().any(|name| {
-                            [tool["name"].as_str(), tool["title"].as_str()].into_iter().flatten().any(|l| matches_api_tool(l, name))
-                        });
+                        let permitted = current_session
+                            && method == "session/prompt"
+                            && is_permitted_api_tool_call(tool, &self.api_tools);
                         let outcome = msg["params"]["options"].as_array()
                             .and_then(|opts| opts.iter().find(|o| permitted && o["kind"] == "allow_once"))
                             .map(|o| json!({"outcome":"selected","optionId":o["optionId"]}))
-                            .unwrap_or_else(|| json!({"outcome":"cancelled"}));
+                            .unwrap_or_else(|| {
+                                self.cancelled_permission = true;
+                                json!({"outcome":"cancelled"})
+                            });
                         json!({"jsonrpc":"2.0","id":req_id,"result":{"outcome":outcome}})
                     } else {
                         json!({"jsonrpc":"2.0","id":req_id,"error":{"code":-32601,"message":"ACP client capability disabled"}})
@@ -349,9 +381,14 @@ impl Client {
                 "edit_file", "run_command", "ask_question", "start_subagent", "invoke_subagent",
                 "generate_image", "search_web", "read_url_content"
             ]);
+            if servers.iter().any(|s| s["name"] == "api_client") {
+                params["_meta"]["antigravity"]["eagerMcpServers"] = json!(["api_client"]);
+            }
         }
         self.call("session/new", params, cancel, |_| {})
     }
+
+    pub(super) fn cancelled_permission(&self) -> bool { self.cancelled_permission }
 
     pub(super) fn allow_api_tools(&mut self, tools: &[Value]) {
         self.api_tools = tools.iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_owned)).collect();

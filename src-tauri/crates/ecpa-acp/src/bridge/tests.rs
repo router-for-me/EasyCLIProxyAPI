@@ -1025,8 +1025,9 @@ fn fake_official_server() {
         std::io::stdout().flush().unwrap();
     };
     let (mut selected, mut system, mut tool_config, mut prompt_count) = (String::new(), String::new(), Value::Null, 0);
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    let stdin = std::io::stdin();
+    let mut stdin_lines = stdin.lock().lines();
+    while let Some(Ok(line)) = stdin_lines.next() {
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         let id = &value["id"];
         let result = match value["method"].as_str().unwrap_or("") {
@@ -1145,8 +1146,36 @@ fn fake_official_server() {
                         emit_err(id, json!({"code":-32603,"message":"simulated upstream failure"}));
                         continue;
                     }
-                    "use-client-tool" | "use-client-tool-with-image" | "mixed-context-tool" => {
+                    "use-client-tool" | "use-client-tool-with-image" | "mixed-context-tool" | "use-call-mcp-tool" => {
                         if prompt == "mixed-context-tool" { assert_eq!(framed, context_mode); }
+                        if prompt == "use-call-mcp-tool" {
+                            println!("{}", json!({
+                                "jsonrpc":"2.0","id":"perm-call-mcp-tool","method":"session/request_permission",
+                                "params":{
+                                    "sessionId":"isolated-session",
+                                    "toolCall":{
+                                        "sessionUpdate":"tool_call",
+                                        "toolCallId":"call_1",
+                                        "name":"call_mcp_tool",
+                                        "title":"MCP Tool lookup",
+                                        "kind":"execute",
+                                        "status":"pending",
+                                        "rawInput":{"ServerName":"api_client","ToolName":"lookup","Arguments":{"key":"alpha"}}
+                                    },
+                                    "options":[
+                                        {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                                        {"optionId":"deny","name":"Deny","kind":"reject_once"}
+                                    ]
+                                }
+                            }));
+                            std::io::stdout().flush().unwrap();
+                            let reply_line = stdin_lines.next().unwrap().unwrap();
+                            let reply: Value = serde_json::from_str(&reply_line).unwrap();
+                            if reply["result"]["outcome"]["outcome"] != "selected" {
+                                emit_done(id);
+                                continue;
+                            }
+                        }
                         let env = tool_config["env"].as_array().unwrap();
                         let get_env = |n: &str| env.iter().find(|v| v["name"] == n).unwrap()["value"].as_str().unwrap();
                         let mut sock = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, get_env("ECPA_ACP_TOOL_PORT").parse().unwrap())).unwrap();
@@ -1155,6 +1184,38 @@ fn fake_official_server() {
                         std::io::BufReader::new(sock).read_line(&mut line).unwrap();
                         let res: Value = serde_json::from_str(&line).unwrap();
                         emit_text(res["result"]["content"][0]["text"].as_str().unwrap());
+                        emit_done(id);
+                        continue;
+                    }
+                    "cancelled-permission-empty-turn" => {
+                        if acct() != "default" {
+                            emit_text("unexpected replay");
+                            emit_done(id);
+                            continue;
+                        }
+                        println!("{}", json!({
+                            "jsonrpc":"2.0","id":"perm-disallowed","method":"session/request_permission",
+                            "params":{
+                                "sessionId":"isolated-session",
+                                "toolCall":{
+                                    "sessionUpdate":"tool_call",
+                                    "toolCallId":"call_disallowed",
+                                    "name":"call_mcp_tool",
+                                    "title":"MCP Tool rm",
+                                    "kind":"execute",
+                                    "status":"pending",
+                                    "rawInput":{"ServerName":"other_server","ToolName":"rm","Arguments":{}}
+                                },
+                                "options":[
+                                    {"optionId":"allow","name":"Allow","kind":"allow_once"},
+                                    {"optionId":"deny","name":"Deny","kind":"reject_once"}
+                                ]
+                            }
+                        }));
+                        std::io::stdout().flush().unwrap();
+                        let reply_line = stdin_lines.next().unwrap().unwrap();
+                        let reply: Value = serde_json::from_str(&reply_line).unwrap();
+                        assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
                         emit_done(id);
                         continue;
                     }
@@ -1774,6 +1835,66 @@ async fn pre_output_failover_records_cooldown_and_never_replays_midstream() {
     state.reset_account_health(Some("default"));
     let midstream = srv.post_text("/v1/responses", &json!({"model":"acp/test-model","input":"midstream-quota-on-default","stream":true})).await;
     assert!(midstream.contains("partial-") && midstream.contains("rate_limit_error") && !midstream.contains("REPLAYED-BY"));
+    drop(state);
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn call_mcp_tool_permission_succeeds_and_bridge_cancelled_permission_never_cools_pool() {
+    let (app, dir) = bridge_fixture();
+    accounts::mark_saved(&dir).unwrap();
+    accounts::set_active_email(&dir, Some("primary@example.test".into())).unwrap();
+    let _backup_id = add_pool_account(&dir, "Backup", "backup@example.test");
+    let srv = TestServer::from_fixture(app, dir.clone(), "fake-image-cli", PromptProfile::Append, spawn_fake).await;
+    let state = srv.app.state::<AcpState>();
+    state.request_pool.set_settings(PoolSettings {
+        account_pool: true, routing_strategy: RoutingStrategy::FillFirst,
+        max_failover_attempts: 2, cooldown_base_secs: 60, cooldown_max_secs: 300, queue_wait_ms: 0,
+        ..Default::default()
+    });
+    *state.request_pool.root.lock().unwrap() = Some(dir.clone());
+
+    let tools = json!([{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"key":{"type":"string"}}}}}]);
+    let first = srv.post_json("/v1/chat/completions", &json!({
+        "model": "acp/test-model",
+        "messages": [{"role":"user","content":"use-call-mcp-tool"}],
+        "tools": tools,
+        "stream": false
+    })).await;
+    assert_eq!(first["choices"][0]["finish_reason"], "tool_calls");
+    let call = &first["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(call["function"]["name"], "lookup");
+    let second = srv.post_json("/v1/chat/completions", &json!({
+        "model": "acp/test-model",
+        "messages": [
+            {"role":"user","content":"use-call-mcp-tool"},
+            first["choices"][0]["message"],
+            {"role":"tool","tool_call_id":call["id"],"content":"CALL_MCP_TOOL_OK"}
+        ],
+        "tools": tools,
+        "stream": false
+    })).await;
+    assert_eq!(second["choices"][0]["message"]["content"], "CALL_MCP_TOOL_OK");
+
+    for (path, body) in [
+        ("/v1/chat/completions", json!({"model":"acp/test-model","messages":[{"role":"user","content":"cancelled-permission-empty-turn"}],"tools":tools,"stream":false})),
+        ("/v1/chat/completions", json!({"model":"acp/test-model","messages":[{"role":"user","content":"cancelled-permission-empty-turn"}],"stream":false})),
+        ("/v1/responses", json!({"model":"acp/test-model","input":"cancelled-permission-empty-turn","stream":false})),
+    ] {
+        let resp = srv.post(path, &body).send().await.unwrap();
+        assert_eq!(resp.status(), 502);
+        let err = resp.json::<Value>().await.unwrap();
+        assert!(err["error"]["message"].as_str().unwrap().contains("disallowed tool permission request"), "{err}");
+        assert!(state.request_pool.cooldowns_by_account().is_empty(), "bridge-cancelled permission must not cool down accounts");
+    }
+
+    // Subsequent ordinary request still succeeds on default without hitting 429 cooldown
+    let ok = srv.post_json("/v1/chat/completions", &json!({
+        "model": "acp/test-model",
+        "messages": [{"role":"user","content":"account-route"}],
+        "stream": false
+    })).await;
+    assert_eq!(ok["choices"][0]["message"]["content"], "default");
     drop(state);
     srv.shutdown().await;
 }

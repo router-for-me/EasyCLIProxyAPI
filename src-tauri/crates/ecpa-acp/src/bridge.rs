@@ -695,6 +695,7 @@ impl CompletionStream {
 pub(super) enum RunError {
     InvalidRequest(String),
     Upstream(String),
+    PermissionDeniedByBridge(String),
     Rejected(rpc::Rejection),
 }
 
@@ -711,6 +712,7 @@ impl RunError {
         match self {
             Self::InvalidRequest(m) => (StatusCode::BAD_REQUEST, "invalid_request_error", m),
             Self::Upstream(m) => (if m.contains("timed out") { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY }, "upstream_error", m),
+            Self::PermissionDeniedByBridge(m) => (StatusCode::BAD_GATEWAY, "upstream_error", m),
             Self::Rejected(kind) => {
                 let (st, code, msg) = match kind {
                     InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request_error", "ACP rejected the prompt parameters"),
@@ -1065,8 +1067,23 @@ fn complete<F: FnMut(&str)>(
     });
     if oversized { return Err("ACP response exceeds 1 MiB".to_owned().into()); }
     let result = result?;
-    if result["stopReason"] != "end_turn" { return Err(format!("ACP turn did not complete: {}", result["stopReason"]).into()); }
-    if text.trim().is_empty() { return Err("ACP session/prompt returned end_turn without assistant text".to_owned().into()); }
+    if result["stopReason"] != "end_turn" {
+        if client.cancelled_permission() {
+            return Err(RunError::PermissionDeniedByBridge(format!(
+                "ACP turn stopped ({}) after the bridge rejected a disallowed tool permission request",
+                result["stopReason"]
+            )));
+        }
+        return Err(format!("ACP turn did not complete: {}", result["stopReason"]).into());
+    }
+    if text.trim().is_empty() {
+        if client.cancelled_permission() {
+            return Err(RunError::PermissionDeniedByBridge(
+                "ACP session/prompt returned end_turn without assistant text after the bridge rejected a disallowed tool permission request".into(),
+            ));
+        }
+        return Err("ACP session/prompt returned end_turn without assistant text".to_owned().into());
+    }
     Ok(text)
 }
 
