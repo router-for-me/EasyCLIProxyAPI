@@ -85,6 +85,16 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     } catch (nextError) {
       if (sequence !== checkSequence.current) return;
       setInfo(null);
+      setTask((current) => (
+        current.running
+          ? current
+          : {
+              ...current,
+              phase: 'idle',
+              targetVersion: null,
+              message: null,
+            }
+      ));
       setError(String(nextError));
     } finally {
       if (sequence === checkSequence.current) setChecking(false);
@@ -169,10 +179,10 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
 
   const install = useCallback(async (preserveCore = false) => {
     setInstallOffer(null);
-    if (!installOffer?.installAvailable || !installOffer.autoUpdateSupported) return;
+    if (!installOffer?.updateAvailable || !installOffer.autoUpdateSupported) return;
     setError('');
     try {
-      await startAppUpdate(preserveCore, installOffer.updateChannel, installOffer.latestVersion);
+      await startAppUpdate(preserveCore, installOffer.latestVersion);
     } catch (nextError) {
       setError(String(nextError));
     }

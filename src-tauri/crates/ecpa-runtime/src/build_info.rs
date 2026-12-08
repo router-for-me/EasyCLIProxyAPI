@@ -3,18 +3,12 @@ use std::sync::OnceLock;
 #[derive(Clone, Copy, Debug)]
 pub struct AppBuildInfo {
     pub app_version: &'static str,
-    pub release_family: Option<&'static str>,
-    pub stable_series_version: Option<&'static str>,
-    pub preview_series_version: Option<&'static str>,
     pub gitcode_gui_repository: Option<&'static str>,
     pub gitcode_core_repository: Option<&'static str>,
 }
 
 const DEFAULT_BUILD_INFO: AppBuildInfo = AppBuildInfo {
     app_version: env!("CARGO_PKG_VERSION"),
-    release_family: None,
-    stable_series_version: None,
-    preview_series_version: None,
     gitcode_gui_repository: None,
     gitcode_core_repository: None,
 };

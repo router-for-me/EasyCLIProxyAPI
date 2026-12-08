@@ -19,7 +19,6 @@ export function releaseNotesUrl(value: string): string {
 }
 
 const DATE_ONLY: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'long', day: 'numeric' };
-const DATE_TIME: Intl.DateTimeFormatOptions = { ...DATE_ONLY, hour: '2-digit', minute: '2-digit', hour12: false };
 
 export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
   const { t, formatDate, locale } = useI18n();
@@ -28,7 +27,6 @@ export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
   const headingId = useId();
   const notes = info?.releaseNotes?.[locale]?.trim();
   const publishedAt = info?.publishedAt && Number.isFinite(Date.parse(info.publishedAt)) ? info.publishedAt : null;
-  const showBuildTime = /preview/i.test(info?.latestVersion ?? '');
   const emptyMessage = t(info ? 'appUpdate.notes.empty' : checking ? 'appUpdate.notes.loading' : failed ? 'appUpdate.notes.failed' : 'appUpdate.notes.notChecked');
 
   const renderMarkdown = (text: string) => (
@@ -65,7 +63,7 @@ export function AppReleaseNotes({ info, checking, failed, onOpenUrl }: Props) {
               <strong>{`v${info.latestVersion.replace(/^v/i, '')}`}</strong>
               <span className="app-release-notes-latest">{t('appUpdate.latest')}</span>
               {publishedAt ? (
-                <time dateTime={publishedAt}>{t('appUpdate.notes.publishedAt', { date: formatDate(publishedAt, showBuildTime ? DATE_TIME : DATE_ONLY) })}</time>
+                <time dateTime={publishedAt}>{t('appUpdate.notes.publishedAt', { date: formatDate(publishedAt, DATE_ONLY) })}</time>
               ) : null}
             </div>
           ) : null}

@@ -1225,7 +1225,7 @@ fn startup_preserves_all_user_owned_yaml_and_only_applies_gui_managed_values() {
         locale: "zh-CN".into(), port: 9527, allow_lan: true, host: "0.0.0.0".into(), window_width: None, window_height: None,
         auth_dir: path_to_string(&fixed_oauth_dir().unwrap()),
         api_keys: vec![default_api_key_entry(), GuiApiKeyEntry { key: "gui-key".into(), remark: "Test key".into() }],
-        management_secret_key: String::new(), debug: true, update_channel: "stable".into(), commercial_mode: true,
+        management_secret_key: String::new(), debug: true, commercial_mode: true,
         logging_to_file: true, logs_max_total_size_mb: 512, error_logs_max_files: 25, usage_statistics_enabled: false,
         redis_usage_queue_retention_seconds: 180, usage_statistics_disabled: Some(true), request_log: true,
         routing_strategy: "fill-first".into(), proxy_url: "socks5://127.0.0.1:7890".into(), proxy_override: true,

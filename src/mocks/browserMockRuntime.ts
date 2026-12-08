@@ -281,14 +281,13 @@ function createState(scenario: BrowserMockScenario) {
       antigravitySensitiveWordsReplace: { Codex: 'Assistant' } as Record<string, string>, devinSensitiveWordsReplace: {} as Record<string, string>,
     },
     appUpdateInfo: {
-      currentVersion: '0.2.97', latestVersion: '0.3.0', latestSeriesVersion: '0.3.0', installedSeries: 'stable',
-      comparisonNewer: true, updateAvailable: true, releaseUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest',
+      currentVersion: '0.2.97', latestVersion: '0.3.0', updateAvailable: true,
+      releaseUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest',
       releaseNotes: { 'zh-CN': '## Browser Mock 更新示例\n\n- 新增界面调试模式\n- 改进启动体验', en: '## Browser Mock release\n\n- Added UI mock mode' },
       skippedReleaseNotes: [{ version: '0.2.98', releaseNotes: { 'zh-CN': '## 修复\n\n- 改进版本检查的稳定性', en: '## Fixed\n\n- Improved update check reliability' } }],
-      publishedAt: isoHoursAgo(18), installAvailable: true, currentBuildAt: null, latestBuildAt: null, autoUpdateSupported: true,
-      preserveCoreSupported: true,
+      publishedAt: isoHoursAgo(18), autoUpdateSupported: true, preserveCoreSupported: true,
       downloadUrl: 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v0.3.0/EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip',
-      downloadFileName: 'EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip', downloadSizeBytes: 48 * 1024 * 1024, unsupportedReason: null, updateChannel: 'stable',
+      downloadFileName: 'EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip', downloadSizeBytes: 48 * 1024 * 1024, unsupportedReason: null,
     } as AppUpdateInfo,
     appUpdateTask: { running: false, cancellable: false, phase: 'idle', targetVersion: null, downloadedBytes: 0, totalBytes: null, percent: null, message: null },
     coreLatest: { version: '7.3.16', assetName: 'CLIProxyAPI_7.3.16_windows_amd64.zip' },
@@ -539,7 +538,7 @@ const createActionResult = (payload: JsonObject) => ({
 
 const ERROR_SCENARIO_COMMANDS = new Set([
   'get_core_status', 'get_gui_settings', 'get_core_config_settings', 'get_extended_core_config',
-  'check_app_update', 'check_app_version_display', 'get_app_version_baselines', 'check_latest_core',
+  'check_app_update', 'check_latest_core',
   'management_request', 'get_usage_overview', 'get_core_models', 'core_health_probe', 'get_agent_config_statuses',
 ]);
 
@@ -783,28 +782,8 @@ export function createBrowserMockRuntime(
   };
   const mockAcpOperation = (operation: string, action: () => void) => runAcpOp(operation, () => { action(); return clone(acp); });
 
-  const appBaselines = { stable: state.appUpdateInfo.currentVersion, preview: '20261103-1137', installedSeries: 'stable' as const };
-  const applyMockUpdateChannel = (channel: string, update = state.appUpdateInfo) => {
-    const normalized = channel.trim() || 'stable';
-    const isPreview = normalized.startsWith('preview');
-    const tag = normalized === 'preview' ? 'preview-20261104-1623' : normalized;
-    const file = isPreview ? 'EasyCLIProxyAPI-v0.3.0-preview.20261104-1623-Windows-amd64.zip' : 'EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip';
-    Object.assign(update, {
-      updateChannel: normalized,
-      currentVersion: isPreview ? appBaselines.preview : appBaselines.stable,
-      latestVersion: isPreview ? '0.3.0-preview.20261104-1623' : '0.3.0',
-      latestSeriesVersion: isPreview ? '20261104-1623' : '0.3.0',
-      updateAvailable: !isPreview,
-      currentBuildAt: isPreview ? '2026-11-03T11:37:00Z' : null,
-      latestBuildAt: isPreview ? '2026-11-04T16:23:00Z' : null,
-      releaseUrl: `https://github.com/router-for-me/EasyCLIProxyAPI/releases/${isPreview ? `tag/${tag}` : 'latest'}`,
-      downloadFileName: file,
-      downloadUrl: `https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/${isPreview ? tag : 'v0.3.0'}/${file}`,
-    });
-  };
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('mockChannel')) applyMockUpdateChannel(params.get('mockChannel')!);
     if (params.get('mockAutoUpdate') === '0' || params.get('mockAutoUpdate') === 'false') {
       state.appUpdateInfo.autoUpdateSupported = false;
       state.appUpdateInfo.unsupportedReason = 'This application is not a portable version that supports automatic upgrades. Manually download the first supported version';
@@ -1130,18 +1109,9 @@ export function createBrowserMockRuntime(
       case 'retry_auto_update':
         if (state.autoUpdate.phase === 'installing') throw new Error('An update is being installed');
         state.autoUpdate.error = null; state.autoUpdate.phase = 'waiting-update'; return clone(state.autoUpdate);
-      case 'get_app_version_baselines': return clone(appBaselines);
-      case 'check_app_version_display': {
-        if (payload.series !== 'stable' && payload.series !== 'preview') throw new Error('Unsupported application version display series');
-        const display = clone(state.appUpdateInfo); applyMockUpdateChannel(payload.series, display);
-        if (payload.series === 'preview') display.skippedReleaseNotes = []; return display;
-      }
-      case 'check_app_update': return clone({ ...state.appUpdateInfo, skippedReleaseNotes: state.appUpdateInfo.updateChannel === 'stable' && state.appUpdateInfo.updateAvailable ? state.appUpdateInfo.skippedReleaseNotes : [] });
+      case 'check_app_update': return clone({ ...state.appUpdateInfo, skippedReleaseNotes: state.appUpdateInfo.updateAvailable ? state.appUpdateInfo.skippedReleaseNotes : [] });
       case 'refresh_managed_codex_model_catalog': return false;
       case 'get_app_update_task': return clone(state.appUpdateTask);
-      case 'get_update_channel': return state.appUpdateInfo.updateChannel ?? 'stable';
-      case 'list_update_channels': return ['stable', 'preview', 'preview-20261104-1623'];
-      case 'set_update_channel': applyMockUpdateChannel(String(payload.channel ?? 'stable')); return state.appUpdateInfo.updateChannel;
       case 'start_app_update':
         if (payload.preserveCore && !state.appUpdateInfo.preserveCoreSupported) throw new Error('Preserving the core is unsupported');
         Object.assign(state.appUpdateTask, { running: true, cancellable: true, phase: 'downloading', preserveCore: payload.preserveCore === true, targetVersion: typeof payload.expectedVersion === 'string' ? payload.expectedVersion : state.appUpdateInfo.latestVersion, downloadedBytes: 18 * 1024 * 1024, totalBytes: state.appUpdateInfo.downloadSizeBytes, percent: 38, message: 'Browser Mock is downloading an update' });

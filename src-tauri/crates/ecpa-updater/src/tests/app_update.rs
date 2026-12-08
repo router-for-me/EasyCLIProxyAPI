@@ -1,5 +1,4 @@
 use super::*;
-use ecpa_core::plugins::plugin_github_token;
 
 fn agent_test_home(name: &str) -> PathBuf {
     let path = ecpa_core::unique_test_temp_path(&format!("cpa-gui-agent-{name}"));
@@ -96,85 +95,15 @@ fn release_atom_parser_reads_first_release_tag() {
 }
 
 #[test]
-fn app_update_modes_compare_independent_coordinates_but_only_update_the_installed_family() {
-    use crate::app_version_series::AppVersionBaselines;
-    let (preview, stable) = ("8.1.0-preview.20261103-1929", "1.2.10");
-    for (family, package) in [("stable", stable), ("preview", preview)] {
-        let baselines = AppVersionBaselines::from_local(Some(family), Some(stable), Some("20261103-1929"), package, None);
-        assert_eq!(baselines.stable.as_deref(), Some("v1.2.10"));
-        assert_eq!(baselines.preview.as_deref(), Some("20261103-1929"));
-        for (channel, candidate, newer) in [
-            ("stable", "1.2.11", true), ("preview", "0.3.6-preview.20261104-1120", true),
-            ("stable", "1.2.9", false), ("preview", "9.9.9-preview.20261102-1830", false),
-            ("stable", "1.2.10+repacked", false), ("preview", "9.9.9-preview.20261103-1929", false),
-            ("stable", "1.2.11", true),
-        ] {
-            let r = app_update_availability(channel, &baselines, package, candidate);
-            assert_eq!(r.comparison_newer, newer, "{family}/{channel}/{candidate}");
-            assert_eq!(r.update_available, newer && family == channel);
-            assert_eq!(r.install_available, newer || family != channel);
-        }
-        assert_eq!(app_update_availability("stable", &baselines, package, preview), AppUpdateAvailability::default());
-        assert_eq!(app_update_availability("preview", &baselines, package, stable), AppUpdateAvailability::default());
-    }
-}
-
-#[test]
-fn app_update_legacy_unknown_coordinates_and_pinned_installs_remain_manual() {
-    use crate::app_version_series::{AppVersionBaselines, AppVersionSeries};
-    let (preview, stable) = ("8.1.0-preview.20261103-1929", "1.2.10");
-    let legacy_preview = AppVersionBaselines::from_local(None, None, None, preview, Some(preview));
-    assert_eq!(legacy_preview.preview.as_deref(), Some("20261103-1929"));
-    assert_eq!(legacy_preview.installed_series, Some(AppVersionSeries::Preview));
-    assert!(legacy_preview.stable.is_none());
-    for (channel, candidate, comparison_newer, install_available) in [
-        ("stable", stable, false, true),
-        ("preview-20261102-1830", "2.0.0-preview.20261102-1830", false, true),
-        ("preview-20261104-1830", "2.0.0-preview.20261104-1830", true, true),
-        ("preview-20261103-1929", preview, false, false),
-        ("preview-fix-login", "2.0.0-preview.dev", false, true),
-        ("preview", "2.0.0-preview.dev", false, false),
-    ] {
-        assert_eq!(
-            app_update_availability(channel, &legacy_preview, preview, candidate),
-            AppUpdateAvailability { comparison_newer, update_available: false, install_available }
-        );
-    }
-    let legacy_stable = AppVersionBaselines::from_local(None, None, None, stable, Some(stable));
-    assert_eq!(legacy_stable.stable.as_deref(), Some("v1.2.10"));
-    assert_eq!(legacy_stable.installed_series, Some(AppVersionSeries::Stable));
-    assert!(legacy_stable.preview.is_none());
-    assert!(app_update_availability("preview", &legacy_stable, stable, preview).install_available);
-    for (family, reference, package, marker) in [
-        (None, None, stable, None), (None, None, stable, Some("1.2.11")),
-        (None, None, "1.2.10-pr.4", Some(stable)), (Some("unknown"), None, stable, Some(stable)),
-        (Some("stable"), Some("1.2.9"), stable, Some(stable)),
-    ] {
-        let b = AppVersionBaselines::from_local(family, reference, None, package, marker);
-        assert!(b.installed_series.is_none());
-        let r = app_update_availability("stable", &b, package, "1.2.11");
-        assert!(!r.update_available && !r.install_available);
-    }
-}
-
-#[test]
-fn app_update_validates_release_series_and_exact_preview_pin() {
-    use crate::app_version_series::AppVersionSeries::{Preview, Stable};
-    let preview = "8.1.0-preview.20261103-1929";
-    for (series, req, latest, tag, ok) in [
-        (Preview, Some("preview-20261103-1929"), preview, "preview-20261103-1929", true),
-        (Preview, Some("preview-fix-login"), preview, "preview-fix-login", true),
-        (Preview, Some("preview-fix-login"), "8.1.0-preview.dev", "preview-fix-login", true),
-        (Preview, Some("preview-20261103-1929"), "8.1.0-preview.dev", "preview-20261103-1929", false),
-        (Preview, Some("preview-20261103-1930"), preview, "preview-20261103-1930", false),
-        (Preview, Some("preview-fix-login"), preview, "preview-20261103-1929", false),
-        (Stable, None, preview, "v8.1.0-preview.20261103-1929", false),
-        (Stable, None, "8.1.0", "v8.1.0", true),
-        (Stable, None, "8.1.0", "v8.2.0", false),
-        (Preview, Some("preview-fix-login"), "8.1.0", "preview-fix-login", false),
-    ] {
-        assert_eq!(validate_app_release_series(series, req, latest, tag).is_ok(), ok);
-    }
+fn app_update_comparison_uses_semantic_versions_and_requires_stable_target() {
+    assert!(is_app_update_available("v0.1.9", "v0.2.0"));
+    assert!(is_app_update_available("v0.2.0-beta.1", "v0.2.0"));
+    assert!(is_app_update_available("v0.3.76-pr.584.587.1", "v0.3.76"));
+    assert!(is_app_update_available("v0.3.76-dev", "v0.3.76"));
+    assert!(!is_app_update_available("v0.2.0", "v0.2.0"));
+    assert!(!is_app_update_available("v0.2.0", "v0.1.9"));
+    assert!(!is_app_update_available("v0.2.0", "v0.2.0+repacked"));
+    assert!(!is_app_update_available("v0.1.9", "v0.2.0-rc.1"));
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -568,6 +497,15 @@ fn portable_update_manifest_validates_every_present_github_asset() {
     bad_ts.published_at = "not-a-timestamp".into();
     assert!(validate_portable_update_manifest(&bad_ts).is_err());
 
+    for bad_release_url in [
+        "https://github.com/untrusted-owner/EasyCLIProxyAPI/releases/tag/v1.2.3",
+        "https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/v9.9.9",
+    ] {
+        let mut m = portable_update_test_manifest("1.2.3");
+        m.release_url = bad_release_url.into();
+        assert!(validate_portable_update_manifest(&m).is_err());
+    }
+
     for bad_url in [
         "https://github.com.example.invalid/router-for-me/EasyCLIProxyAPI/releases/download/v1.2.3/update.zip".into(),
         format!("{APP_RELEASE_DOWNLOAD_PREFIX}v9.9.9/EasyCLIProxyAPI-v1.2.3-{display}-amd64.{suffix}"),
@@ -577,14 +515,8 @@ fn portable_update_manifest_validates_every_present_github_asset() {
         assert!(validate_portable_update_manifest(&m).is_err());
     }
 
-    let mut preview = portable_update_test_manifest("0.3.6-preview");
-    preview.release_url = "https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/preview-20261104-1623".into();
     for arch in ["amd64", "aarch64"] {
-        preview.assets.get_mut(&format!("{platform}-{arch}")).unwrap().url =
-            format!("{APP_RELEASE_DOWNLOAD_PREFIX}preview-20261104-1623/EasyCLIProxyAPI-v0.3.6-preview-{display}-{arch}.{suffix}");
-    }
-    for arch in ["amd64", "aarch64"] {
-        let mut single = preview.clone();
+        let mut single = portable_update_test_manifest("1.2.3");
         let key = format!("{platform}-{arch}");
         single.assets.retain(|name, _| name == &key);
         assert!(validate_portable_update_manifest(&single).is_ok());
@@ -597,7 +529,8 @@ fn portable_update_manifest_validates_every_present_github_asset() {
 
         let mut wrong_arch = single.clone();
         let other = if arch == "amd64" { "aarch64" } else { "amd64" };
-        wrong_arch.full_assets.as_mut().unwrap().get_mut(&key).unwrap().url = preview.assets[&format!("{platform}-{other}")].url.clone();
+        wrong_arch.full_assets.as_mut().unwrap().get_mut(&key).unwrap().url =
+            format!("{APP_RELEASE_DOWNLOAD_PREFIX}v1.2.3/EasyCLIProxyAPI-v1.2.3-{display}-{other}.{suffix}");
         assert!(validate_portable_update_manifest(&wrong_arch).is_err());
 
         single.full_assets.as_mut().unwrap().get_mut(&key).unwrap().fallback_urls = vec!["https://untrusted.example.com/package.zip".into()];
@@ -606,39 +539,26 @@ fn portable_update_manifest_validates_every_present_github_asset() {
 }
 
 #[test]
-fn preview_channel_marker_is_not_a_release_tag() {
-    assert_eq!(update_channel_tag("preview"), Some(PREVIEW_CHANNEL_MARKER.into()));
-    assert_eq!(normalize_update_channel("preview"), "preview");
-    assert_ne!(update_channel_tag("preview").as_deref(), Some("only-preview"));
-}
-
-#[test]
 fn portable_update_asset_file_name_extracts_package_name() {
     for (url, expected) in [
         ("https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v0.3.0/EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip", "EasyCLIProxyAPI-v0.3.0-Windows-amd64.zip"),
-        ("https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/preview-20261104-1623/EasyCLIProxyAPI-v0.3.6-preview-Linux-amd64.tar.gz", "EasyCLIProxyAPI-v0.3.6-preview-Linux-amd64.tar.gz"),
+        ("https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/v0.3.6/EasyCLIProxyAPI-v0.3.6-Linux-amd64.tar.gz", "EasyCLIProxyAPI-v0.3.6-Linux-amd64.tar.gz"),
     ] {
         assert_eq!(portable_update_asset_file_name(url).as_deref(), Some(expected));
     }
 }
 
 #[test]
-fn preview_url_whitelist_rejects_the_retired_rolling_tag() {
-    assert!(select_latest_preview_tag(&["preview-20261104-1623".into()]).is_some());
-    assert!(select_latest_preview_tag(&["only-preview".into()]).is_none());
-}
-
-#[test]
 fn github_token_prefers_configured_setting_over_environment() {
     let settings = serde_json::json!({ "github-token": "  configured-token  " });
-    assert_eq!(plugin_github_token(&settings, Some("env-token".into())).as_deref(), Some("configured-token"));
+    assert_eq!(ecpa_core::plugins::plugin_github_token(&settings, Some("env-token".into())).as_deref(), Some("configured-token"));
 }
 
 #[test]
 fn github_token_falls_back_to_environment_and_ignores_blanks() {
     let empty = serde_json::json!({ "github-token": "   " });
-    assert_eq!(plugin_github_token(&empty, Some("env-token".into())).as_deref(), Some("env-token"));
-    assert_eq!(plugin_github_token(&empty, None), None);
+    assert_eq!(ecpa_core::plugins::plugin_github_token(&empty, Some("env-token".into())).as_deref(), Some("env-token"));
+    assert_eq!(ecpa_core::plugins::plugin_github_token(&empty, None), None);
 }
 
 #[test]
@@ -786,7 +706,7 @@ async fn fixed_source_failure_regression(stall: bool) {
         let started = Instant::now();
         for _ in 0..2 {
             let before = requests.lock().unwrap().len();
-            let err = fetch_portable_update_manifest(&client, source.clone(), None).await.expect_err("manifest check should fail");
+            let err = fetch_portable_update_manifest(&client, source.clone()).await.expect_err("manifest check should fail");
             assert!(err.contains(&source.display_name()), "{err}");
             if stall { assert!(err.contains("timed out"), "{err}"); }
             assert_eq!(requests.lock().unwrap().len() - before, 1);
@@ -809,15 +729,6 @@ async fn fixed_source_http_504_never_contacts_another_source() { fixed_source_fa
 
 #[tokio::test]
 async fn fixed_source_timeout_never_contacts_another_source() { fixed_source_failure_regression(true).await; }
-
-#[tokio::test]
-async fn unavailable_gitcode_preview_does_not_contact_github() {
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let err = fetch_portable_update_manifest(
-        &client, VersionDownloadCandidate::builtin(VersionDownloadSource::Gitcode), Some("preview-20261104-1623"),
-    ).await.expect_err("GitCode does not provide preview releases");
-    assert!(err.contains("selected GitCode source is not available"), "{err}");
-}
 
 #[test]
 fn portable_update_state_supports_cancellation_and_snapshot_recovery() {
@@ -1053,6 +964,55 @@ fn portable_update_replacement_preserves_user_data_and_can_roll_back() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[test]
+fn portable_file_replacement_and_rollback_handle_missing_manifest() {
+    let root = agent_test_home("portable-replace-unmarked");
+    let (app_dir, work_dir) = (root.join("app"), root.join("work"));
+    let staging = work_dir.join("staging");
+    fs::create_dir_all(app_dir.join("cpa-core")).unwrap();
+    fs::create_dir_all(staging.join("cpa-core")).unwrap();
+    let new_arch = format!("CLIProxyAPI_7.2.109_{}", if cfg!(windows) { "windows_amd64.zip" } else { "linux_amd64.tar.gz" });
+    for (p, b) in [
+        (app_dir.join(PORTABLE_APP_BINARY), b"old exe".as_slice()),
+        (app_dir.join(CORE_VERSION_FILE), b"7.2.100"),
+        (staging.join(PORTABLE_APP_BINARY), b"new exe"),
+        (staging.join(PORTABLE_APP_MANIFEST_FILE), b"new manifest"),
+        (staging.join(CORE_VERSION_FILE), b"7.2.109"),
+        (staging.join("cpa-core").join(&new_arch), b"new core archive"),
+    ] {
+        fs::write(p, b).unwrap();
+    }
+    let desc = PortableUpdateDescriptor {
+        parent_pid: 1,
+        current_exe: app_dir.join(PORTABLE_APP_BINARY),
+        staged_exe: staging.join(PORTABLE_APP_BINARY),
+        current_manifest: app_dir.join(PORTABLE_APP_MANIFEST_FILE),
+        staged_manifest: staging.join(PORTABLE_APP_MANIFEST_FILE),
+        backup_exe: app_dir.join(format!(".{PORTABLE_APP_BINARY}.update-backup")),
+        backup_manifest: app_dir.join(".portable-app.json.update-backup"),
+        current_core_version: app_dir.join(CORE_VERSION_FILE),
+        staged_core_version: staging.join(CORE_VERSION_FILE),
+        backup_core_version: app_dir.join(".core-version.txt.update-backup"),
+        staged_core_archive: staging.join("cpa-core").join(&new_arch),
+        target_core_archive: app_dir.join("cpa-core").join(&new_arch),
+        install_core_archive: true,
+        ack_path: work_dir.join("update-started.ack"),
+        work_dir, target_version: "1.2.3".into(), preserve_core: false, application: None, relaunch_args: Vec::new(),
+    };
+    replace_portable_update_files(&desc).unwrap();
+    assert_eq!(fs::read(&desc.current_exe).unwrap(), b"new exe");
+    assert_eq!(fs::read(&desc.current_manifest).unwrap(), b"new manifest");
+    assert_eq!(fs::read(&desc.current_core_version).unwrap(), b"7.2.109");
+
+    restore_portable_update_backup(&desc).unwrap();
+    assert_eq!(fs::read(&desc.current_exe).unwrap(), b"old exe");
+    assert!(!desc.current_manifest.exists());
+    assert_eq!(fs::read(&desc.current_core_version).unwrap(), b"7.2.100");
+    assert!(!desc.target_core_archive.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn portable_update_tar_gz_accepts_the_complete_linux_release() {
@@ -1234,16 +1194,6 @@ fn update_runtime_ack_is_bound_to_live_gui_pid_and_target_version() {
 }
 
 #[test]
-fn timestamped_preview_versions_are_recognized() {
-    use crate::app_version_series::preview_version_stamp;
-    assert!(preview_version_stamp("v0.3.6-preview.20261106-1137").is_some());
-    assert!(preview_version_stamp("0.3.6-preview.20261106-1137").is_some());
-    for invalid in ["v0.3.6", "v0.3.6-preview-Linux-amd64", "v0.3.6-dev", "v0.3.6-preview.20261131-1137", "v0.3.6-preview.20261106-2400", "v0.3.6-preview.foo"] {
-        assert!(preview_version_stamp(invalid).is_none(), "{invalid}");
-    }
-}
-
-#[test]
 fn app_update_preservation_is_per_attempt_and_survives_download_refresh() {
     let state = AppUpdateState::default();
     state.start(CancellationToken::new()).unwrap();
@@ -1279,20 +1229,6 @@ fn macos_update_helper_has_private_process_group() {
     fs::remove_dir_all(root).unwrap();
     assert!(running && group == pid && group != parent_group);
     assert_eq!(cmd.get_args().collect::<Vec<_>>(), [std::ffi::OsStr::new("--portable-update-helper"), desc.as_os_str()]);
-}
-
-#[test]
-fn app_update_display_overrides_only_a_config_snapshot() {
-    let mut saved = GuiConfigFile::default();
-    saved.update_channel = "preview-20261109-1316".into();
-    saved.auto_update.enabled = true;
-    saved.auto_update.update_app = true;
-    for series in ["stable", "preview", "stable"] {
-        let view = app_display_config(saved.clone(), series).unwrap();
-        assert_eq!((view.update_channel.as_str(), &view.auto_update, saved.update_channel.as_str()), (series, &saved.auto_update, "preview-20261109-1316"));
-    }
-    assert!(app_display_config(saved.clone(), "preview-20261109-1316").is_err());
-    assert!(app_display_config(saved, "unknown").is_err());
 }
 
 #[test]

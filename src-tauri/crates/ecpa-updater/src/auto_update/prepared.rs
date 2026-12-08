@@ -24,9 +24,9 @@ pub(super) struct CheckedFile {
 }
 
 pub(super) fn origin(config: &GuiConfigFile, target: &str) -> String {
-    let settings = (config.selected_download_candidate().key(), &config.update_channel, &config.proxy_url);
+    let settings = (config.selected_download_candidate().key(), &config.proxy_url);
     let identity = if target == "app" {
-        serde_json::to_vec(&("app-series-v2", settings))
+        serde_json::to_vec(&("app-stable-v3", settings))
     } else {
         serde_json::to_vec(&settings)
     }

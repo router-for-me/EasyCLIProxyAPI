@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readAppVersion, validateAppVersion } from './version.mjs';
-import { isPreviewVersion } from './release-matrix.mjs';
+import { validateAppVersion } from './version.mjs';
 import { resolveReleaseNotesHistory, validateReleaseNotes } from './release-notes.mjs';
 
 export function portableUpdateManifestName(platform) {
@@ -53,20 +52,8 @@ export async function generatePortableUpdateManifest({
   const resolvedRepository = repository ?? 'router-for-me/EasyCLIProxyAPI';
   const resolvedGitcodeRepository = String(gitcodeRepository ?? '').trim();
   const normalizedRawTag = String(rawTag ?? '').trim();
-  const isOnlyPreview = normalizedRawTag === 'only-preview';
-  const isPreviewChannel = isOnlyPreview || normalizedRawTag.startsWith('preview-');
-  const tag = isPreviewChannel
-    ? normalizedRawTag
-    : (normalizedRawTag.startsWith('v') ? normalizedRawTag : `v${normalizedRawTag}`);
-  let defaultPreviewVersion;
-  if (normalizedRawTag.startsWith('preview-')) {
-    const previewSuffix = normalizedRawTag.slice('preview-'.length);
-    const base = (await readAppVersion()).replace(/[-+].*$/, '');
-    defaultPreviewVersion = previewSuffix ? `${base}-preview.${previewSuffix}` : `${base}-preview`;
-  }
-  const version = isPreviewChannel
-    ? (String(requestedVersion ?? '').trim() || defaultPreviewVersion || await readAppVersion())
-    : tag.slice(1);
+  const tag = normalizedRawTag.startsWith('v') ? normalizedRawTag : `v${normalizedRawTag}`;
+  const version = String(requestedVersion ?? '').trim() || tag.slice(1);
   const packageTag = `v${version}`;
 
   validateAppVersion(version, 'release tag');
@@ -82,10 +69,6 @@ export async function generatePortableUpdateManifest({
   }
   if (releaseNotes !== undefined) validateReleaseNotes(releaseNotes);
 
-  const isPreview = isPreviewChannel || isPreviewVersion(version);
-  if (isPreview && normalizedPlatform !== 'windows') {
-    throw new Error('Preview update manifests support Windows x64 only');
-  }
   const buildAssetEntry = async (filename) => {
     const path = join(resolvedDirectory, filename);
     const [contents, metadata] = await Promise.all([readFile(path), stat(path)]);
@@ -97,7 +80,7 @@ export async function generatePortableUpdateManifest({
       sha256: createHash('sha256').update(contents).digest('hex'),
       sizeBytes: metadata.size,
     };
-    if (resolvedGitcodeRepository && !isPreviewChannel) {
+    if (resolvedGitcodeRepository) {
       asset.fallbackUrls = [gitcodeReleaseAttachmentUrl(
         resolvedGitcodeRepository,
         tag,
@@ -108,39 +91,37 @@ export async function generatePortableUpdateManifest({
   };
 
   const assets = {};
-  for (const arch of (isPreview ? ['amd64'] : ['amd64', 'aarch64'])) {
+  for (const arch of ['amd64', 'aarch64']) {
     const filename = `EasyCLIProxyAPI-${packageTag}-${platformSpec.display}-${arch}.${platformSpec.suffix}`;
     assets[`${normalizedPlatform}-${arch}`] = await buildAssetEntry(filename);
   }
 
   let webAssets;
-  if (!isPreview) {
-    const webArchs = ['amd64', 'aarch64'];
-    const presentWebFiles = [];
-    const missingWebFiles = [];
-    for (const arch of webArchs) {
-      const filename = `EasyCLIProxyAPI-web-${packageTag}-${platformSpec.display}-${arch}.${platformSpec.webSuffix}`;
-      try {
-        const metadata = await stat(join(resolvedDirectory, filename));
-        if (metadata.isFile()) {
-          presentWebFiles.push({ arch, filename });
-        } else {
-          missingWebFiles.push(filename);
-        }
-      } catch {
+  const webArchs = ['amd64', 'aarch64'];
+  const presentWebFiles = [];
+  const missingWebFiles = [];
+  for (const arch of webArchs) {
+    const filename = `EasyCLIProxyAPI-web-${packageTag}-${platformSpec.display}-${arch}.${platformSpec.webSuffix}`;
+    try {
+      const metadata = await stat(join(resolvedDirectory, filename));
+      if (metadata.isFile()) {
+        presentWebFiles.push({ arch, filename });
+      } else {
         missingWebFiles.push(filename);
       }
+    } catch {
+      missingWebFiles.push(filename);
     }
-    if (presentWebFiles.length > 0 && missingWebFiles.length > 0) {
-      throw new Error(
-        `Incomplete headless WebUI release assets for ${normalizedPlatform}: missing ${missingWebFiles.join(', ')}`,
-      );
-    }
-    if (presentWebFiles.length === webArchs.length) {
-      webAssets = {};
-      for (const { arch, filename } of presentWebFiles) {
-        webAssets[`${normalizedPlatform}-${arch}`] = await buildAssetEntry(filename);
-      }
+  }
+  if (presentWebFiles.length > 0 && missingWebFiles.length > 0) {
+    throw new Error(
+      `Incomplete headless WebUI release assets for ${normalizedPlatform}: missing ${missingWebFiles.join(', ')}`,
+    );
+  }
+  if (presentWebFiles.length === webArchs.length) {
+    webAssets = {};
+    for (const { arch, filename } of presentWebFiles) {
+      webAssets[`${normalizedPlatform}-${arch}`] = await buildAssetEntry(filename);
     }
   }
 

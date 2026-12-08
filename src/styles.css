@@ -133,8 +133,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-size: var(--font-size-section); font-weight: var(--font-weight-semibold); box-shadow: 0 6px 16px var(--ui-accent-shadow);
 }
 .brand-logo { display: block; object-fit: cover; }
-.brand-logo-button { flex: 0 0 auto; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; cursor: pointer; }
-.brand-logo-button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 3px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .workspace { min-width: 0; height: 100%; overflow: auto; scrollbar-width: thin; overscroll-behavior-y: contain; }
 .state-pill {

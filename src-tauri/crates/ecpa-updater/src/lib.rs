@@ -1,6 +1,5 @@
 pub mod app_update;
 pub mod auto_update;
-use ecpa_core::app_version_series;
 
 pub use app_update::{
     acknowledge_update_runtime_with_probe, finalize_in_place_update_with_probe,
@@ -12,7 +11,7 @@ pub use auto_update::AutoUpdateState;
 #[cfg(target_os = "macos")]
 use ecpa_core::core_runtime::macos_app_resources_dir;
 use ecpa_core::{
-    app_user_agent, app_version, build_info, configured_gitcode_core_repository,
+    app_user_agent, app_version, configured_gitcode_core_repository,
     configured_gitcode_gui_repository,
     core_config::{aliases::open_external_url_inner, effective_agent_api_key, write_bytes_atomically},
     core_runtime::{
@@ -22,10 +21,7 @@ use ecpa_core::{
         prepare_core_for_app_update, process_executable_path, read_core_metadata,
         retry_core_operation, sha256_file, update_request_error,
     },
-    gitcode_release_attachment_url,
-    management_api::{management_authorization, management_endpoint, management_http_client},
-    normalize_custom_download_mirror_url,
-    plugins::{plugin_github_token, read_plugin_github_settings},
+    gitcode_release_attachment_url, is_semver_newer, normalize_custom_download_mirror_url,
     progress,
     runtime::{self, AppHandle},
     shared_http_client, validate_release_tag, validate_version_download_source, version_source_url,
@@ -84,6 +80,8 @@ const APP_UPDATE_MANIFEST_FILE: &str = PLATFORM_MANIFEST.0;
 const APP_UPDATE_MANIFEST_URL: &str = PLATFORM_MANIFEST.1;
 const APP_RELEASE_DOWNLOAD_PREFIX: &str =
     "https://github.com/router-for-me/EasyCLIProxyAPI/releases/download/";
+const APP_RELEASE_TAG_PREFIX: &str =
+    "https://github.com/router-for-me/EasyCLIProxyAPI/releases/tag/";
 const APP_UPDATE_PROGRESS_EVENT: &str = "app-update-progress";
 const PORTABLE_APP_MANIFEST_FILE: &str = "portable-app.json";
 
@@ -202,26 +200,19 @@ impl AppUpdateState {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateInfo {
-    current_version: Option<String>,
-    latest_series_version: Option<String>,
+    current_version: String,
     latest_version: String,
-    installed_series: Option<app_version_series::AppVersionSeries>,
-    comparison_newer: bool,
     update_available: bool,
-    install_available: bool,
     release_url: String,
     release_notes: HashMap<String, String>,
     skipped_release_notes: Vec<SkippedReleaseNotes>,
     published_at: String,
-    current_build_at: Option<String>,
-    latest_build_at: Option<String>,
     auto_update_supported: bool,
     preserve_core_supported: bool,
     download_url: Option<String>,
     download_file_name: Option<String>,
     download_size_bytes: Option<u64>,
     unsupported_reason: Option<String>,
-    update_channel: String,
 }
 
 #[derive(Clone, Serialize)]

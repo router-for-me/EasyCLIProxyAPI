@@ -1,21 +1,12 @@
-use super::app_version_series::{
-    is_preview_package, preview_display_coordinate, preview_stamp, preview_version_stamp,
-    AppVersionBaselines, AppVersionSeries,
-};
 use super::*;
 use ecpa_core::fetch_agent_models_basic as fetch_agent_models;
 
 pub(crate) const PORTABLE_UPDATE_HELPER_ACK_FILE: &str = "update-helper-started.ack";
 const PORTABLE_UPDATE_HELPER_START_TIMEOUT: Duration = Duration::from_secs(10);
-pub(crate) const PREVIEW_CHANNEL_MARKER: &str = "preview";
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(45);
 const MAX_CACHE_ENTRIES: usize = 32;
 const MAX_RELEASE_REDIRECTS: usize = 10;
 const IO_BUF_SIZE: usize = 256 * 1024;
-const GUI_RELEASES_API_URL: &str =
-    "https://api.github.com/repos/router-for-me/EasyCLIProxyAPI/releases?per_page=100";
-const GUI_RELEASES_ATOM_URL: &str =
-    "https://github.com/router-for-me/EasyCLIProxyAPI/releases.atom";
 const HEADLESS_SELF_UPDATE_DISABLED: &str =
     "In-app self-update is disabled in headless WebUI mode; update the ecpa-web binary or container image instead";
 const GITCODE_UNAVAILABLE_ERR: &str =
@@ -25,7 +16,6 @@ pub use ecpa_core::portable_update_ack_argument;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct ManifestCacheKey {
-    channel: String,
     source_key: String,
     proxy_url: String,
 }
@@ -39,12 +29,9 @@ struct CachedManifest {
 
 static MANIFEST_CACHE: LazyLock<Mutex<HashMap<ManifestCacheKey, CachedManifest>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static PREVIEW_TAGS_CACHE: LazyLock<Mutex<HashMap<(String, String), (Instant, Vec<String>)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(crate) fn invalidate_metadata_caches() {
     if let Ok(mut c) = MANIFEST_CACHE.lock() { c.clear(); }
-    if let Ok(mut c) = PREVIEW_TAGS_CACHE.lock() { c.clear(); }
 }
 
 fn release_tag_from_url(url: &str) -> &str {
@@ -318,38 +305,9 @@ pub(crate) fn open_external_url(app: crate::runtime::AppHandle, url: String) -> 
     open_external_url_inner(&app, &url)
 }
 
-pub(crate) fn local_app_version_baselines() -> AppVersionBaselines {
-    let info = crate::build_info();
-    let marker = info.release_family.is_none().then(|| {
-        read_local_portable_app_manifest().filter(|m| {
-            m.schema_version == 1
-                && matches!(m.application.as_str(), "EasyCLIProxyAPI" | "EasyCLIProxyAPI-web")
-                && portable_update_target().is_some_and(|(_, arch)| m.arch == arch)
-                && Some(m.platform.as_str()) == portable_update_platform_key()
-        })
-    }).flatten();
-    AppVersionBaselines::from_local(
-        info.release_family, info.stable_series_version, info.preview_series_version,
-        info.app_version, marker.as_ref().map(|m| m.version.as_str()),
-    )
-}
-
-fn apply_webui_version_baseline(variant: AppUpdateVariant, baselines: &mut AppVersionBaselines) {
-    let ver = crate::app_version();
-    if variant == AppUpdateVariant::WebUi
-        && baselines.stable.is_none()
-        && baselines.installed_series != Some(AppVersionSeries::Preview)
-        && AppVersionSeries::Stable.accepts(ver)
-    {
-        baselines.stable = Some(normalize_version(ver));
-        baselines.installed_series.get_or_insert(AppVersionSeries::Stable);
-    }
-}
-
 fn apply_host_update_capabilities(app: &crate::runtime::AppHandle, info: &mut AppUpdateInfo) {
     if !app.capabilities().can_self_update {
         info.auto_update_supported = false;
-        info.install_available = false;
         info.preserve_core_supported = false;
         info.download_url = None;
         info.download_file_name = None;
@@ -357,58 +315,9 @@ fn apply_host_update_capabilities(app: &crate::runtime::AppHandle, info: &mut Ap
     }
 }
 
-#[ecpa_macros::ecpa_command]
-pub(crate) fn get_app_version_baselines(app: crate::runtime::AppHandle) -> AppVersionBaselines {
-    let mut baselines = local_app_version_baselines();
-    apply_webui_version_baseline(AppUpdateVariant::from_app(&app), &mut baselines);
-    baselines
-}
-
-pub(crate) fn validate_app_release_series(
-    series: AppVersionSeries,
-    requested_preview_tag: Option<&str>,
-    latest_version: &str,
-    release_tag: &str,
-) -> Result<(), String> {
-    let ok = match requested_preview_tag {
-        Some(tag) if series == AppVersionSeries::Preview && tag == release_tag => {
-            tag.strip_prefix("preview-").and_then(preview_stamp)
-                .map_or_else(|| is_preview_package(latest_version), |s| Some(s) == preview_version_stamp(latest_version))
-        }
-        None if series == AppVersionSeries::Stable => {
-            series.accepts(latest_version) && normalize_version(release_tag) == normalize_version(latest_version)
-        }
-        _ => false,
-    };
-    ensure!(ok, "The release manifest does not match the selected application version series or tag");
-    Ok(())
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct AppUpdateAvailability {
-    pub(crate) comparison_newer: bool,
-    pub(crate) update_available: bool,
-    pub(crate) install_available: bool,
-}
-
-pub(crate) fn app_update_availability(
-    channel: &str,
-    baselines: &AppVersionBaselines,
-    package_version: &str,
-    candidate: &str,
-) -> AppUpdateAvailability {
-    let series = AppVersionSeries::for_channel(channel);
-    let is_pinned = channel.starts_with("preview-");
-    if !series.accepts(candidate) && !(is_pinned && is_preview_package(candidate)) {
-        return AppUpdateAvailability::default();
-    }
-    let comparison_newer = baselines.get(series).is_some_and(|c| series.newer(c, candidate));
-    let same_family = baselines.installed_series == Some(series);
-    let already_running = same_family && normalize_version(package_version) == normalize_version(candidate);
-    let update_available = same_family && comparison_newer && !already_running && !is_pinned;
-    let switching_family = baselines.installed_series.is_some() && !same_family;
-    let install_available = !already_running && (update_available || switching_family || is_pinned);
-    AppUpdateAvailability { comparison_newer, update_available, install_available }
+pub(crate) fn is_app_update_available(current_version: &str, latest_version: &str) -> bool {
+    semver::Version::parse(latest_version.trim().trim_start_matches('v')).is_ok_and(|v| v.pre.is_empty())
+        && is_semver_newer(current_version, latest_version)
 }
 
 #[ecpa_macros::ecpa_command]
@@ -429,39 +338,14 @@ pub(crate) async fn check_app_update(
     Ok(info)
 }
 
-pub(crate) fn app_display_config(mut config: GuiConfigFile, series: &str) -> Result<GuiConfigFile, String> {
-    ensure!(matches!(series, "stable" | "preview"), "Unsupported application version display series");
-    config.update_channel = series.to_string();
-    Ok(config)
-}
-
-#[ecpa_macros::ecpa_command]
-pub(crate) async fn check_app_version_display(
-    app: crate::runtime::AppHandle,
-    gui_config_state: crate::runtime::State<'_, GuiConfigState>,
-    series: String,
-) -> Result<AppUpdateInfo, String> {
-    let config = app_display_config(gui_config_state.snapshot()?, &series)?;
-    let (mut info, _) = resolve_app_update_for_variant(&config, AppUpdateVariant::from_app(&app)).await?;
-    apply_host_update_capabilities(&app, &mut info);
-    Ok(info)
-}
-
 pub(crate) async fn resolve_app_update_for_variant(
     config: &GuiConfigFile,
     variant: AppUpdateVariant,
 ) -> Result<(AppUpdateInfo, Option<PendingAppUpdate>), String> {
     let requested_source = config.selected_download_candidate();
     let package_version = crate::app_version();
-    let update_channel = normalize_update_channel(&config.update_channel);
-    let mut channel_tag = update_channel_tag(&update_channel);
-    validate_version_download_source(
-        &requested_source,
-        configured_gitcode_gui_repository().is_some() && channel_tag.is_none(),
-    )?;
-    let series = AppVersionSeries::for_channel(&update_channel);
+    validate_version_download_source(&requested_source, configured_gitcode_gui_repository().is_some())?;
     let cache_key = ManifestCacheKey {
-        channel: update_channel.clone(),
         source_key: requested_source.key(),
         proxy_url: config.proxy_url.clone(),
     };
@@ -472,26 +356,16 @@ pub(crate) async fn resolve_app_update_for_variant(
         (hit.manifest, hit.resolved_source)
     } else {
         let client = release_http_client(&config.proxy_url, "Failed to create version check client")?;
-        if channel_tag.as_deref() == Some(PREVIEW_CHANNEL_MARKER) {
-            let token = if requested_source.source == VersionDownloadSource::Github {
-                gui_github_token(config).await
-            } else {
-                None
-            };
-            channel_tag = Some(
-                fetch_latest_preview_tag(&client, token.as_deref(), &requested_source, &config.custom_download_mirrors, &config.proxy_url)
-                    .await
-                    .ok_or_else(|| format!(
-                        "No preview release could be resolved from {}. Check the selected source and try again.",
-                        requested_source.display_name()
-                    ))?,
-            );
-        }
         let (manifest, resolved_source) = fetch_portable_update_manifest_with_options(
-            &client, requested_source, channel_tag.as_deref(), &config.custom_download_mirrors, Some(Duration::from_secs(20)),
+            &client, requested_source, &config.custom_download_mirrors, Some(Duration::from_secs(20)),
         ).await?;
         let latest = normalize_version(&manifest.version);
-        validate_app_release_series(series, channel_tag.as_deref(), &latest, release_tag_from_url(&manifest.release_url))?;
+        let release_tag = release_tag_from_url(&manifest.release_url);
+        ensure!(
+            semver::Version::parse(latest.trim_start_matches('v')).is_ok_and(|v| v.pre.is_empty())
+                && normalize_version(release_tag) == latest,
+            "The release manifest does not match a valid stable application release"
+        );
         if let Ok(mut cache) = MANIFEST_CACHE.lock() {
             if cache.len() >= MAX_CACHE_ENTRIES {
                 cache.retain(|_, v| v.fetched_at.elapsed() < METADATA_CACHE_TTL);
@@ -505,23 +379,11 @@ pub(crate) async fn resolve_app_update_for_variant(
         (manifest, resolved_source)
     };
 
+    let current_version = normalize_version(package_version);
     let latest_version = normalize_version(&manifest.version);
-    let mut baselines = local_app_version_baselines();
-    apply_webui_version_baseline(variant, &mut baselines);
-    let current_version = baselines.get(series).map(str::to_string);
-    let AppUpdateAvailability { comparison_newer, update_available, install_available } =
-        app_update_availability(&update_channel, &baselines, package_version, &latest_version);
+    let update_available = is_app_update_available(package_version, &latest_version);
     let is_test_env = is_test_or_prerelease_version(package_version)
-        || read_local_portable_app_manifest().is_some_and(|m| normalize_version(&m.version) != normalize_version(package_version));
-    let is_preview = series == AppVersionSeries::Preview;
-    let (current_build_at, latest_build_at) = if is_preview {
-        (
-            current_version.as_deref().and_then(preview_stamp).map(|d| d.to_rfc3339()),
-            preview_version_stamp(&latest_version).map(|d| d.to_rfc3339()),
-        )
-    } else {
-        (None, None)
-    };
+        || read_local_portable_app_manifest().is_some_and(|m| normalize_version(&m.version) != current_version);
     let target = portable_update_target();
     let asset = match variant {
         AppUpdateVariant::Desktop => target.and_then(|(k, _)| manifest.full_assets.as_ref().unwrap_or(&manifest.assets).get(k)).cloned(),
@@ -530,7 +392,7 @@ pub(crate) async fn resolve_app_update_for_variant(
     let download_url = asset.as_ref().map(|v| portable_update_download_url(v, &resolved_source)).transpose()?;
     let download_file_name = download_url.as_deref().and_then(portable_update_asset_file_name);
     let download_size_bytes = asset.as_ref().map(|v| v.size_bytes);
-    let allow_unmarked_desktop = variant == AppUpdateVariant::Desktop && (is_preview || is_test_env);
+    let allow_unmarked_desktop = variant == AppUpdateVariant::Desktop && is_test_env;
     let mut manifest_error = None;
     let portable_support = target.map(|(_, arch)| match validate_local_portable_app_manifest_for_variant(arch, variant) {
         Ok(ok) => ok || allow_unmarked_desktop,
@@ -550,32 +412,24 @@ pub(crate) async fn resolve_app_update_for_variant(
     } else {
         Some("The update manifest does not include the current platform or architecture".to_string())
     };
-    let pending = (install_available && auto_update_supported).then(|| PendingAppUpdate {
+    let pending = (update_available && auto_update_supported).then(|| PendingAppUpdate {
         version: latest_version.clone(),
         asset: asset.expect("portable asset checked above"),
         arch: target.expect("portable target checked above").1.to_string(),
         variant,
     });
-    let skipped_release_notes = current_version
-        .as_deref()
-        .filter(|_| update_available && !is_preview)
-        .map(|cur| skipped_release_notes(&manifest.release_notes_history, cur, &latest_version))
+    let skipped_release_notes = update_available
+        .then(|| skipped_release_notes(&manifest.release_notes_history, &current_version, &latest_version))
         .unwrap_or_default();
-    let latest_series_version = match series {
-        AppVersionSeries::Stable => Some(latest_version.clone()),
-        AppVersionSeries::Preview => preview_display_coordinate(&latest_version),
-    };
     Ok((
         AppUpdateInfo {
-            current_version, latest_series_version, latest_version,
-            installed_series: baselines.installed_series,
-            comparison_newer, update_available, install_available,
+            current_version, latest_version, update_available,
             release_url: manifest.release_url, release_notes: manifest.release_notes,
             skipped_release_notes, published_at: manifest.published_at,
-            current_build_at, latest_build_at, auto_update_supported,
+            auto_update_supported,
             preserve_core_supported: cfg!(any(windows, target_os = "macos")),
             download_url, download_file_name, download_size_bytes,
-            unsupported_reason, update_channel,
+            unsupported_reason,
         },
         pending,
     ))
@@ -585,21 +439,19 @@ pub(crate) async fn resolve_app_update_for_variant(
 pub(crate) async fn fetch_portable_update_manifest(
     client: &reqwest::Client,
     source: VersionDownloadCandidate,
-    channel_tag: Option<&str>,
 ) -> Result<(PortableUpdateManifest, VersionDownloadCandidate), String> {
     let mirrors: Vec<String> = source.custom_url.clone().into_iter().collect();
-    fetch_portable_update_manifest_with_options(client, source, channel_tag, &mirrors, None).await
+    fetch_portable_update_manifest_with_options(client, source, &mirrors, None).await
 }
 
 async fn fetch_portable_update_manifest_with_options(
     client: &reqwest::Client,
     source: VersionDownloadCandidate,
-    channel_tag: Option<&str>,
     custom_mirrors: &[String],
     timeout: Option<Duration>,
 ) -> Result<(PortableUpdateManifest, VersionDownloadCandidate), String> {
     let gitcode_repo = configured_gitcode_gui_repository();
-    validate_version_download_source(&source, gitcode_repo.is_some() && channel_tag.is_none())?;
+    validate_version_download_source(&source, gitcode_repo.is_some())?;
     let result = match source.source {
         VersionDownloadSource::Gitcode => {
             let repo = gitcode_repo.expect("GitCode candidate requires a configured repository");
@@ -613,11 +465,7 @@ async fn fetch_portable_update_manifest_with_options(
             fetch_portable_update_manifest_url_with_options(client, &manifest_url, custom_mirrors, timeout).await
         }
         _ => {
-            let base = channel_tag.map_or_else(
-                || APP_UPDATE_MANIFEST_URL.to_string(),
-                |tag| format!("{APP_RELEASE_DOWNLOAD_PREFIX}{tag}/{APP_UPDATE_MANIFEST_FILE}"),
-            );
-            let url = version_source_url(&source, &base);
+            let url = version_source_url(&source, APP_UPDATE_MANIFEST_URL);
             fetch_portable_update_manifest_url_with_options(client, &url, custom_mirrors, timeout).await
         }
     };
@@ -662,15 +510,6 @@ fn add_metadata_headers(req: reqwest::RequestBuilder, first_hop: bool) -> reqwes
     }
 }
 
-async fn gui_github_token(config: &GuiConfigFile) -> Option<String> {
-    let response = management_http_client().ok()?
-        .get(management_endpoint(config, "config/server").ok()?)
-        .header("Authorization", management_authorization(config).ok()?)
-        .send().await.ok()?;
-    let settings = read_plugin_github_settings(response).await.ok()?;
-    plugin_github_token(&settings, std::env::var("GITHUB_TOKEN").ok())
-}
-
 fn parse_trusted_github_https_url(raw: &str, invalid_msg: &str, untrusted_msg: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| invalid_msg.to_string())?;
     ensure!(
@@ -695,8 +534,11 @@ pub(crate) fn validate_portable_update_manifest_for_repository(
     let release_url = parse_trusted_github_https_url(
         &manifest.release_url, "Invalid application update release URL", "Untrusted application update release URL",
     )?;
-    let tag = release_tag_from_url(release_url.path());
-    ensure!(tag.starts_with('v') || tag.starts_with("preview-"), "Untrusted application update release URL");
+    let expected_tag = format!("v{}", manifest.version.trim().trim_start_matches('v'));
+    ensure!(
+        release_url.as_str().trim_end_matches('/') == format!("{APP_RELEASE_TAG_PREFIX}{expected_tag}"),
+        "Untrusted application update release URL"
+    );
     let (platform, display, suffix) = portable_update_asset_platform()?;
     let desktop = AppUpdateVariant::Desktop.package_prefix();
     validate_portable_update_asset_catalog(&manifest.assets, manifest, platform, display, suffix, desktop, platform == "windows", repository)?;
@@ -801,92 +643,6 @@ pub(crate) fn portable_update_target() -> Option<(&'static str, &'static str)> {
     }
 }
 
-async fn fetch_github_release_tags(
-    client: &reqwest::Client,
-    token: Option<&str>,
-    source: &VersionDownloadCandidate,
-    custom_mirrors: &[String],
-    proxy_url: &str,
-    timeout: Duration,
-) -> Option<Vec<String>> {
-    let cache_key = (source.key(), proxy_url.to_string());
-    if let Ok(cache) = PREVIEW_TAGS_CACHE.lock() {
-        if let Some((at, tags)) = cache.get(&cache_key) {
-            if at.elapsed() < METADATA_CACHE_TTL { return Some(tags.clone()); }
-        }
-    }
-    let url = version_source_url(source, GUI_RELEASES_API_URL);
-    let bearer = token.filter(|_| source.source == VersionDownloadSource::Github);
-    let response = send_release_get(client, &url, custom_mirrors, Some(timeout), |mut req, first| {
-        req = req
-            .header(reqwest::header::USER_AGENT, "EasyCLIProxyAPI")
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-        if first { if let Some(t) = bearer { req = req.bearer_auth(t); } }
-        req
-    }).await.ok()?;
-    if !response.status().is_success() { return None; }
-    let tags: Vec<String> = response.json::<Vec<serde_json::Value>>().await.ok()?
-        .iter().filter_map(|r| r.get("tag_name")?.as_str().map(str::to_string)).collect();
-    if let Ok(mut cache) = PREVIEW_TAGS_CACHE.lock() {
-        if cache.len() >= MAX_CACHE_ENTRIES { cache.clear(); }
-        cache.insert(cache_key, (Instant::now(), tags.clone()));
-    }
-    Some(tags)
-}
-
-async fn fetch_latest_preview_tag(
-    client: &reqwest::Client,
-    token: Option<&str>,
-    source: &VersionDownloadCandidate,
-    custom_mirrors: &[String],
-    proxy_url: &str,
-) -> Option<String> {
-    if let Some(tags) = fetch_github_release_tags(client, token, source, custom_mirrors, proxy_url, Duration::from_secs(20)).await {
-        if let Some(tag) = select_latest_preview_tag(&tags) { return Some(tag); }
-    }
-    let url = version_source_url(source, GUI_RELEASES_ATOM_URL);
-    let response = send_release_get(client, &url, custom_mirrors, Some(Duration::from_secs(20)), |req, _| {
-        req.header(reqwest::header::USER_AGENT, "EasyCLIProxyAPI")
-            .header(reqwest::header::ACCEPT, "application/atom+xml,application/xml,text/xml")
-    }).await.ok()?;
-    if !response.status().is_success() { return None; }
-    let body = response.text().await.ok()?;
-    let tags: Vec<String> = body.split("<entry>").skip(1).filter_map(|entry| {
-        let path = entry.split_once("</entry>")?.0.split_once("/releases/tag/")?.1;
-        let tag = path.split(['"', '<', '?', '#']).next().unwrap_or_default().trim_matches('/');
-        (!tag.is_empty()).then(|| tag.to_string())
-    }).collect();
-    select_latest_preview_tag(&tags)
-}
-
-pub(crate) fn select_latest_preview_tag(tags: &[String]) -> Option<String> {
-    tags.iter()
-        .filter_map(|t| t.strip_prefix("preview-").and_then(preview_stamp).map(|k| (k, t)))
-        .max_by_key(|(k, _)| *k)
-        .map(|(_, t)| t.clone())
-}
-
-pub(crate) fn update_channel_tag(channel: &str) -> Option<String> {
-    let channel = channel.trim();
-    if channel.eq_ignore_ascii_case("preview") { return Some(PREVIEW_CHANNEL_MARKER.to_string()); }
-    let lower = channel.to_ascii_lowercase();
-    let rest = lower.strip_prefix("preview-")?.trim();
-    if rest.is_empty() || rest.len() > 64 || !rest.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
-        return None;
-    }
-    Some(format!("preview-{rest}"))
-}
-
-pub(crate) fn normalize_update_channel(channel: &str) -> String {
-    let channel = channel.trim();
-    if channel.is_empty() || channel.eq_ignore_ascii_case("stable") { return "stable".to_string(); }
-    match update_channel_tag(channel) {
-        Some(tag) if tag == PREVIEW_CHANNEL_MARKER => "preview".to_string(),
-        Some(tag) => tag,
-        None => "stable".to_string(),
-    }
-}
-
 pub(crate) fn portable_update_platform_key() -> Option<&'static str> {
     match env::consts::OS { "windows" => Some("windows"), "linux" => Some("linux"), "macos" => Some("darwin"), _ => None }
 }
@@ -957,7 +713,6 @@ pub(crate) async fn start_app_update(
     app: crate::runtime::AppHandle,
     state: crate::runtime::State<'_, AppUpdateState>,
     preserve_core: Option<bool>,
-    expected_channel: String,
     expected_version: String,
 ) -> Result<(), String> {
     ensure!(app.capabilities().can_self_update, HEADLESS_SELF_UPDATE_DISABLED);
@@ -975,19 +730,12 @@ pub(crate) async fn start_app_update(
         let outcome = async {
             let state = update_app.state::<AppUpdateState>();
             let config = update_app.state::<GuiConfigState>().snapshot()?;
-            let config = if matches!(expected_channel.as_str(), "stable" | "preview") {
-                app_display_config(config, &expected_channel)?
-            } else if normalize_update_channel(&config.update_channel) == expected_channel {
-                config
-            } else {
-                return Err("The selected application update channel changed. Check for updates again".into());
-            };
             let variant = AppUpdateVariant::from_app(&update_app);
             let pending = refresh_app_update_for_install(state.inner(), &token, async {
                 let (info, pending) = resolve_app_update_for_variant(&config, variant).await?;
                 ensure!(info.latest_version == expected_version, "The application update target changed. Check for updates again");
                 pending.ok_or_else(|| {
-                    if info.install_available {
+                    if info.update_available {
                         info.unsupported_reason.unwrap_or_else(|| "The current version does not support automatic updates".into())
                     } else {
                         "No application update is currently available to install. Check for updates again".into()
@@ -2070,15 +1818,17 @@ fn portable_update_core_archive_suffix() -> &'static str {
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) fn restore_portable_update_backup(descriptor: &PortableUpdateDescriptor) -> Result<(), String> {
+    ensure!(descriptor.backup_exe.is_file(), "Application update backup is incomplete; cannot roll back");
     let entries: [(&Path, &Path, &str); 3] = [
         (&descriptor.backup_exe, &descriptor.current_exe, "application version"),
         (&descriptor.backup_manifest, &descriptor.current_manifest, "portable version marker"),
         (&descriptor.backup_core_version, &descriptor.current_core_version, "kernel version file"),
     ];
-    ensure!(entries.iter().all(|(b, _, _)| b.is_file()), "Application update backup is incomplete; cannot roll back");
     for (backup, current, label) in entries {
         if current.exists() { fs::remove_file(current).map_err(|e| format!("Failed to remove new {label}: {e}"))?; }
-        fs::rename(backup, current).map_err(|e| format!("Failed to restore old {label}: {e}"))?;
+        if backup.is_file() {
+            fs::rename(backup, current).map_err(|e| format!("Failed to restore old {label}: {e}"))?;
+        }
     }
     if descriptor.install_core_archive && descriptor.target_core_archive.exists() {
         fs::remove_file(&descriptor.target_core_archive).ctx("Failed to remove new bundled kernel archive")?;
@@ -2131,18 +1881,26 @@ pub(crate) fn replace_portable_update_files_with_probe(
     if let Err(err) = staged { cleanup(); return Err(err); }
 
     for (_, _, _, _, backup) in &swaps { let _ = fs::remove_file(backup); }
+    let mut backed_up = [false; 3];
     for (i, (label, _, _, cur, backup)) in swaps.iter().enumerate() {
+        if i > 0 && !cur.exists() { continue; }
         if let Err(err) = fs::rename(cur, backup) {
-            for (_, _, _, prev_cur, prev_bk) in swaps[..i].iter().rev() { let _ = fs::rename(prev_bk, prev_cur); }
+            for (j, (_, _, _, prev_cur, prev_bk)) in swaps[..i].iter().enumerate().rev() {
+                if backed_up[j] { let _ = fs::rename(prev_bk, prev_cur); }
+            }
             cleanup();
             return Err(format!("Failed to back up old {label}: {err}"));
         }
+        backed_up[i] = true;
     }
     let replaced = (|| -> Result<(), String> {
         for (label, _, repl, cur, _) in &swaps {
             fs::rename(repl, cur).map_err(|e| format!("Failed to replace {label}: {e}"))?;
         }
         if descriptor.install_core_archive {
+            if let Some(parent) = descriptor.target_core_archive.parent() {
+                fs::create_dir_all(parent).ctx("Failed to prepare bundled kernel directory")?;
+            }
             fs::rename(&replacement_core, &descriptor.target_core_archive).ctx("Failed to install new bundled kernel archive")?;
         }
         Ok(())
@@ -2509,37 +2267,4 @@ fn cleanup_macos_update_payload(descriptor_path: &Path, d: &MacosUpdateDescripto
     let _ = fs::remove_file(portable_update_helper_ack_path(&d.work_dir));
     let _ = fs::remove_file(descriptor_path);
     let _ = fs::remove_dir(&d.work_dir);
-}
-
-#[ecpa_macros::ecpa_command]
-pub(crate) async fn list_update_channels(gui_config_state: crate::runtime::State<'_, GuiConfigState>) -> Result<Vec<String>, String> {
-    let config = gui_config_state.snapshot()?;
-    let source = config.selected_download_candidate();
-    validate_version_download_source(&source, configured_gitcode_gui_repository().is_some())?;
-    let mut channels = vec!["stable".to_string(), "preview".to_string()];
-    let selected = normalize_update_channel(&config.update_channel);
-    if !channels.contains(&selected) { channels.push(selected); }
-    if source.source == VersionDownloadSource::Gitcode { return Ok(channels); }
-    let client = release_http_client(&config.proxy_url, "Failed to create channel list client")?;
-    let token = if source.source == VersionDownloadSource::Github { gui_github_token(&config).await } else { None };
-    if let Some(tags) = fetch_github_release_tags(&client, token.as_deref(), &source, &config.custom_download_mirrors, &config.proxy_url, Duration::from_secs(15)).await {
-        channels.extend(tags.into_iter().filter(|t| t.starts_with("preview-") && update_channel_tag(t).is_some()));
-    }
-    let rank = |v: &str| match v { "stable" => 0, "preview" => 1, _ => 2 };
-    channels.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
-    channels.dedup();
-    Ok(channels)
-}
-
-#[ecpa_macros::ecpa_command]
-pub(crate) fn get_update_channel(gui_config_state: crate::runtime::State<'_, GuiConfigState>) -> Result<String, String> {
-    Ok(normalize_update_channel(&gui_config_state.snapshot()?.update_channel))
-}
-
-#[ecpa_macros::ecpa_command]
-pub(crate) fn set_update_channel(gui_config_state: crate::runtime::State<'_, GuiConfigState>, channel: String) -> Result<String, String> {
-    let channel = normalize_update_channel(&channel);
-    gui_config_state.set_update_channel(&channel)?;
-    invalidate_metadata_caches();
-    Ok(channel)
 }

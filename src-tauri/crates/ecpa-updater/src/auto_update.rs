@@ -1,6 +1,5 @@
 //! Download while running; install verified payloads only before startup services.
 mod prepared;
-use crate::app_version_series::AppVersionSeries;
 use crate::*;
 pub use ecpa_core::{
     is_semver_newer as newer, write_auto_update_settings as write_settings, AutoUpdateSettings,
@@ -124,19 +123,9 @@ fn save_attempts(attempts: &Attempts) -> Result<(), String> {
     write_bytes_atomically(&attempts_path()?, &serde_json::to_vec(attempts).map_err(|e| e.to_string())?)
 }
 
-fn automatic_app_baseline<'a>(
-    baselines: &'a crate::app_version_series::AppVersionBaselines,
-    channel: &str,
-) -> Option<&'a str> {
-    (!channel.starts_with("preview-"))
-        .then(|| baselines.installed_baseline(AppVersionSeries::for_channel(channel)))
-        .flatten()
-}
-
-fn current_version(target: &str, config: &GuiConfigFile) -> Result<Option<String>, String> {
+fn current_version(target: &str) -> Result<Option<String>, String> {
     if target == "app" {
-        let ch = normalize_update_channel(&config.update_channel);
-        Ok(automatic_app_baseline(&app_update::local_app_version_baselines(), &ch).map(str::to_string))
+        Ok(Some(normalize_version(crate::app_version())))
     } else {
         Ok(read_core_metadata(&core_install_dir()?).map(|meta| meta.version))
     }
@@ -179,10 +168,9 @@ pub(crate) fn cache_application(
     store_prepared(&prepared::capture_app(config, descriptor)?)
 }
 
-fn target_newer(config: &GuiConfigFile, target: &str, current: &str, candidate: &str) -> bool {
+fn target_newer(target: &str, current: &str, candidate: &str) -> bool {
     if target == "app" {
-        AppVersionSeries::for_channel(&normalize_update_channel(&config.update_channel))
-            .newer(current, candidate)
+        app_update::is_app_update_available(current, candidate)
     } else {
         newer(current, candidate)
     }
@@ -195,7 +183,7 @@ fn present_cache(target: &str, config: &GuiConfigFile, current: Option<&str>) ->
     };
     if let Some(cached) = cached {
         if cached.matches(config)
-            && current.is_some_and(|v| target_newer(config, target, v, &cached.version))
+            && current.is_some_and(|v| target_newer(target, v, &cached.version))
         {
             return Ok(Some(cached));
         }
@@ -237,7 +225,7 @@ pub(crate) async fn startup(app: &crate::runtime::AppHandle) -> bool {
         let result: Result<bool, String> = async {
             let config = app.state::<GuiConfigState>().snapshot()?;
             if !config.auto_update.includes(target) { return Ok(false); }
-            let current = current_version(target, &config)?;
+            let current = current_version(target)?;
             let Some(cached) = present_cache(target, &config, current.as_deref())? else { return Ok(false); };
             version.clone_from(&cached.version);
             let mut attempts = load_attempts()?;
@@ -292,16 +280,16 @@ async fn download_target(
     target: &'static str,
     version: &mut String,
 ) -> Result<Option<String>, String> {
-    let current = current_version(target, config)?;
+    let current = current_version(target)?;
     let cached_version = present_cache(target, config, current.as_deref())?.map(|p| p.version);
     let Some(current) = current.filter(|_| config.auto_update.includes(target)) else { return Ok(None); };
     let attempts = load_attempts()?;
     let source = config.selected_download_candidate();
     let should_download = |candidate: &str| -> Result<bool, String> {
-        if !target_newer(config, target, &current, candidate) { return Ok(false); }
-        let check_ver = cached_version.as_deref().filter(|c| !target_newer(config, target, c, candidate)).unwrap_or(candidate);
+        if !target_newer(target, &current, candidate) { return Ok(false); }
+        let check_ver = cached_version.as_deref().filter(|c| !target_newer(target, c, candidate)).unwrap_or(candidate);
         ensure!(!blocked(&attempts, target, check_ver), PREVIOUS_INSTALL_INCOMPLETE);
-        Ok(cached_version.as_ref().is_none_or(|c| target_newer(config, target, c, candidate)))
+        Ok(cached_version.as_ref().is_none_or(|c| target_newer(target, c, candidate)))
     };
     let state = app.state::<AutoUpdateState>();
     if target == "core" {
