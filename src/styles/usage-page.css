@@ -55,11 +55,9 @@
 }
 .usage-stat-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
 .usage-stat-card {
-  display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 10px 12px;
-  border: 1px solid var(--color-border-default); border-radius: var(--radius-md); background: var(--color-surface); min-width: 0;
+  display: flex; flex-direction: column; min-width: 0;
   transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
 }
-.usage-stat-card:hover { border-color: var(--color-border-strong); box-shadow: var(--usage-stat-card-hover-shadow); transform: translateY(-1px); }
 .usage-stat-card-label { line-height: 1.25; }
 .usage-stat-card-value { font-variant-numeric: tabular-nums; }
 .usage-trend-panel, .usage-health-panel, .usage-events-panel { display: grid; min-width: 0; min-height: 0; grid-template-rows: auto minmax(0, 1fr); padding: 16px; }
@@ -239,7 +237,7 @@
 }
 .usage-page-size-select:focus { border-color: var(--color-border-default); outline: none; }
 .usage-pagination-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.usage-column-dialog { width: min(540px, 100%); height: auto; max-height: min(680px, calc(100vh - 40px)); gap: 14px; overflow: hidden; }
+.usage-column-dialog { display: flex; flex-direction: column; width: min(540px, 100%); height: auto; max-height: min(680px, calc(100vh - 40px)); gap: 14px; overflow: hidden; }
 .usage-column-dialog-heading > div { display: flex; min-width: 0; align-items: center; gap: 9px; color: var(--color-text-secondary); }
 .usage-column-dialog-heading h2 { margin: 0; color: var(--color-text-primary); font-size: var(--font-size-dialog-title); line-height: var(--line-height-tight); }
 .usage-column-dialog-description { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-caption); line-height: 1.5; }
@@ -330,7 +328,6 @@
 .usage-result-cell > .usage-result-detail { font-family: var(--font-family-mono); }
 @media (max-width: 768px) {
   .usage-events-summary { gap: 8px; padding: 8px 12px; flex-wrap: wrap; }
-  .usage-events-summary-left, .usage-events-summary-right { width: 100%; justify-content: space-between; }
 }
 @media (max-width: 540px) {
   .usage-pagination-summary { display: none; }

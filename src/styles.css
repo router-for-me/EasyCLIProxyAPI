@@ -71,9 +71,9 @@
 .usage-events-summary-left, .usage-events-summary-right, .quota-reset-credit-summary, .agent-approval-model-actions {
   display: flex; align-items: center; flex-wrap: wrap;
 }
-.version-management-page, .version-list-item, .version-item-content, .app-version-info-section, .core-version-picker, .model-transfer-panel,
-.thinking-alias-editor-panel, .agent-client-list, .agent-config-panel, .zcode-subagent-body, .codex-catalog-order, .usage-records-page,
-.usage-filter-item, .usage-column-dialog, .usage-column-dialog-controls, .usage-data-management-result-item,
+.version-list-item, .version-item-content, .app-version-info-section, .core-version-picker, .model-transfer-panel,
+.agent-client-list, .agent-config-panel, .zcode-subagent-body, .codex-catalog-order,
+.usage-filter-item, .usage-column-dialog-controls, .usage-data-management-result-item,
 .app-dialog.usage-price-drawer-dialog, .usage-price-drawer-body, .usage-price-sync-dialog {
   display: flex; flex-direction: column;
 }
@@ -477,7 +477,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border-color: var(--agent-desktop-mapping-checked-border); box-shadow: var(--agent-desktop-mapping-checked-shadow);
 }
 .agent-model-trigger > span, .usage-error-collapse-setting > span:first-child { display: grid; min-width: 0; gap: 2px; }
-.usage-records-page { width: 100%; max-width: 100%; min-width: 0; min-height: 0; flex: 1 1 auto; overflow: hidden; }
+.usage-records-page { display: flex; flex-direction: column; width: 100%; max-width: 100%; min-width: 0; min-height: 0; flex: 1 1 auto; overflow: hidden; }
 .app-shell:has(.usage-records-page) { height: 100%; min-height: 100%; }
 .app-shell:has(.usage-records-page) .workspace { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; }
 .app-shell:has(.usage-records-page) .content { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; overflow: hidden; }
