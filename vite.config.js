@@ -88,6 +88,9 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    watch: {
+      ignored: ['**/src-tauri/target/**', '**/bin-web/**', '**/bin-work/**'],
+    },
     proxy: {
       '/api': { target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317', changeOrigin: false },
       '/v0': { target: process.env.VITE_ECPA_WEB_URL || 'http://127.0.0.1:9317', changeOrigin: false },
