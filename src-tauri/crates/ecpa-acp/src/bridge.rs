@@ -126,37 +126,145 @@ fn provider_entry(url: &str, key: &str, models: &[AcpModel], v8: bool) -> Result
     serde_norway::to_value(provider).map_err(|e| e.to_string())
 }
 
+fn is_acp_provider(value: &serde_norway::Value) -> bool {
+    value.get("name").and_then(serde_norway::Value::as_str) == Some(PROVIDER)
+}
+
+fn merge_provider_entry(
+    existing: &serde_norway::Value,
+    mut entry: serde_norway::Value,
+    v8: bool,
+) -> serde_norway::Value {
+    let (Some(old), Some(new)) = (existing.as_mapping(), entry.as_mapping_mut()) else {
+        return entry;
+    };
+    let (key_field, other_key_field) = if v8 {
+        ("keys", "api-key-entries")
+    } else {
+        ("api-key-entries", "keys")
+    };
+    let mut merged = old.clone();
+    merged.remove(serde_norway::Value::String(other_key_field.into()));
+    merged.remove(serde_norway::Value::String("proxy-url".into()));
+    if let Some(old_key) = old
+        .get(key_field)
+        .or_else(|| old.get(other_key_field))
+        .and_then(serde_norway::Value::as_sequence)
+        .and_then(|keys| keys.first())
+        .and_then(serde_norway::Value::as_mapping)
+    {
+        if let Some(new_key) = new
+            .get_mut(key_field)
+            .and_then(serde_norway::Value::as_sequence_mut)
+            .and_then(|keys| keys.first_mut())
+            .and_then(serde_norway::Value::as_mapping_mut)
+        {
+            let mut merged_key = old_key.clone();
+            for (k, v) in new_key.iter() {
+                merged_key.insert(k.clone(), v.clone());
+            }
+            *new_key = merged_key;
+        }
+    }
+    for (k, v) in new.iter() {
+        merged.insert(k.clone(), v.clone());
+    }
+    serde_norway::Value::Mapping(merged)
+}
+
 fn patch_provider(doc: &mut serde_norway::Value, entry: Option<serde_norway::Value>) -> Result<bool, String> {
     if entry.is_none() {
         let mut changed = false;
         for path in [&["openai-compatibility"][..], &["api-keys", "openai-compatibility"][..]] {
-            changed |= patch_provider_at(doc, path, None)?;
+            changed |= patch_provider_at(doc, path, None, false)?;
         }
         return Ok(changed);
     }
-    let path: &[&str] = if ecpa_core::core_config_uses_v8(doc) { &["api-keys", "openai-compatibility"] } else { &["openai-compatibility"] };
-    patch_provider_at(doc, path, entry)
+    let v8 = ecpa_core::core_config_uses_v8(doc);
+    let path: &[&str] = if v8 { &["api-keys", "openai-compatibility"] } else { &["openai-compatibility"] };
+    patch_provider_at(doc, path, entry, v8)
 }
 
-fn patch_provider_at(doc: &mut serde_norway::Value, path: &[&str], entry: Option<serde_norway::Value>) -> Result<bool, String> {
+fn patch_provider_at(
+    doc: &mut serde_norway::Value,
+    path: &[&str],
+    entry: Option<serde_norway::Value>,
+    v8: bool,
+) -> Result<bool, String> {
     let current = path.iter().try_fold(&*doc, |node, k| node.get(*k));
     let mut providers = match current {
         None | Some(serde_norway::Value::Null) => Vec::new(),
         Some(serde_norway::Value::Sequence(p)) => p.clone(),
         _ => return Err("OpenAI-compatible provider configuration must be a list".into()),
     };
-    let prev_len = providers.len();
-    providers.retain(|p| p.get("name").and_then(serde_norway::Value::as_str) != Some(PROVIDER));
     if let Some(entry) = entry {
-        providers.push(entry);
-    } else if providers.len() == prev_len {
-        return Ok(false);
+        if let Some(idx) = providers.iter().position(is_acp_provider) {
+            providers[idx] = merge_provider_entry(&providers[idx], entry, v8);
+            let mut seen = false;
+            providers.retain(|p| {
+                if !is_acp_provider(p) {
+                    return true;
+                }
+                if !seen {
+                    seen = true;
+                    return true;
+                }
+                false
+            });
+        } else {
+            providers.push(entry);
+        }
+    } else {
+        let prev_len = providers.len();
+        providers.retain(|p| !is_acp_provider(p));
+        if providers.len() == prev_len {
+            return Ok(false);
+        }
     }
     ecpa_core::set_core_yaml_path_value(doc, path, serde_norway::Value::Sequence(providers))
 }
 
-fn register(url: Option<&str>, key: &str, models: &[AcpModel]) -> Result<(), String> {
-    register_at(&ecpa_core::core_install_dir()?.join(ecpa_core::CORE_CONFIG_FILE), url, key, models)
+fn disable_provider_in_doc(doc: &mut serde_norway::Value) -> Result<bool, String> {
+    let mut changed = false;
+    for path in [&["openai-compatibility"][..], &["api-keys", "openai-compatibility"][..]] {
+        let current = path.iter().try_fold(&*doc, |node, k| node.get(*k));
+        let mut providers = match current {
+            None | Some(serde_norway::Value::Null) => continue,
+            Some(serde_norway::Value::Sequence(p)) => p.clone(),
+            _ => return Err("OpenAI-compatible provider configuration must be a list".into()),
+        };
+        if !providers.iter().any(is_acp_provider) {
+            continue;
+        }
+        for provider in &mut providers {
+            if !is_acp_provider(provider) {
+                continue;
+            }
+            if let Some(map) = provider.as_mapping_mut() {
+                map.insert(serde_norway::Value::String("disabled".into()), serde_norway::Value::Bool(true));
+                map.insert(serde_norway::Value::String("models".into()), serde_norway::Value::Sequence(Vec::new()));
+            }
+        }
+        changed |= ecpa_core::set_core_yaml_path_value(doc, path, serde_norway::Value::Sequence(providers))?;
+    }
+    Ok(changed)
+}
+
+fn disable_provider() -> Result<(), String> {
+    disable_provider_at(&ecpa_core::core_install_dir()?.join(ecpa_core::CORE_CONFIG_FILE))
+}
+
+fn disable_provider_at(config: &Path) -> Result<(), String> {
+    let _guard = ecpa_core::lock_core_config_file()?;
+    let content = match std::fs::read_to_string(config) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed to read ACP provider configuration: {e}")),
+    };
+    if let Some(updated) = ecpa_core::patch_core_yaml_document(&content, disable_provider_in_doc)? {
+        save_private_file(config, updated.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn register_at(config: &Path, url: Option<&str>, key: &str, models: &[AcpModel]) -> Result<(), String> {
@@ -253,7 +361,11 @@ async fn set_enabled(
             updated.enabled = true;
             updated.port = port;
             if let Err(error) = save_settings(profile, &updated) {
-                let rollback = register_at(config, None, "", &[]).err();
+                let rollback = if restoring {
+                    disable_provider_at(config).err()
+                } else {
+                    register_at(config, None, "", &[]).err()
+                };
                 return Err(format!("{error}{}", rollback.map(|e| format!("; rollback failed: {e}")).unwrap_or_default()));
             }
             *state.bridge.lock().map_err(|_| "ACP bridge state unavailable")? = Some(runtime);
@@ -288,11 +400,11 @@ pub async fn restore(app: ecpa_core::runtime::AppHandle) {
                     let _ = super::verify_all_acp_accounts(app.clone()).await;
                     if is_external_dispatch(&app) { return Ok(()); }
                     if !app.state::<AcpState>().has_ready_pool_account() {
-                        register(None, "", &[])?;
+                        disable_provider()?;
                         return Err(error);
                     }
                 } else {
-                    register(None, "", &[])?;
+                    disable_provider()?;
                     return Err(error);
                 }
             }
