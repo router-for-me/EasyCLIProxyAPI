@@ -12,6 +12,7 @@ use url::Url;
 
 pub(crate) const BOARD_OVERALL: &str = "overall";
 pub(crate) const BOARD_USAGE: &str = "usage";
+pub(crate) const BOARD_COST: &str = "cost";
 pub(crate) const BOARD_CACHE: &str = "cache";
 pub(crate) const BOARD_SUCCESS: &str = "success";
 pub(crate) const BOARD_TTFT: &str = "ttft";
@@ -55,7 +56,7 @@ static KNOWN_UPSTREAM_ERROR_CODES: LazyLock<HashSet<&'static str>> = LazyLock::n
 });
 
 pub(crate) fn is_valid_board(b: &str) -> bool {
-    matches!(b, BOARD_OVERALL | BOARD_USAGE | BOARD_CACHE | BOARD_SUCCESS | BOARD_TTFT)
+    matches!(b, BOARD_OVERALL | BOARD_USAGE | BOARD_COST | BOARD_CACHE | BOARD_SUCCESS | BOARD_TTFT)
 }
 pub(crate) fn is_valid_period(p: &str) -> bool {
     matches!(p, PERIOD_TODAY | PERIOD_YESTERDAY | PERIOD_WEEK | PERIOD_MONTH | PERIOD_YEAR | PERIOD_ALL)

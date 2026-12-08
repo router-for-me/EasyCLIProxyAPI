@@ -14,8 +14,10 @@ import {
   filterRankingEntries,
   formatCompactServerId,
   formatRankingCount,
+  formatRankingCurrency,
   formatRankingDuration,
   formatRankingExactCount,
+  formatRankingExactCurrency,
   formatRankingExactMetric,
   formatRankingMetric,
   isRankingBoard,
@@ -70,11 +72,14 @@ describe('ranking helpers', () => {
   test('formatRankingMetric and formatRankingExactMetric format every board metric kind', () => {
     expect(formatRankingMetric('92.45', 'points', { pointsUnit: 'pts' })).toBe('92.45 pts');
     expect(formatRankingMetric('2500000', 'count', { locale: 'en' })).toBe('2.50 M');
+    expect(formatRankingMetric('1234.56', 'currency')).toBe('$1,234.56');
+    expect(formatRankingCurrency('1250000.40')).toBe('$1.25 M');
     expect(formatRankingMetric('74.5', 'percent')).toBe('74.5%');
     expect(formatRankingMetric('1120', 'duration')).toBe('1.12 s');
 
     expect(formatRankingExactMetric('92.45', 'points', 'pts')).toBe('92.45 pts');
     expect(formatRankingExactMetric('2500000', 'count')).toBe('2,500,000');
+    expect(formatRankingExactCurrency('1250000.40')).toBe('$1,250,000.40 USD');
     expect(formatRankingExactMetric('74.5', 'percent')).toBe('74.5%');
     expect(formatRankingExactMetric('1120', 'duration')).toBe('1120 ms');
   });
@@ -127,6 +132,7 @@ describe('ranking helpers', () => {
   test('computeRankingMetricRatio handles score, BigInt usage, and inverted TTFT', () => {
     expect(computeRankingMetricRatio('85.0', 'overall', '95.0')).toBeCloseTo(0.85, 5);
     expect(computeRankingMetricRatio('500000000000000000', 'usage', '1000000000000000000')).toBeCloseTo(0.5, 3);
+    expect(computeRankingMetricRatio('50.00', 'cost', '100.00')).toBeCloseTo(0.5, 3);
     expect(computeRankingMetricRatio('400', 'ttft', '400')).toBe(1);
     expect(computeRankingMetricRatio('800', 'ttft', '400')).toBeCloseTo(0.5, 5);
     expect(computeRankingMetricRatio('40000', 'ttft', '400')).toBe(0.06);
@@ -201,6 +207,7 @@ describe('ranking helpers', () => {
 
   test('guards, badges, compact server id, and client brand registry work as expected', () => {
     expect(isRankingBoard('overall')).toBe(true);
+    expect(isRankingBoard('cost')).toBe(true);
     expect(isRankingBoard('unknown')).toBe(false);
     expect(isRankingPeriod('month')).toBe(true);
     expect(isRankingPeriod('decade')).toBe(false);

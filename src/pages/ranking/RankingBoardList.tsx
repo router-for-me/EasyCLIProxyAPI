@@ -11,16 +11,16 @@ import { RankingAvatar } from './RankingAvatar';
 import { RankingClientList } from './RankingClients';
 
 export const BOARD_LABEL_KEYS: Record<RankingBoard, MessageKey> = {
-  overall: 'ranking.boards.overall', usage: 'ranking.boards.usage', cache: 'ranking.boards.cache',
-  success: 'ranking.boards.success', ttft: 'ranking.boards.ttft',
+  usage: 'ranking.boards.usage', cost: 'ranking.boards.cost', overall: 'ranking.boards.overall',
+  cache: 'ranking.boards.cache', success: 'ranking.boards.success', ttft: 'ranking.boards.ttft',
 };
 export const BOARD_FORMULA_KEYS: Record<RankingBoard, MessageKey> = {
-  overall: 'ranking.boards.formula_overall', usage: 'ranking.boards.formula_usage', cache: 'ranking.boards.formula_cache',
-  success: 'ranking.boards.formula_success', ttft: 'ranking.boards.formula_ttft',
+  usage: 'ranking.boards.formula_usage', cost: 'ranking.boards.formula_cost', overall: 'ranking.boards.formula_overall',
+  cache: 'ranking.boards.formula_cache', success: 'ranking.boards.formula_success', ttft: 'ranking.boards.formula_ttft',
 };
 export const BOARD_METRIC_KEYS: Record<RankingBoard, MessageKey> = {
-  overall: 'ranking.boards.overall_metric', usage: 'ranking.boards.usage_metric', cache: 'ranking.boards.cache_metric',
-  success: 'ranking.boards.success_metric', ttft: 'ranking.boards.ttft_metric',
+  usage: 'ranking.boards.usage_metric', cost: 'ranking.boards.cost_metric', overall: 'ranking.boards.overall_metric',
+  cache: 'ranking.boards.cache_metric', success: 'ranking.boards.success_metric', ttft: 'ranking.boards.ttft_metric',
 };
 
 type OverallDetails = NonNullable<RankingLeaderboardEntry['details']>;
