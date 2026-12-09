@@ -10,6 +10,8 @@ import { dedupeAuthFiles, isOAuthCredentialFile } from './authFiles';
 import { authFileHealth, normalizeAuthFileCooldowns } from './authFileHealth';
 import type { CoreHealthModel } from './coreHealthCheck';
 import { isRecord, managementApi, readBoolean, readString } from './managementApi';
+import { modelMatchesRule } from './oauthModels';
+import { effectiveProviderKey, providerGroupKeys, providerKeyIsDisabled } from './providerGroups';
 
 export type HomeUsageSummary = {
   totalRequests: number;
@@ -146,16 +148,89 @@ export function reconcileHomeModels(
   return merged;
 }
 
-async function loadProviderKeys(): Promise<number> {
+async function loadProviderConfig(): Promise<unknown> {
   try {
-    return countHomeProviderKeys(await managementApi.get('/config/api-keys'));
+    return await managementApi.get('/config/api-keys');
   } catch (error) {
     const message = error instanceof Error ? error.message : error;
     // The config accessor reports an omitted optional node with this exact
     // response. Endpoint/authentication/connectivity errors stay unknown.
-    if (message === 'Management API error (404): not_found') return 0;
+    if (message === 'Management API error (404): not_found') return {};
     throw error;
   }
+}
+
+function configuredModelRoutes(payload: unknown) {
+  if (!isRecord(payload)) return [];
+  return Object.entries(payload).flatMap(([provider, groups]) => {
+    if (!Array.isArray(groups)) return [];
+    return groups.filter(isRecord).flatMap((group) => {
+      if (readBoolean(group, 'disabled')) return [];
+      const keys = providerGroupKeys(group);
+      const routes = keys.length === 0 && provider === 'openai-compatibility'
+        ? [group]
+        : keys.filter((key) => readString(key, 'api-key').trim() && !providerKeyIsDisabled(group, key))
+          .map((key) => effectiveProviderKey(group, key));
+      return routes.flatMap((route) => {
+        const exclusions = Array.isArray(route['excluded-models'])
+          ? route['excluded-models'].filter((rule): rule is string => typeof rule === 'string')
+          : [];
+        if (!Array.isArray(route.models)) return [];
+        const prefix = readString(route, 'prefix').trim();
+        return route.models.flatMap((entry) => {
+          const source = typeof entry === 'string' ? entry.trim() : isRecord(entry) ? readString(entry, 'name').trim() : '';
+          const name = (isRecord(entry) ? readString(entry, 'alias').trim() : '') || source;
+          if (!source || exclusions.some((rule) => modelMatchesRule(source, rule) || modelMatchesRule(name, rule))) return [];
+          const displayName = isRecord(entry) ? readString(entry, 'display-name', 'displayName').trim() : '';
+          return [{ name, prefix, ...(displayName ? { displayName } : {}) }];
+        });
+      });
+    });
+  });
+}
+
+async function loadHomeModels(
+  targetRevision: number | undefined,
+  credentials: Promise<unknown>,
+  providerConfig: Promise<unknown>,
+): Promise<CoreHealthModel[]> {
+  const readCatalog = (path: string, query?: Record<string, string>) =>
+    invoke<unknown>('management_request', {
+      request: { targetRevision, method: 'GET', path, query, timeoutMs: 2000 },
+    }).catch(() => null);
+
+  const [available, files, configured] = await Promise.all([
+    invoke<unknown>('get_core_models', { targetRevision }).then(normalizeHomeModels),
+    credentials.catch(() => null),
+    providerConfig.catch(() => null).then(configuredModelRoutes),
+  ]);
+  const models = new Map(available.map((model) => [model.name, model]));
+  const add = (name: string, displayName?: string) => {
+    if (name && !models.has(name)) models.set(name, { name, ...(displayName ? { displayName } : {}) });
+  };
+  const forcePrefix = configured.some((model) => model.prefix)
+    ? await readCatalog('/config/routing/force-model-prefix')
+    : false;
+  for (const { name, prefix, displayName } of configured) {
+    if (!prefix || forcePrefix === false || prefix === name) add(name, displayName);
+    if (prefix) add(`${prefix}/${name}`, displayName);
+  }
+  if (!isRecord(files) || !Array.isArray(files.files)) return [...models.values()];
+  const names = [...new Set(files.files.filter(isRecord)
+    .filter((file) => !authFileHealth(file).disabled)
+    .map((file) => readString(file, 'name').trim())
+    .filter(Boolean))];
+  for (let offset = 0; offset < names.length; offset += 6) {
+    const catalogs = await Promise.all(names.slice(offset, offset + 6)
+      .map((name) => readCatalog('/credentials/models', { name })));
+    for (const catalog of catalogs) {
+      if (!isRecord(catalog) || !Array.isArray(catalog.models)) continue;
+      for (const model of catalog.models.filter(isRecord)) {
+        add(readString(model, 'id', 'name').trim(), readString(model, 'display_name', 'displayName').trim());
+      }
+    }
+  }
+  return [...models.values()];
 }
 
 /** 按指定（或当前已保存的使用记录）时间范围查询首页用量摘要 */
@@ -172,12 +247,15 @@ export async function loadHomeOverview(
   nowMs = Date.now(),
   usageRange: UsageRangeSelection = loadUsageRangeSelection(),
 ): Promise<HomeOverviewSnapshot> {
+  const targetRevision = remoteTargetRevision();
+  const credentialFiles = coreReady ? managementApi.get('/credentials') : Promise.resolve(null);
+  const providerConfig = coreReady ? loadProviderConfig() : Promise.resolve(null);
   const [usage, credentials, providerKeys, models] = await Promise.allSettled([
     // Usage is stored locally and remains meaningful while the core is stopped.
     loadHomeUsage(nowMs, usageRange),
-    coreReady ? managementApi.get('/credentials').then(summarizeHomeCredentials) : Promise.resolve(null),
-    coreReady ? loadProviderKeys() : Promise.resolve(null),
-    coreReady ? invoke<unknown>('get_core_models', { targetRevision: remoteTargetRevision() }).then(normalizeHomeModels) : Promise.resolve(null),
+    coreReady ? credentialFiles.then(summarizeHomeCredentials) : Promise.resolve(null),
+    coreReady ? providerConfig.then(countHomeProviderKeys) : Promise.resolve(null),
+    coreReady ? loadHomeModels(targetRevision, credentialFiles, providerConfig) : Promise.resolve(null),
   ]);
   const errors: HomeOverviewSnapshot['errors'] = {};
   const result = <T>(key: HomeOverviewMetric, settled: PromiseSettledResult<T>): T | null => {
