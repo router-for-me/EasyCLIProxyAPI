@@ -17,7 +17,7 @@ import { usePrivacyMask } from '../privacy';
 import { copyTextToClipboard } from '../services/clipboard';
 import { formatCachedDate, formatCachedNumber } from '../services/intlCache';
 import { save, useRuntimeCapabilities } from '../services/platform';
-import { getUsageEvents, saveUsageEventsExport, type UsageEventPage, type UsageEventQuery, type UsageRecord } from '../services/usage';
+import { getUsageEvents, saveUsageEventsExport, usageClientIpMeaningKey, type UsageEventPage, type UsageEventQuery, type UsageRecord } from '../services/usage';
 import { formatCacheReadRate, formatGenerationSpeed, getSpeedMode, setSpeedMode, type GenerationSpeedMode } from '../services/usageMetrics';
 import { usageModelDetails } from '../services/usageModel';
 import { formatDuration, formatUsageNumber } from '../services/usageNumber';
@@ -43,12 +43,13 @@ const durationTone = (v: number | null | undefined) => (v == null || !Number.isF
 const formatTime = (v: string) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? v : formatCachedDate(getCurrentLocale(), d, TIME_OPTS); };
 const formatEventDate = (v: string) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? '' : formatCachedDate(getCurrentLocale(), d, DATE_OPTS); };
 
-type EventColumnKey = 'time' | 'model' | 'provider' | 'source' | 'key' | 'cache' | 'cost' | 'total' | 'result' | 'latency' | 'speed' | 'request';
+type EventColumnKey = 'time' | 'model' | 'provider' | 'source' | 'clientIp' | 'key' | 'cache' | 'cost' | 'total' | 'result' | 'latency' | 'speed' | 'request';
 type EventColumnDef = { key: EventColumnKey; labelKey: MessageKey; defaultWidth: number; minWidth: number; align: 'left' | 'center' | 'right' };
 
 const EVENT_COLUMNS: readonly EventColumnDef[] = ([
   ['time', 'usage.column.time', 104, 84, 'left'], ['model', 'usage.column.model', 146, 112, 'left'],
-  ['source', 'usage.column.source', 104, 92, 'left'], ['key', 'usage.column.key', 132, 100, 'left'],
+  ['source', 'usage.column.source', 104, 92, 'left'], ['clientIp', 'usage.column.clientIp', 128, 96, 'left'],
+  ['key', 'usage.column.key', 132, 100, 'left'],
   ['provider', 'usage.column.provider', 92, 84, 'left'], ['result', 'usage.column.result', 116, 80, 'left'],
   ['total', 'usage.column.tokens', 108, 96, 'left'], ['cache', 'usage.column.cache', 86, 80, 'left'],
   ['latency', 'usage.column.latency', 114, 100, 'center'], ['speed', 'usage.column.speed', 86, 72, 'left'],
@@ -237,6 +238,16 @@ function UsageEventCell({ record, columnKey, noRemarkLabel, showDate, dateLabel,
     case 'source': {
       const credentialLabel = privacy.text(record.source_display || record.provider || '—');
       return <td className="usage-td-source align-left" title={credentialLabel}><span className="usage-event-source" title={credentialLabel}>{credentialLabel}</span></td>;
+    }
+    case 'clientIp': {
+      const ip = record.recorded_client_ip ? privacy.identifier(record.recorded_client_ip) : '';
+      const kind = usageClientIpMeaningKey(record);
+      return (
+        <td className="usage-stacked-cell usage-td-client-ip align-left" title={t(kind)}>
+          <strong>{ip || '—'}</strong>
+          {ip && record.recorded_client_ip_kind !== 'peer' ? <small>{t(kind)}</small> : null}
+        </td>
+      );
     }
     case 'key': {
       const remark = privacy.text(record.api_key_remark);
@@ -653,6 +664,7 @@ function UsageEventDetailDrawer({ record, speedMode, noRemarkLabel, hasPrev, has
         ...(record.response_model ? [{ label: t('usage.model.response'), value: <code>{record.response_model}</code> }] : []),
         { label: t('usage.column.provider'), value: `${provider.name} · ${provider.access || t('usage.provider.unknownAccess')}` },
         { label: t('usage.column.source'), value: privacy.text(record.source_display || record.source || '—') },
+        { label: t('usage.column.clientIp'), value: record.recorded_client_ip ? `${privacy.identifier(record.recorded_client_ip)} · ${t(usageClientIpMeaningKey(record))}` : '—' },
         { label: t('usage.column.key'), value: `${record.api_key_display || '—'} (${privacy.text(record.api_key_remark) || noRemarkLabel})` },
         { label: t('usage.column.request'), value: <code>{record.endpoint || '—'}</code> },
         { label: t('ui.phase3.eventRequestId'), value: <code>{record.request_id || record.id || '—'}</code> },

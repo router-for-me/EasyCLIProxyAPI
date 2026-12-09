@@ -10,6 +10,11 @@ pub use reverse_proxy::{
 struct CoreReverseProxyHooks;
 
 impl ecpa_core::runtime::ReverseProxyHooks for CoreReverseProxyHooks {
+    fn active_listener(&self, app: &ecpa_core::AppHandle) -> Option<std::net::SocketAddr> {
+        let state = app.try_state::<ReverseProxyManagerState>()?.get_state().ok()?;
+        state.listening.filter(|_| state.running)?.parse().ok()
+    }
+
     fn restore(&self, app: ecpa_core::AppHandle) {
         ecpa_core::runtime::async_runtime::spawn(async move {
             let manager = app.state::<ReverseProxyManagerState>();

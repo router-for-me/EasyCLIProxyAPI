@@ -15,8 +15,15 @@ export type UsageRecord = {
   cost?: { total: number; pricing_model: string } | null;
   alias: string; reasoning_effort: string; service_tier?: string; response_service_tier?: string;
   endpoint: string; api_key_hash: string; api_key_display: string; api_key_remark: string;
+  /** Absent for older records, loopback-only listeners, or requests without a trustworthy address. */
+  recorded_client_ip?: string | null; recorded_client_ip_kind?: 'peer' | 'forwarded' | 'proxy-peer' | null;
   tokens: { input_tokens: number; output_tokens: number; reasoning_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; total_tokens: number };
 };
+/** Translation key describing what the recorded client address means. */
+export const usageClientIpMeaningKey = (record: Pick<UsageRecord, 'recorded_client_ip' | 'recorded_client_ip_kind'>) =>
+  !record.recorded_client_ip ? 'usage.clientIp.none' as const
+    : record.recorded_client_ip_kind === 'forwarded' ? 'usage.clientIp.forwarded' as const
+      : record.recorded_client_ip_kind === 'proxy-peer' ? 'usage.clientIp.proxyPeer' as const : 'usage.clientIp.peer' as const;
 export type UsageQuery = {
   start?: string; end?: string; model?: string; provider?: string; source?: string; upstream?: string;
   api_key_hash?: string; failed?: boolean; canceled?: boolean; page?: number; page_size?: number;
