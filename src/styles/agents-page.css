@@ -748,9 +748,11 @@
 .agent-save-feedback { display: grid; gap: 6px; min-width: 0; }
 .agent-save-bar .agent-save-feedback { flex: 1; }
 .agent-save-feedback small { color: var(--color-text-muted); font-size: var(--font-size-meta); line-height: var(--line-height-body); overflow-wrap: anywhere; }
-.agent-connect-block { min-width: 0; flex-wrap: wrap; align-items: center; }
-.agent-connect-block .notice-main { flex: 1 1 220px; align-items: center; }
-.agent-connect-block .notice-body { display: grid; gap: 2px; }
+.agent-connect-block { width: fit-content; max-width: 100%; min-width: 0; padding: 8px 12px; flex-wrap: wrap; align-items: center; }
+.agent-connect-block.notice-box { border-inline-start-width: 1px; }
+.agent-connect-block .notice-main { flex: 0 1 auto; align-items: center; }
+.agent-connect-block.notice-box .notice-icon { width: 18px; height: 18px; background: transparent; }
+.agent-connect-block .notice-body { display: block; }
 .agent-connect-block-models { color: var(--color-text-muted); font-size: var(--font-size-meta); }
 .agent-connect-block-actions { display: flex; flex-wrap: wrap; gap: 6px 8px; }
 .agent-connect-block-actions .compact-button { min-height: 30px; padding: 4px 10px; font-size: var(--font-size-meta); }

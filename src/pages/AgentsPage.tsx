@@ -1114,10 +1114,11 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
   const configurationErrorMessage = (setupErrorKey ? t(setupErrorKey) : configurationError) || (!nativeOauth ? modelSelectionError || (selected === 'claude-code' ? '' : modelError) : '');
   const connectBlockNoticeId = useId();
   const modelNames = useMemo(() => models.map((m) => m.name), [models]);
-  const shownBlockReason = activeSubpage === 'management' && connectApplyBlockReason === 'noPendingChanges' && connectBlockReason === null
-    ? connectApplyBlockReason : connectBlockReason;
+  const shownBlockReason = connectBlockReason;
   const shownBlockVisible = shownBlockReason !== null && !isTransientConnectBlockReason(shownBlockReason);
   const shownBlockReasonText = shownBlockVisible && shownBlockReason ? connectBlockNoticeText(shownBlockReason, t) : '';
+  const connectApplyBlockReasonText = connectApplyBlockReason !== null && !isTransientConnectBlockReason(connectApplyBlockReason)
+    ? connectBlockNoticeText(connectApplyBlockReason, t) : '';
   const connectBlockNotice = shownBlockVisible ? (
     <AgentConnectBlockNotice id={connectBlockNoticeId} reason={shownBlockReason} models={modelNames}
       canTemplate={canEnable && !nativeOauth} onTemplate={() => void openDefaultConfirmation()}
@@ -1470,7 +1471,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                       </div>
                       <button type="button" className="primary-button" onClick={applySelectedConfiguration} disabled={connectApplyDisabled}
                         style={{ height: '36px', padding: '0 14px', whiteSpace: 'nowrap' }}
-                        title={connectApplyDisabled ? shownBlockReasonText || undefined : undefined}
+                        title={connectApplyDisabled ? connectApplyBlockReasonText || undefined : undefined}
                         aria-describedby={shownBlockVisible ? connectBlockNoticeId : undefined}>
                         {busyAction === 'apply' ? <LoaderCircle size={15} className="spin" /> : null}{configurationActionLabel}
                       </button>
