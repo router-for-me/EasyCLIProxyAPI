@@ -129,6 +129,93 @@ fn pi_provider_version_update_and_package_source_helpers() {
 }
 
 #[test]
+fn pi_provider_detects_and_clears_conflicting_auth_json_and_supports_remote_origin() {
+    let home = TestHome::new("pi-auth-conflict");
+    write_file(
+        pi_provider_settings_path(&home),
+        format!(r#"{{"packages":["{PI_CLIPROXYAPI_PACKAGE}"],"defaultProvider":"{PI_CLIPROXYAPI_PROVIDER_ID}","defaultModel":"gpt-local"}}"#),
+    );
+    write_file(
+        pi_provider_config_path(&home),
+        r#"{"baseUrl":"http://127.0.0.1:8317/","apiKey":"sk-local","providerId":"cliproxyapi"}"#,
+    );
+    let auth_path = pi_provider_auth_path(&home);
+    write_file(
+        &auth_path,
+        r#"{"cliproxyapi":{"type":"oauth","access":"old-key","refresh":"{\"baseUrl\":\"https://old.example\"}","expires":9999999999999},"openai":{"type":"api_key","key":"keep-me"}}"#,
+    );
+
+    // Conflicting auth.json must mark Pi as needing update.
+    let status = inspect_pi_provider_status_with_executable(&home, 8317, "sk-local", None);
+    assert!(!status.configured);
+    assert_eq!(status.connection_state, "needs-update");
+
+    // Repair clears only the conflicting cliproxyapi entry while preserving other providers.
+    let repaired = repair_pi_provider_inner(&home, 8317, "sk-local", "gpt-local").unwrap();
+    assert_eq!(repaired.outcome, "updated");
+    let auth_after = read_json(&auth_path);
+    assert!(auth_after.get("cliproxyapi").is_none());
+    assert_eq!(auth_after["openai"]["key"], "keep-me");
+    let status_after = inspect_pi_provider_status_with_executable(&home, 8317, "sk-local", None);
+    assert!(status_after.configured);
+    assert_eq!(status_after.connection_state, "configured");
+
+    // Remote CPA origin is written and recognized via AGENT_ORIGIN scope.
+    let remote_home = TestHome::new("pi-remote-origin");
+    write_file(
+        pi_provider_settings_path(&remote_home),
+        format!(r#"{{"packages":["{PI_CLIPROXYAPI_PACKAGE}"]}}"#),
+    );
+    ecpa_core::remote_cpa::AGENT_ORIGIN.sync_scope("https://cpa.example.test".into(), || {
+        repair_pi_provider_inner(&remote_home, 443, "remote-key", "gpt-remote").unwrap();
+        let cfg = read_json(pi_provider_config_path(&remote_home));
+        assert_eq!(cfg["baseUrl"], "https://cpa.example.test");
+        assert_eq!(cfg["apiKey"], "remote-key");
+        let st = inspect_pi_provider_status_with_executable(&remote_home, 443, "remote-key", None);
+        assert!(st.configured);
+        assert_eq!(st.current_api_key.as_deref(), Some("remote-key"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_package_commands_forward_custom_agent_dir_and_preserve_error_details() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TestHome::new("pi-custom-dir-install");
+    let custom_dir = home.join("custom-pi-agent");
+    fs::create_dir_all(&custom_dir).unwrap();
+    let fake_pi = home.join("bin/pi");
+    write_file(
+        &fake_pi,
+        r#"#!/bin/sh
+if [ "$1" = "install" ]; then
+  mkdir -p "$PI_CODING_AGENT_DIR"
+  printf '{"packages":["npm:@router-for-me/pi-cliproxyapi-provider"]}\n' > "$PI_CODING_AGENT_DIR/settings.json"
+  exit 0
+fi
+if [ "$1" = "remove" ]; then
+  echo "simulated remove failure" >&2
+  exit 1
+fi
+exit 0
+"#,
+    );
+    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dirs = std::collections::HashMap::from([(PI_AGENT_ID.to_string(), path_to_string(&custom_dir))]);
+    AGENT_CONFIG_DIRECTORIES.sync_scope(dirs, || {
+        install_pi_provider_inner(&home, &fake_pi, 8317, "sk-custom", "gpt-custom", "").unwrap();
+        assert_eq!(read_json(custom_dir.join("cliproxyapi.json"))["apiKey"], "sk-custom");
+        assert_eq!(read_json(custom_dir.join("settings.json"))["defaultModel"], "gpt-custom");
+        assert!(!home.join(".pi/agent/settings.json").exists());
+
+        let err = uninstall_pi_provider_inner(&home, &fake_pi).unwrap_err();
+        assert!(err.contains("simulated remove failure"), "unexpected error: {err}");
+    });
+}
+
+#[test]
 fn agent_status_cache_and_api_key_selection() {
     let cache = AgentConfigStatusCache::default();
     cache.replace(8317, "agent-key", Vec::new()).unwrap();

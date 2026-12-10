@@ -204,7 +204,15 @@ pub(crate) async fn apply_agent_config_template(
                 &config, &home, &client, &model, oauth_configuration,
                 claude_code_model_mappings, claude_desktop_model_mappings, api_key.as_deref(),
             ).await?;
-            let result = execute_template_plan(&config, plan, &revision).await?;
+            let mut result = execute_template_plan(&config, plan, &revision).await?;
+            if client == PI_AGENT_ID {
+                let cache_path = pi_provider_models_cache_path(&home);
+                let _ = fs::remove_file(&cache_path);
+                if clear_pi_provider_auth_credential(&home, PI_CLIPROXYAPI_PROVIDER_ID)? {
+                    result.changed_files.push(path_to_string(&pi_provider_auth_path(&home)));
+                    result.outcome = "updated".into();
+                }
+            }
             app.state::<AgentConfigStatusCache>().clear()?;
             Ok(result)
         }).await
