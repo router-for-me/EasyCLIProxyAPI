@@ -255,6 +255,38 @@ describe('home overview loading', () => {
     expect((await loadHomeOverview(true)).models).toEqual(beforeCooling.models);
   });
 
+  it('treats an omitted force-model-prefix config node as false and strips redundant display names', async () => {
+    mockIPC((command, args) => {
+      if (command === 'get_usage_overview') return usage;
+      if (command === 'get_core_models') return [];
+      const request = args?.request as { path: string };
+      if (request.path === '/credentials') return { files: [{ name: 'muse.json', status: 'error', unavailable: true }] };
+      if (request.path === '/credentials/models') {
+        return { models: [
+          { id: 'oauth-model', display_name: 'oauth-model' },
+          { id: 'titled-model', display_name: 'Titled Model' },
+        ] };
+      }
+      if (request.path === '/config/routing/force-model-prefix') {
+        throw new Error('Management API error (404): not_found');
+      }
+      if (request.path === '/config/api-keys') return {
+        codex: [{
+          prefix: 'team',
+          keys: [{ 'api-key': 'provider-key', models: [{ name: 'api-model', 'display-name': 'api-model' }] }],
+        }],
+      };
+      throw new Error(`Unexpected path ${request.path}`);
+    });
+
+    expect((await loadHomeOverview(true)).models).toEqual([
+      { name: 'api-model' },
+      { name: 'team/api-model', displayName: 'api-model' },
+      { name: 'oauth-model' },
+      { name: 'titled-model', displayName: 'Titled Model' },
+    ]);
+  });
+
   it('keeps successful metrics when independent requests fail and reports failed values as unknown', async () => {
     mockIPC((command, args) => {
       if (command === 'get_usage_overview') return usage;
