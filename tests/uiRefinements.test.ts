@@ -8,6 +8,7 @@ import { EmptyState } from '../src/components/EmptyState';
 
 const readStyle = (file: string) => postcss.parse(readFileSync(resolve(import.meta.dir, '../src', file), 'utf8'));
 const refinements = readStyle('styles/ui-refinements.css');
+const componentsTokens = readStyle('styles/tokens/components.css');
 const home = readStyle('pages/HomeDashboard.css');
 const quota = readStyle('pages/QuotaPage.css');
 const pills = readStyle('components/ProviderPillStrip.css');
@@ -28,7 +29,11 @@ const declarations = (sheet: postcss.Root, selector: string, property: string, r
 
 describe('shared UI refinements', () => {
   it('paints the quota credit summary with the theme soft surface, not the fixed dark muted token', () => {
-    expect(declarations(quota, '.quota-page .quota-reset-credit-summary', 'background')).toEqual(['var(--bg-tertiary)']);
+    expect(declarations(componentsTokens, ':root', '--surface-muted-bg')).toEqual(['var(--workspace-soft-surface)']);
+    expect(declarations(componentsTokens, ':root', '--surface-muted-dialog-bg')).toEqual(['var(--workspace-soft-surface)']);
+    expect(declarations(componentsTokens, ":root[data-theme='dark']", '--surface-muted-bg')).toEqual([]);
+    expect(declarations(componentsTokens, ":root[data-theme='dark']", '--surface-muted-dialog-bg')).toEqual([]);
+    expect(declarations(quota, '.quota-page .quota-reset-credit-summary', 'padding')).toEqual(['8px 10px']);
   });
 
 
