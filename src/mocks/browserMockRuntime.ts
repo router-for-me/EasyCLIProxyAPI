@@ -539,7 +539,7 @@ const createActionResult = (payload: JsonObject) => ({
 const ERROR_SCENARIO_COMMANDS = new Set([
   'get_core_status', 'get_gui_settings', 'get_core_config_settings', 'get_extended_core_config',
   'check_app_update', 'check_latest_core',
-  'management_request', 'get_usage_overview', 'get_core_models', 'core_health_probe', 'get_agent_config_statuses',
+  'management_request', 'get_usage_overview', 'get_core_models', 'core_health_probe', 'cancel_health_probes', 'get_agent_config_statuses',
 ]);
 
 const MOCK_AGENT_SOURCES = ['claude', 'codex', 'mcode', 'opencode', 'omp', 'pi', 'copilot', 'gemini', 'antigravity', 'kimi', 'workbuddy', 'codebuddy', 'dsh', 'grokbuild', 'zcode', 'stepcode'];
@@ -1153,6 +1153,7 @@ export function createBrowserMockRuntime(
         return { ok: true, name };
       }
       case 'resolve_api_access_remarks': return asArray(payload.queries).map((q) => readString(asObject(q).providerName) || 'Browser Mock Provider');
+      case 'cancel_health_probes': return null;
       case 'provider_health_probe': return { firstTokenLatencyMs: 184, responseLatencyMs: 642 };
       case 'core_health_probe':
         if (!state.coreStatus.ready) throw new Error('Browser Mock: the core is not ready');

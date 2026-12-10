@@ -106,4 +106,29 @@ describe('CPA 内核模型健康检测', () => {
     expect(started).toHaveLength(4);
     expect(delivered).toEqual([]);
   });
+
+  it('中止时通知后端取消在途内核探测并立即结束等待', async () => {
+    const controller = new AbortController();
+    const cancelledGroups: string[] = [];
+    const probeGroups: string[] = [];
+    mockIPC((command, args) => {
+      if (command === 'cancel_health_probes') {
+        cancelledGroups.push(String(args?.probeGroup ?? ''));
+        return null;
+      }
+      probeGroups.push(String(args?.probeGroup ?? ''));
+      return new Promise(() => {});
+    });
+    const checking = checkCoreModelsHealth(
+      [{ name: 'hung-1' }, { name: 'hung-2' }],
+      undefined,
+      controller.signal,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(probeGroups).toHaveLength(2);
+    expect(probeGroups[0]).toBeTruthy();
+    controller.abort();
+    expect(await checking).toEqual([]);
+    expect(cancelledGroups).toEqual([probeGroups[0]]);
+  });
 });
