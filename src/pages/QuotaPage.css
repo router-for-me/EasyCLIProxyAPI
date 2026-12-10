@@ -51,7 +51,7 @@
 .quota-page .real-quota-row small { font-size: 11px; color: var(--text-tertiary); }
 .quota-page .real-quota-row small.is-redundant-ratio { display: none; }
 .quota-page .quota-reset-credit-summary {
-  display: flex; flex-wrap: wrap; align-items: baseline; order: 2; gap: 4px 12px; padding: 6px 0 0; font-size: 11.5px;
+  display: flex; flex-wrap: wrap; align-items: baseline; order: 2; gap: 4px 12px; padding: 8px 10px; font-size: 11.5px;
   color: var(--text-secondary);
 }
 .quota-page .quota-reset-credit-summary span { white-space: normal; overflow-wrap: anywhere; }
