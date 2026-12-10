@@ -178,7 +178,8 @@ pub mod launch_support {
         find_codex_app_installation, find_named_agent_executable_in_directories,
         find_opencode_desktop_application, find_pi_executable, find_zcode_desktop_executable,
         inspect_agent_config_and_executable, inspect_agent_config_with_executables,
-        inspect_pi_provider_status_with_executable, manual_desktop_path, pi_agent_directory,
+        inspect_pi_provider_status_for_keys, inspect_pi_provider_status_with_executable,
+        manual_desktop_path, pi_agent_directory,
         read_agent_version, resolve_codex_cli, resolve_codex_cli_in_directories,
         windows_batch_command_arguments, windows_batch_executable_argument,
     };
