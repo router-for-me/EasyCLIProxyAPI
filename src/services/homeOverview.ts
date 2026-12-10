@@ -148,14 +148,16 @@ export function reconcileHomeModels(
   return merged;
 }
 
+const isMissingConfigNode = (error: unknown): boolean =>
+  (error instanceof Error ? error.message : error) === 'Management API error (404): not_found';
+
 async function loadProviderConfig(): Promise<unknown> {
   try {
     return await managementApi.get('/config/api-keys');
   } catch (error) {
-    const message = error instanceof Error ? error.message : error;
     // The config accessor reports an omitted optional node with this exact
     // response. Endpoint/authentication/connectivity errors stay unknown.
-    if (message === 'Management API error (404): not_found') return {};
+    if (isMissingConfigNode(error)) return {};
     throw error;
   }
 }
@@ -206,10 +208,13 @@ async function loadHomeModels(
   ]);
   const models = new Map(available.map((model) => [model.name, model]));
   const add = (name: string, displayName?: string) => {
-    if (name && !models.has(name)) models.set(name, { name, ...(displayName ? { displayName } : {}) });
+    if (!name || models.has(name)) return;
+    models.set(name, { name, ...(displayName && displayName !== name ? { displayName } : {}) });
   };
   const forcePrefix = configured.some((model) => model.prefix)
-    ? await readCatalog('/config/routing/force-model-prefix')
+    ? await invoke<unknown>('management_request', {
+      request: { targetRevision, method: 'GET', path: '/config/routing/force-model-prefix', timeoutMs: 2000 },
+    }).catch((error) => (isMissingConfigNode(error) ? false : null))
     : false;
   for (const { name, prefix, displayName } of configured) {
     if (!prefix || forcePrefix === false || prefix === name) add(name, displayName);
