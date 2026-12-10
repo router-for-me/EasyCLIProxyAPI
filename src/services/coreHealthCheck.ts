@@ -1,17 +1,38 @@
 import { remoteTargetRevision } from './remoteCpa';
 import { invoke } from './platform';
-import { PROVIDER_HEALTH_CONCURRENCY, PROVIDER_HEALTH_TIMEOUT_MS, runProviderModelHealthChecks, type ProviderModelHealthResult } from './providerHealthCheck';
+import {
+  cancelHealthProbes,
+  createHealthProbeGroup,
+  PROVIDER_HEALTH_CONCURRENCY,
+  PROVIDER_HEALTH_TIMEOUT_MS,
+  raceWithAbortAndTimeout,
+  runProviderModelHealthChecks,
+  type ProviderModelHealthResult,
+} from './providerHealthCheck';
 
 export type CoreHealthModel = { name: string; displayName?: string };
 export type CoreModelHealthResult = ProviderModelHealthResult;
 
 const roundLatency = (value: number | undefined) => (Number.isFinite(value) ? Math.max(1, Math.round(value as number)) : undefined);
 
-export async function checkCoreModelHealth(model: string): Promise<CoreModelHealthResult> {
+export async function checkCoreModelHealth(
+  model: string,
+  signal?: AbortSignal,
+  probeGroup?: string,
+): Promise<CoreModelHealthResult> {
   try {
-    const res = await invoke<{ firstTokenLatencyMs?: number; responseLatencyMs: number; budgetExhausted?: boolean }>(
-      'core_health_probe',
-      { targetRevision: remoteTargetRevision(), model, timeoutMs: PROVIDER_HEALTH_TIMEOUT_MS },
+    const res = await raceWithAbortAndTimeout(
+      invoke<{ firstTokenLatencyMs?: number; responseLatencyMs: number; budgetExhausted?: boolean }>(
+        'core_health_probe',
+        {
+          targetRevision: remoteTargetRevision(),
+          model,
+          timeoutMs: PROVIDER_HEALTH_TIMEOUT_MS,
+          ...(probeGroup ? { probeGroup } : {}),
+        },
+      ),
+      PROVIDER_HEALTH_TIMEOUT_MS,
+      signal,
     );
     return {
       model,
@@ -31,16 +52,26 @@ export async function checkCoreModelHealth(model: string): Promise<CoreModelHeal
   }
 }
 
-export function checkCoreModelsHealth(
+export async function checkCoreModelsHealth(
   models: CoreHealthModel[], onModelChecked?: (result: CoreModelHealthResult) => void,
   signal?: AbortSignal, onModelStarted?: (model: CoreHealthModel) => void,
 ): Promise<CoreModelHealthResult[]> {
   const unique = Array.from(new Map(models.filter((m) => m.name.trim()).map((m) => [m.name, m])).values());
-  return runProviderModelHealthChecks(
-    unique,
-    async (model) => { onModelStarted?.(model); return checkCoreModelHealth(model.name); },
-    onModelChecked,
-    PROVIDER_HEALTH_CONCURRENCY,
-    signal,
-  );
+  const probeGroup = signal ? createHealthProbeGroup() : undefined;
+  const onAbort = probeGroup ? () => cancelHealthProbes(probeGroup) : undefined;
+  if (onAbort && signal) {
+    if (signal.aborted) { onAbort(); return []; }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    return await runProviderModelHealthChecks(
+      unique,
+      async (model) => { onModelStarted?.(model); return checkCoreModelHealth(model.name, signal, probeGroup); },
+      onModelChecked,
+      PROVIDER_HEALTH_CONCURRENCY,
+      signal,
+    );
+  } finally {
+    if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+  }
 }

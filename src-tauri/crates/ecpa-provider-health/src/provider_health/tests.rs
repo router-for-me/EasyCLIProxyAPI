@@ -355,3 +355,223 @@ fn bench_sse_scanner_vs_full_rescan_speedup() {
         "Expected SseStreamScanner >10x speedup over O(C^2) full rescan, got {speedup:.1}x"
     );
 }
+
+#[tokio::test]
+async fn health_probe_times_out_when_stream_stalls_after_headers() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0u8; 2048];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    });
+
+    let started = Instant::now();
+    let error = probe_core_model(&probe_config(port), "stalled-stream", Some(1_000))
+        .await
+        .err()
+        .unwrap();
+    server.abort();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "stalled SSE stream should time out promptly, took {:?}",
+        started.elapsed()
+    );
+    let lower = error.to_ascii_lowercase();
+    assert!(
+        lower.contains("timed out") || lower.contains("timeout"),
+        "expected timeout error, got: {error}"
+    );
+}
+
+#[tokio::test]
+async fn health_probe_cancels_in_flight_stalled_stream_and_releases_slot() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted_tx, mut accepted_rx) = tokio::sync::mpsc::channel::<()>(4);
+    let server = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let tx = accepted_tx.clone();
+            sockets.push(tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await;
+                let _ = tx.send(()).await;
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }));
+        }
+    });
+
+    let group = format!("test-cancel-group-{}", std::process::id());
+    let cfg = probe_config(port);
+    let mut handles = Vec::new();
+    for i in 0..2 {
+        let cfg = cfg.clone();
+        let group = group.clone();
+        handles.push(tokio::spawn(async move {
+            probe_core_model_with_group(&cfg, &format!("stalled-{i}"), Some(15_000), Some(group))
+                .await
+        }));
+    }
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(3), accepted_rx.recv())
+            .await
+            .expect("stalled probe did not connect in time")
+            .unwrap();
+    }
+
+    let cancel_start = Instant::now();
+    cancel_health_probes(group.clone()).unwrap();
+    for handle in handles {
+        let err = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("cancelled probe did not exit promptly")
+            .unwrap()
+            .err()
+            .unwrap();
+        assert!(err.contains("cancelled"), "unexpected error: {err}");
+    }
+    assert!(
+        cancel_start.elapsed() < Duration::from_secs(2),
+        "cancellation took too long: {:?}",
+        cancel_start.elapsed()
+    );
+    server.abort();
+
+    // Verify slots were released and a follow-up probe succeeds immediately.
+    let (ok_port, ok_server) = mock_core_response(
+        "200 OK",
+        "text/event-stream",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
+        "",
+    )
+    .await;
+    let res = tokio::time::timeout(
+        Duration::from_secs(2),
+        probe_core_model(&probe_config(ok_port), "recovered-model", Some(2_000)),
+    )
+    .await
+    .expect("follow-up probe blocked on semaphore")
+    .unwrap();
+    assert!(res.first_token_latency_ms.is_some());
+    ok_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn health_probe_truncates_large_html_error_body() {
+    let huge_html = format!(
+        "<!DOCTYPE html>\n<html>\n<body>\n{}\n</body>\n</html>",
+        "Bad Gateway ".repeat(3_000)
+    );
+    let (port, server) = mock_core_response("502 Bad Gateway", "text/html", &huge_html, "").await;
+    let error = probe_core_model(&probe_config(port), "broken-upstream", Some(2_000))
+        .await
+        .err()
+        .unwrap();
+    let _ = server.await;
+    assert!(error.starts_with("Upstream returned HTTP 502: <!DOCTYPE html>"));
+    assert!(
+        error.chars().count() <= 300,
+        "error snippet should be bounded, got {} chars",
+        error.chars().count()
+    );
+    assert!(!error.contains('\n'), "error snippet should collapse newlines");
+}
+
+#[tokio::test]
+async fn health_probe_persists_usage_asynchronously_without_blocking_probe_return() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    struct SlowUsageHooks {
+        persisted: Arc<AtomicBool>,
+    }
+
+    impl ecpa_core::runtime::UsageHooks for SlowUsageHooks {
+        fn persist_local_usage_event(
+            &self,
+            _app: &ecpa_core::runtime::AppHandle,
+            _source: &str,
+            _event: serde_json::Value,
+        ) -> Result<(), String> {
+            std::thread::sleep(Duration::from_millis(450));
+            self.persisted.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    struct DummyHost;
+    impl ecpa_core::runtime::HostPlatform for DummyHost {
+        fn capabilities(&self) -> ecpa_core::runtime::RuntimeCapabilities {
+            ecpa_core::runtime::RuntimeCapabilities::webui(String::new())
+        }
+        fn exit(&self, _code: i32) {}
+        fn request_restart(&self) {}
+        fn app_data_dir(&self) -> Result<std::path::PathBuf, String> {
+            Err("unused".into())
+        }
+        fn is_ui_active(&self) -> bool {
+            false
+        }
+    }
+
+    let persisted = Arc::new(AtomicBool::new(false));
+    let app = ecpa_core::runtime::AppHandle::new(Arc::new(DummyHost));
+    app.manage(ecpa_core::runtime::RegisteredUsageHooks(Arc::new(SlowUsageHooks {
+        persisted: Arc::clone(&persisted),
+    })));
+
+    let (port, server) = mock_core_response(
+        "200 OK",
+        "text/event-stream",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\n",
+        "",
+    )
+    .await;
+    let request = ProviderHealthProbeRequest {
+        url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
+        header: HashMap::from([("Content-Type".to_string(), "application/json".to_string())]),
+        data: "{}".to_string(),
+        protocol: "openai-chat".to_string(),
+        source_provider: None,
+        proxy_url: None,
+        timeout_ms: Some(2_000),
+        model: "fast-model".to_string(),
+        source: String::new(),
+        auth_index: String::new(),
+        probe_group: None,
+    };
+    let client = reqwest::Client::builder().build().unwrap();
+    let res = execute_health_probe(Some(&app), client, request).await.unwrap();
+    server.await.unwrap();
+    assert!(res.first_token_latency_ms.is_some());
+    assert!(
+        res.response_latency_ms < 250,
+        "probe latency should exclude slow SQLite persistence, got {}ms",
+        res.response_latency_ms
+    );
+    assert!(
+        !persisted.load(Ordering::Acquire),
+        "probe should return before the 450ms background usage persistence completes"
+    );
+
+    let wait_deadline = Instant::now() + Duration::from_secs(3);
+    while !persisted.load(Ordering::Acquire) && Instant::now() < wait_deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        persisted.load(Ordering::Acquire),
+        "background usage writer should still persist the record"
+    );
+}

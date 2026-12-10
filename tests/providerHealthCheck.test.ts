@@ -3,6 +3,7 @@ import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import {
   buildProviderHealthProbe,
   checkProviderModelHealth,
+  checkProviderModelsHealth,
   mergeProviderHealthModels,
   primaryProviderHealthCredential,
   runProviderModelHealthChecks,
@@ -29,6 +30,51 @@ describe('API 接入健康检测', () => {
       }, 'aistudio/gemini-4-hydrogen')).toEqual({
         model: 'aistudio/gemini-4-hydrogen', status: 'budget-exhausted', success: false,
         budgetExhausted: true, responseLatencyMs: 2300,
+      });
+    });
+
+    it('cancels backend probe group and resolves immediately when aborted during hung IPC', async () => {
+      const cancelledGroups: string[] = [];
+      const seenGroups: string[] = [];
+      mockIPC((command, args) => {
+        if (command === 'cancel_health_probes') {
+          cancelledGroups.push(String((args as { probeGroup?: string })?.probeGroup ?? ''));
+          return null;
+        }
+        seenGroups.push(String(((args as { request?: { probeGroup?: string } })?.request?.probeGroup) ?? ''));
+        return new Promise(() => {});
+      });
+
+      const controller = new AbortController();
+      const checking = checkProviderModelsHealth(
+        { provider: 'openai', baseUrl: 'http://127.0.0.1:8317/v1', apiKeys: ['test-key'] },
+        [{ name: 'model-a' }, { name: 'model-b' }],
+        undefined,
+        2,
+        controller.signal,
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(seenGroups).toHaveLength(2);
+      expect(seenGroups[0]).toBeTruthy();
+      expect(seenGroups[0]).toBe(seenGroups[1]);
+
+      controller.abort();
+      expect(await checking).toEqual([]);
+      expect(cancelledGroups).toEqual([seenGroups[0]]);
+    });
+
+    it('times out on the client if IPC never settles', async () => {
+      mockIPC(() => new Promise(() => {}));
+      const result = await checkProviderModelHealth(
+        { provider: 'openai', baseUrl: 'http://127.0.0.1:8317/v1', apiKeys: ['test-key'], timeoutMs: 50 },
+        'hung-model',
+      );
+      expect(result).toMatchObject({
+        model: 'hung-model',
+        status: 'failed',
+        success: false,
+        timedOut: true,
       });
     });
   });

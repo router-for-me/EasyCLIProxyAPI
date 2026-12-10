@@ -108,7 +108,7 @@ ecpa_core::runtime::rpc_routes! {
             import_vertex_credential, start_oauth_login, get_oauth_status, submit_oauth_callback,
             management_request, upload_auth_file, prepare_management_request, cancel_management_request,
         ],
-        ecpa_provider_health::provider_health => [get_core_models, core_health_probe],
+        ecpa_provider_health::provider_health => [get_core_models, core_health_probe, cancel_health_probes],
         ecpa_core::plugins => [get_plugin_support],
         ecpa_account_switch => [
             account_switch_get_catalog, account_switch_list_accounts, account_switch_inspect_platform,

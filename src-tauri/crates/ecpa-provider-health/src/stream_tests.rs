@@ -368,6 +368,7 @@ fn interactions_probe_request(url: String) -> crate::provider_health::ProviderHe
         auth_index: String::new(),
         proxy_url: None,
         timeout_ms: Some(5_000),
+        probe_group: None,
     }
 }
 

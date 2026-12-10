@@ -123,20 +123,102 @@ export function buildProviderHealthProbe(
   };
 }
 
+const PROBE_ABORTED_ERROR = 'Health check cancelled';
+let probeGroupSeq = 0;
+
+export const createHealthProbeGroup = (): string =>
+  `health-${Date.now().toString(36)}-${++probeGroupSeq}`;
+
+export const cancelHealthProbes = (probeGroup?: string): void => {
+  if (!probeGroup) return;
+  void invoke('cancel_health_probes', { probeGroup }).catch(() => undefined);
+};
+
+export function raceWithAbortAndTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new Error(PROBE_ABORTED_ERROR));
+  const boundedTimeout = Math.max(50, Math.floor(Number.isFinite(timeoutMs) ? timeoutMs : PROVIDER_HEALTH_TIMEOUT_MS));
+  const graceMs = Math.min(5_000, Math.max(50, boundedTimeout));
+  const deadlineMs = boundedTimeout + graceMs;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onAbort = () => finish(() => reject(new Error(PROBE_ABORTED_ERROR)));
+    const timer = setTimeout(
+      () => finish(() => reject(new Error('Health check request timed out'))),
+      deadlineMs,
+    );
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    );
+  });
+}
+
+function waitOrAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (!signal) return promise.then((value) => ({ aborted: false, value }));
+  if (signal.aborted) return Promise.resolve({ aborted: true });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ aborted: true });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve({ aborted: false, value });
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function checkProviderHealthProbe(
   provider: ModelProvider, baseUrl: string, model: string, apiKey: string, authIndex = '',
   customHeaders: Record<string, string> = {}, timeoutMs = PROVIDER_HEALTH_TIMEOUT_MS, proxyUrl?: string,
+  signal?: AbortSignal, probeGroup?: string,
 ): Promise<ProviderHealthProbeResult> {
   try {
     const probe = buildProviderHealthProbe(provider, baseUrl, model, apiKey, authIndex, customHeaders);
     if (Object.values(probe.header).some((v) => v.includes('$TOKEN$'))) return { success: false, errorCode: 'missing-direct-key' };
-    const res = await invoke<{ firstTokenLatencyMs?: number; responseLatencyMs: number; budgetExhausted?: boolean }>('provider_health_probe', {
-      request: {
-        ...(['interactions', 'vertex', 'xai', 'meta'].includes(provider) ? { sourceProvider: provider } : {}),
-        protocol: probe.protocol, timeoutMs, data: probe.data, header: probe.header, url: probe.url,
-        model: probe.model, source: probe.source, authIndex: probe.authIndex, proxyUrl: proxyUrl?.trim() || undefined,
-      },
-    });
+    const res = await raceWithAbortAndTimeout(
+      invoke<{ firstTokenLatencyMs?: number; responseLatencyMs: number; budgetExhausted?: boolean }>('provider_health_probe', {
+        request: {
+          ...(['interactions', 'vertex', 'xai', 'meta'].includes(provider) ? { sourceProvider: provider } : {}),
+          ...(probeGroup ? { probeGroup } : {}),
+          protocol: probe.protocol, timeoutMs, data: probe.data, header: probe.header, url: probe.url,
+          model: probe.model, source: probe.source, authIndex: probe.authIndex, proxyUrl: proxyUrl?.trim() || undefined,
+        },
+      }),
+      timeoutMs,
+      signal,
+    );
     const firstTokenLatencyMs = Number.isFinite(res.firstTokenLatencyMs) ? Math.max(1, Math.round(res.firstTokenLatencyMs as number)) : undefined;
     const responseLatencyMs = Number.isFinite(res.responseLatencyMs) ? Math.max(1, Math.round(res.responseLatencyMs)) : firstTokenLatencyMs;
     return {
@@ -151,10 +233,15 @@ export async function checkProviderHealthProbe(
   }
 }
 
-export async function checkProviderModelHealth(options: ProviderHealthCheckOptions, model: string): Promise<ProviderModelHealthResult> {
+export async function checkProviderModelHealth(
+  options: ProviderHealthCheckOptions,
+  model: string,
+  signal?: AbortSignal,
+  probeGroup?: string,
+): Promise<ProviderModelHealthResult> {
   const result = await checkProviderHealthProbe(
     options.provider, options.baseUrl, model, primaryProviderHealthCredential(options.apiKeys),
-    options.authIndex, options.customHeaders, options.timeoutMs, options.proxyUrl,
+    options.authIndex, options.customHeaders, options.timeoutMs, options.proxyUrl, signal, probeGroup,
   );
   return { ...result, model, status: result.budgetExhausted ? 'budget-exhausted' : result.success ? 'healthy' : 'failed' };
 }
@@ -166,6 +253,7 @@ export async function runProviderModelHealthChecks(
   concurrency = PROVIDER_HEALTH_CONCURRENCY,
   signal?: AbortSignal,
 ): Promise<ProviderModelHealthResult[]> {
+  if (signal?.aborted) return [];
   const results: ProviderModelHealthResult[] = new Array(models.length);
   let nextIndex = 0;
   const workerCount = Math.min(models.length, Math.max(1, Math.floor(concurrency)));
@@ -174,17 +262,36 @@ export async function runProviderModelHealthChecks(
       const i = nextIndex++;
       const model = models[i];
       if (!model) continue;
-      const result = await checkModel(model, i);
-      if (signal?.aborted) break;
-      results[i] = result;
-      onModelChecked?.(result, i);
+      const settled = await waitOrAbort(checkModel(model, i), signal);
+      if (settled.aborted || signal?.aborted) break;
+      results[i] = settled.value;
+      onModelChecked?.(settled.value, i);
     }
   }));
   return results.filter((r) => r !== undefined);
 }
 
-export const checkProviderModelsHealth = (
+export async function checkProviderModelsHealth(
   options: ProviderHealthCheckOptions, models: ModelOption[],
   onModelChecked?: (result: ProviderModelHealthResult, index: number) => void,
-  concurrency = PROVIDER_HEALTH_CONCURRENCY, signal?: AbortSignal,
-) => runProviderModelHealthChecks(models, (m) => checkProviderModelHealth(options, m.name), onModelChecked, concurrency, signal);
+  concurrency = PROVIDER_HEALTH_CONCURRENCY, signal?: AbortSignal, probeGroup?: string,
+): Promise<ProviderModelHealthResult[]> {
+  const ownsGroup = Boolean(signal && !probeGroup);
+  const activeGroup = probeGroup || (signal ? createHealthProbeGroup() : undefined);
+  const onAbort = ownsGroup && activeGroup ? () => cancelHealthProbes(activeGroup) : undefined;
+  if (onAbort && signal) {
+    if (signal.aborted) { onAbort(); return []; }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    return await runProviderModelHealthChecks(
+      models,
+      (m) => checkProviderModelHealth(options, m.name, signal, activeGroup),
+      onModelChecked,
+      concurrency,
+      signal,
+    );
+  } finally {
+    if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+  }
+}

@@ -34,7 +34,7 @@ import { DEEPSEEK_BASE_URL, fetchModels, mergeModelOptions, modelSearchText, mod
 import { modelMatchesRule } from '../services/oauthModels';
 import { appendProviderEntry, locateProviderEntry, providerEntries, removeProviderEntry, reorderProviderEntries, updateProviderEntry, type ProviderEntrySource } from '../services/providerEntries';
 import { cleanProviderGroup, deepEqual, effectiveProviderKey, providerGroupIdentity, providerGroupKeys, providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey, validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft } from '../services/providerGroups';
-import { checkProviderModelHealth, checkProviderModelsHealth, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
+import { cancelHealthProbes, checkProviderModelHealth, checkProviderModelsHealth, createHealthProbeGroup, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
 import { normalizeProviderModels } from '../services/providerModels';
 import { normalizeProviderProxyUrl } from '../services/providerProxy';
 import { isZaiCodingPlanRecord, ZAI_CODING_PLAN_BASE_URL } from '../services/zaiQuota';
@@ -1009,6 +1009,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
   const [checkingAll, setCheckingAll] = useState(false);
   const [modelEnabled, setModelEnabled] = useState<Record<string, boolean>>({});
   const controllerRef = useRef<AbortController | null>(null);
+  const probeGroupRef = useRef('');
 
   const healthProvider = row.category === 'deepseek' ? 'deepseek' : providerModelType(row.section, row.record);
   const healthHeaders = useMemo(() => providerHeadersFromRecord(row.record), [row.record]);
@@ -1028,14 +1029,16 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
 
   useEffect(() => {
     const controller = new AbortController();
+    const probeGroup = createHealthProbeGroup();
     controllerRef.current = controller;
+    probeGroupRef.current = probeGroup;
     let disposed = false;
     setModelLoading(true); setModelError('');
     void fetchModels(healthOptions.provider, healthOptions.baseUrl, healthOptions.apiKeys.find((k) => k.trim()) ?? '', healthOptions.authIndex, healthOptions.customHeaders, healthOptions.timeoutMs, healthOptions.proxyUrl)
       .then((discovered) => { if (!disposed) setModels(mergeProviderHealthModels(discovered, configuredModelsRef.current)); })
       .catch((err) => { if (!disposed) setModelError(String(err).replace(/^Error:\s*/i, '')); })
       .finally(() => { if (!disposed) setModelLoading(false); });
-    return () => { disposed = true; controller.abort(); };
+    return () => { disposed = true; controller.abort(); cancelHealthProbes(probeGroup); };
   }, [configuredModelsKey, healthOptions, selectedKeyIdx]);
 
   const visibleModels = useMemo(() => { const q = search.trim().toLowerCase(); return q ? models.filter((m) => modelSearchText(m).includes(q)) : models; }, [models, search]);
@@ -1054,17 +1057,29 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
   const saveResult = (res: ProviderModelHealthResult) => setResults((cur) => ({ ...cur, [res.model.toLowerCase()]: res }));
   const checkOneModel = async (model: ModelOption) => {
     const signal = controllerRef.current?.signal;
+    const probeGroup = probeGroupRef.current;
     if (!signal || signal.aborted) return;
     setResults((cur) => ({ ...cur, [model.name.toLowerCase()]: { status: 'checking' } }));
-    const res = await checkProviderModelHealth(healthOptions, model.name);
-    if (!signal.aborted) saveResult(res);
+    try {
+      const res = await checkProviderModelHealth(healthOptions, model.name, signal, probeGroup);
+      if (!signal.aborted) saveResult(res);
+    } catch (error) {
+      if (!signal.aborted) {
+        const message = error instanceof Error ? error.message.trim() || error.name : String(error).replace(/^Error:\s*/i, '').trim();
+        saveResult({
+          model: model.name, status: 'failed', success: false,
+          error: message, timedOut: /timed?\s*out|timeout|deadline has elapsed|超时/i.test(message),
+        });
+      }
+    }
   };
   const checkAllModels = async () => {
     const signal = controllerRef.current?.signal;
+    const probeGroup = probeGroupRef.current;
     if (!models.length || checkingAll || !signal || signal.aborted) return;
     setCheckingAll(true);
     setResults(Object.fromEntries(models.map((m) => [m.name.toLowerCase(), { status: 'checking' } satisfies ProviderModelHealthState])));
-    try { await checkProviderModelsHealth(healthOptions, models, saveResult, undefined, signal); } finally { if (!signal.aborted) setCheckingAll(false); }
+    try { await checkProviderModelsHealth(healthOptions, models, saveResult, undefined, signal, probeGroup); } finally { if (!signal.aborted) setCheckingAll(false); }
   };
   const statusLabel = (state: ProviderModelHealthState | undefined) =>
     !state ? t('apiAccess.health.notChecked') : state.status === 'checking' ? t('apiAccess.health.checking') : state.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhausted') : t(state.status === 'healthy' ? 'apiAccess.health.healthy' : 'apiAccess.health.failed');

@@ -5,17 +5,171 @@ use ecpa_core::{
     app_user_agent, effective_agent_api_key, extract_model_catalog_entries,
     fetch_agent_model_payload, format_reqwest_error, is_loopback_host,
     managed_core_loopback_origin, managed_core_tls_enabled, shared_http_client,
-    validate_agent_model, GuiConfigFile, GuiConfigState,
+    truncate_for_error, validate_agent_model, GuiConfigFile, GuiConfigState,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    sync::{LazyLock, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 const MAX_PROVIDER_HEALTH_STREAM_BYTES: usize = 256 * 1024;
+const MAX_PROVIDER_HEALTH_ERROR_BYTES: usize = 4 * 1024;
+const MAX_PROBE_GROUP_LEN: usize = 128;
+const MAX_PROBE_GROUPS: usize = 256;
+const CANCELLED_PROBE_GROUP_TTL: Duration = Duration::from_secs(60);
+const HEALTH_USAGE_QUEUE_CAPACITY: usize = 64;
+
 static PROVIDER_HEALTH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+struct ProbeGroupEntry {
+    tx: tokio::sync::watch::Sender<bool>,
+    active: usize,
+    cancelled_at: Option<Instant>,
+}
+
+static HEALTH_PROBE_GROUPS: LazyLock<Mutex<HashMap<String, ProbeGroupEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct ProbeGroupGuard(String);
+
+impl Drop for ProbeGroupGuard {
+    fn drop(&mut self) {
+        if let Ok(mut groups) = HEALTH_PROBE_GROUPS.lock() {
+            if let Some(entry) = groups.get_mut(&self.0) {
+                entry.active = entry.active.saturating_sub(1);
+                if entry.active == 0 && entry.cancelled_at.is_none() {
+                    groups.remove(&self.0);
+                }
+            }
+        }
+    }
+}
+
+fn prune_probe_groups(groups: &mut HashMap<String, ProbeGroupEntry>) {
+    groups.retain(|_, entry| {
+        entry.active > 0
+            || entry
+                .cancelled_at
+                .is_some_and(|at| at.elapsed() < CANCELLED_PROBE_GROUP_TTL)
+    });
+    if groups.len() >= MAX_PROBE_GROUPS {
+        groups.retain(|_, entry| entry.active > 0);
+    }
+}
+
+fn normalize_probe_group(group: Option<&str>) -> Option<String> {
+    group
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= MAX_PROBE_GROUP_LEN)
+        .map(str::to_string)
+}
+
+fn register_probe_group(
+    group: Option<&str>,
+) -> Result<Option<(ProbeGroupGuard, tokio::sync::watch::Receiver<bool>)>, String> {
+    let Some(group_id) = normalize_probe_group(group) else {
+        return Ok(None);
+    };
+    let mut groups = HEALTH_PROBE_GROUPS
+        .lock()
+        .map_err(|_| "Health probe cancellation registry unavailable".to_string())?;
+    prune_probe_groups(&mut groups);
+    if let Some(entry) = groups.get_mut(&group_id) {
+        if entry.cancelled_at.is_some() || *entry.tx.borrow() {
+            return Err("Health check cancelled".to_string());
+        }
+        entry.active = entry.active.saturating_add(1);
+        return Ok(Some((ProbeGroupGuard(group_id), entry.tx.subscribe())));
+    }
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    groups.insert(
+        group_id.clone(),
+        ProbeGroupEntry {
+            tx,
+            active: 1,
+            cancelled_at: None,
+        },
+    );
+    Ok(Some((ProbeGroupGuard(group_id), rx)))
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) fn cancel_health_probes(probe_group: String) -> Result<(), String> {
+    let Some(group_id) = normalize_probe_group(Some(&probe_group)) else {
+        return Ok(());
+    };
+    let mut groups = HEALTH_PROBE_GROUPS
+        .lock()
+        .map_err(|_| "Health probe cancellation registry unavailable".to_string())?;
+    prune_probe_groups(&mut groups);
+    if let Some(entry) = groups.get_mut(&group_id) {
+        entry.cancelled_at = Some(Instant::now());
+        let _ = entry.tx.send(true);
+    } else {
+        let (tx, _rx) = tokio::sync::watch::channel(true);
+        groups.insert(
+            group_id,
+            ProbeGroupEntry {
+                tx,
+                active: 0,
+                cancelled_at: Some(Instant::now()),
+            },
+        );
+    }
+    Ok(())
+}
+
+async fn wait_for_probe_cancel(rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match rx {
+        Some(receiver) => {
+            if *receiver.borrow() {
+                return;
+            }
+            while receiver.changed().await.is_ok() {
+                if *receiver.borrow() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+struct HealthUsageRecord {
+    app: ecpa_core::runtime::AppHandle,
+    event: serde_json::Value,
+}
+
+static HEALTH_USAGE_TX: OnceLock<tokio::sync::mpsc::Sender<HealthUsageRecord>> = OnceLock::new();
+
+fn health_usage_sender() -> &'static tokio::sync::mpsc::Sender<HealthUsageRecord> {
+    HEALTH_USAGE_TX.get_or_init(|| {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<HealthUsageRecord>(HEALTH_USAGE_QUEUE_CAPACITY);
+        ecpa_core::runtime::async_runtime::spawn(async move {
+            while let Some(item) = rx.recv().await {
+                let _ = ecpa_core::runtime::async_runtime::spawn_blocking(move || {
+                    if let Some(hooks) =
+                        item.app.try_state::<ecpa_core::runtime::RegisteredUsageHooks>()
+                    {
+                        if let Err(error) = hooks.0.persist_local_usage_event(
+                            &item.app,
+                            "desktop_health_check",
+                            item.event,
+                        ) {
+                            eprintln!("Failed to save desktop health check usage record: {error}");
+                        }
+                    }
+                })
+                .await;
+            }
+        });
+        tx
+    })
+}
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +192,8 @@ pub(crate) struct ProviderHealthProbeRequest {
     pub(crate) source: String,
     #[serde(default)]
     pub(crate) auth_index: String,
+    #[serde(default)]
+    pub(crate) probe_group: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -88,7 +244,10 @@ impl SseScanState {
             && (value.get("error").is_some_and(|e| !e.is_null())
                 || value.get("type").and_then(serde_json::Value::as_str) == Some("error"))
         {
-            self.error = Some(format!("Upstream returned a health check error: {value}"));
+            self.error = Some(format!(
+                "Upstream returned a health check error: {}",
+                truncate_for_error(&value.to_string())
+            ));
         }
         if protocol == "gemini" {
             if let Some(usage) = value.get("usageMetadata") {
@@ -315,11 +474,10 @@ fn persist_provider_health_success(
             "total_tokens": tokens.total_tokens,
         },
     });
-    if let Some(hooks) = app.try_state::<ecpa_core::runtime::RegisteredUsageHooks>() {
-        if let Err(error) = hooks.0.persist_local_usage_event(app, "desktop_health_check", event) {
-            eprintln!("Failed to save desktop health check usage record: {error}");
-        }
-    }
+    let _ = health_usage_sender().try_send(HealthUsageRecord {
+        app: app.clone(),
+        event,
+    });
 }
 
 pub(crate) fn provider_health_content_type_is_streaming(content_type: &str) -> bool {
@@ -385,17 +543,28 @@ pub(crate) async fn core_health_probe(
     gui_config_state: ecpa_core::runtime::State<'_, GuiConfigState>,
     model: String,
     timeout_ms: Option<u64>,
+    probe_group: Option<String>,
 ) -> Result<ProviderHealthProbeResponse, String> {
     remote.agent_operation(target_revision, None, async move {
         let config = gui_config_state.snapshot()?;
-        probe_core_model(&config, &model, timeout_ms).await
+        probe_core_model_with_group(&config, &model, timeout_ms, probe_group).await
     }).await
 }
 
+#[cfg(test)]
 async fn probe_core_model(
     config: &GuiConfigFile,
     model: &str,
     timeout_ms: Option<u64>,
+) -> Result<ProviderHealthProbeResponse, String> {
+    probe_core_model_with_group(config, model, timeout_ms, None).await
+}
+
+async fn probe_core_model_with_group(
+    config: &GuiConfigFile,
+    model: &str,
+    timeout_ms: Option<u64>,
+    probe_group: Option<String>,
 ) -> Result<ProviderHealthProbeResponse, String> {
     let model = validate_agent_model(model)?;
     if config.port == 0 {
@@ -425,6 +594,7 @@ async fn probe_core_model(
         model,
         source: String::new(),
         auth_index: String::new(),
+        probe_group,
     };
     execute_health_probe(None, client, request).await
 }
@@ -460,6 +630,27 @@ fn provider_health_proxy_url<'a>(
     if proxy.eq_ignore_ascii_case("direct") { "" } else { proxy }
 }
 
+async fn read_bounded_error_snippet(response: reqwest::Response) -> String {
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            break;
+        };
+        let remaining = MAX_PROVIDER_HEALTH_ERROR_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if buf.len() >= MAX_PROVIDER_HEALTH_ERROR_BYTES {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_for_error(&collapsed)
+}
+
 pub(crate) async fn execute_health_probe(
     usage_app: Option<&ecpa_core::runtime::AppHandle>,
     client: reqwest::Client,
@@ -481,7 +672,6 @@ pub(crate) async fn execute_health_probe(
         return Err("Health check request body is too large".to_string());
     }
 
-    let _permit = PROVIDER_HEALTH_SLOTS.acquire().await.map_err(|e| e.to_string())?;
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in &request.header {
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
@@ -497,8 +687,46 @@ pub(crate) async fn execute_health_probe(
         );
     }
 
-    let started_at = Instant::now();
+    let registered = register_probe_group(request.probe_group.as_deref())?;
+    let (_group_guard, mut cancel_rx) = match registered {
+        Some((guard, rx)) => (Some(guard), Some(rx)),
+        None => (None, None),
+    };
+
     let timeout = health_probe_timeout(request.timeout_ms);
+    let probe_future = run_health_probe_inner(
+        usage_app,
+        client,
+        request,
+        url,
+        endpoint,
+        headers,
+        timeout,
+    );
+    tokio::select! {
+        biased;
+        _ = wait_for_probe_cancel(&mut cancel_rx) => Err("Health check cancelled".to_string()),
+        result = tokio::time::timeout(timeout, probe_future) => match result {
+            Ok(inner) => inner,
+            Err(_) => Err(format!(
+                "Health check request failed (timed out after {} ms)",
+                timeout.as_millis()
+            )),
+        },
+    }
+}
+
+async fn run_health_probe_inner(
+    usage_app: Option<&ecpa_core::runtime::AppHandle>,
+    client: reqwest::Client,
+    request: ProviderHealthProbeRequest,
+    url: reqwest::Url,
+    endpoint: String,
+    headers: reqwest::header::HeaderMap,
+    timeout: Duration,
+) -> Result<ProviderHealthProbeResponse, String> {
+    let _permit = PROVIDER_HEALTH_SLOTS.acquire().await.map_err(|e| e.to_string())?;
+    let started_at = Instant::now();
     let response = client
         .post(url)
         .timeout(timeout)
@@ -509,8 +737,7 @@ pub(crate) async fn execute_health_probe(
         .map_err(|error| format_reqwest_error("Health check request failed", &error))?;
     let status = response.status();
     if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        let detail = detail.trim();
+        let detail = read_bounded_error_snippet(response).await;
         return Err(if detail.is_empty() {
             format!("Upstream returned HTTP {}", status.as_u16())
         } else {
