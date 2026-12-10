@@ -68,6 +68,12 @@ fn launch_spec(client: AgentClient) -> AgentLaunchSpec {
     }
 }
 
+const PI_CONFLICTING_ENV_VARS: &[&str] = &["CLIPROXYAPI_API_KEY", "CLIPROXYAPI_BASE_URL"];
+
+fn pi_launch_env_remove(configured: bool) -> &'static [&'static str] {
+    if configured { PI_CONFLICTING_ENV_VARS } else { &[] }
+}
+
 fn app_home_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().home_dir().map_err(|e| format!("Failed to get user directory: {e}"))
 }
@@ -108,6 +114,12 @@ pub(crate) async fn launch_agent(
         }
         let config = app.state::<GuiConfigState>().snapshot()?;
         let (port, api_key) = (config.port, effective_agent_api_key(&config).to_string());
+        let candidate_keys: Vec<String> = config
+            .api_keys
+            .iter()
+            .map(|entry| entry.key.trim().to_string())
+            .filter(|key| !key.is_empty())
+            .collect();
         let origin = remote_cpa::AGENT_ORIGIN.try_with(Clone::clone).ok();
         run_blocking("Agent launch", move || {
             AGENT_CONFIG_DIRECTORIES.sync_scope(directories, || {
@@ -120,7 +132,13 @@ pub(crate) async fn launch_agent(
                         if req_target.is_some_and(|v| v != "cli") {
                             return Err("Pi supports only CLI launch mode".into());
                         }
-                        if !inspect_pi_provider_status_with_executable(&home, port, &api_key, exe_override).installed {
+                        let candidate_refs: Vec<&str> = if candidate_keys.is_empty() {
+                            vec![api_key.as_str()]
+                        } else {
+                            candidate_keys.iter().map(String::as_str).collect()
+                        };
+                        let status = inspect_pi_provider_status_for_keys(&home, port, &api_key, &candidate_refs, exe_override);
+                        if !status.installed {
                             return Err("Pi CLI was not detected. Install Pi and detect it again".into());
                         }
                         let exe = exe_override.filter(|p| p.is_file()).map(Path::to_path_buf)
@@ -134,7 +152,8 @@ pub(crate) async fn launch_agent(
                             .map(|pi_dir| vec![("PI_CODING_AGENT_DIR".to_string(), pi_dir)])
                             .unwrap_or_default();
                         let env_refs: Vec<(&str, &str)> = env_vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-                        return launch_cli_agent(&exe, PI_AGENT_NAME, &dir, &custom_args, &[], &env_refs, &terminal);
+                        let env_remove = pi_launch_env_remove(status.configured);
+                        return launch_cli_agent(&exe, PI_AGENT_NAME, &dir, &custom_args, env_remove, &env_refs, &terminal);
                     }
                     let client = AgentClient::parse(&client)?;
                     if !client.supported_platform() {
@@ -1084,9 +1103,39 @@ fn windows_powershell_cli_script(executable: &Path, working_directory: &Path, ar
     )
 }
 
-#[cfg(any(windows, test))]
-fn windows_encoded_cli_launch_arguments(executable: &Path, working_directory: &Path, arguments: &[String], terminal: &str) -> Vec<String> {
+#[cfg(any(target_os = "windows", test))]
+fn windows_powershell_cli_script_with_env_remove(
+    executable: &Path, working_directory: &Path, arguments: &[String], env_remove: &[&str],
+) -> String {
     let script = windows_powershell_cli_script(executable, working_directory, arguments);
+    if env_remove.is_empty() {
+        return script;
+    }
+    let removals = env_remove
+        .iter()
+        .map(|k| format!("Remove-Item -LiteralPath {} -ErrorAction SilentlyContinue", windows_powershell_single_quoted_literal(&format!("Env:{k}"))))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("{removals}; {script}")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_terminal_cmd_line_with_env_remove(executable: &Path, env_remove: &[&str]) -> String {
+    let mut parts: Vec<String> = env_remove.iter().map(|k| format!("set {k}=")).collect();
+    let escaped = path_to_string(executable).replace('"', "\"\"");
+    if has_ext(executable, &["cmd", "bat"]) {
+        parts.push(format!("call \"{escaped}\""));
+    } else {
+        parts.push(format!("\"{escaped}\""));
+    }
+    parts.join("& ")
+}
+
+#[cfg(any(windows, test))]
+fn windows_encoded_cli_launch_arguments_with_env_remove(
+    executable: &Path, working_directory: &Path, arguments: &[String], terminal: &str, env_remove: &[&str],
+) -> Vec<String> {
+    let script = windows_powershell_cli_script_with_env_remove(executable, working_directory, arguments, env_remove);
     let mut args = vec!["-NoLogo".into(), "-NoProfile".into()];
     if terminal != "cmd" { args.push("-NoExit".into()); }
     if has_ext(executable, &["ps1"]) { args.extend(["-ExecutionPolicy".into(), "Bypass".into()]); }
@@ -1094,10 +1143,19 @@ fn windows_encoded_cli_launch_arguments(executable: &Path, working_directory: &P
     args
 }
 
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+fn windows_encoded_cli_launch_arguments(executable: &Path, working_directory: &Path, arguments: &[String], terminal: &str) -> Vec<String> {
+    windows_encoded_cli_launch_arguments_with_env_remove(executable, working_directory, arguments, terminal, &[])
+}
+
 #[cfg(target_os = "windows")]
-fn windows_cli_launch_command(executable: &Path, label: &str, working_directory: &Path, arguments: &[String], terminal: &str) -> Result<Command, String> {
+fn windows_cli_launch_command(
+    executable: &Path, label: &str, working_directory: &Path, arguments: &[String], terminal: &str, env_remove: &[&str],
+) -> Result<Command, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let wt_env_remove = if terminal == "windows-terminal" { env_remove } else { &[] };
     let mut cmd = if !arguments.is_empty() {
         let (lit_exe, lit_args) = windows_literal_cli_invocation(executable, arguments)?;
         let mut c = match terminal {
@@ -1110,14 +1168,16 @@ fn windows_cli_launch_command(executable: &Path, label: &str, working_directory:
             "auto" | "powershell" => Command::new(windows_powershell_executable()),
             _ => return Err(format!("Failed to start {label}: selected terminal is unsupported")),
         };
-        c.args(windows_encoded_cli_launch_arguments(&lit_exe, working_directory, &lit_args, terminal));
+        c.args(windows_encoded_cli_launch_arguments_with_env_remove(&lit_exe, working_directory, &lit_args, terminal, wt_env_remove));
         c
     } else {
         match terminal {
             "windows-terminal" => {
                 let mut c = Command::new(program_on_path("wt.exe").ok_or_else(|| format!("Failed to start {label}: Windows Terminal not found"))?);
                 c.args(["-d", &path_to_string(working_directory), "--"]);
-                if has_ext(executable, &["cmd", "bat"]) {
+                if !env_remove.is_empty() {
+                    c.arg(windows_command_processor()).args(["/D", "/K", &windows_terminal_cmd_line_with_env_remove(executable, env_remove)]);
+                } else if has_ext(executable, &["cmd", "bat"]) {
                     c.arg(windows_command_processor()).args(["/D", "/K", "call"]).arg(windows_batch_executable_argument(executable));
                 } else { c.arg(executable); }
                 c
@@ -1185,7 +1245,7 @@ fn launch_cli_agent(
     }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = windows_cli_launch_command(executable, label, working_directory, arguments, terminal)?;
+        let mut cmd = windows_cli_launch_command(executable, label, working_directory, arguments, terminal, env_remove)?;
         cmd.current_dir(working_directory);
         for k in env_remove { cmd.env_remove(k); }
         for (k, v) in env_set { cmd.env(k, v); }

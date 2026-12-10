@@ -217,7 +217,7 @@ fn custom_arguments_windows_encoding_and_wrappers() {
 
     #[cfg(windows)]
     for terminal in ["auto", "powershell", "cmd"] {
-        let command = windows_cli_launch_command(&shim, "fixture", dir.path(), &arguments, terminal).unwrap();
+        let command = windows_cli_launch_command(&shim, "fixture", dir.path(), &arguments, terminal, &[]).unwrap();
         let values: Vec<_> = command.get_args().map(|v| v.to_string_lossy().into_owned()).collect();
         let script = decode_utf16_base64(values.last().unwrap());
         assert!(script.contains("ProcessStartInfo") && script.contains("UseShellExecute = $false"));
@@ -355,7 +355,7 @@ fn windows_auto_cli_uses_a_persistent_shell_and_preserves_context() {
         r"C:\Tools\Claude Code\claude.BAT", r"C:\Tools\Claude Code\claude.PS1",
     ] {
         for terminal in ["auto", "powershell"] {
-            let command = windows_cli_launch_command(Path::new(executable), "Claude Code", directory, &[], terminal).unwrap();
+            let command = windows_cli_launch_command(Path::new(executable), "Claude Code", directory, &[], terminal, &[]).unwrap();
             let arguments: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             if executable.ends_with(".cmd") || executable.ends_with(".BAT") {
                 assert_eq!(command.get_program(), windows_command_processor().as_os_str());
@@ -385,7 +385,7 @@ fn windows_auto_cli_uses_a_persistent_shell_and_preserves_context() {
         (windows_powershell_executable(), vec!["-NoProfile".into(), "-Command".into(),
             "[Console]::WriteLine([Environment]::CurrentDirectory); [Console]::WriteLine('two words'); [Console]::WriteLine($env:CPA_LAUNCH_TEST)".into()]),
     ] {
-        let interactive = windows_cli_launch_command(&executable, "test client", &work, &arguments, "auto").unwrap();
+        let interactive = windows_cli_launch_command(&executable, "test client", &work, &arguments, "auto", &[]).unwrap();
         let mut command = if interactive.get_program() == windows_command_processor().as_os_str() {
             let mut c = windows_command_for_executable(&executable, false);
             c.args(&arguments);
@@ -753,4 +753,81 @@ fn linux_desktop_stop_spec_and_process_termination() {
     stop_desktop_target(AgentClient::Codex, &DesktopAppTarget::Application(exec_wrapper), "Codex App").unwrap();
     wrapper_child.wait().unwrap();
     assert!(wrapper_child.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn pi_launch_strips_conflicting_env_vars_only_when_configured() {
+    assert_eq!(pi_launch_env_remove(true), &["CLIPROXYAPI_API_KEY", "CLIPROXYAPI_BASE_URL"]);
+    assert!(pi_launch_env_remove(false).is_empty());
+
+    let cmd_line = windows_terminal_cmd_line_with_env_remove(Path::new(r"C:\Tools\pi.cmd"), pi_launch_env_remove(true));
+    assert_eq!(cmd_line, r#"set CLIPROXYAPI_API_KEY=& set CLIPROXYAPI_BASE_URL=& call "C:\Tools\pi.cmd""#);
+
+    let exe_line = windows_terminal_cmd_line_with_env_remove(Path::new(r"C:\Tools\pi.exe"), pi_launch_env_remove(true));
+    assert_eq!(exe_line, r#"set CLIPROXYAPI_API_KEY=& set CLIPROXYAPI_BASE_URL=& "C:\Tools\pi.exe""#);
+
+    let ps_script = windows_powershell_cli_script_with_env_remove(
+        Path::new(r"C:\Tools\pi.exe"),
+        Path::new(r"C:\Work"),
+        &[],
+        pi_launch_env_remove(true),
+    );
+    assert!(ps_script.starts_with(
+        "Remove-Item -LiteralPath 'Env:CLIPROXYAPI_API_KEY' -ErrorAction SilentlyContinue; \
+         Remove-Item -LiteralPath 'Env:CLIPROXYAPI_BASE_URL' -ErrorAction SilentlyContinue; "
+    ));
+    assert_eq!(
+        windows_powershell_cli_script_with_env_remove(Path::new(r"C:\Tools\pi.exe"), Path::new(r"C:\Work"), &[], &[]),
+        windows_powershell_cli_script(Path::new(r"C:\Tools\pi.exe"), Path::new(r"C:\Work"), &[]),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pi_launch_linux_terminal_removes_conflicting_env_vars_when_configured() {
+    let recorder = ArgumentRecorder::new();
+    let terminal = recorder.script("terminal", "shift; exec \"$@\"");
+    let executable = recorder.script(
+        "pi-recorder",
+        "printf '%s\\0' \"${CLIPROXYAPI_API_KEY-unset}\" \"${CLIPROXYAPI_BASE_URL-unset}\" > env",
+    );
+
+    let mut clean_cmd = linux_cli_terminal_command(
+        &terminal,
+        &["-e"],
+        &executable,
+        recorder.0.path(),
+        &[],
+        pi_launch_env_remove(true),
+        &[],
+    );
+    let removed: Vec<&std::ffi::OsStr> = clean_cmd
+        .get_envs()
+        .filter_map(|(k, v)| v.is_none().then_some(k))
+        .collect();
+    assert!(removed.contains(&std::ffi::OsStr::new("CLIPROXYAPI_API_KEY")));
+    assert!(removed.contains(&std::ffi::OsStr::new("CLIPROXYAPI_BASE_URL")));
+    assert!(clean_cmd.status().unwrap().success());
+    assert_eq!(recorder.read("env"), ["unset", "unset"]);
+
+    let mut unconfigured_cmd = linux_cli_terminal_command(
+        &terminal,
+        &["-e"],
+        &executable,
+        recorder.0.path(),
+        &[],
+        pi_launch_env_remove(false),
+        &[],
+    );
+    let unconfigured_removed: Vec<&std::ffi::OsStr> = unconfigured_cmd
+        .get_envs()
+        .filter_map(|(k, v)| v.is_none().then_some(k))
+        .collect();
+    assert!(!unconfigured_removed.contains(&std::ffi::OsStr::new("CLIPROXYAPI_API_KEY")));
+    assert!(!unconfigured_removed.contains(&std::ffi::OsStr::new("CLIPROXYAPI_BASE_URL")));
+    unconfigured_cmd
+        .env("CLIPROXYAPI_API_KEY", "custom-key")
+        .env("CLIPROXYAPI_BASE_URL", "http://127.0.0.1:9999");
+    assert!(unconfigured_cmd.status().unwrap().success());
+    assert_eq!(recorder.read("env"), ["custom-key", "http://127.0.0.1:9999"]);
 }

@@ -404,7 +404,7 @@ pub fn inspect_pi_provider_status_with_executable(
     inspect_pi_provider_status_for_keys(home, port, api_key, &[api_key], executable_override)
 }
 
-pub(crate) fn inspect_pi_provider_status_for_keys(
+pub fn inspect_pi_provider_status_for_keys(
     home: &Path, port: u16, api_key: &str, candidate_keys: &[&str], executable_override: Option<&Path>,
 ) -> AgentConfigStatus {
     let (config_path, settings_path) = (pi_provider_config_path(home), pi_provider_settings_path(home));
