@@ -206,24 +206,53 @@ describe('home overview loading', () => {
     });
   });
 
-  it('uses the credential and raw provider config endpoints plus the dedicated core model command', async () => {
+  it('keeps enabled API and OAuth models in the overview after the routable list shrinks', async () => {
     const requests: string[] = [];
+    let available = [{ name: 'exposed-alias' }, { name: 'team/api-alias' }, { name: 'oauth-model' }];
     mockIPC((command, args) => {
       if (command === 'get_usage_overview') return usage;
-      if (command === 'get_core_models') return [{ name: 'exposed-alias' }];
+      if (command === 'get_core_models') return available;
       expect(command).toBe('management_request');
-      const request = args?.request as { method: string; path: string };
+      const request = args?.request as { method: string; path: string; query?: { name: string } };
       expect(request.method).toBe('GET');
       requests.push(request.path);
-      if (request.path === '/credentials') return { files: [{ name: 'muse.json', status: 'ready' }] };
-      if (request.path === '/config/api-keys') return { meta: [{ keys: [{ 'api-key': 'provider-key' }] }] };
+      if (request.path === '/credentials') return { files: [
+        { name: 'muse.json', status: 'error', unavailable: true },
+        { name: 'disabled.json', status: 'disabled' },
+      ] };
+      if (request.path === '/credentials/models') {
+        expect(request.query).toEqual({ name: 'muse.json' });
+        return { models: [{ id: 'oauth-model' }, { id: 'exposed-alias' }] };
+      }
+      if (request.path === '/config/routing/force-model-prefix') return true;
+      if (request.path === '/config/api-keys') return {
+        codex: [{
+          prefix: 'team',
+          models: [{ name: 'group-model' }],
+          'excluded-models': ['*'],
+          keys: [
+            { 'api-key': 'provider-key', models: [
+              { name: 'upstream-name', alias: 'api-alias' },
+              { name: 'blocked-upstream', alias: 'blocked-alias' },
+            ], 'excluded-models': ['blocked-*'] },
+            { 'api-key': 'disabled-key', disabled: true, models: [{ name: 'disabled-model' }] },
+          ],
+        }],
+        'openai-compatibility': [{ disabled: true, models: [{ name: 'disabled-group-model' }], keys: [] }],
+      };
       throw new Error(`Unexpected path ${request.path}`);
     });
-    expect(await loadHomeOverview(true)).toEqual({
-      usage: { ...usage, successRate: 80 }, credentials: { total: 1, available: 1, unavailable: 0, unknown: 0 },
-      providerKeys: 1, models: [{ name: 'exposed-alias' }], errors: {},
+    const beforeCooling = await loadHomeOverview(true);
+    expect(beforeCooling).toEqual({
+      usage: { ...usage, successRate: 80 }, credentials: { total: 2, available: 0, unavailable: 2, unknown: 0 },
+      providerKeys: 2, models: available, errors: {},
     });
-    expect(requests.sort()).toEqual(['/config/api-keys', '/credentials']);
+    expect(requests.sort()).toEqual([
+      '/config/api-keys', '/config/routing/force-model-prefix', '/credentials', '/credentials/models',
+    ]);
+
+    available = [{ name: 'exposed-alias' }];
+    expect((await loadHomeOverview(true)).models).toEqual(beforeCooling.models);
   });
 
   it('keeps successful metrics when independent requests fail and reports failed values as unknown', async () => {
