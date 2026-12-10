@@ -261,8 +261,64 @@ pub(crate) fn read_package_json_version(path: &Path) -> Option<String> {
 pub(crate) fn pi_provider_config_path(home: &Path) -> PathBuf { pi_agent_directory(home).join(PI_AGENT_CONFIG_FILE) }
 pub(crate) fn pi_provider_settings_path(home: &Path) -> PathBuf { pi_agent_directory(home).join(PI_AGENT_SETTINGS_FILE) }
 pub(crate) fn pi_provider_models_cache_path(home: &Path) -> PathBuf { pi_agent_directory(home).join(PI_AGENT_MODELS_CACHE_FILE) }
+pub(crate) fn pi_provider_auth_path(home: &Path) -> PathBuf { pi_agent_directory(home).join("auth.json") }
 pub(crate) fn pi_provider_package_json_path(home: &Path) -> PathBuf {
     pi_agent_directory(home).join("npm/node_modules/@router-for-me/pi-cliproxyapi-provider/package.json")
+}
+
+fn pi_provider_id_from_config(obj: Option<&serde_json::Map<String, Value>>) -> String {
+    obj.and_then(|m| non_empty_trimmed(m.get("providerId")))
+        .unwrap_or(PI_CLIPROXYAPI_PROVIDER_ID)
+        .to_string()
+}
+
+fn pi_auth_entry_conflicts(home: &Path, provider_id: &str, expected_base_url: &str, expected_api_key: &str) -> bool {
+    let path = pi_provider_auth_path(home);
+    let Ok(content) = fs::read_to_string(&path) else { return false; };
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(content.strip_prefix('\u{feff}').unwrap_or(&content)) else {
+        return false;
+    };
+    let Some(entry) = root.get(provider_id) else { return false; };
+    let entry_type = jstr(entry, "type").unwrap_or_default();
+    if entry_type == "oauth" {
+        let Some(access) = non_empty_trimmed(entry.get("access")) else { return false; };
+        if access != expected_api_key { return true; }
+        if let Some(refresh) = non_empty_trimmed(entry.get("refresh")) {
+            if let Ok(Value::Object(meta)) = serde_json::from_str::<Value>(refresh) {
+                if let Some(auth_base) = non_empty_trimmed(meta.get("baseUrl")) {
+                    if auth_base.trim_end_matches('/') != expected_base_url.trim_end_matches('/') {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    if entry_type == "api_key" {
+        return non_empty_trimmed(entry.get("key")).is_some_and(|k| k != expected_api_key);
+    }
+    false
+}
+
+pub(crate) fn clear_pi_provider_auth_credential(home: &Path, provider_id: &str) -> Result<bool, String> {
+    let path = pi_provider_auth_path(home);
+    if !path.is_file() { return Ok(false); }
+    validate_config_path(&path)?;
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read Pi auth.json {}: {e}", path_to_string(&path)))?;
+    let trimmed = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    let mut root = match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Object(map)) => map,
+        _ => return Ok(false),
+    };
+    let mut removed = root.remove(provider_id).is_some();
+    if provider_id != PI_CLIPROXYAPI_PROVIDER_ID {
+        removed |= root.remove(PI_CLIPROXYAPI_PROVIDER_ID).is_some();
+    }
+    if !removed { return Ok(false); }
+    let rendered = render_agent_json(root, "Pi auth.json")?;
+    write_codex_private_file(&path, rendered.as_bytes())?;
+    Ok(true)
 }
 
 pub(crate) fn read_pi_provider_version(home: &Path) -> Result<Option<String>, String> {
@@ -368,14 +424,16 @@ pub(crate) fn inspect_pi_provider_status_for_keys(
         Err(e) => { errors.push(e); (false, false, None) }
     };
     let mut matched_key: Option<&str> = None;
+    let mut provider_id = PI_CLIPROXYAPI_PROVIDER_ID.to_string();
+    let expected_origin = agent_effective_loopback_origin(PI_AGENT_ID, port);
     let config_file_exists = config_path.is_file();
     if config_file_exists {
         let check = fs::read_to_string(&config_path)
             .map_err(|e| format!("Failed to read Pi CLIProxyAPI configuration: {e}"))
             .and_then(|c| parse_agent_json_object(Some(&c), "Pi CLIProxyAPI configuration"))
             .map(|obj| {
-                let expected = agent_effective_loopback_origin(PI_AGENT_ID, port);
-                if obj.get("baseUrl").and_then(Value::as_str).is_some_and(|v| v.trim() == expected) {
+                provider_id = pi_provider_id_from_config(Some(&obj));
+                if obj.get("baseUrl").and_then(Value::as_str).is_some_and(|v| v.trim().trim_end_matches('/') == expected_origin.trim_end_matches('/')) {
                     let configured_key = obj.get("apiKey").and_then(Value::as_str);
                     if configured_key == Some(api_key) { matched_key = Some(api_key); }
                     else if let Some(&k) = candidate_keys.iter().find(|&&c| configured_key == Some(c)) { matched_key = Some(k); }
@@ -383,13 +441,14 @@ pub(crate) fn inspect_pi_provider_status_for_keys(
             });
         if let Err(e) = check { errors.push(e); }
     }
+    let auth_conflicts = matched_key.is_some_and(|k| pi_auth_entry_conflicts(home, &provider_id, &expected_origin, k));
     let config_exists = config_file_exists || settings_path.is_file();
     let config_valid = errors.is_empty();
-    let configured = plugin_installed && matched_key.is_some() && default_provider_matches && current_model.is_some() && config_valid;
+    let configured = plugin_installed && matched_key.is_some() && !auth_conflicts && default_provider_matches && current_model.is_some() && config_valid;
     let mut warnings = Vec::new();
     if executable.is_some() && !plugin_installed && config_valid {
         warnings.push("Pi CLIProxyAPI provider plugin is not installed".into());
-    } else if plugin_installed && (!matched_key.is_some() || !default_provider_matches || current_model.is_none()) && config_valid && config_exists {
+    } else if plugin_installed && (matched_key.is_none() || auth_conflicts || !default_provider_matches || current_model.is_none()) && config_valid && config_exists {
         warnings.push("Pi plugin configuration is incomplete. Use “Apply Configuration” to rewrite the credentials, default provider, and default model".into());
     }
     if executable.is_none() && config_exists {
@@ -456,6 +515,10 @@ pub(crate) fn repair_pi_provider_inner(home: &Path, port: u16, api_key: &str, de
     let existing = config_path.is_file().then(|| {
         fs::read_to_string(&config_path).map_err(|e| format!("Failed to read Pi CLIProxyAPI configuration {}: {e}", path_to_string(&config_path)))
     }).transpose()?;
+    let existing_obj = existing.as_deref()
+        .map(|raw| parse_agent_json_object(Some(raw), "Pi CLIProxyAPI configuration"))
+        .transpose()?;
+    let provider_id = pi_provider_id_from_config(existing_obj.as_ref());
     let rendered = build_pi_provider_config(existing.as_deref(), &agent_effective_loopback_origin(PI_AGENT_ID, port), api_key)?;
     let settings = fs::read_to_string(&settings_path).map_err(|e| format!("Failed to read Pi settings.json {}: {e}", path_to_string(&settings_path)))?;
     let rendered_settings = build_pi_provider_settings(&settings, default_model)?;
@@ -464,10 +527,15 @@ pub(crate) fn repair_pi_provider_inner(home: &Path, port: u16, api_key: &str, de
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(format!("Failed to clear Pi model cache {}: {e}", path_to_string(&cache_path))),
         _ => {}
     }
-    config_updates(PI_AGENT_ID, home, &before, &[
+    let mut result = config_updates(PI_AGENT_ID, home, &before, &[
         AgentFileUpdate { path: config_path, after: rendered },
         AgentFileUpdate { path: settings_path, after: rendered_settings },
-    ], "update", Some(default_model.into()), None)
+    ], "update", Some(default_model.into()), None)?;
+    if clear_pi_provider_auth_credential(home, &provider_id)? {
+        result.changed_files.push(path_to_string(&pi_provider_auth_path(home)));
+        result.outcome = "updated".into();
+    }
+    Ok(result)
 }
 
 pub(crate) fn update_pi_provider_inner(
@@ -512,6 +580,7 @@ fn run_pi_package_command(executable: &Path, home: &Path, args: &[&str], proxy_u
     configure_background_command(&mut cmd);
     if let Some(p) = proxy_url { configure_networked_command(&mut cmd, p); }
     configure_agent_command_environment(&mut cmd, home, executable)?;
+    cmd.env("PI_CODING_AGENT_DIR", pi_agent_directory(home));
     let out = cmd.output().map_err(|e| format!("Failed to run Pi plugin {label}: {e}"))?;
     if out.status.success() { return Ok(()); }
     let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).trim().to_string());

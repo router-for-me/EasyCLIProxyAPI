@@ -592,10 +592,10 @@ pub(crate) fn config_package_operation(home: &Path, _source: &str, operation: im
     let paths = config_paths(PI_AGENT_ID, home)?;
     let before = config_images(&paths)?;
     validate_config_images(&before)?;
-    if operation().and_then(|_| validate_config_images(&config_images(&paths)?)).is_err() {
+    if let Err(err) = operation().and_then(|_| validate_config_images(&config_images(&paths)?)) {
         return match write_config_images(PI_AGENT_ID, &before) {
-            Ok(()) => Err("Plugin operation failed; this configuration change was rolled back".into()),
-            Err(_) => Err("Plugin operation and configuration rollback both failed. Check the configuration".into()),
+            Ok(()) => Err(format!("Plugin operation failed; this configuration change was rolled back: {err}")),
+            Err(_) => Err(format!("Plugin operation and configuration rollback both failed. Check the configuration: {err}")),
         };
     }
     Ok(())

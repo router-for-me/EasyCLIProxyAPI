@@ -250,8 +250,12 @@ pub(crate) async fn resolve_pi_default_model(config: &GuiConfigFile, model: &str
 }
 
 #[ecpa_macros::ecpa_command]
-pub(crate) async fn check_pi_provider_update(app: AppHandle) -> Result<PiProviderUpdateStatus, String> {
-    let installed_version = read_pi_provider_version(&home_dir(&app)?)?;
+pub(crate) async fn check_pi_provider_update(
+    app: AppHandle,
+    config_directories: Option<AgentConfigDirectories>,
+) -> Result<PiProviderUpdateStatus, String> {
+    let home = home_dir(&app)?;
+    let installed_version = with_agent_dirs_sync(config_directories, || read_pi_provider_version(&home))?;
     let Some(installed) = installed_version.as_deref() else {
         return Ok(PiProviderUpdateStatus { installed_version: None, latest_version: None, update_available: false });
     };
@@ -269,90 +273,117 @@ enum PiAction {
 }
 
 async fn run_pi_provider_action(
+    remote: Option<State<'_, RemoteCpaState>>,
+    target_revision: Option<u32>,
     app: AppHandle,
     gui_config_state: Option<State<'_, GuiConfigState>>,
     cache: State<'_, AgentConfigStatusCache>,
     config_directories: Option<AgentConfigDirectories>,
     action: PiAction,
 ) -> Result<AgentConfigActionResult, String> {
-    with_agent_dirs(config_directories, async move {
-        let home = home_dir(&app)?;
-        let result = match action {
-            PiAction::Uninstall(overrides) => {
-                let exe = resolve_pi_executable(&home, overrides.as_ref())
-                    .ok_or("Pi CLI was not detected. Install Pi first")?;
-                spawn_blocking_in_agent_scope("Pi plugin uninstall task failed", move || {
-                    uninstall_pi_provider_inner(&home, &exe)
-                }).await?
-            }
-            PiAction::Install(model, overrides, api_key) => {
-                let config = gui_config_state.unwrap().snapshot()?;
-                let key = resolve_agent_api_key(&config, api_key.as_deref()).to_string();
-                let exe = resolve_pi_executable(&home, overrides.as_ref());
-                if exe.is_none()
-                    && !inspect_pi_provider_status_with_executable(
-                        &home, config.port, &key, pi_executable_override(overrides.as_ref()),
-                    ).config_exists
-                {
-                    return Err("Pi CLI and Pi configuration file were not detected".into());
+    if let PiAction::Uninstall(overrides) = action {
+        return with_agent_dirs(config_directories, async move {
+            let home = home_dir(&app)?;
+            let exe = resolve_pi_executable(&home, overrides.as_ref())
+                .ok_or("Pi CLI was not detected. Install Pi first")?;
+            let result = spawn_blocking_in_agent_scope("Pi plugin uninstall task failed", move || {
+                uninstall_pi_provider_inner(&home, &exe)
+            }).await?;
+            cache.clear()?;
+            Ok(result)
+        }).await;
+    }
+
+    let remote = remote.ok_or("Missing CPA connection state")?;
+    let gui_config_state = gui_config_state.ok_or("Missing GUI configuration state")?;
+    let local_proxy = gui_config_state.snapshot()?.proxy_url;
+    let requested_key = match &action {
+        PiAction::Install(_, _, api_key) | PiAction::Update(_, _, api_key) | PiAction::Repair(_, api_key) => api_key.clone(),
+        PiAction::Uninstall(_) => None,
+    };
+
+    remote.agent_operation(target_revision, requested_key, async move {
+        with_agent_dirs(config_directories, async move {
+            let home = home_dir(&app)?;
+            let result = match action {
+                PiAction::Install(model, overrides, api_key) => {
+                    let config = gui_config_state.snapshot()?;
+                    let key = resolve_agent_api_key(&config, api_key.as_deref()).to_string();
+                    let exe = resolve_pi_executable(&home, overrides.as_ref());
+                    if exe.is_none()
+                        && !inspect_pi_provider_status_with_executable(
+                            &home, config.port, &key, pi_executable_override(overrides.as_ref()),
+                        ).config_exists
+                    {
+                        return Err("Pi CLI and Pi configuration file were not detected".into());
+                    }
+                    let model = resolve_pi_default_model(&config, &model).await?;
+                    let port = config.port;
+                    let proxy = local_proxy;
+                    spawn_blocking_in_agent_scope("Pi CLIProxyAPI provider installation task failed", move || match exe {
+                        Some(exe) => install_pi_provider_inner(&home, &exe, port, &key, &model, &proxy),
+                        None => configure_pi_provider_without_cli_inner(&home, port, &key, &model),
+                    }).await?
                 }
-                let model = resolve_pi_default_model(&config, &model).await?;
-                let (port, proxy) = (config.port, config.proxy_url);
-                spawn_blocking_in_agent_scope("Pi CLIProxyAPI provider installation task failed", move || match exe {
-                    Some(exe) => install_pi_provider_inner(&home, &exe, port, &key, &model, &proxy),
-                    None => configure_pi_provider_without_cli_inner(&home, port, &key, &model),
-                }).await?
-            }
-            PiAction::Update(model, overrides, api_key) => {
-                let config = gui_config_state.unwrap().snapshot()?;
-                let exe = resolve_pi_executable(&home, overrides.as_ref())
-                    .ok_or("Pi CLI was not detected. Install Pi and ensure the pi command is in PATH")?;
-                let model = resolve_pi_default_model(&config, &model).await?;
-                let key = resolve_agent_api_key(&config, api_key.as_deref()).to_string();
-                let (port, proxy) = (config.port, config.proxy_url);
-                spawn_blocking_in_agent_scope("Pi plugin update task failed", move || {
-                    update_pi_provider_inner(&home, &exe, port, &key, &model, &proxy)
-                }).await?
-            }
-            PiAction::Repair(model, api_key) => {
-                let config = gui_config_state.unwrap().snapshot()?;
-                let model = resolve_pi_default_model(&config, &model).await?;
-                let key = resolve_agent_api_key(&config, api_key.as_deref()).to_string();
-                let port = config.port;
-                spawn_blocking_in_agent_scope("Pi configuration repair task failed", move || {
-                    repair_pi_provider_inner(&home, port, &key, &model)
-                }).await?
-            }
-        };
-        cache.clear()?;
-        Ok(result)
+                PiAction::Update(model, overrides, api_key) => {
+                    let config = gui_config_state.snapshot()?;
+                    let exe = resolve_pi_executable(&home, overrides.as_ref())
+                        .ok_or("Pi CLI was not detected. Install Pi and ensure the pi command is in PATH")?;
+                    let model = resolve_pi_default_model(&config, &model).await?;
+                    let key = resolve_agent_api_key(&config, api_key.as_deref()).to_string();
+                    let port = config.port;
+                    let proxy = local_proxy;
+                    spawn_blocking_in_agent_scope("Pi plugin update task failed", move || {
+                        update_pi_provider_inner(&home, &exe, port, &key, &model, &proxy)
+                    }).await?
+                }
+                PiAction::Repair(model, api_key) => {
+                    let config = gui_config_state.snapshot()?;
+                    let model = resolve_pi_default_model(&config, &model).await?;
+                    let key = resolve_agent_api_key(&config, api_key.as_deref()).to_string();
+                    let port = config.port;
+                    spawn_blocking_in_agent_scope("Pi configuration repair task failed", move || {
+                        repair_pi_provider_inner(&home, port, &key, &model)
+                    }).await?
+                }
+                PiAction::Uninstall(_) => unreachable!(),
+            };
+            cache.clear()?;
+            Ok(result)
+        }).await
     }).await
 }
 
 #[ecpa_macros::ecpa_command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn install_pi_provider(
+    remote: State<'_, RemoteCpaState>, target_revision: Option<u32>,
     app: AppHandle, gui_config_state: State<'_, GuiConfigState>, cache: State<'_, AgentConfigStatusCache>,
     model: String, executable_overrides: Option<HashMap<String, String>>, api_key: Option<String>,
     config_directories: Option<AgentConfigDirectories>,
 ) -> Result<AgentConfigActionResult, String> {
-    run_pi_provider_action(app, Some(gui_config_state), cache, config_directories, PiAction::Install(model, executable_overrides, api_key)).await
+    run_pi_provider_action(Some(remote), target_revision, app, Some(gui_config_state), cache, config_directories, PiAction::Install(model, executable_overrides, api_key)).await
 }
 
 #[ecpa_macros::ecpa_command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn update_pi_provider(
+    remote: State<'_, RemoteCpaState>, target_revision: Option<u32>,
     app: AppHandle, gui_config_state: State<'_, GuiConfigState>, cache: State<'_, AgentConfigStatusCache>,
     model: String, executable_overrides: Option<HashMap<String, String>>, api_key: Option<String>,
     config_directories: Option<AgentConfigDirectories>,
 ) -> Result<AgentConfigActionResult, String> {
-    run_pi_provider_action(app, Some(gui_config_state), cache, config_directories, PiAction::Update(model, executable_overrides, api_key)).await
+    run_pi_provider_action(Some(remote), target_revision, app, Some(gui_config_state), cache, config_directories, PiAction::Update(model, executable_overrides, api_key)).await
 }
 
 #[ecpa_macros::ecpa_command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn repair_pi_provider(
+    remote: State<'_, RemoteCpaState>, target_revision: Option<u32>,
     app: AppHandle, gui_config_state: State<'_, GuiConfigState>, cache: State<'_, AgentConfigStatusCache>,
     model: String, api_key: Option<String>, config_directories: Option<AgentConfigDirectories>,
 ) -> Result<AgentConfigActionResult, String> {
-    run_pi_provider_action(app, Some(gui_config_state), cache, config_directories, PiAction::Repair(model, api_key)).await
+    run_pi_provider_action(Some(remote), target_revision, app, Some(gui_config_state), cache, config_directories, PiAction::Repair(model, api_key)).await
 }
 
 #[ecpa_macros::ecpa_command]
@@ -360,7 +391,7 @@ pub(crate) async fn uninstall_pi_provider(
     app: AppHandle, cache: State<'_, AgentConfigStatusCache>,
     executable_overrides: Option<HashMap<String, String>>, config_directories: Option<AgentConfigDirectories>,
 ) -> Result<AgentConfigActionResult, String> {
-    run_pi_provider_action(app, None, cache, config_directories, PiAction::Uninstall(executable_overrides)).await
+    run_pi_provider_action(None, None, app, None, cache, config_directories, PiAction::Uninstall(executable_overrides)).await
 }
 
 #[ecpa_macros::ecpa_command]

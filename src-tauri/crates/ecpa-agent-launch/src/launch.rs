@@ -126,7 +126,15 @@ pub(crate) async fn launch_agent(
                         let exe = exe_override.filter(|p| p.is_file()).map(Path::to_path_buf)
                             .or_else(|| find_pi_executable(&home)).ok_or("Pi CLI executable not found")?;
                         let dir = resolve_launch_directory(working_directory.as_deref(), &home)?;
-                        return launch_cli_agent(&exe, PI_AGENT_NAME, &dir, &custom_args, &[], &[], &terminal);
+                        let custom_pi_dir = AGENT_CONFIG_DIRECTORIES
+                            .try_with(|dirs| dirs.get(PI_AGENT_ID).cloned())
+                            .ok()
+                            .flatten();
+                        let env_vars: Vec<(String, String)> = custom_pi_dir
+                            .map(|pi_dir| vec![("PI_CODING_AGENT_DIR".to_string(), pi_dir)])
+                            .unwrap_or_default();
+                        let env_refs: Vec<(&str, &str)> = env_vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                        return launch_cli_agent(&exe, PI_AGENT_NAME, &dir, &custom_args, &[], &env_refs, &terminal);
                     }
                     let client = AgentClient::parse(&client)?;
                     if !client.supported_platform() {

@@ -62,6 +62,8 @@ ecpa_core::runtime::rpc_routes! {
             get_model_alias_edit_source, delete_thinking_alias, delete_speed_alias, get_agent_models,
             get_agent_config_statuses, refresh_agent_config_statuses, apply_agent_config,
             update_agent_config, set_agent_config_enabled, check_codex_oauth_login,
+            check_pi_provider_update, install_pi_provider, update_pi_provider, repair_pi_provider,
+            uninstall_pi_provider,
         ],
         ecpa_agents::templates => [preview_agent_config_template, apply_agent_config_template],
         ecpa_agent_launch::environments => [get_agent_environment_options],
@@ -137,8 +139,7 @@ ecpa_core::runtime::rpc_routes! {
             set_app_locale,
         ],
         ecpa_agents::commands => [
-            check_pi_provider_update, install_pi_provider, update_pi_provider, repair_pi_provider,
-            uninstall_pi_provider, update_codex_model_catalog, refresh_managed_codex_model_catalog,
+            update_codex_model_catalog, refresh_managed_codex_model_catalog,
             get_codex_model_catalog_editor, save_codex_model_catalog_editor, clear_codex_config,
         ],
         ecpa_agents::deepseek_harness => [
@@ -203,6 +204,16 @@ mod tests {
         assert!(lookup_local("get_remote_cpa_keys").is_none());
         assert!(lookup_local("start_core_process").is_some());
         assert!(lookup_remote("start_core_process").is_none());
+        for pi_cmd in [
+            "check_pi_provider_update",
+            "install_pi_provider",
+            "update_pi_provider",
+            "repair_pi_provider",
+            "uninstall_pi_provider",
+        ] {
+            assert!(lookup_local(pi_cmd).is_some(), "missing local route: {pi_cmd}");
+            assert!(lookup_remote(pi_cmd).is_some(), "missing remote route: {pi_cmd}");
+        }
         assert!(!is_known_command("__nonexistent_command__"));
     }
 }

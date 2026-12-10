@@ -1472,7 +1472,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                         style={{ height: '36px', padding: '0 14px', whiteSpace: 'nowrap' }}
                         title={connectApplyDisabled ? shownBlockReasonText || undefined : undefined}
                         aria-describedby={shownBlockVisible ? connectBlockNoticeId : undefined}>
-                        {busyAction === 'apply' ? <LoaderCircle size={15} className="spin" /> : null}{configurationActionLabel}
+                        {['apply', 'install-pi', 'repair-pi'].includes(busyAction ?? '') ? <LoaderCircle size={15} className="spin" /> : null}{configurationActionLabel}
                       </button>
                     </div>
                   </section>
