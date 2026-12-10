@@ -1,0 +1,112 @@
+@layer components {
+
+.api-sponsor-panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+.api-sponsor-panel.is-collapsed {
+  padding-block: 8px;
+}
+
+.api-sponsor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.api-sponsor-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+}
+
+.api-sponsor-heading strong {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-semibold);
+}
+
+.api-sponsor-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.api-sponsor-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 132px;
+  max-width: 210px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.api-sponsor-card:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-hover);
+}
+
+.api-sponsor-card:focus-visible {
+  outline: 2px solid var(--ui-focus-ring);
+  outline-offset: 1px;
+}
+
+.api-sponsor-logo-img {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+  display: block;
+  flex: none;
+}
+
+.api-sponsor-logo-fallback {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-default);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+  flex: none;
+}
+
+.api-sponsor-card-name {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-label);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.api-sponsor-card-arrow {
+  color: var(--color-text-muted);
+  opacity: 0.6;
+  margin-left: auto;
+  flex: none;
+  transition: opacity 150ms ease, color 150ms ease;
+}
+
+.api-sponsor-card:hover .api-sponsor-card-arrow {
+  color: var(--color-text-primary);
+  opacity: 1;
+}
+
+}

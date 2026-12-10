@@ -116,9 +116,11 @@
   border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface);
 }
 .management-toolbar input { height: 38px; padding: 0; border: 0; }
-.real-provider-workbench { grid-template-columns: 240px minmax(0, 1fr); }
-.real-provider-workbench .provider-category-panel { height: auto; min-height: 0; }
-.real-provider-workbench .provider-resource-panel { display: block; height: auto; min-height: 500px; }
+.app-shell:has(.api-access-page) .content { display: flex; flex-direction: column; min-height: 100%; }
+.api-access-page { display: flex; flex-direction: column; flex: 1 0 auto; }
+.real-provider-workbench { grid-template-columns: 240px minmax(0, 1fr); flex: 1 0 auto; align-items: stretch; }
+.real-provider-workbench .provider-category-panel { height: auto; min-height: 0; align-self: start; }
+.real-provider-workbench .provider-resource-panel { display: flex; flex-direction: column; height: auto; min-height: 460px; }
 .compact-toolbar { width: min(320px, 42%); min-height: 38px; }
 .real-provider-list { margin-top: 16px; border-top: 1px solid var(--color-border-default); }
 .real-provider-row {
@@ -151,7 +153,7 @@
 .provider-row-actions, .auth-file-actions { justify-content: flex-end; gap: 7px; }
 .provider-row-actions .provider-health-button { min-width: max-content; width: auto; flex: 0 0 auto; overflow: visible; text-overflow: clip; white-space: nowrap; }
 .provider-enabled-control .switch-control { display: inline-block; flex: none; }
-.real-provider-workbench .management-empty { min-height: 360px; }
+.real-provider-workbench .management-empty { flex: 1 1 auto; min-height: 320px; }
 .config-dialog.api-provider-dialog {
   grid-template-rows: auto; grid-auto-rows: auto; width: min(560px, 100%); height: auto; min-height: 0;
   max-height: min(720px, calc(100vh - 48px)); max-height: min(720px, calc(100dvh - 48px)); overflow: auto;
@@ -208,10 +210,12 @@
 .provider-advanced-toggle > select { width: auto; max-width: 55%; flex: 0 1 auto; }
 @media (max-width: 1080px) {
   .provider-workbench { grid-template-columns: 1fr; }
+  .real-provider-workbench { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .provider-category-panel { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); height: auto; }
   .provider-category-panel button { height: auto; min-height: 48px; padding-block: 8px; }
   .provider-category-panel span { white-space: normal; overflow: visible; text-overflow: clip; }
   .provider-resource-panel { height: 520px; }
+  .real-provider-workbench .provider-resource-panel { height: auto; min-height: 420px; }
   .real-provider-row { grid-template-columns: 32px minmax(0, 1fr) max-content; }
   .provider-row-meta { display: none; } }
 @media (max-width: 760px) {
@@ -231,10 +235,12 @@
   .provider-health-model-row .provider-health-pill { grid-column: 1 / -1; grid-row: 3; justify-self: start; max-width: 100%; align-self: center; } }
 @container workspace (max-width: 1080px) {
   .provider-workbench, .real-provider-workbench { grid-template-columns: 1fr; }
+  .real-provider-workbench { grid-template-rows: auto minmax(0, 1fr); }
   .provider-category-panel { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); height: auto; }
   .provider-category-panel button { height: auto; min-height: 48px; padding-block: 8px; }
   .provider-category-panel span { white-space: normal; overflow: visible; text-overflow: clip; }
   .provider-resource-panel { height: 520px; }
+  .real-provider-workbench .provider-resource-panel { height: auto; min-height: 420px; }
   .real-provider-row { grid-template-columns: 32px minmax(0, 1fr) max-content; }
   .provider-row-meta { display: none; } }
 @container workspace (max-width: 760px) {
