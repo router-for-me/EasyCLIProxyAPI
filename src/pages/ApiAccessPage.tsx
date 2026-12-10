@@ -25,6 +25,7 @@ import { Select } from '../components/Select';
 import { ResourceSkeleton } from '../components/Skeleton';
 import { Switch } from '../components/Switch';
 import { AdvancedSettingsGroup } from '../components/api-access/AdvancedSettingsGroup';
+import { ProviderSponsorSection } from '../components/api-access/ProviderSponsorSection';
 import { getCurrentLocale, translate, useI18n } from '../i18n';
 import { providerText } from '../i18n/providerTemplate';
 import type { MessageKey } from '../i18n/resources';
@@ -966,6 +967,8 @@ export function ApiAccessPage() {
           )}
         </section>
       </div>
+
+      <ProviderSponsorSection />
 
       {dialogOpen ? <ApiProviderDialog activeCategory={editingRow?.category ?? dialogCategory} editingRow={editingRow} initialDraft={dialogDraft} busy={busy} onClose={() => setDialogOpen(false)} onSave={saveProvider} /> : null}
       {healthDialogRow ? (

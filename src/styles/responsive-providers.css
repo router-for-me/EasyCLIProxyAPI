@@ -1,5 +1,5 @@
 @layer components {
-.api-access-page .real-provider-workbench { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.api-access-page .real-provider-workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 16px; }
 .api-access-page .provider-category-panel {
   display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; height: auto; padding: 0; border: 0;
   border-radius: var(--radius-none); background: transparent; box-shadow: none;
