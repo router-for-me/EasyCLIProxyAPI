@@ -138,10 +138,10 @@ impl AgyRow {
         let t = self.usage.as_ref().or(self.usage_metadata.as_ref()).unwrap_or(&self.top_tokens);
         UsageCounter::new(opt_u64(t.input_tokens), opt_u64(t.output_tokens), opt_u64(t.cache_read_tokens), opt_u64(t.cache_write_tokens), 0)
     }
-    fn extract_settings_model(&self) -> Option<String> {
+    fn extract_settings_model_event(&self) -> Option<Option<String>> {
         let is_user = self.kind.as_deref() == Some("USER_INPUT")
             || self.source.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("USER_EXPLICIT"));
-        is_user.then(|| extract_settings_model_from_content(self.content.as_deref()?)).flatten()
+        is_user.then(|| extract_settings_model_event_from_content(self.content.as_deref()?)).flatten()
     }
 }
 
@@ -201,11 +201,19 @@ fn is_unresolved_worker_target(model: &str) -> bool {
     id.is_empty() || id.eq_ignore_ascii_case("unknown") || orchestrator_base_model(&id).is_some() || is_orchestrator_worker(&id) || id == "gemini-flash"
 }
 
+fn is_internal_model_enum(value: &str) -> bool {
+    value.strip_prefix("MODEL_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.bytes().any(|b| b.is_ascii_uppercase())
+            && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
 pub(super) fn is_valid_model_id(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_MODEL_NAME_CHARS
         && !matches!(value.to_ascii_lowercase().as_str(), "none" | "unknown")
-        && !value.starts_with("MODEL_PLACEHOLDER_")
+        && !is_internal_model_enum(value)
         && value.chars().any(|c| c.is_ascii_alphabetic())
         && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@'))
 }
@@ -222,7 +230,7 @@ pub(super) fn parse_model_label(value: &str) -> Option<String> {
     is_valid_model_id(trimmed).then(|| sanitize_model_name(trimmed))
 }
 
-fn extract_settings_model_from_content(content: &str) -> Option<String> {
+fn extract_settings_model_event_from_content(content: &str) -> Option<Option<String>> {
     let scope = if let Some((_, tail)) = content.rsplit_once("<USER_SETTINGS_CHANGE>") {
         tail.split_once("</USER_SETTINGS_CHANGE>").map_or(tail, |(b, _)| b)
     } else if !content.contains("<USER_REQUEST>") {
@@ -232,10 +240,23 @@ fn extract_settings_model_from_content(content: &str) -> Option<String> {
     };
     let marker = "changed setting `Model Selection` ";
     let line = scope[scope.rfind(marker)? + marker.len()..].lines().next()?;
-    let clause = line.split_once(". ").map_or(line, |(h, _)| h).trim().trim_end_matches('.');
-    let label = clause.strip_prefix("to ")
-        .or_else(|| clause.starts_with("from ").then(|| clause.rsplit_once(" to ").map(|(_, t)| t)).flatten())?;
-    parse_model_label(label)
+    let clause = line.split_once(". ").map_or(line, |(h, _)| h).trim().trim_end_matches('.').trim();
+    let label = if let Some(rest) = clause.strip_prefix("to ") {
+        rest
+    } else if clause == "to" {
+        ""
+    } else if clause.starts_with("from ") {
+        if let Some((_, tail)) = clause.rsplit_once(" to ") {
+            tail
+        } else if clause.ends_with(" to") {
+            ""
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    Some(parse_model_label(label))
 }
 
 fn sibling_settings_model(path: &Path) -> Option<String> {
@@ -250,7 +271,9 @@ fn sibling_settings_model(path: &Path) -> Option<String> {
         let mut found = None;
         let _ = for_each_jsonl_bytes(&sibling, &[b"Model Selection"], |_, bytes| {
             if found.is_none() {
-                if let Ok(row) = serde_json::from_slice::<AgyRow>(bytes) { found = row.extract_settings_model(); }
+                if let Ok(row) = serde_json::from_slice::<AgyRow>(bytes) {
+                    found = row.extract_settings_model_event().flatten();
+                }
             }
         });
         if found.is_some() { return found; }
@@ -378,7 +401,7 @@ fn scan_gen_response(
 ) {
     if depth > 1 { return; }
     let mut cursor = 0;
-    let non_placeholder = |p: &[u8]| std::str::from_utf8(p).ok().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("MODEL_PLACEHOLDER_")).map(str::to_string);
+    let non_placeholder = |p: &[u8]| std::str::from_utf8(p).ok().map(str::trim).filter(|s| !s.is_empty() && !is_internal_model_enum(s)).map(str::to_string);
     while cursor < data.len() {
         let Some((field, wire, payload, _)) = read_pb_field(data, &mut cursor) else { break };
         if wire != 2 { continue; }
@@ -457,7 +480,7 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
     let (mut selection_events, mut latest_by_step, mut stepless) = (Vec::new(), BTreeMap::new(), Vec::new());
     for_each_jsonl_bytes(path, &[b"PLANNER_RESPONSE", b"Model Selection", b"input_tokens", b"inputTokens"], |idx, bytes| {
         let Ok(row) = serde_json::from_slice::<AgyRow>(bytes) else { return };
-        if let Some(model) = row.extract_settings_model() { selection_events.push((row.step_index.unwrap_or(0), idx, model)); }
+        if let Some(model) = row.extract_settings_model_event() { selection_events.push((row.step_index.unwrap_or(0), idx, model)); }
         if let Some(step) = row.step_index {
             if row.kind.as_deref().is_none_or(|t| t == "PLANNER_RESPONSE") { latest_by_step.insert(step, row); }
         } else if row.is_countable() {
@@ -466,7 +489,7 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
     })?;
 
     selection_events.sort_by_key(|(step, idx, _)| (*step, *idx));
-    let selection_by_step: BTreeMap<u64, String> = selection_events.into_iter().map(|(s, _, m)| (s, m)).collect();
+    let selection_by_step: BTreeMap<u64, Option<String>> = selection_events.into_iter().map(|(s, _, m)| (s, m)).collect();
     let fallback_selection = selection_by_step.is_empty().then(|| sibling_settings_model(path)).flatten();
     let (native_index, mtime) = (load_native_model_index(path), file_mtime(path));
 
@@ -477,10 +500,15 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         let latency_ms = native_index.as_ref().and_then(|idx| idx.timing_for_step(step));
         let counter = counter.with_estimated_latency_ms(latency_ms);
         let Some(time) = first_timestamp(&[&row.timestamp, &row.time, &row.created_at, &row.created_at_camel, &row.date], mtime) else { continue };
-        let explicit = row.model.as_deref().and_then(parse_model_label);
-        let selected = step.and_then(|s| selection_by_step.range(..=s).next_back().map(|(_, m)| m.clone())).or_else(|| fallback_selection.clone());
+        let raw_model = row.model.as_deref().map(str::trim);
+        let is_internal_enum = raw_model.is_some_and(is_internal_model_enum);
+        let explicit = raw_model.and_then(parse_model_label);
+        let selected = step
+            .and_then(|s| selection_by_step.range(..=s).next_back().map(|(_, m)| m.clone()))
+            .unwrap_or_else(|| fallback_selection.clone());
         let native = native_index.as_ref().and_then(|idx| idx.model_for_step(step)).map(str::to_string);
-        let resolved = match explicit.or(selected) {
+        let candidate = if is_internal_enum { native.clone().or(selected) } else { explicit.or(selected) };
+        let resolved = match candidate {
             Some(ref m) if orchestrator_base_model(m).is_some() => native.or_else(|| orchestrator_base_model(m).map(str::to_string)),
             Some(ref m) if is_orchestrator_worker(m) => native.filter(|nm| !is_unresolved_worker_target(nm)).or_else(|| Some("gemini-4-hydrogen".to_string())),
             Some(m) => Some(m),
