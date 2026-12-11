@@ -391,12 +391,72 @@ fn antigravity_filters_steps_resolves_native_db_and_labels() {
         assert_eq!(antigravity::model_id_of(label), expected);
     }
     assert!(antigravity::parse_model_label("Unknown Model").is_none());
+    for internal_enum in ["MODEL_PLACEHOLDER_M18", "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM", "MODEL_CLAUDE_4_5_SONNET"] {
+        assert!(!antigravity::is_valid_model_id(internal_enum), "should reject {internal_enum}");
+        assert!(antigravity::parse_model_label(internal_enum).is_none(), "should reject {internal_enum}");
+    }
+    for valid in ["gpt-6.2-astra", "gemini-api://models/gpt-6.2-astra", "model-a", "model_v1"] {
+        assert!(antigravity::is_valid_model_id(valid), "should accept {valid}");
+    }
 
     let acp = fx.write_bytes(".gemini/antigravity-acp/brain/sess-acp/.system_generated/logs/transcript.jsonl", b"{}\n");
     assert!(source_files(&fx.0, "antigravity").contains(&acp));
 
     let orca = fx.write_bytes("Library/Application Support/orca/agy-sessions/slot-a/brain/sess-orca/.system_generated/logs/transcript.jsonl", b"{}\n");
     assert!(source_files(&fx.0, "antigravity").contains(&orca));
+}
+
+#[test]
+fn antigravity_resolves_internal_model_enums_from_native_db_and_settings() {
+    let fx = TestUsageSource::new("agy-internal-enum");
+    let ts = local_ts(2026, 12, 11, 10);
+
+    // 1. Mixed session: starts on Gemini 4 Neon (High), then switches to BYOM (empty target)
+    //    with MODEL_GOOGLE_GEMINI_INTERNAL_BYOM in transcript and real model in companion .db.
+    let s1 = "22222222-2222-2222-2222-222222222222";
+    let t1 = fx.write_jsonl(&format!(".gemini/antigravity/brain/{s1}/.system_generated/logs/transcript.jsonl"), &[
+        json!({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": ts, "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (High). No need to comment.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "created_at": ts, "input_tokens": 100, "output_tokens": 20}),
+        json!({"step_index": 2, "type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": ts, "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini 4 Neon (High) to . No need to comment.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM", "created_at": ts, "input_tokens": 300, "output_tokens": 40, "cache_read_tokens": 200}),
+        json!({"step_index": 5, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM", "created_at": ts, "input_tokens": 150, "output_tokens": 25}),
+    ]);
+    fx.write_sqlite(
+        &format!(".gemini/antigravity/conversations/{s1}.db"),
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+        |db| {
+            db.execute("INSERT INTO steps VALUES (3, 15, ?1)", [antigravity_step_meta(0)]).unwrap();
+            db.execute("INSERT INTO steps VALUES (5, 15, ?1)", [antigravity_step_meta(1)]).unwrap();
+            db.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [antigravity_gen_meta("gpt-6.2-astra", None, None)]).unwrap();
+            // Internal enum in tiered field (f21) must be ignored so base field (f19) wins.
+            db.execute("INSERT INTO gen_metadata VALUES (1, ?1)", [antigravity_gen_meta("gpt-6.2-astra", Some("MODEL_GOOGLE_GEMINI_INTERNAL_BYOM"), None)]).unwrap();
+        },
+    );
+    let d1 = fx.read("antigravity", &t1);
+    assert_tokens(daily(&d1, "2026-12-11", "gemini-4-neon-high"), 100, 20, 0, 0, 0, 120, 1);
+    assert_tokens(daily(&d1, "2026-12-11", "gpt-6.2-astra"), 450, 65, 200, 0, 0, 715, 2);
+    assert!(d1.daily.keys().all(|(_, m)| !m.starts_with("MODEL_")));
+
+    // 2. Switched to BYOM with missing .db: must fall back to empty model rather than leaking
+    //    either MODEL_GOOGLE_GEMINI_INTERNAL_BYOM or the stale prior Gemini 4 Neon (High) selection.
+    let s2 = "33333333-3333-3333-3333-333333333333";
+    let t2 = fx.write_jsonl(&format!(".gemini/antigravity/brain/{s2}/.system_generated/logs/transcript.jsonl"), &[
+        json!({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": ts, "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (High). No need to comment.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 1, "type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": ts, "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini 4 Neon (High) to . No need to comment.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM", "created_at": ts, "input_tokens": 80, "output_tokens": 10}),
+    ]);
+    let d2 = fx.read("antigravity", &t2);
+    assert_tokens(daily(&d2, "2026-12-11", ""), 80, 10, 0, 0, 0, 90, 1);
+
+    // 3. Legacy internal placeholder without .db still falls back to active valid Model Selection.
+    let s3 = "44444444-4444-4444-4444-444444444444";
+    let t3 = fx.write_jsonl(&format!(".gemini/antigravity/brain/{s3}/.system_generated/logs/transcript.jsonl"), &[
+        json!({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": ts, "content": "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (High). No need to comment.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "MODEL_PLACEHOLDER_M18", "created_at": ts, "input_tokens": 60, "output_tokens": 15}),
+    ]);
+    let d3 = fx.read("antigravity", &t3);
+    assert_tokens(daily(&d3, "2026-12-11", "gemini-4-neon-high"), 60, 15, 0, 0, 0, 75, 1);
 }
 
 // ---------------------------------------------------------------------------

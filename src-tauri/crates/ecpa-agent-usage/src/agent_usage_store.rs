@@ -18,7 +18,7 @@ use ecpa_usage::{load_agent_usage_prices, resolve_agent_usage_price, ModelPrice}
 
 const STORE_DIRECTORY: &str = "agent-usage";
 const STORE_DATABASE: &str = "agent_usage.db";
-const STORE_SCHEMA_VERSION: i64 = 3;
+const STORE_SCHEMA_VERSION: i64 = 4;
 const HOURLY_RETENTION_DAYS: i64 = 30;
 const PROXY_FILE_KEY: &str = "codex:proxy-usage-db";
 const SYNC_BATCH_FILES: usize = 32;
@@ -297,8 +297,20 @@ fn initialize_schema(conn: &mut Connection) -> Result<(), String> {
         if prev < 2 {
             migrate_v1_keys_and_retire_duplicates(&tx)?;
         }
-        tx.execute("UPDATE agent_usage_files SET size = -1, mtime_ns = -1", [])
-            .map_err(err("schedule agent usage rescan"))?;
+        if prev < 3 {
+            tx.execute("UPDATE agent_usage_files SET size = -1, mtime_ns = -1", [])
+                .map_err(err("schedule agent usage rescan"))?;
+        } else if prev < 4 {
+            tx.execute(
+                "UPDATE agent_usage_files SET size = -1, mtime_ns = -1 \
+                 WHERE source = 'antigravity' AND ( \
+                     EXISTS (SELECT 1 FROM agent_usage_daily d WHERE d.file_key = agent_usage_files.file_key AND d.model GLOB 'MODEL_*') \
+                     OR EXISTS (SELECT 1 FROM agent_usage_hourly h WHERE h.file_key = agent_usage_files.file_key AND h.model GLOB 'MODEL_*') \
+                 )",
+                [],
+            )
+            .map_err(err("schedule antigravity internal model rescan"))?;
+        }
     }
     tx.pragma_update(None, "user_version", STORE_SCHEMA_VERSION).map_err(err("update agent usage schema version"))?;
     tx.commit().map_err(err("commit agent usage schema transaction"))
@@ -1046,7 +1058,7 @@ mod speed_tests {
 
         let mut conn = open_store_at(&db_path).unwrap();
         let ver: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(ver, 3);
+        assert_eq!(ver, STORE_SCHEMA_VERSION);
         for table in ["agent_usage_daily", "agent_usage_hourly"] {
             for col in ["speed_output_tokens", "speed_generation_ms", "est_speed_output_tokens", "est_speed_duration_ms"] {
                 assert!(sqlite_has_column(&conn, table, col), "missing {col} on {table}");

@@ -476,3 +476,81 @@ fn pricing_net_input_native_cost_1h_cache_and_model_variants() {
     assert!((resolve_agent_usage_price(&prices, "qwen4-max").unwrap().prompt - 1.5).abs() < 1e-9);
     assert!((resolve_agent_usage_price(&prices, "gpt-5.1-codex-max").unwrap().prompt - 1.25).abs() < 1e-9);
 }
+
+#[test]
+fn migrates_v3_to_v4_rescans_only_antigravity_internal_model_enum_files() {
+    let root = TestRoot(std::env::temp_dir().join("ecpa-agent-usage-store-tests").join(format!("cpa-agent-store-v3-to-v4-{}", std::process::id())));
+    let _ = fs::remove_dir_all(&root.0);
+    fs::create_dir_all(&root.0).unwrap();
+    let (home, db_path) = (root.0.join("home"), root.0.join("agent_usage.db"));
+    let ts = local_ts(2026, 12, 11, 10);
+
+    // 1. Affected Antigravity BYOM file + companion conversation DB
+    let sid_byom = "88888888-1111-1111-1111-111111111111";
+    let byom_path = home.join(format!(".gemini/antigravity/brain/{sid_byom}/.system_generated/logs/transcript.jsonl"));
+    fs::create_dir_all(byom_path.parent().unwrap()).unwrap();
+    fs::write(
+        &byom_path,
+        format!("{}\n", json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "MODEL_GOOGLE_GEMINI_INTERNAL_BYOM", "created_at": ts, "input_tokens": 500, "output_tokens": 50, "cache_read_tokens": 400})),
+    ).unwrap();
+    let conv_db = home.join(format!(".gemini/antigravity/conversations/{sid_byom}.db"));
+    fs::create_dir_all(conv_db.parent().unwrap()).unwrap();
+    let model = b"gpt-6.2-astra";
+    let inner = [&[0x9a, 0x01, model.len() as u8][..], model].concat();
+    let outer = [&[0x0a, inner.len() as u8][..], &inner].concat();
+    let c = Connection::open(&conv_db).unwrap();
+    c.execute("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL)", []).unwrap();
+    c.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [outer]).unwrap();
+    drop(c);
+
+    // 2. Unaffected Antigravity file (normal model) and unaffected Pi file
+    let sid_ok = "88888888-2222-2222-2222-222222222222";
+    let ok_agy_path = home.join(format!(".gemini/antigravity/brain/{sid_ok}/.system_generated/logs/transcript.jsonl"));
+    fs::create_dir_all(ok_agy_path.parent().unwrap()).unwrap();
+    fs::write(
+        &ok_agy_path,
+        format!("{}\n", json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "created_at": ts, "input_tokens": 200, "output_tokens": 20})),
+    ).unwrap();
+    let pi_path = home.join(".pi/agent/sessions/ok.jsonl");
+    fs::create_dir_all(pi_path.parent().unwrap()).unwrap();
+    fs::write(&pi_path, format!("{}\n", json!({"timestamp": ts, "model": "model-a", "usage": {"input": 100, "output": 10}}))).unwrap();
+
+    let (byom_sz, byom_mt) = file_stamp_for_source("antigravity", &byom_path).unwrap();
+    let (ok_sz, ok_mt) = file_stamp_for_source("antigravity", &ok_agy_path).unwrap();
+    let (pi_sz, pi_mt) = file_stamp_for_source("pi", &pi_path).unwrap();
+    let byom_key = file_key("antigravity", &byom_path);
+    let ok_key = file_key("antigravity", &ok_agy_path);
+    let pi_key = file_key("pi", &pi_path);
+
+    // Seed a schema v3 database with cached MODEL_GOOGLE_GEMINI_INTERNAL_BYOM row
+    let raw = Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "CREATE TABLE agent_usage_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+         CREATE TABLE agent_usage_sources (source TEXT PRIMARY KEY NOT NULL, last_present_at INTEGER NOT NULL DEFAULT 0, last_scan_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'empty', error TEXT NOT NULL DEFAULT '');
+         CREATE TABLE agent_usage_files (file_key TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, scanned_at INTEGER NOT NULL, present INTEGER NOT NULL DEFAULT 1);
+         CREATE TABLE agent_usage_daily (file_key TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0, reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0, speed_output_tokens INTEGER NOT NULL DEFAULT 0, speed_generation_ms INTEGER NOT NULL DEFAULT 0, est_speed_output_tokens INTEGER NOT NULL DEFAULT 0, est_speed_duration_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_key, day, model)) WITHOUT ROWID;
+         CREATE TABLE agent_usage_hourly (file_key TEXT NOT NULL, source TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_creation_tokens INTEGER NOT NULL, reasoning_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL, samples INTEGER NOT NULL, cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0, reported_cost_usd REAL NOT NULL DEFAULT 0, reported_samples INTEGER NOT NULL DEFAULT 0, speed_output_tokens INTEGER NOT NULL DEFAULT 0, speed_generation_ms INTEGER NOT NULL DEFAULT 0, est_speed_output_tokens INTEGER NOT NULL DEFAULT 0, est_speed_duration_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (file_key, day, hour, model)) WITHOUT ROWID;
+         CREATE TABLE agent_usage_seen_ids (source TEXT NOT NULL, msg_id TEXT NOT NULL, owner_file_key TEXT NOT NULL, PRIMARY KEY (source, msg_id)) WITHOUT ROWID;
+         PRAGMA user_version = 3;",
+    ).unwrap();
+    raw.execute("INSERT INTO agent_usage_files VALUES (?1, 'antigravity', ?2, ?3, ?4, 1, 1)", params![byom_key, byom_path.to_string_lossy().to_string(), byom_sz, byom_mt]).unwrap();
+    raw.execute("INSERT INTO agent_usage_files VALUES (?1, 'antigravity', ?2, ?3, ?4, 1, 1)", params![ok_key, ok_agy_path.to_string_lossy().to_string(), ok_sz, ok_mt]).unwrap();
+    raw.execute("INSERT INTO agent_usage_files VALUES (?1, 'pi', ?2, ?3, ?4, 1, 1)", params![pi_key, pi_path.to_string_lossy().to_string(), pi_sz, pi_mt]).unwrap();
+    raw.execute(&format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES (?1, 'antigravity', '2026-12-11', 'MODEL_GOOGLE_GEMINI_INTERNAL_BYOM', 500, 50, 400, 0, 0, 950, 1, 0, 0, 0, 0, 0, 0, 0)"), [&byom_key]).unwrap();
+    raw.execute(&format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES (?1, 'antigravity', '2026-12-11', 'gemini-4-neon-high', 200, 20, 0, 0, 0, 220, 1, 0, 0, 0, 0, 0, 0, 0)"), [&ok_key]).unwrap();
+    raw.execute(&format!("INSERT INTO agent_usage_daily (file_key, source, day, model, {COUNTER_COLS}) VALUES (?1, 'pi', '2026-12-11', 'model-a', 100, 10, 0, 0, 0, 110, 1, 0, 0, 0, 0, 0, 0, 0)"), [&pi_key]).unwrap();
+    drop(raw);
+
+    let mut conn = open_store_at(&db_path).unwrap();
+    let ver: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(ver, STORE_SCHEMA_VERSION);
+    let res = sync(&mut conn, &home, None, |_| {}).unwrap();
+    assert_eq!(res.changed_files, 1, "only the MODEL_* antigravity file should be rescanned");
+
+    let rep = report(&conn, &q("all")).unwrap();
+    let agy = src(&rep, "antigravity");
+    let models: Vec<&str> = agy.models.iter().map(|m| m.model.as_str()).collect();
+    assert!(models.contains(&"gpt-6.2-astra"), "expected resolved BYOM model in {models:?}");
+    assert!(models.contains(&"gemini-4-neon-high"), "expected untouched model in {models:?}");
+    assert!(!models.iter().any(|m| m.contains("MODEL_")), "internal enum should be gone: {models:?}");
+}
