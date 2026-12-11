@@ -394,6 +394,9 @@ fn antigravity_filters_steps_resolves_native_db_and_labels() {
 
     let acp = fx.write_bytes(".gemini/antigravity-acp/brain/sess-acp/.system_generated/logs/transcript.jsonl", b"{}\n");
     assert!(source_files(&fx.0, "antigravity").contains(&acp));
+
+    let orca = fx.write_bytes("Library/Application Support/orca/agy-sessions/slot-a/brain/sess-orca/.system_generated/logs/transcript.jsonl", b"{}\n");
+    assert!(source_files(&fx.0, "antigravity").contains(&orca));
 }
 
 // ---------------------------------------------------------------------------
