@@ -30,6 +30,17 @@ pub(super) fn discover_files(home: &Path) -> Vec<PathBuf> {
             roots.extend(entries.flatten().map(|e| e.path().join("antigravity-acp")).filter(|p| is_regular_dir(p)));
         }
     }
+    // Orca runs each Antigravity chat with its own app data dir under Electron userData.
+    let orca_data = [
+        Some(home.join("Library/Application Support/orca")),
+        Some(env_path("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("orca")),
+        env_path("APPDATA").map(|p| p.join("orca")),
+    ];
+    for data in orca_data.into_iter().flatten() {
+        if let Ok(entries) = fs::read_dir(data.join("agy-sessions")) {
+            roots.extend(entries.flatten().map(|e| e.path()).filter(|p| is_regular_dir(p)));
+        }
+    }
     let mut sessions_by_id: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for root in roots.into_iter().filter(|r| is_regular_dir(r)) {
         let brain = root.join("brain");
