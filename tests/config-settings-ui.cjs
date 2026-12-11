@@ -32,13 +32,34 @@ const { openNav } = require('./support/sidebarNav.cjs');
       const group = id => panel.locator(`#config-group-${id}`);
 
       // 1. General: native quick cards present, low-level server/management template bloat absent
-      for (const id of ['keys', 'network', 'system-proxy', 'github-token', 'tls']) {
+      for (const id of ['keys', 'network', 'management', 'system-proxy', 'github-token', 'tls']) {
         const selector = id === 'system-proxy' || id === 'github-token' ? `#config-${id}` : `#config-native-${id}`;
         await panel.locator(selector).waitFor();
         assert.equal(await panel.locator(selector).count(), 1);
       }
       assert.equal(await group('server').count(), 0);
       assert.equal(await group('management').count(), 0);
+
+      // Core management key row inside Service & Access: reveal, validate mismatch, and update key
+      const mgmtRow = panel.locator('#config-service-access #config-native-management');
+      await mgmtRow.waitFor();
+      const mgmtRevealBtn = mgmtRow.locator('.config-service-key-actions button').first();
+      await mgmtRevealBtn.click();
+      await mgmtRow.locator('.config-service-key-reveal code').waitFor();
+      const initialMgmtKey = (await mgmtRow.locator('.config-service-key-reveal code').textContent())?.trim();
+      assert.ok(initialMgmtKey && initialMgmtKey.length > 8, 'Revealed management key must be non-empty');
+      await mgmtRevealBtn.click();
+      assert.equal(await mgmtRow.locator('.config-service-key-reveal').count(), 0);
+      await mgmtRow.locator('.config-service-row-controls button.secondary-button').click();
+      await mgmtRow.locator('#config-core-management-new-key').fill('rotated-core-key-123456');
+      await mgmtRow.locator('#config-core-management-confirm-key').fill('mismatch-key');
+      await mgmtRow.locator('button[type="submit"]').click();
+      await mgmtRow.locator('.config-field-error').waitFor();
+      await mgmtRow.locator('#config-core-management-confirm-key').fill('rotated-core-key-123456');
+      await mgmtRow.locator('button[type="submit"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('#config-native-management form').length === 0);
+      assert.equal(await page.evaluate(async () => window.__TAURI_INTERNALS__.invoke('get_core_management_secret_key')), 'rotated-core-key-123456');
+      assert.equal(await mgmtRow.locator('.config-service-key-masked').textContent(), 'ro••••••56');
 
       // GitHub token quick card: toggle visibility, aligned button height, save & clear
       const ghCard = panel.locator('#config-github-token');

@@ -24,7 +24,7 @@ import {
   getCoreConfigSettings, getCoreTlsSettings, openCoreLogsDirectory,
   saveCoreLoggingSettings as saveCoreLoggingSettingsCommand, saveCoreProxySettings, saveCoreTlsSettings,
   saveNetworkEndpointSettings as saveNetworkEndpointSettingsCommand, saveRetrySettings as saveRetrySettingsCommand,
-  saveSessionRoutingSettings as saveSessionRoutingSettingsCommand, setCoreRoutingStrategy,
+  saveSessionRoutingSettings as saveSessionRoutingSettingsCommand, setCoreManagementSecretKey, setCoreRoutingStrategy,
   type CoreConfigSettings, type CoreTlsSettings,
 } from '../services/coreSettings';
 import { onConfigFilesChanged } from '../services/events';
@@ -50,7 +50,7 @@ const ThinkingAliasesPage = lazy(() => import('./ThinkingAliasesPage').then((m) 
 const DiagnosticsSubpage = lazy(() => import('./configPanel/DiagnosticsSubpage').then((m) => ({ default: m.DiagnosticsSubpage })));
 const SoftwareSubpage = lazy(() => import('./configPanel/SoftwareSubpage').then((m) => ({ default: m.SoftwareSubpage })));
 
-type ConfigAction = 'add-key' | 'update-key' | 'delete-key' | 'outbound-proxy' | 'github-token' | 'logging' | 'open-logs' | 'routing' | 'network' | 'webui-network' | 'webui-password' | 'retry' | 'tls' | null;
+type ConfigAction = 'add-key' | 'update-key' | 'delete-key' | 'management-secret' | 'outbound-proxy' | 'github-token' | 'logging' | 'open-logs' | 'routing' | 'network' | 'webui-network' | 'webui-password' | 'retry' | 'tls' | null;
 type ConfigSubpage = SettingsCategory;
 type SettingDestination = { category: ConfigSubpage; target: string; field?: string };
 type SettingSearchEntry = SettingDestination & { title: string; context: string; keywords: string };
@@ -456,6 +456,20 @@ export function ConfigPanelPage() {
     } finally { setBusyAction(null); }
   };
 
+  const saveManagementSecret = async (secretKey: string): Promise<void> => {
+    if (busyAction !== null) throw new Error(t('common.saving'));
+    setBusyAction('management-secret');
+    try {
+      setSettings(await setCoreManagementSecretKey({ secretKey }));
+      setLoadError('');
+    } catch (error) {
+      void loadSettings('preserve');
+      throw error;
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   // ---------- Save handlers ----------
 
   const outboundProxy = outboundProxyDraft ?? settings ?? { proxyUrl: '', proxyOverride: false };
@@ -733,6 +747,7 @@ export function ConfigPanelPage() {
     const nativeEntries: SettingSearchEntry[] = [
       { category: 'general', target: 'config-native-keys', title: t('config.keys.title'), context: '', keywords: 'API key token 鉴权密钥 api-keys access' },
       { category: 'general', target: 'config-native-network', title: st('nativeNetwork'), context: '', keywords: `${t('config.network.port')} ${t('config.network.listenHost')} ${t('kernel.control.allowLan')} server host port LAN 8317 127.0.0.1 0.0.0.0 允许局域网 局域网 监听地址与端口 内核服务监听 监听 地址` },
+      { category: 'general', target: 'config-native-management', title: t('config.webuiKey.title'), context: 'management.secret-key', keywords: `${t('config.webuiKey.title')} ${st('coreManagementKeySubtitle')} management secret-key remote-management 内核管理密钥 管理密钥 后台密钥 密钥` },
       ...(webUiNetworkSupported ? [{ category: 'general' as const, target: 'config-webui-network', title: st('webUiNetworkTitle'), context: 'config.toml [webui]', keywords: `${t('config.network.port')} ${t('config.network.listenHost')} ${t('kernel.control.allowLan')} webui ecpa-web config.toml host port LAN 9317 127.0.0.1 0.0.0.0 允许局域网 监听 地址 端口` }] : []),
       ...(webUiPasswordSupported ? [{ category: 'general' as const, target: 'config-webui-password', title: st('webUiPasswordTitle'), context: 'config.toml [webui]', keywords: 'webui ecpa-web password login secret 登录密码 登录密钥 访问密码 密码 密钥 config.toml' }] : []),
       ...(!external ? [{ category: 'general' as const, target: 'config-system-proxy', title: st('outboundProxyTitle'), context: t('config.network.systemProxy'), keywords: 'IP proxy HTTP SOCKS 代理 URL 系统代理' }] : []),
@@ -883,7 +898,7 @@ export function ConfigPanelPage() {
                   hostDraft={netDraft.host} portDraft={netDraft.port} hostError={netErrors.host} portError={netErrors.port}
                   networkDirty={networkSettingsDirty} networkDisabled={networkControlsDisabled} networkFeedback={networkFeedback}
                   onHostChange={(host) => patchNet({ host }, { host: '' })} onPortChange={(port) => patchNet({ port }, { port: '' })}
-                  onNetworkDiscard={discardNetworkEndpointDraft} onNetworkSave={() => void saveNetworkEndpointSettings()} onOpenWebUi={() => void openWebUi()}
+                  onNetworkDiscard={discardNetworkEndpointDraft} onNetworkSave={() => void saveNetworkEndpointSettings()} onSaveManagementSecret={saveManagementSecret} onOpenWebUi={() => void openWebUi()}
                   webUiNetworkSupported={webUiNetworkSupported} webUiPasswordSupported={webUiPasswordSupported} webUiNetwork={webUiNetwork} webUiNetworkLoading={webUiNetworkLoading}
                   webUiHostDraft={webUiDraft.host} webUiPortDraft={webUiDraft.port} webUiHostError={webUiDraft.hostErr} webUiPortError={webUiDraft.portErr}
                   webUiNetworkDirty={webUiNetworkDirty} webUiNetworkOverridden={webUiNetworkOverridden} webUiNetworkFeedback={webUiNetworkFeedback}

@@ -273,6 +273,9 @@ export const takeRequestedSettingField = () => {
   if (path === 'server.github-token') {
     return { category: 'general' as const, target: 'config-github-token', field: 'config-input-github-token' };
   }
+  if (path === 'management.secret-key' || path === 'remote-management.secret-key') {
+    return { category: 'general' as const, target: 'config-native-management' };
+  }
   for (const category of settingsCategories) for (const group of settingsTemplateGroups[category.id]) {
     const index = group.fields.findIndex(field => field.path.join('.') === path);
     if (index >= 0) return { category: category.id, target: `config-group-${group.id}`, field: `template-field-${group.id}-${index}` };
