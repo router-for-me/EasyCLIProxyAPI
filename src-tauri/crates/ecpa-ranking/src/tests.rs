@@ -144,7 +144,7 @@ fn snapshot_builder_normalizes_merges_and_produces_stable_digest() {
     );
     assert_eq!(
         resolve_snapshot_model("gpt-5", "gpt-5-2025").as_deref(),
-        Some("gpt-5")
+        Some("gpt-5-2025")
     );
 
     let aggs = vec![
@@ -954,7 +954,7 @@ async fn get_status_with_refresh_bypasses_day_summary_cache() {
 }
 
 #[test]
-fn snapshot_query_falls_back_to_response_model_when_model_missing_or_unknown() {
+fn snapshot_query_prefers_response_model_and_falls_back_when_response_model_is_unusable() {
     let dir = temp_test_dir("snapshot-response-model");
     ecpa_usage::initialize_usage_storage_at(&dir).unwrap();
     let conn = ecpa_usage::open_usage_database_at(&dir).unwrap();
@@ -980,20 +980,21 @@ fn snapshot_query_falls_back_to_response_model_when_model_missing_or_unknown() {
 
     insert("ev-unknown", "unknown", "provider/claude-sonnet-4-5", 1200);
     insert("ev-empty", "", " claude-sonnet-4-5 ", 800);
-    insert("ev-explicit", "claude-sonnet-4-5", "ignored-response-model", 500);
+    insert("ev-alias", "custom/claude-alias", "claude-sonnet-4-5", 500);
+    insert("ev-response-unknown", "claude-sonnet-4-5", "unknown", 300);
     insert("ev-both-unknown", "unknown", "unknown", 999);
 
     let snap = read_ranking_daily_snapshot(&conn, "2026-12-02").unwrap();
     let (requests, tokens, models) = summarize_ranking_models(&snap.models);
     assert_eq!(models, 1);
-    assert_eq!(requests, 3);
-    assert_eq!(tokens, 2500);
+    assert_eq!(requests, 4);
+    assert_eq!(tokens, 2800);
 
     let built = build_daily_report(&snap.models, 1).unwrap();
     assert_eq!(built.payload.items.len(), 1);
     assert_eq!(built.payload.items[0].model, "claude-sonnet-4-5");
-    assert_eq!(built.payload.items[0].total_tokens, "2500");
-    assert_eq!(built.payload.items[0].request_count, "3");
+    assert_eq!(built.payload.items[0].total_tokens, "2800");
+    assert_eq!(built.payload.items[0].request_count, "4");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

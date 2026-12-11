@@ -33,7 +33,7 @@ pub(crate) fn normalize_pre_catalog_model(raw: &str) -> Option<String> {
 }
 
 pub(crate) fn resolve_snapshot_model(model: &str, response_model: &str) -> Option<String> {
-    normalize_pre_catalog_model(model).or_else(|| normalize_pre_catalog_model(response_model))
+    normalize_pre_catalog_model(response_model).or_else(|| normalize_pre_catalog_model(model))
 }
 
 #[derive(Default)]
