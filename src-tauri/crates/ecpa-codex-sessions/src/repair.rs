@@ -778,11 +778,12 @@ fn sqlite_time_expr(
     }
 }
 
-fn collect_non_root_thread_ids(
+fn collect_non_root_and_attached_thread_ids(
     paths: &[PathBuf],
     rollout_subagents: &HashSet<String>,
-) -> (HashSet<String>, Vec<String>) {
+) -> (HashSet<String>, HashSet<String>, Vec<String>) {
     let mut ids = rollout_subagents.clone();
+    let mut attached_ids = HashSet::new();
     let mut explicit_user_ids = HashSet::new();
     let mut warnings = Vec::new();
 
@@ -827,6 +828,14 @@ fn collect_non_root_thread_ids(
             if !cols.contains(id_col) {
                 continue;
             }
+            if table == "threads" && cols.contains("attached_thread_parent_id") {
+                let sql = "SELECT id FROM threads WHERE COALESCE(attached_thread_parent_id, '') <> ''";
+                if let Ok(mut stmt) = conn.prepare(sql) {
+                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                        attached_ids.extend(rows.flatten());
+                    }
+                }
+            }
             let src = sqlite_text_expr(&cols, source_col, "''");
             let tsrc = sqlite_text_expr(&cols, "thread_source", "NULL");
             let sql = format!(
@@ -862,12 +871,13 @@ fn collect_non_root_thread_ids(
     }
 
     ids.retain(|tid| !explicit_user_ids.contains(tid));
-    (ids, warnings)
+    (ids, attached_ids, warnings)
 }
 
 fn collect_catalog_thread_records(
     paths: &[PathBuf],
     non_root_ids: &mut HashSet<String>,
+    attached_ids: &HashSet<String>,
 ) -> HashMap<String, CatalogThreadRecord> {
     let mut records: HashMap<String, CatalogThreadRecord> = HashMap::new();
     for path in paths {
@@ -932,6 +942,11 @@ fn collect_catalog_thread_records(
             continue;
         };
         for mut record in rows.flatten() {
+            // Side chats are user conversations, but are not independent sidebar roots.
+            // Keep this separate from non_root_ids so provider synchronization still applies.
+            if attached_ids.contains(&record.id) {
+                continue;
+            }
             let explicit_user = record
                 .thread_source
                 .as_deref()
@@ -1115,6 +1130,7 @@ fn run_sqlite_repairs_on(
     catalog_cols: &HashSet<String>,
     local_hosts: &[String],
     non_root_ids: &HashSet<String>,
+    attached_ids: &HashSet<String>,
     catalog_records: &HashMap<String, CatalogThreadRecord>,
     user_event_ids: &HashSet<&str>,
     cwd_by_id: &HashMap<&str, &str>,
@@ -1264,8 +1280,8 @@ fn run_sqlite_repairs_on(
         .all(|c| catalog_cols.contains(*c));
 
         for host_id in local_hosts {
-            // 2a. Remove non-root/subagent rows from local catalog.
-            if has_thread_id && !non_root_ids.is_empty() {
+            // 2a. Remove non-root/subagent and attached side-chat rows from local catalog.
+            if has_thread_id && (!non_root_ids.is_empty() || !attached_ids.is_empty()) {
                 let sql = if dry_run {
                     "SELECT COUNT(*) FROM local_thread_catalog WHERE host_id = ?1 AND thread_id = ?2"
                 } else {
@@ -1274,7 +1290,7 @@ fn run_sqlite_repairs_on(
                 let mut stmt = conn
                     .prepare(sql)
                     .map_err(|e| format!("Failed to prepare catalog subagent cleanup: {e}"))?;
-                for id in non_root_ids {
+                for id in non_root_ids.union(attached_ids) {
                     catalog_changed += stmt_step(
                         &mut stmt,
                         dry_run,
@@ -1605,6 +1621,7 @@ fn run_sqlite_repairs(
     repairs: &[RolloutRepair],
     projectless: &HashSet<String>,
     non_root_ids: &HashSet<String>,
+    attached_ids: &HashSet<String>,
     catalog_records: &HashMap<String, CatalogThreadRecord>,
     target_provider: &str,
     dry_run: bool,
@@ -1640,6 +1657,7 @@ fn run_sqlite_repairs(
             &catalog_cols,
             &local_hosts,
             non_root_ids,
+            attached_ids,
             catalog_records,
             &user_event_ids,
             &cwd_by_id,
@@ -2578,10 +2596,10 @@ where
     let (database_paths, db_warnings) = discover_database_paths(codex_home, false);
     warnings.extend(db_warnings);
 
-    let (mut non_root_ids, non_root_warnings) =
-        collect_non_root_thread_ids(&database_paths, &rollout_subagents);
+    let (mut non_root_ids, attached_ids, non_root_warnings) =
+        collect_non_root_and_attached_thread_ids(&database_paths, &rollout_subagents);
     warnings.extend(non_root_warnings);
-    let catalog_records = collect_catalog_thread_records(&database_paths, &mut non_root_ids);
+    let catalog_records = collect_catalog_thread_records(&database_paths, &mut non_root_ids, &attached_ids);
 
     let empty_skipped = HashSet::new();
     let (sqlite_updates_needed, count_warnings) = run_sqlite_repairs(
@@ -2590,6 +2608,7 @@ where
         &repairs,
         &projectless,
         &non_root_ids,
+        &attached_ids,
         &catalog_records,
         target_provider,
         true,
@@ -2779,6 +2798,7 @@ where
         &repairs,
         &projectless,
         &non_root_ids,
+        &attached_ids,
         &catalog_records,
         target_provider,
         false,

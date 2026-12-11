@@ -787,6 +787,61 @@ fn provider_repair_reconciles_threads_subagents_catalog_and_global_state() {
 }
 
 #[test]
+fn provider_repair_keeps_attached_user_chats_out_of_root_catalog() {
+    let h = TestCodexHome::new("repair-attached-user-chats");
+    let rollout = h.write(
+        "sessions/rollout-attached.jsonl",
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"side-chat\",\"source\":\"vscode\",\"thread_source\":\"user\",\"model_provider\":\"openai\",\"attached_thread\":true,\"forked_from_id\":\"root-chat\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"Keep side chat contents\"}}\n",
+    );
+    h.exec(
+        "state_5.sqlite",
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, source TEXT, thread_source TEXT, model_provider TEXT, attached_thread_parent_id TEXT);\n\
+         INSERT INTO threads VALUES ('root-chat', 'Root', 'vscode', 'user', 'cpa-gui', NULL), ('empty-parent', 'Root with empty parent', 'vscode', 'user', 'cpa-gui', ''), ('side-chat', 'Side', 'vscode', 'user', 'openai', 'root-chat');",
+    );
+    // Older databases can still carry an explicit user row without attachment metadata.
+    h.exec(
+        "sqlite/state_5.sqlite",
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, source TEXT, thread_source TEXT, model_provider TEXT);\n\
+         INSERT INTO threads VALUES ('side-chat', 'Side', 'vscode', 'user', 'openai');",
+    );
+    h.exec(
+        "sqlite/codex.db",
+        "CREATE TABLE local_thread_catalog_hosts (host_id TEXT PRIMARY KEY, host_kind TEXT NOT NULL);\n\
+         INSERT INTO local_thread_catalog_hosts VALUES ('local', 'local'), ('ssh:box', 'ssh');\n\
+         CREATE TABLE local_thread_catalog_metadata (id INTEGER PRIMARY KEY, catalog_revision INTEGER NOT NULL);\n\
+         INSERT INTO local_thread_catalog_metadata VALUES (1, 10);\n\
+         CREATE TABLE local_thread_catalog (host_id TEXT, thread_id TEXT, display_title TEXT, source_created_at REAL, source_updated_at REAL, cwd TEXT, source_kind TEXT, model_provider TEXT, observation_sequence INTEGER, thread_source TEXT, PRIMARY KEY (host_id, thread_id));\n\
+         INSERT INTO local_thread_catalog VALUES ('ssh:box', 'side-chat', 'Remote', 1, 2, '/srv', 'vscode', 'openai', 1, 'user');",
+    );
+
+    let message_before = fs::read_to_string(&rollout).unwrap().lines().nth(1).unwrap().to_string();
+    repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    assert_eq!(h.query::<i64>("sqlite/codex.db", "SELECT COUNT(*) FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = 'side-chat'", [], |r| r.get(0)), 0, "attached user chat must not be backfilled as a root chat");
+    assert_eq!(h.query::<i64>("sqlite/codex.db", "SELECT COUNT(*) FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = 'root-chat'", [], |r| r.get(0)), 1);
+    assert_eq!(h.query::<i64>("sqlite/codex.db", "SELECT COUNT(*) FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = 'empty-parent'", [], |r| r.get(0)), 1);
+    for db in ["state_5.sqlite", "sqlite/state_5.sqlite"] {
+        assert_eq!(h.query::<String>(db, "SELECT model_provider FROM threads WHERE id = 'side-chat'", [], |r| r.get(0)), "cpa-gui");
+    }
+
+    // Heal entries created by an earlier synchronization, without deleting the chat itself.
+    let revision_before: i64 = h.query("sqlite/codex.db", "SELECT catalog_revision FROM local_thread_catalog_metadata", [], |r| r.get(0));
+    // No root candidates remain: cleanup alone must still invalidate the catalog cache.
+    h.exec("state_5.sqlite", "DELETE FROM threads WHERE id IN ('root-chat', 'empty-parent');");
+    h.exec("sqlite/codex.db", "INSERT INTO local_thread_catalog VALUES ('local', 'side-chat', 'Side', 1, 2, '/tmp', 'vscode', 'cpa-gui', 2, 'user');");
+    repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    assert_eq!(h.query::<i64>("sqlite/codex.db", "SELECT COUNT(*) FROM local_thread_catalog WHERE host_id = 'local' AND thread_id = 'side-chat'", [], |r| r.get(0)), 0, "previously backfilled side chat must be removed from the local root catalog");
+    assert_eq!(h.query::<String>("state_5.sqlite", "SELECT attached_thread_parent_id FROM threads WHERE id = 'side-chat'", [], |r| r.get(0)), "root-chat");
+    assert_eq!(h.query::<String>("sqlite/codex.db", "SELECT model_provider FROM local_thread_catalog WHERE host_id = 'ssh:box' AND thread_id = 'side-chat'", [], |r| r.get(0)), "openai");
+    assert!(h.query::<i64>("sqlite/codex.db", "SELECT catalog_revision FROM local_thread_catalog_metadata", [], |r| r.get(0)) > revision_before);
+    let rollout_after = fs::read_to_string(rollout).unwrap();
+    let meta: Value = serde_json::from_str(rollout_after.lines().next().unwrap()).unwrap();
+    assert_eq!(meta["payload"]["model_provider"], "cpa-gui");
+    assert_eq!(meta["payload"]["attached_thread"], true);
+    assert_eq!(meta["payload"]["forked_from_id"], "root-chat");
+    assert_eq!(rollout_after.lines().nth(1).unwrap(), message_before);
+}
+
+#[test]
 fn provider_repair_tolerates_bom_utf16_malformed_projects_corrupt_db_non_utf8_and_writer_lock() {
     // 1. UTF-8 BOM + malformed [projects.*] section in config.toml.
     let h_cfg = TestCodexHome::new("config-tolerant");
