@@ -59,6 +59,8 @@ export type SoftwareSettings = {
 export const getCoreSensitiveWordsSettings = (): Promise<SensitiveWordsSettings> => invokeCoreSetting('get_core_sensitive_words_settings');
 export const saveCoreSensitiveWordsSettings = (args: { expected?: unknown; settings: SensitiveWordsSettings }): Promise<SensitiveWordsSettings> => invokeCoreSetting('save_core_sensitive_words_settings', args);
 export const getCoreConfigSettings = (): Promise<CoreConfigSettings> => invokeCoreSetting('get_core_config_settings');
+export const getCoreManagementSecretKey = (): Promise<string | null> => invokeCoreSetting('get_core_management_secret_key');
+export const setCoreManagementSecretKey = (args: { secretKey: string }): Promise<CoreConfigSettings> => invokeCoreSetting('set_core_management_secret_key', args);
 export const getSoftwareSettings = (): Promise<SoftwareSettings> => invokeCoreSetting('get_software_settings');
 export const getCoreTlsSettings = (): Promise<CoreTlsSettings> => invokeCoreSetting('get_core_tls_settings');
 export const saveCoreProxySettings = (proxyUrl: string, proxyOverride: boolean): Promise<CoreConfigSettings> => invokeCoreSetting('set_core_proxy_url', { proxyUrl, proxyOverride });

@@ -64,6 +64,7 @@ export function SecretInput({
   placeholder,
   autoComplete,
   autoFocus,
+  maxLength,
   showLabel,
   hideLabel,
   iconSize = 16,
@@ -78,6 +79,7 @@ export function SecretInput({
   placeholder?: string;
   autoComplete?: string;
   autoFocus?: boolean;
+  maxLength?: number;
   showLabel: string;
   hideLabel: string;
   iconSize?: number;
@@ -89,6 +91,7 @@ export function SecretInput({
         autoFocus={autoFocus}
         type={revealed ? 'text' : 'password'}
         autoComplete={autoComplete}
+        maxLength={maxLength}
         value={value}
         disabled={disabled}
         aria-invalid={invalid}

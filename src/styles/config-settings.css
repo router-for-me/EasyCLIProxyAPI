@@ -537,6 +537,20 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--success-color) 18%, transparent); flex: none;
 }
 .config-page .config-service-key-status.is-unset .config-service-key-dot { background: var(--text-tertiary); box-shadow: none; opacity: 0.6; }
+.config-page .config-service-key-masked {
+  padding: 2px 7px; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text-tertiary) 9%, var(--bg-card));
+  color: var(--text-primary); font-family: var(--font-mono); font-size: 12px; font-weight: 500;
+}
+.config-page .config-service-key-actions { display: inline-flex; align-items: center; gap: 4px; }
+.config-page .config-service-key-reveal {
+  padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--text-tertiary) 6%, var(--bg-card)); min-width: 0;
+}
+.config-page .config-service-key-reveal code {
+  display: block; color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px;
+  line-height: 1.5; word-break: break-all; user-select: all;
+}
 .config-page .config-service-key-drawer { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; min-width: 0; }
 .config-page .config-service-key-inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
 .config-page .config-service-key-inputs-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }

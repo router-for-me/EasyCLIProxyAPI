@@ -1,5 +1,5 @@
-import { FormEvent, useState } from 'react';
-import { AlertCircle, Check, ExternalLink, Eye, EyeOff, KeyRound, Link2, Network } from 'lucide-react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Check, Copy, ExternalLink, Eye, EyeOff, KeyRound, Link2, Network } from 'lucide-react';
 import { Notice } from '../../components/Notice';
 import { SettingsHelp } from '../../components/SettingsHelp';
 import { Switch } from '../../components/Switch';
@@ -7,12 +7,291 @@ import { FloatingNotice, useAppNotice } from '../../appNotice';
 import { useI18n } from '../../i18n';
 import { templateMessages, templateText } from '../../i18n/templateConfig';
 import { openExternalUrl } from '../../services/appSettings';
+import { copyTextToClipboard } from '../../services/clipboard';
 import { formatListenAddress, webUiManagementUrl } from '../../services/clientAccess';
-import type { CoreConfigSettings, CoreTlsSettings } from '../../services/coreSettings';
+import { getCoreManagementSecretKey, type CoreConfigSettings, type CoreTlsSettings } from '../../services/coreSettings';
 import { webAuth, type WebUiNetworkSettings } from '../../services/platform';
 import { settingsMessages } from '../../services/settingsNavigation';
 import { GITHUB_TOKEN_CREATE_URL } from '../configManagement/components/blocks/GitHubTokenField';
 import { DirtyActions, NativeSkeleton, SecretInput } from './SettingsPrimitives';
+
+function buildRandomManagementSecret(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return `webui-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function CoreManagementKeyRow({
+  settings,
+  pending,
+  disabled,
+  onSave,
+}: {
+  settings: CoreConfigSettings | null;
+  pending: boolean;
+  disabled: boolean;
+  onSave: (secretKey: string) => Promise<void>;
+}) {
+  const { t, locale } = useI18n();
+  const st = (k: keyof typeof settingsMessages) => templateText(settingsMessages[k], locale);
+  const feedback = useAppNotice();
+  const [open, setOpen] = useState(false);
+  const [nextKey, setNextKey] = useState('');
+  const [confirmKey, setConfirmKey] = useState('');
+  const [showInput, setShowInput] = useState(false);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
+  const [revealing, setRevealing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => { if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current); }, []);
+  useEffect(() => { setRevealedSecret(null); }, [settings?.managementSecretConfigured, settings?.managementSecretMasked]);
+
+  const configured = settings?.managementSecretConfigured === true;
+  const readable = configured && settings?.managementSecretReadable === true;
+  const controlsDisabled = disabled || saving || settings === null;
+
+  const discard = () => {
+    setNextKey('');
+    setConfirmKey('');
+    setShowInput(false);
+    setError('');
+    setOpen(false);
+  };
+
+  const generateKey = () => {
+    const secret = buildRandomManagementSecret();
+    setNextKey(secret);
+    setConfirmKey(secret);
+    setShowInput(true);
+    setError('');
+  };
+
+  const toggleReveal = async () => {
+    feedback.clearNotice();
+    if (revealedSecret !== null) { setRevealedSecret(null); return; }
+    if (revealing || controlsDisabled) return;
+    setRevealing(true);
+    try {
+      const secret = await getCoreManagementSecretKey();
+      if (secret) setRevealedSecret(secret);
+      else feedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+    } catch {
+      feedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+    } finally {
+      setRevealing(false);
+    }
+  };
+
+  const copyCurrentKey = async () => {
+    feedback.clearNotice();
+    if (controlsDisabled) return;
+    try {
+      const secret = revealedSecret ?? await getCoreManagementSecretKey();
+      if (!secret) {
+        feedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+        return;
+      }
+      await copyTextToClipboard(secret);
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
+      feedback.showNotice({ key: 'ui.config.webuiKey.copied' }, 'success');
+    } catch {
+      feedback.showNotice({ key: 'ui.config.webuiKey.revealFailed' }, 'error');
+    }
+  };
+
+  const regenerateLegacy = async () => {
+    if (controlsDisabled) return;
+    feedback.clearNotice();
+    setSaving(true);
+    try {
+      await onSave(buildRandomManagementSecret());
+      discard();
+      setRevealedSecret(null);
+      feedback.showNotice(t('config.webuiKey.notice.updated'), 'success');
+    } catch (err) {
+      feedback.showNotice({ key: 'config.error.saveFailed', variables: { error: err instanceof Error ? err.message : String(err) } }, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (controlsDisabled) return;
+    feedback.clearNotice();
+    setError('');
+    const trimmed = nextKey.trim();
+    const confirmed = confirmKey.trim();
+    if (!trimmed) { setError(t('config.webuiKey.error.empty')); return; }
+    if (trimmed.length > 512) { setError(t('config.webuiKey.error.tooLong')); return; }
+    if (/[\x00-\x1f\x7f]/.test(trimmed)) { setError(t('config.webuiKey.error.invalid')); return; }
+    if (trimmed !== confirmed) { setError(t('config.webuiKey.error.mismatch')); return; }
+    setSaving(true);
+    try {
+      await onSave(trimmed);
+      discard();
+      setRevealedSecret(null);
+      feedback.showNotice(t('config.webuiKey.notice.updated'), 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div id="config-native-management" tabIndex={-1} className="config-service-row-group" aria-labelledby="config-management-key-title">
+      {pending ? <NativeSkeleton rows={1} /> : (
+        <>
+          <div className="config-service-row">
+            <div className="config-service-row-info">
+              <div className="config-service-row-label">
+                <span id="config-management-key-title">{t('config.webuiKey.title')}</span>
+                <SettingsHelp label={t('config.webuiKey.title')}>{t('config.webuiKey.description')} {t('config.webuiKey.securityHint')}</SettingsHelp>
+              </div>
+              <p className="config-service-row-desc">{st('coreManagementKeySubtitle')}</p>
+            </div>
+            <div className="config-service-row-controls">
+              <span className={`config-service-key-status${configured ? '' : ' is-unset'}`}>
+                <span className="config-service-key-dot" aria-hidden="true" />
+                {readable && settings?.managementSecretMasked ? (
+                  <code className="config-service-key-masked">{settings.managementSecretMasked}</code>
+                ) : (
+                  st(configured ? 'coreManagementKeyConfigured' : 'coreManagementKeyUnset')
+                )}
+              </span>
+              {readable ? (
+                <div className="config-service-key-actions">
+                  <button
+                    type="button"
+                    className={`icon-button quiet small-button${revealedSecret !== null ? ' is-revealed' : ''}`}
+                    disabled={controlsDisabled || revealing}
+                    aria-pressed={revealedSecret !== null}
+                    onClick={() => void toggleReveal()}
+                    title={revealedSecret !== null ? t('config.keys.hide') : t('config.keys.show')}
+                    aria-label={revealedSecret !== null ? t('config.keys.hide') : t('config.keys.show')}
+                  >
+                    {revealedSecret !== null ? <Eye size={15} strokeWidth={1.75} aria-hidden="true" /> : <EyeOff size={15} strokeWidth={1.75} aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button quiet small-button"
+                    disabled={controlsDisabled}
+                    onClick={() => void copyCurrentKey()}
+                    title={copied ? t('ui.config.webuiKey.copied') : t('ui.config.webuiKey.copy')}
+                    aria-label={copied ? t('ui.config.webuiKey.copied') : t('ui.config.webuiKey.copy')}
+                  >
+                    {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                  </button>
+                </div>
+              ) : null}
+              {!open ? (
+                <button
+                  type="button"
+                  className="secondary-button compact-button"
+                  disabled={controlsDisabled}
+                  aria-expanded={false}
+                  onClick={() => { setError(''); setOpen(true); }}
+                >
+                  {st('coreManagementKeyChange')}
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {revealedSecret !== null ? (
+            <div className="config-service-key-reveal" role="status">
+              <code>{revealedSecret}</code>
+            </div>
+          ) : null}
+
+          {settings?.managementSecretConfigured === false ? (
+            <Notice tone="info" variant="text">{templateText(templateMessages.managementDisabled, locale)}</Notice>
+          ) : null}
+
+          {settings?.managementSecretIsLegacyDefault ? (
+            <Notice
+              tone="warn"
+              className="config-security-notice"
+              action={(
+                <button
+                  type="button"
+                  className="secondary-button compact-button"
+                  disabled={controlsDisabled}
+                  onClick={() => void regenerateLegacy()}
+                >
+                  {t('ui.config.security.regenerateNow')}
+                </button>
+              )}
+            >
+              {t('ui.config.security.legacyManagementKeyWarn')}
+            </Notice>
+          ) : null}
+
+          {open ? (
+            <form className="surface-section config-service-key-drawer" onSubmit={(e) => void submit(e)}>
+              <div className="config-service-key-inputs">
+                <div className="config-service-key-field">
+                  <label className="config-field-label" htmlFor="config-core-management-new-key">{t('config.webuiKey.newKey')}</label>
+                  <SecretInput
+                    id="config-core-management-new-key"
+                    value={nextKey}
+                    revealed={showInput}
+                    maxLength={512}
+                    onToggleReveal={() => setShowInput((v) => !v)}
+                    onChange={(v) => { setNextKey(v); setError(''); }}
+                    disabled={controlsDisabled}
+                    invalid={Boolean(error)}
+                    placeholder={t('config.webuiKey.placeholder')}
+                    autoComplete="new-password"
+                    showLabel={t('config.keys.show')}
+                    hideLabel={t('config.keys.hide')}
+                  />
+                </div>
+                <div className="config-service-key-field">
+                  <label className="config-field-label" htmlFor="config-core-management-confirm-key">{t('config.webuiKey.confirmKey')}</label>
+                  <SecretInput
+                    id="config-core-management-confirm-key"
+                    value={confirmKey}
+                    revealed={showInput}
+                    maxLength={512}
+                    onToggleReveal={() => setShowInput((v) => !v)}
+                    onChange={(v) => { setConfirmKey(v); setError(''); }}
+                    disabled={controlsDisabled}
+                    invalid={Boolean(error)}
+                    placeholder={t('config.webuiKey.confirmPlaceholder')}
+                    autoComplete="new-password"
+                    showLabel={t('config.keys.show')}
+                    hideLabel={t('config.keys.hide')}
+                  />
+                </div>
+              </div>
+              {error ? <Notice tone="error" variant="text" className="config-field-error">{error}</Notice> : null}
+              <div className="config-service-key-drawer-footer">
+                <button type="button" className="secondary-button compact-button" disabled={controlsDisabled} onClick={generateKey}>
+                  {t('config.webuiKey.generate')}
+                </button>
+                <div className="config-inline-dirty-actions">
+                  <button type="button" className="secondary-button compact-button" disabled={controlsDisabled} onClick={discard}>{t('common.cancel')}</button>
+                  <button type="submit" className="primary-button compact-button" disabled={controlsDisabled || !nextKey.trim()}>
+                    <Check size={16} aria-hidden="true" />
+                    {saving ? t('common.saving') : t('config.webuiKey.save')}
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : null}
+        </>
+      )}
+      <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
+    </div>
+  );
+}
 
 function WebUiPasswordRow({ busy, setBusy }: { busy: boolean; setBusy: (busy: boolean) => void }) {
   const { t, locale } = useI18n();
@@ -136,6 +415,7 @@ export function GeneralServiceCards({
   onPortChange,
   onNetworkDiscard,
   onNetworkSave,
+  onSaveManagementSecret,
   onOpenWebUi,
   webUiNetworkSupported,
   webUiPasswordSupported,
@@ -188,6 +468,7 @@ export function GeneralServiceCards({
   onPortChange: (port: string) => void;
   onNetworkDiscard: () => void;
   onNetworkSave: () => void;
+  onSaveManagementSecret: (secretKey: string) => Promise<void>;
   onOpenWebUi: () => void;
   webUiNetworkSupported: boolean;
   webUiPasswordSupported: boolean;
@@ -241,7 +522,7 @@ export function GeneralServiceCards({
             <h2 id="config-service-access-title">{st('serviceAccessTitle')}</h2>
           </div>
           <div className="config-heading-actions">
-            {busyAction === 'network' || busyAction === 'webui-network' || busyAction === 'webui-password' ? <span className="state-pill">{t('common.saving')}</span> : null}
+            {busyAction === 'network' || busyAction === 'management-secret' || busyAction === 'webui-network' || busyAction === 'webui-password' ? <span className="state-pill">{t('common.saving')}</span> : null}
             <button type="button" className="secondary-button compact-button" disabled={coreUnavailable} onClick={onOpenWebUi} title={settings ? webUiManagementUrl(settings.port, tlsSettings?.enabled, settings.host) : undefined}>
               {t('config.webuiKey.open')}
             </button>
@@ -284,6 +565,13 @@ export function GeneralServiceCards({
               </div>
             ) : null}
           </div>
+
+          <CoreManagementKeyRow
+            settings={settings}
+            pending={pending}
+            disabled={coreUnavailable || busyAction !== null}
+            onSave={onSaveManagementSecret}
+          />
 
           {webUiNetworkSupported ? (
             <div id="config-webui-network" tabIndex={-1} className="config-service-row-group" aria-labelledby="config-webui-network-title">
