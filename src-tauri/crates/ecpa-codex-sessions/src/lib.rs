@@ -643,7 +643,7 @@ fn list_thread_rows(conn: &Connection, path: &Path, limit: usize) -> Result<Vec<
     let cols = table_columns(conn, "threads")?;
     if !cols.contains("id") { return Ok(Vec::new()); }
     let title = if cols.contains("title") && cols.contains("name") {
-        "COALESCE(NULLIF(title, ''), NULLIF(name, ''), '')"
+        "COALESCE(NULLIF(name, ''), NULLIF(title, ''), '')"
     } else {
         optional_column(&cols, "title", optional_column(&cols, "name", "''"))
     };
