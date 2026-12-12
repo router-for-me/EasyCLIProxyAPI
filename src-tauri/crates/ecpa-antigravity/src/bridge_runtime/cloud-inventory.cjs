@@ -3,23 +3,25 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { cacheSample } = require('./provider-usage.cjs');
 
 const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
   '/v1internal:fetchAvailableModels': { request: true, response: true, catalogue: true },
   '/v1internal:writeTrajectoryAcls': { request: true },
+  '/v1internal:listExperiments': { response: true, orchestratorFlags: true },
 };
 const MAX_SAMPLE = 8 * 1024 * 1024;
 const MAX_DEPTH = 24;
 const MAX_VALUES = 64;
+const MAX_FLAG_TEXT = 16 * 1024;
 const SENSITIVE_KEY = /project|email|user|account|secret|password|credential|cookie|session|^auth|(?:access|refresh|id|auth|bearer|oauth)_?token|(?:api|private|access)_?key/i;
 const ROLE_VALUE = new Set(['user', 'model', 'function', 'system', 'tool']);
 const ROLE_PATHS = new Set(['.request.contents[].role', '.request.systemInstruction.role', '.response.candidates[].content.role']);
 const ENUM_PATHS = new Set(['.request.toolConfig.functionCallingConfig.mode', '.response.candidates[].finishReason']);
 const TOOL_PATHS = new Set([
   '.request.tools[].functionDeclarations[].name',
-  '.request.contents[].parts[].functionCall.name',
-  '.request.contents[].parts[].functionResponse.name',
+  '.request.contents[].parts[].functionCall.name', '.request.contents[].parts[].functionResponse.name',
   '.response.candidates[].content.parts[].functionCall.name',
 ]);
 const MODEL_FIELDS = /^\.models\..+\.(?:displayName|model|apiProvider|modelProvider|maxTokens|maxOutputTokens|supportsImages|supportsThinking|recommended)$/;
@@ -47,7 +49,6 @@ function keepValue(context, value) {
 function addShape(shape, value, context) {
   const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
   shape.types.add(type);
-  // Tool outputs can embed user data even in object keys (such as file paths).
   if (context.depth >= MAX_DEPTH || context.path.endsWith('.functionResponse.response')) return;
   if (type === 'array') {
     shape.items ??= newShape();
@@ -80,14 +81,44 @@ function serializeShape(shape) {
   return out;
 }
 
-function decodeBody(buffer, encoding) {
+function decodeBody(buffer, encoding, maxOutputLength = MAX_SAMPLE) {
   switch ((encoding || 'identity').toLowerCase()) {
     case 'identity': return buffer;
-    case 'gzip': return zlib.gunzipSync(buffer);
-    case 'deflate': return zlib.inflateSync(buffer);
-    case 'br': return zlib.brotliDecompressSync(buffer);
+    case 'gzip': return zlib.gunzipSync(buffer, { maxOutputLength });
+    case 'deflate': return zlib.inflateSync(buffer, { maxOutputLength });
+    case 'br': return zlib.brotliDecompressSync(buffer, { maxOutputLength });
     default: throw new Error(`Unsupported content encoding: ${encoding}`);
   }
+}
+
+function planExecuteFlag(name, stringValue) {
+  if (typeof stringValue !== 'string') return { name };
+  try {
+    const executionModel = JSON.parse(stringValue)?.executionModel;
+    if (typeof executionModel === 'string' && /^MODEL_[A-Z0-9_]{1,96}$/.test(executionModel)) {
+      return { name, stringValue: JSON.stringify({ executionModel }) };
+    }
+  } catch { /* ignore */ }
+  return { name };
+}
+
+function orchestratorFlags(document, found = []) {
+  if (Array.isArray(document)) {
+    for (const item of document) orchestratorFlags(item, found);
+  } else if (document && typeof document === 'object') {
+    const name = ['name', 'flag', 'flagName', 'key', 'id'].map(key => document[key]).find(value => typeof value === 'string');
+    if (name && /orchestrator|aicode/i.test(name)) {
+      found.push(JSON.stringify(document).slice(0, MAX_FLAG_TEXT));
+    } else if (name === 'enable-inference-traffic-migration') {
+      const { boolValue } = document;
+      found.push(JSON.stringify(typeof boolValue === 'boolean' ? { name, boolValue } : { name }));
+    } else if (name === 'plan-execute-config') {
+      found.push(JSON.stringify(planExecuteFlag(name, document.stringValue)));
+    } else {
+      for (const value of Object.values(document)) orchestratorFlags(value, found);
+    }
+  }
+  return found;
 }
 
 function payloads(text, contentType) {
@@ -110,24 +141,21 @@ class Inventory {
     this.file = file;
     this.entries = new Map();
     this.timer = undefined;
-    this.callsFile = file ? path.join(path.dirname(file), 'external-calls.jsonl') : undefined;
     this.loggedVariants = new Set();
-    this.appendCalls(() => {
-      fs.mkdirSync(path.dirname(this.callsFile), { recursive: true });
-      fs.writeFileSync(this.callsFile, '', { mode: 0o600 });
-    });
+    if (file) this.appendCalls(calls => fs.writeFileSync(calls, '', { mode: 0o600 }));
   }
 
   appendCalls(write) {
-    if (!this.callsFile) return;
+    if (!this.file) return;
     try {
-      write();
+      write(path.join(path.dirname(this.file), 'external-calls.jsonl'));
     } catch (error) {
-      console.error('无法保存外部调用记录：', error.message);
+      console.error('[ecpa-antigravity] 无法保存外部调用记录：', error.message);
     }
   }
 
-  logCall(url, model, call, shape) {
+  logCall(url, call, shape) {
+    if (!this.file) return;
     const lines = [];
     for (const [kind, hash, description] of [
       ['system', shape.system, shape.systemSections], ['tools', shape.tools, shape.toolList],
@@ -136,8 +164,8 @@ class Inventory {
       this.loggedVariants.add(kind + hash);
       lines.push({ variant: kind, hash, description });
     }
-    lines.push({ at: new Date().toISOString(), path: url, model, ...call });
-    this.appendCalls(() => fs.appendFileSync(this.callsFile, lines.map(line => JSON.stringify(line) + '\n').join('')));
+    lines.push({ path: url, ...call });
+    this.appendCalls(calls => fs.appendFileSync(calls, lines.map(line => JSON.stringify(line) + '\n').join(''), { mode: 0o600 }));
   }
 
   entry(method, url) {
@@ -149,13 +177,14 @@ class Inventory {
     return { entry: this.entries.get(key), parsed };
   }
 
-  record({ method, url, model, status }) {
+  record({ method, url, model, status, jsonParsingSkipped }) {
     const { entry, parsed } = this.entry(method, url);
     entry.count += 1;
     for (const name of parsed.searchParams.keys()) {
       if (!entry.queryKeys.includes(name)) entry.queryKeys.push(name);
     }
     if (model) entry.models[model] = (entry.models[model] || 0) + 1;
+    if (jsonParsingSkipped) entry.unparsedJsonRequests = (entry.unparsedJsonRequests ?? 0) + 1;
     entry.statuses[status] = (entry.statuses[status] || 0) + 1;
     this.scheduleWrite();
   }
@@ -181,21 +210,42 @@ class Inventory {
     this.scheduleWrite();
   }
 
-  externalCall(url, { model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls }) {
+  externalCall(url, {
+    model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns,
+    contentsCount, matchedPrefixCount, stabilityResetReason, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
+    generations, postAttempts, usageReports, failed, cancelled, durationMs, transportFailures,
+    systemUpdateBytes, sessionSingleTool, hostRetryHint,
+  }) {
     const { entry } = this.entry('POST', url);
-    const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: 0 };
-    totals.promptTokens += usage?.promptTokenCount || 0;
-    totals.cachedTokens += usage?.cachedContentTokenCount || 0;
-    totals.hitRate = totals.promptTokens ? Number((totals.cachedTokens / totals.promptTokens).toFixed(3)) : 0;
+    const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
+    const sample = cacheUsage ?? cacheSample(usage);
+    const input = usage?.promptTokenCount ?? 0;
+    totals.promptTokens += input;
+    totals.cachedTokens += sample?.cachedTokens ?? 0;
+    const unreported = input - (sample?.promptTokens ?? 0);
+    if (unreported) totals.unreportedPromptTokens = (totals.unreportedPromptTokens ?? 0) + unreported;
+    const knownInput = totals.promptTokens - (totals.unreportedPromptTokens ?? 0);
+    totals.hitRate = knownInput ? Number((totals.cachedTokens / knownInput).toFixed(3)) : null;
     entry.systemVariants = withVariant(entry.systemVariants, shape.system, shape.systemSections);
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
     const call = {
-      session, requestType, userTurns, system: shape.system, tools: shape.tools, systemUpdate,
+      at: new Date().toISOString(), model, providerModel, reasoningEffort, session, requestType, userTurns,
+      ...(contentsCount !== undefined ? { contentsCount } : {}),
+      ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
+      ...(stabilityResetReason ? { stabilityResetReason } : {}),
+      system: shape.system, tools: shape.tools, systemUpdate, generations, postAttempts, usageReports,
+      ...(sessionSingleTool && { sessionSingleTool }),
+      ...(systemUpdateBytes && { systemUpdateBytes }),
+      ...(hostRetryHint && { hostRetryHint }),
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
+      ...(unreported ? { unreportedPromptTokens: unreported } : {}),
+      outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
+      failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
+      ...(transportFailures?.length ? { durationMs, transportFailures } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
-    this.logCall(url, model, call, shape);
+    this.logCall(url, call, shape);
     this.scheduleWrite();
   }
 
@@ -229,6 +279,7 @@ class Inventory {
       return;
     }
     this.addSample(entry, 'responseShape', documents, Boolean(target.catalogue));
+    if (target.orchestratorFlags) entry.orchestratorFlags = documents.flatMap(document => orchestratorFlags(document));
   }
 
   addSample(entry, field, documents, catalogue) {
@@ -258,14 +309,13 @@ class Inventory {
 
   write() {
     if (!this.file) return;
-    const temporary = `${this.file}.${process.pid}.tmp`;
     const content = JSON.stringify({ updatedAt: new Date().toISOString(), requests: this.snapshot() }, null, 2);
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const temporary = `${this.file}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, content + '\n', { mode: 0o600 });
       fs.renameSync(temporary, this.file);
     } catch (error) {
-      console.error('无法保存云端请求清单：', error.message);
+      console.error('[ecpa-antigravity] 无法保存云端请求清单：', error.message);
     }
   }
 
@@ -273,6 +323,11 @@ class Inventory {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.write();
+  }
+
+  close() {
+    this.flush();
+    this.file = undefined;
   }
 }
 

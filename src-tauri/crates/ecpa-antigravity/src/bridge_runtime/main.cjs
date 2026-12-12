@@ -8,21 +8,36 @@ const bridge = require('./bridge-config.cjs');
 const { inventoryPath } = require('./cloud-proxy.cjs');
 const lsRestart = require('./ls-restart.cjs');
 const historySync = require('./history-sync.cjs');
+const mcpSync = require('./mcp-sync.cjs');
 
 const bridgeConfig = bridge.readBridgeConfig();
+const userDataDir = app.getPath('userData');
+const originalGeminiDir = path.join(os.homedir(), '.gemini');
+
 if (bridgeConfig.shareGeminiConfig !== false) {
   require('./shared-config.cjs').linkSharedConfig(
-    path.join(app.getPath('userData'), 'gemini'),
-    path.join(os.homedir(), '.gemini'),
+    path.join(userDataDir, 'gemini'),
+    originalGeminiDir,
   );
 }
+
 const historyMode = bridgeConfig.syncConversationHistory ? 'shared' : 'separate';
 historySync.applyHistoryMode(
-  path.join(app.getPath('userData'), 'gemini', 'ecpa-antigravity'),
-  path.join(os.homedir(), '.gemini', 'antigravity'),
+  path.join(userDataDir, 'gemini', 'ecpa-antigravity'),
+  path.join(originalGeminiDir, 'antigravity'),
   historyMode,
 );
 if (historyMode === 'shared') historySync.warnIfOriginalRunning(app, dialog);
+
+try {
+  mcpSync.applyMcpMode(
+    userDataDir,
+    originalGeminiDir,
+    bridgeConfig.syncMcpConfig ? 'shared' : 'separate',
+  );
+} catch (error) {
+  console.error(`[ecpa-antigravity] MCP sync skipped: ${error.message}`);
+}
 
 function showCloudInventory() {
   const file = inventoryPath();
@@ -33,7 +48,7 @@ function showCloudInventory() {
 function showBridgeConfig() {
   const file = bridge.bridgeConfigPath();
   if (file && fs.existsSync(file)) shell.showItemInFolder(file);
-  else void shell.openPath(app.getPath('userData'));
+  else void shell.openPath(userDataDir);
 }
 
 function reloadModels() {

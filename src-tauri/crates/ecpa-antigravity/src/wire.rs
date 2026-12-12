@@ -10,11 +10,13 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_CONTEXT_TOKENS: u32 = 512_000;
+pub(crate) const DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS: u32 = 353_000;
 const MIN_CONTEXT_TOKENS: u32 = 8_000;
 const MAX_CONTEXT_TOKENS: u32 = 10_000_000;
 const VALID_REASONING_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -22,9 +24,36 @@ const DEFAULT_REASONING_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "
 
 static DATE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d{4}-\d{2}-\d{2}$").expect("valid regex"));
 static GPT_LARGE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^gpt-([5-9]|\d{2,})").expect("valid regex"));
+static VENDOR_EFFORTS: LazyLock<Vec<(Regex, &'static [&'static str])>> = LazyLock::new(|| {
+    vec![
+        (Regex::new(r"^glm-5\.[34]").expect("valid regex"), &["low", "high", "max"]),
+        (Regex::new(r"^glm-5\.2").expect("valid regex"), &["none", "high", "max"]),
+        (Regex::new(r"^deepseek-(flash|v4)").expect("valid regex"), &["none", "low", "high", "max"]),
+        (Regex::new(r"^kimi-k3").expect("valid regex"), &["low", "high", "max"]),
+        (Regex::new(r"^qwen4-max").expect("valid regex"), &["none", "low", "high", "xhigh"]),
+        (Regex::new(r"^qwen3\.8-").expect("valid regex"), &["none", "low", "medium", "xhigh"]),
+        (Regex::new(r"^doubao-seed-(2-1|evolving)").expect("valid regex"), &["minimal", "low", "medium", "high"]),
+        (Regex::new(r"^minimax-m3\.1-flash").expect("valid regex"), &["low", "medium", "high", "xhigh", "max"]),
+        (Regex::new(r"^grok-4\.[67]").expect("valid regex"), &["low", "medium", "high", "xhigh"]),
+        (Regex::new(r"^grok-4\.5").expect("valid regex"), &["low", "medium", "high"]),
+        (Regex::new(r"^gemini-4-(neon|hydrogen)").expect("valid regex"), &["low", "medium", "high", "xhigh"]),
+        (Regex::new(r"^gemini-4-(carbon|argon)").expect("valid regex"), &["low", "medium", "high"]),
+        (Regex::new(r"^gemini-3(\.\d+)?-flash").expect("valid regex"), &["minimal", "low", "medium", "high"]),
+        (Regex::new(r"^gemini-2\.5-flash").expect("valid regex"), &["none", "low", "medium", "high"]),
+        (Regex::new(r"^gemini-2\.5-pro").expect("valid regex"), &["low", "medium", "high"]),
+    ]
+});
 
 pub(crate) fn default_reasoning_efforts() -> Vec<String> {
     DEFAULT_REASONING_EFFORTS.iter().map(|s| (*s).to_string()).collect()
+}
+
+pub(crate) fn orchestrator_context_tokens_for(context_tokens: u32, custom: Option<u32>) -> u32 {
+    let clamped_ctx = context_tokens.clamp(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS);
+    match custom {
+        Some(v) => v.clamp(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS),
+        None => clamped_ctx.min(DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,6 +95,8 @@ pub(crate) struct CataloguePreviewEntry {
     pub source: String,
     pub effort: Option<String>,
     pub context_tokens: u32,
+    pub orchestrator_context_tokens: u32,
+    pub orchestrator_only: bool,
     pub max_tokens: u32,
     pub max_output_tokens: u32,
     pub supports_images: bool,
@@ -77,13 +108,22 @@ pub(crate) struct CataloguePreviewEntry {
 pub(crate) struct ExternalCallRecord {
     pub at: Option<String>,
     pub model: Option<String>,
+    pub provider_model: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub session: Option<String>,
     pub request_type: Option<String>,
     pub user_turns: Option<u64>,
     pub system_update: Option<bool>,
+    pub generations: Option<u64>,
+    pub post_attempts: Option<u64>,
     pub prompt_tokens: Option<u64>,
     pub cached_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub failed: Option<bool>,
+    pub cancelled: Option<bool>,
+    pub unoffered_calls: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -101,12 +141,51 @@ pub(crate) struct DiagnosticsSnapshot {
     pub catalogue_preview: Vec<CataloguePreviewEntry>,
 }
 
+fn is_private_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    ip.is_loopback()
+        || a == 10
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (a == 169 && b == 254)
+}
+
+fn is_private_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_private_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 ULA
+        || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+}
+
+fn is_local_or_private_host(host: &str) -> bool {
+    let bare = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if bare.is_empty() {
+        return false;
+    }
+    if bare == "localhost" || bare.ends_with(".localhost") || bare.ends_with(".local")
+        || bare.ends_with(".internal") || bare.ends_with(".home.arpa")
+    {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => is_private_ipv4(v4),
+            IpAddr::V6(v6) => is_private_ipv6(v6),
+        };
+    }
+    // Single-label hostnames (e.g. Docker/LAN service names like `ollama`, `litellm`)
+    !bare.contains('.')
+}
+
 pub(crate) fn normalize_base_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let url = reqwest::Url::parse(trimmed).map_err(|_| format!("Invalid model endpoint URL: {trimmed:?}"))?;
-    let is_local = matches!(url.host_str().unwrap_or(""), "localhost" | "127.0.0.1" | "::1" | "[::1]");
-    if url.scheme() != "https" && !(url.scheme() == "http" && is_local) {
-        return Err("The model endpoint must use HTTPS or loopback HTTP".into());
+    let host = url.host_str().unwrap_or("");
+    if url.scheme() != "https" && !(url.scheme() == "http" && is_local_or_private_host(host)) {
+        return Err("The model endpoint must use HTTPS or local/LAN HTTP".into());
     }
     if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
         return Err("The model endpoint must not contain credentials, a query, or a fragment".into());
@@ -129,14 +208,20 @@ pub(crate) fn validate_context_tokens(value: u32) -> Result<u32, String> {
 }
 
 pub(crate) fn known_reasoning_efforts(model: &str) -> Vec<String> {
-    let list: &[&str] = match DATE_SUFFIX_RE.replace(model, "").as_ref() {
+    let lower = model.trim().to_ascii_lowercase();
+    let base_name = lower.rsplit('/').next().unwrap_or(&lower);
+    let stripped = DATE_SUFFIX_RE.replace(base_name, "");
+    let list: &[&str] = match stripped.as_ref() {
         "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-sol" | "gpt-6-astra" => &["low", "medium", "high", "xhigh", "max"],
         "gpt-6.1-terra" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6" | "gpt-5.6-sol"
         | "gpt-5.6-terra" | "gpt-5.6-luna" => &["none", "low", "medium", "high", "xhigh", "max"],
         "gpt-5.5" | "gpt-5.4" | "gpt-5.2" => &["none", "low", "medium", "high", "xhigh"],
         "gpt-5" | "gpt-5-mini" | "gpt-5-nano" => &["minimal", "low", "medium", "high"],
         "o3" | "o3-mini" | "o4-mini" => &["low", "medium", "high"],
-        _ => &[],
+        _ => VENDOR_EFFORTS
+            .iter()
+            .find_map(|(re, efforts)| re.is_match(base_name).then_some(*efforts))
+            .unwrap_or(&[]),
     };
     list.iter().map(|s| (*s).to_string()).collect()
 }
@@ -163,8 +248,15 @@ pub(crate) fn build_catalogue_preview(connections: &[super::ResolvedConnection])
         };
         let head = conn.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&conn.model);
         let base_label = format!("{head} · {host}");
-        let efforts = if conn.reasoning_efforts.is_empty() { known_reasoning_efforts(&conn.model) } else { conn.reasoning_efforts.clone() };
+        let efforts = if let Some(override_efforts) = &conn.reasoning_efforts_override {
+            override_efforts.clone()
+        } else if !conn.reasoning_efforts.is_empty() {
+            conn.reasoning_efforts.clone()
+        } else {
+            known_reasoning_efforts(&conn.model)
+        };
         let context_tokens = conn.context_tokens.clamp(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS);
+        let orchestrator_context_tokens = orchestrator_context_tokens_for(context_tokens, conn.orchestrator_context_tokens);
         let max_output_tokens = (if GPT_LARGE_RE.is_match(&conn.model) { 128_000 } else { 32_768 }).min(context_tokens / 2);
         let max_tokens = context_tokens.saturating_add(max_output_tokens.max(40_000));
         let opts: Vec<Option<String>> = if efforts.is_empty() { vec![None] } else { efforts.into_iter().map(Some).collect() };
@@ -178,10 +270,21 @@ pub(crate) fn build_catalogue_preview(connections: &[super::ResolvedConnection])
                 None => (group.clone(), base_label.clone(), false),
             };
             entries.push(CataloguePreviewEntry {
-                id, group_id: group.clone(), connection_id: conn.id.clone(), display_name,
-                placeholder_model: format!("MODEL_PLACEHOLDER_M{slot}"), model: conn.model.clone(),
-                source: conn.source.clone(), effort, context_tokens, max_tokens, max_output_tokens,
-                supports_images: conn.supports_images, supports_thinking,
+                id,
+                group_id: group.clone(),
+                connection_id: conn.id.clone(),
+                display_name,
+                placeholder_model: format!("MODEL_PLACEHOLDER_M{slot}"),
+                model: conn.model.clone(),
+                source: conn.source.clone(),
+                effort,
+                context_tokens,
+                orchestrator_context_tokens,
+                orchestrator_only: conn.orchestrator_only,
+                max_tokens,
+                max_output_tokens,
+                supports_images: conn.supports_images,
+                supports_thinking,
             });
             slot += 1;
         }
@@ -312,6 +415,12 @@ fn parse_sse_outcome(events: &[String], use_responses: bool) -> Result<StreamOut
                                 name: vstr(item, "name").unwrap_or("").into(),
                                 arguments: vstr(item, "arguments").unwrap_or("{}").into(),
                             });
+                        } else if text.is_empty() && vstr(item, "type") == Some("message") {
+                            for part in item.get("content").and_then(Value::as_array).into_iter().flatten() {
+                                if let Some(t) = vstr(part, "text").or_else(|| vstr(part, "refusal")) {
+                                    text.push_str(t);
+                                }
+                            }
                         }
                     }
                 },
@@ -471,7 +580,7 @@ pub(crate) fn read_recent_external_calls(path: &Path, limit: usize) -> Vec<Exter
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct InventoryCache { prompt_tokens: u64, cached_tokens: u64 }
+struct InventoryCache { prompt_tokens: u64, cached_tokens: u64, unreported_prompt_tokens: u64 }
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct InventoryEntry { count: u64, path: String, cache: Option<InventoryCache> }
@@ -490,14 +599,20 @@ pub(crate) fn read_diagnostics(diagnostics_dir: &Path, connections: &[super::Res
     };
     if let Some(parsed) = fs::read_to_string(&inv_path).ok().and_then(|r| serde_json::from_str::<InventoryFile>(&r).ok()) {
         snap.updated_at = parsed.updated_at;
+        let mut unreported_prompt_tokens = 0u64;
         for e in parsed.requests {
             snap.total_requests += e.count;
             if e.path.starts_with("/ecpa-external") {
                 snap.external_requests += e.count;
-                if let Some(c) = e.cache { snap.prompt_tokens += c.prompt_tokens; snap.cached_tokens += c.cached_tokens; }
+                if let Some(c) = e.cache {
+                    snap.prompt_tokens += c.prompt_tokens;
+                    snap.cached_tokens += c.cached_tokens;
+                    unreported_prompt_tokens += c.unreported_prompt_tokens;
+                }
             }
         }
-        if snap.prompt_tokens > 0 { snap.cache_hit_rate = snap.cached_tokens as f64 / snap.prompt_tokens as f64; }
+        let known_prompt = snap.prompt_tokens.saturating_sub(unreported_prompt_tokens);
+        if known_prompt > 0 { snap.cache_hit_rate = snap.cached_tokens as f64 / known_prompt as f64; }
     }
     snap
 }
@@ -637,32 +752,86 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_preview_assigns_placeholders_and_efforts() {
-        let conns = vec![super::super::ResolvedConnection {
-            core: super::super::ConnectionCore {
-                id: "11111111-2222-3333-4444-555555555555".to_string(),
-                source: "cpa".to_string(),
-                model: "gpt-5.4".to_string(),
-                display_name: None,
-                base_url: "http://127.0.0.1:8317/v1".to_string(),
-                wire_mode: "auto".to_string(),
-                context_tokens: 512_000,
-                reasoning_efforts: vec!["low".to_string(), "high".to_string()],
-                supports_images: true,
-                enabled: true,
+    fn normalize_base_url_allows_https_loopback_and_lan_http_only() {
+        assert_eq!(normalize_base_url("https://api.openai.com/v1/").unwrap(), "https://api.openai.com/v1");
+        assert_eq!(normalize_base_url("http://127.0.0.1:8317/v1").unwrap(), "http://127.0.0.1:8317/v1");
+        assert_eq!(normalize_base_url("http://192.168.100.230:8317/v1/").unwrap(), "http://192.168.100.230:8317/v1");
+        assert_eq!(normalize_base_url("http://10.0.0.5:11434/v1").unwrap(), "http://10.0.0.5:11434/v1");
+        assert_eq!(normalize_base_url("http://172.16.4.2:8080/v1").unwrap(), "http://172.16.4.2:8080/v1");
+        assert_eq!(normalize_base_url("http://ollama:11434/v1").unwrap(), "http://ollama:11434/v1");
+        assert_eq!(normalize_base_url("http://gpu-box.local:8000/v1").unwrap(), "http://gpu-box.local:8000/v1");
+        assert!(normalize_base_url("http://api.openai.com/v1").is_err());
+        assert!(normalize_base_url("http://8.8.8.8/v1").is_err());
+    }
+
+    #[test]
+    fn known_reasoning_efforts_recognizes_vendor_and_prefixed_models() {
+        assert_eq!(known_reasoning_efforts("openai/gpt-5.4-2026-01-15"), vec!["none", "low", "medium", "high", "xhigh"]);
+        assert_eq!(known_reasoning_efforts("zhipu/glm-5.3-flash"), vec!["low", "high", "max"]);
+        assert_eq!(known_reasoning_efforts("deepseek/deepseek-v4"), vec!["none", "low", "high", "max"]);
+        assert_eq!(known_reasoning_efforts("moonshot/kimi-k3-preview"), vec!["low", "high", "max"]);
+        assert_eq!(known_reasoning_efforts("google/gemini-3.0-flash"), vec!["minimal", "low", "medium", "high"]);
+        assert!(known_reasoning_efforts("claude-opus-4-6").is_empty());
+    }
+
+    #[test]
+    fn catalogue_preview_assigns_placeholders_efforts_and_orchestrator_fields() {
+        let conns = vec![
+            super::super::ResolvedConnection {
+                core: super::super::ConnectionCore {
+                    id: "11111111-2222-3333-4444-555555555555".to_string(),
+                    source: "cpa".to_string(),
+                    model: "gpt-5.4".to_string(),
+                    display_name: None,
+                    base_url: "http://127.0.0.1:8317/v1".to_string(),
+                    wire_mode: "auto".to_string(),
+                    context_tokens: 512_000,
+                    orchestrator_context_tokens: Some(256_000),
+                    orchestrator_only: true,
+                    reasoning_efforts: vec!["low".to_string(), "high".to_string()],
+                    reasoning_efforts_override: None,
+                    supports_images: true,
+                    enabled: true,
+                },
+                api_key: "123456".to_string(),
             },
-            api_key: "123456".to_string(),
-        }];
+            super::super::ResolvedConnection {
+                core: super::super::ConnectionCore {
+                    id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+                    source: "cpa".to_string(),
+                    model: "gpt-5.4".to_string(),
+                    display_name: Some("Bare GPT".to_string()),
+                    base_url: "http://127.0.0.1:8317/v1".to_string(),
+                    wire_mode: "auto".to_string(),
+                    context_tokens: 200_000,
+                    orchestrator_context_tokens: None,
+                    orchestrator_only: false,
+                    reasoning_efforts: vec![],
+                    reasoning_efforts_override: Some(vec![]),
+                    supports_images: true,
+                    enabled: true,
+                },
+                api_key: "123456".to_string(),
+            },
+        ];
         let preview = build_catalogue_preview(&conns);
-        assert_eq!(preview.len(), 2);
+        assert_eq!(preview.len(), 3);
         assert_eq!(preview[0].id, "ecpa-ext-111111112222-low");
         assert_eq!(preview[0].placeholder_model, "MODEL_PLACEHOLDER_M1200");
         assert_eq!(preview[0].display_name, "gpt-5.4 · CPA (Low)");
         assert_eq!(preview[0].max_output_tokens, 128_000);
         assert_eq!(preview[0].max_tokens, 512_000 + 128_000);
+        assert_eq!(preview[0].orchestrator_context_tokens, 256_000);
+        assert!(preview[0].orchestrator_only);
         assert!(preview[0].supports_images);
         assert!(preview[0].supports_thinking);
         assert_eq!(preview[1].placeholder_model, "MODEL_PLACEHOLDER_M1201");
+        // Second connection explicitly overrode reasoning efforts to bare model ([])
+        assert_eq!(preview[2].id, "ecpa-ext-aaaaaaaabbbb");
+        assert_eq!(preview[2].effort, None);
+        assert!(!preview[2].supports_thinking);
+        assert_eq!(preview[2].orchestrator_context_tokens, 200_000);
+        assert!(!preview[2].orchestrator_only);
     }
 
     #[test]

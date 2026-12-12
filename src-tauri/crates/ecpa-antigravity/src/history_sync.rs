@@ -1,9 +1,10 @@
-//! Atomic conversation-history directory linking between the isolated Antigravity CPA
-//! profile and the original Antigravity data directory (`~/.gemini/antigravity`).
+//! Atomic conversation-history & projects directory linking between the isolated
+//! Antigravity CPA profile and the original Antigravity data directory (`~/.gemini/antigravity`).
 
 use crate::StrErr;
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,9 +91,98 @@ fn backup_path_for(target: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn display_name_of(val: &Value) -> Option<(&'static str, String)> {
+    let obj = val.as_object()?;
+    for key in ["name", "displayName", "title"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return Some((key, s.to_string()));
+        }
+    }
+    None
+}
+
+fn unique_display_name(base: &str, existing: &HashSet<String>) -> String {
+    if !existing.contains(base) {
+        return base.to_string();
+    }
+    let mut n = 2usize;
+    while existing.contains(&format!("{base} ({n})")) {
+        n += 1;
+    }
+    format!("{base} ({n})")
+}
+
+fn merge_projects_into_original(copy_projects: &Path, orig_projects: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut added = Vec::new();
+    if !lstat_exists(copy_projects) || is_link(copy_projects) || !copy_projects.is_dir() {
+        return Ok(added);
+    }
+    fs::create_dir_all(orig_projects).path_ctx("prepare original projects directory", orig_projects)?;
+    let mut existing_files = HashSet::new();
+    let mut existing_names = HashSet::new();
+    for entry in fs::read_dir(orig_projects).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") { continue; }
+        existing_files.insert(name);
+        if let Ok(raw) = fs::read_to_string(entry.path()) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some((_, display)) = display_name_of(&val) {
+                    existing_names.insert(display);
+                }
+            }
+        }
+    }
+
+    let mut copy_entries: Vec<(String, PathBuf)> = fs::read_dir(copy_projects)
+        .path_ctx("read copy projects directory", copy_projects)?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name.ends_with(".json") && e.path().is_file()).then_some((name, e.path()))
+        })
+        .collect();
+    copy_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, src_path) in copy_entries {
+        if existing_files.contains(&name) { continue; }
+        let raw = fs::read_to_string(&src_path).path_ctx("read project file", &src_path)?;
+        let out = match serde_json::from_str::<Value>(&raw) {
+            Ok(mut val) => {
+                if let Some((key, display)) = display_name_of(&val) {
+                    let next = unique_display_name(&display, &existing_names);
+                    existing_names.insert(next.clone());
+                    if next != display {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert(key.to_string(), Value::String(next));
+                        }
+                        format!("{}\n", serde_json::to_string_pretty(&val).ctx("serialize project file")?)
+                    } else {
+                        raw
+                    }
+                } else {
+                    raw
+                }
+            }
+            Err(_) => raw,
+        };
+        let dst_path = orig_projects.join(&name);
+        ecpa_core::write_bytes_atomically(&dst_path, out.as_bytes())?;
+        existing_files.insert(name);
+        added.push(dst_path);
+    }
+    Ok(added)
+}
+
 struct PlannedChange {
-    rel: &'static str, target: PathBuf, previous: Option<PathBuf>,
-    replacement: Option<PathBuf>, backup: PathBuf, moved: bool, installed: bool,
+    rel: &'static str,
+    target: PathBuf,
+    source: PathBuf,
+    merge_projects: bool,
+    previous: Option<PathBuf>,
+    replacement: Option<PathBuf>,
+    backup: PathBuf,
+    moved: bool,
+    installed: bool,
 }
 
 fn cleanup_staging(staging: &Path) {
@@ -102,7 +192,7 @@ fn cleanup_staging(staging: &Path) {
     let _ = fs::remove_dir_all(staging);
 }
 
-fn rollback_changes(changes: &mut [PlannedChange], shared: bool) -> Vec<String> {
+fn rollback_changes(changes: &mut [PlannedChange], shared: bool, added_projects: &[PathBuf]) -> Vec<String> {
     let mut failures = Vec::new();
     for c in changes.iter_mut().rev() {
         if c.installed {
@@ -115,42 +205,78 @@ fn rollback_changes(changes: &mut [PlannedChange], shared: bool) -> Vec<String> 
             }
         }
     }
+    for path in added_projects.iter().rev() {
+        if let Err(err) = fs::remove_file(path) {
+            failures.push(format!("{}: {err}", path.display()));
+        }
+    }
     failures
 }
 
-/// Atomically switches `copy_app_dir` history dirs between isolated and linked to `original_app_dir`.
+fn entry_specs(copy_app_dir: &Path, original_app_dir: &Path) -> Vec<(&'static str, &'static str, PathBuf, PathBuf, bool)> {
+    let mut specs: Vec<_> = HISTORY_DIRS
+        .iter()
+        .map(|&rel| (rel, rel, copy_app_dir.join(rel), original_app_dir.join(rel), false))
+        .collect();
+    if let (Some(copy_gemini), Some(orig_gemini)) = (copy_app_dir.parent(), original_app_dir.parent()) {
+        specs.push((
+            "config/projects",
+            "config-projects",
+            copy_gemini.join("config/projects"),
+            orig_gemini.join("config/projects"),
+            true,
+        ));
+    }
+    specs
+}
+
+/// Atomically switches `copy_app_dir` history dirs (and `config/projects`) between isolated and linked to `original_app_dir`.
 pub(crate) fn apply_history_mode(copy_app_dir: &Path, original_app_dir: &Path, shared: bool) -> Result<(), String> {
-    if !shared && !copy_app_dir.exists() { return Ok(()); }
+    let copy_projects = copy_app_dir.parent().map(|p| p.join("config/projects"));
+    if !shared && !copy_app_dir.exists() && !copy_projects.as_ref().is_some_and(|p| lstat_exists(p)) {
+        return Ok(());
+    }
     fs::create_dir_all(copy_app_dir).path_ctx("prepare profile directory", copy_app_dir)?;
     let staging = copy_app_dir.join(format!(".ecpa-history-{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&staging).ctx("Failed to create staging directory")?;
 
     let mut changes = Vec::new();
+    let mut added_projects = Vec::new();
     let result = (|| -> Result<(), String> {
-        for &rel in HISTORY_DIRS {
-            let (target, saved_link) = (copy_app_dir.join(rel), staging.join(format!("{rel}.previous")));
+        for (rel, key, target, source, merge_projects) in entry_specs(copy_app_dir, original_app_dir) {
+            let saved_link = staging.join(format!("{key}.previous"));
             let (exists, linked, backup) = (lstat_exists(&target), is_link(&target), backup_path_for(&target));
             if !shared {
                 let replacement = lstat_exists(&backup).then(|| backup.clone());
                 if linked || (!exists && replacement.is_some()) {
-                    changes.push(PlannedChange { rel, target, previous: exists.then_some(saved_link), replacement, backup, moved: false, installed: false });
+                    changes.push(PlannedChange {
+                        rel, target, source, merge_projects,
+                        previous: exists.then_some(saved_link), replacement, backup,
+                        moved: false, installed: false,
+                    });
                 }
                 continue;
             }
-            let source = original_app_dir.join(rel);
             fs::create_dir_all(&source).path_ctx("prepare original directory", &source)?;
             if linked && same_link_target(&target, &source) { continue; }
             if exists && !linked && lstat_exists(&backup) {
                 return Err(format!("无法保留 {}：备份目录 {} 已存在。", target.display(), backup.display()));
             }
-            let replacement = staging.join(format!("{rel}.link"));
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).path_ctx("prepare target parent directory", parent)?;
+            }
+            let replacement = staging.join(format!("{key}.link"));
             create_dir_link(&source, &replacement)?;
             changes.push(PlannedChange {
-                rel, target, previous: exists.then(|| if linked { saved_link } else { backup.clone() }),
+                rel, target, source, merge_projects,
+                previous: exists.then(|| if linked { saved_link } else { backup.clone() }),
                 replacement: Some(replacement), backup, moved: false, installed: false,
             });
         }
         for c in &mut changes {
+            if shared && c.merge_projects {
+                added_projects = merge_projects_into_original(&c.target, &c.source)?;
+            }
             if let Some(prev) = &c.previous { fs::rename(&c.target, prev).path_ctx("move", &c.target)?; c.moved = true; }
             if let Some(rep) = &c.replacement { fs::rename(rep, &c.target).path_ctx("install", &c.target)?; c.installed = true; }
         }
@@ -158,7 +284,7 @@ pub(crate) fn apply_history_mode(copy_app_dir: &Path, original_app_dir: &Path, s
     })();
 
     if let Err(err) = result {
-        let failures = rollback_changes(&mut changes, shared);
+        let failures = rollback_changes(&mut changes, shared, &added_projects);
         if failures.is_empty() {
             cleanup_staging(&staging);
             return Err(format!("无法切换会话同步模式：{err}"));
@@ -281,15 +407,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_sync_switches_shared_and_separate_preserving_local_backups() {
+    fn history_sync_switches_shared_and_separate_preserving_local_backups_and_merging_projects() {
         let root = ecpa_core::unique_test_temp_path("cpa agy history sync");
-        let copy_dir = root.join("profile with space").join("ecpa-antigravity");
-        let orig_dir = root.join("original home").join("antigravity");
+        let copy_gemini = root.join("profile with space").join("gemini");
+        let orig_gemini = root.join("original home").join(".gemini");
+        let copy_dir = copy_gemini.join("ecpa-antigravity");
+        let orig_dir = orig_gemini.join("antigravity");
 
         fs::create_dir_all(copy_dir.join("conversations")).unwrap();
         fs::write(copy_dir.join("conversations").join("local.pb"), b"local-conv").unwrap();
         fs::create_dir_all(orig_dir.join("conversations")).unwrap();
         fs::write(orig_dir.join("conversations").join("orig.pb"), b"orig-conv").unwrap();
+
+        fs::create_dir_all(copy_gemini.join("config/projects")).unwrap();
+        fs::write(copy_gemini.join("config/projects/proj-local.json"), r#"{"name":"Workspace"}"#).unwrap();
+        fs::create_dir_all(orig_gemini.join("config/projects")).unwrap();
+        fs::write(orig_gemini.join("config/projects/proj-orig.json"), r#"{"name":"Workspace"}"#).unwrap();
 
         apply_history_mode(&copy_dir, &orig_dir, true).unwrap();
         for rel in HISTORY_DIRS {
@@ -297,6 +430,15 @@ mod tests {
             assert!(is_link(&target), "expected {rel} to be linked");
             assert!(same_link_target(&target, &orig_dir.join(rel)));
         }
+        let linked_projects = copy_gemini.join("config/projects");
+        assert!(is_link(&linked_projects), "expected config/projects to be linked");
+        assert!(same_link_target(&linked_projects, &orig_gemini.join("config/projects")));
+        let merged_proj: Value = serde_json::from_str(
+            &fs::read_to_string(orig_gemini.join("config/projects/proj-local.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged_proj["name"].as_str(), Some("Workspace (2)"));
+
         assert!(copy_dir.join("conversations").join("orig.pb").is_file());
         assert!(copy_dir.join("conversations.ecpa-local").join("local.pb").is_file());
 
@@ -305,8 +447,10 @@ mod tests {
 
         apply_history_mode(&copy_dir, &orig_dir, false).unwrap();
         assert!(!is_link(&copy_dir.join("conversations")));
+        assert!(!is_link(&linked_projects));
         assert!(copy_dir.join("conversations").join("local.pb").is_file());
         assert!(!copy_dir.join("conversations.ecpa-local").exists());
+        assert!(copy_gemini.join("config/projects/proj-local.json").is_file());
         assert!(orig_dir.join("conversations").join("orig.pb").is_file());
 
         let _ = fs::remove_dir_all(&root);
@@ -315,8 +459,8 @@ mod tests {
     #[test]
     fn history_sync_refuses_to_overwrite_existing_backup_and_rolls_back() {
         let root = ecpa_core::unique_test_temp_path("cpa-agy-history-conflict");
-        let copy_dir = root.join("ecpa-antigravity");
-        let orig_dir = root.join("antigravity");
+        let copy_dir = root.join("copy").join("ecpa-antigravity");
+        let orig_dir = root.join("orig").join("antigravity");
 
         fs::create_dir_all(copy_dir.join("conversations")).unwrap();
         fs::create_dir_all(copy_dir.join("brain")).unwrap();
@@ -333,8 +477,8 @@ mod tests {
     #[test]
     fn merge_local_history_copies_new_conversations_from_active_and_backup_without_overwriting() {
         let root = ecpa_core::unique_test_temp_path("cpa-agy-history-merge");
-        let copy_dir = root.join("ecpa-antigravity");
-        let orig_dir = root.join("antigravity");
+        let copy_dir = root.join("copy").join("ecpa-antigravity");
+        let orig_dir = root.join("orig").join("antigravity");
 
         fs::create_dir_all(copy_dir.join("conversations")).unwrap();
         fs::write(copy_dir.join("conversations").join("conv-1.db"), b"copy-1-db").unwrap();

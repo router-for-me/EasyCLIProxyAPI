@@ -27,7 +27,8 @@ export type CpaEndpointSummary = {
 };
 
 type ModelConfigFields = {
-  displayName?: string; contextTokens?: number; reasoningEfforts?: string[];
+  displayName?: string; contextTokens?: number; orchestratorContextTokens?: number;
+  orchestratorOnly?: boolean; reasoningEfforts?: string[]; reasoningEffortsOverride?: string[];
   wireMode?: WireMode; supportsImages?: boolean;
 };
 type SourceEndpointInput = { source: ConnectionSource; baseUrl?: string; apiKey?: string };
@@ -35,7 +36,10 @@ type SourceEndpointInput = { source: ConnectionSource; baseUrl?: string; apiKey?
 export type PublicModelConnection = {
   id: string; source: ConnectionSource; model: string; displayName: string | null;
   baseUrl: string; hasApiKey: boolean; wireMode: WireMode; contextTokens: number;
-  reasoningEfforts: string[]; defaultReasoningEfforts: string[]; supportsImages: boolean; enabled: boolean;
+  orchestratorContextTokens?: number | null; effectiveOrchestratorContextTokens: number;
+  orchestratorOnly: boolean;
+  reasoningEfforts: string[]; reasoningEffortsOverride?: string[] | null;
+  defaultReasoningEfforts: string[]; supportsImages: boolean; enabled: boolean;
 };
 export type DiscoveredModel = { id: string; reasoningEfforts?: string[]; contextTokens?: number };
 export type ModelTestResult = {
@@ -45,13 +49,18 @@ export type ModelTestResult = {
 export type CataloguePreviewEntry = {
   id: string; groupId: string; connectionId: string; displayName: string; placeholderModel: string;
   model: string; source: ConnectionSource; effort: string | null;
-  contextTokens: number; maxTokens: number; maxOutputTokens: number;
+  contextTokens: number; orchestratorContextTokens: number; orchestratorOnly: boolean;
+  maxTokens: number; maxOutputTokens: number;
   supportsImages: boolean; supportsThinking: boolean;
 };
 export type ExternalCallRecord = {
-  at: string | null; model: string | null; session: string | null; requestType: string | null;
+  at: string | null; model: string | null; providerModel?: string | null; reasoningEffort?: string | null;
+  session: string | null; requestType: string | null;
   userTurns: number | null; systemUpdate: boolean | null;
+  generations?: number | null; postAttempts?: number | null;
   promptTokens: number | null; cachedTokens: number | null; cacheWriteTokens: number | null;
+  outputTokens?: number | null; reasoningTokens?: number | null;
+  failed?: boolean | null; cancelled?: boolean | null; unofferedCalls?: number | null;
 };
 export type DiagnosticsSnapshot = {
   inventoryPath: string; callsPath: string; updatedAt: string | null;
@@ -67,19 +76,22 @@ export type MergeHistoryResponse = {
 export type AntigravityBridgeStatus = {
   platformSupported: boolean; supportedVersions: string[];
   bridgeRootDir: string; bridgeConfigPath: string; diagnosticsDir: string; profileDir: string;
-  shareGeminiConfig: boolean; syncConversationHistory: boolean; originalRunning: boolean;
+  shareGeminiConfig: boolean; syncConversationHistory: boolean; syncMcpConfig: boolean; originalRunning: boolean;
   localHistory: LocalHistorySummary; source: SourceInspection; electron: ElectronCacheStatus;
   copy: BuiltCopyStatus; cpa: CpaEndpointSummary;
   connections: PublicModelConnection[]; diagnostics: DiagnosticsSnapshot;
 };
 export type SaveBridgeSettingsInput = {
   sourcePath?: string; outputDir?: string; electronArchivePath?: string;
-  shareGeminiConfig?: boolean; syncConversationHistory?: boolean; defaultCpaApiKey?: string;
+  shareGeminiConfig?: boolean; syncConversationHistory?: boolean; syncMcpConfig?: boolean;
+  defaultCpaApiKey?: string;
 };
 export type DiscoverModelsInput = SourceEndpointInput & { cpaApiKey?: string };
 export type AddModelEntryInput = { id: string } & ModelConfigFields;
 export type AddModelsInput = SourceEndpointInput & { models: AddModelEntryInput[] };
-export type UpdateModelInput = AddModelEntryInput & { enabled?: boolean };
+export type UpdateModelInput = AddModelEntryInput & {
+  enabled?: boolean; clearOrchestratorContext?: boolean; resetReasoningEfforts?: boolean;
+};
 
 export const REASONING_EFFORT_OPTIONS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export const DEFAULT_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

@@ -6,23 +6,37 @@ use std::fs;
 use std::path::Path;
 
 const BRIDGE_RUNTIME_FILES: &[(&str, &str)] = &[
-    ("main.cjs", include_str!("bridge_runtime/main.cjs")),
     ("bridge-config.cjs", include_str!("bridge_runtime/bridge-config.cjs")),
-    ("cloud-proxy.cjs", include_str!("bridge_runtime/cloud-proxy.cjs")),
+    ("canonical-json.cjs", include_str!("bridge_runtime/canonical-json.cjs")),
     ("cloud-inventory.cjs", include_str!("bridge_runtime/cloud-inventory.cjs")),
-    ("native-route.cjs", include_str!("bridge_runtime/native-route.cjs")),
-    ("native-models.cjs", include_str!("bridge_runtime/native-models.cjs")),
-    ("native-signatures.cjs", include_str!("bridge_runtime/native-signatures.cjs")),
-    ("provider.cjs", include_str!("bridge_runtime/provider.cjs")),
-    ("provider-wire.cjs", include_str!("bridge_runtime/provider-wire.cjs")),
-    ("responses.cjs", include_str!("bridge_runtime/responses.cjs")),
-    ("reasoning.cjs", include_str!("bridge_runtime/reasoning.cjs")),
-    ("prompt-stability.cjs", include_str!("bridge_runtime/prompt-stability.cjs")),
-    ("unoffered-tools.cjs", include_str!("bridge_runtime/unoffered-tools.cjs")),
-    ("prefix-shape.cjs", include_str!("bridge_runtime/prefix-shape.cjs")),
-    ("shared-config.cjs", include_str!("bridge_runtime/shared-config.cjs")),
+    ("cloud-proxy.cjs", include_str!("bridge_runtime/cloud-proxy.cjs")),
+    ("generation-body.cjs", include_str!("bridge_runtime/generation-body.cjs")),
+    ("history-projects.cjs", include_str!("bridge_runtime/history-projects.cjs")),
     ("history-sync.cjs", include_str!("bridge_runtime/history-sync.cjs")),
+    ("http-body.cjs", include_str!("bridge_runtime/http-body.cjs")),
     ("ls-restart.cjs", include_str!("bridge_runtime/ls-restart.cjs")),
+    ("main.cjs", include_str!("bridge_runtime/main.cjs")),
+    ("mcp-json.cjs", include_str!("bridge_runtime/mcp-json.cjs")),
+    ("mcp-sync.cjs", include_str!("bridge_runtime/mcp-sync.cjs")),
+    ("model-provider-error.cjs", include_str!("bridge_runtime/model-provider-error.cjs")),
+    ("native-models.cjs", include_str!("bridge_runtime/native-models.cjs")),
+    ("native-route.cjs", include_str!("bridge_runtime/native-route.cjs")),
+    ("native-signatures.cjs", include_str!("bridge_runtime/native-signatures.cjs")),
+    ("orchestrator-roles.cjs", include_str!("bridge_runtime/orchestrator-roles.cjs")),
+    ("prefix-shape.cjs", include_str!("bridge_runtime/prefix-shape.cjs")),
+    ("prompt-history.cjs", include_str!("bridge_runtime/prompt-history.cjs")),
+    ("prompt-stability.cjs", include_str!("bridge_runtime/prompt-stability.cjs")),
+    ("provider-stream.cjs", include_str!("bridge_runtime/provider-stream.cjs")),
+    ("provider-transport.cjs", include_str!("bridge_runtime/provider-transport.cjs")),
+    ("provider-usage.cjs", include_str!("bridge_runtime/provider-usage.cjs")),
+    ("provider-wire.cjs", include_str!("bridge_runtime/provider-wire.cjs")),
+    ("provider.cjs", include_str!("bridge_runtime/provider.cjs")),
+    ("reasoning.cjs", include_str!("bridge_runtime/reasoning.cjs")),
+    ("responses-diagnostics.cjs", include_str!("bridge_runtime/responses-diagnostics.cjs")),
+    ("responses-output.cjs", include_str!("bridge_runtime/responses-output.cjs")),
+    ("responses.cjs", include_str!("bridge_runtime/responses.cjs")),
+    ("shared-config.cjs", include_str!("bridge_runtime/shared-config.cjs")),
+    ("unoffered-tools.cjs", include_str!("bridge_runtime/unoffered-tools.cjs")),
 ];
 
 const MAIN_BOOTSTRAP: &str = r#""use strict";
@@ -51,17 +65,34 @@ const MAIN_BOOTSTRAP: &str = r#""use strict";
 const MAIN_LOCK_GUARD: &str = "if (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}";
 const MAIN_LOCK_INIT: &str = "if (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}\ntry {\n    require(\"./ecpa-bridge/main.cjs\");\n} catch (error) {\n    console.error('[ecpa-antigravity] startup failed:', error);\n    electron_1.app.once('ready', () => {\n        try {\n            electron_1.dialog.showErrorBox('Antigravity CPA 无法启动', error.message);\n        } finally {\n            electron_1.app.exit(1);\n        }\n    });\n    return;\n}";
 
+const TRAY_VARIANTS: &[(&str, &str)] = &[
+    (
+        "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
+        "        });\n        if (process.platform === \"win32\") require('./ecpa-bridge/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
+    ),
+    (
+        "                });\n                // The app menu bar isn't reachable on Windows (hidden title bar), so",
+        "                });\n                if (process.platform === \"win32\") require('./ecpa-bridge/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n                // The app menu bar isn't reachable on Windows (hidden title bar), so",
+    ),
+];
+
+const LS_STARTUP_VARIANTS: &[(&str, &str)] = &[
+    (
+        "    const loginShellEnv = await shellEnvReads.take();",
+        "    const loginShellEnv = await shellEnvReads.take();\n    const bridgeCloudEndpoint = await require('./ecpa-bridge/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);",
+    ),
+    (
+        "            : Promise.resolve(''),\n    ]);",
+        "            : Promise.resolve(''),\n    ]);\n    const bridgeCloudEndpoint = await require('./ecpa-bridge/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);",
+    ),
+];
+
 const PATCH_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
     ("dist/main.js", &[
         ("\"use strict\";\n", MAIN_BOOTSTRAP, "main strict directive"),
         (MAIN_LOCK_GUARD, MAIN_LOCK_INIT, "bridge initialization after single-instance lock"),
         ("        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);", "        // The independent copy has no IDE data migration.", "IDE migration wizard"),
         ("const PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());", "const PROTOCOL = 'ecpa-agy';", "protocol selection"),
-        (
-            "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "        });\n        if (process.platform === \"win32\") require('./ecpa-bridge/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "Windows tray insertion point",
-        ),
     ]),
     ("dist/paths.js", &[
         (
@@ -79,18 +110,13 @@ const PATCH_TABLES: &[(&str, &[(&str, &str, &str)])] = &[
             "language-server argument list",
         ),
         (
-            "    const loginShellEnv = await shellEnvReads.take();",
-            "    const loginShellEnv = await shellEnvReads.take();\n    const bridgeCloudEndpoint = await require('./ecpa-bridge/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);",
-            "language-server startup",
-        ),
-        (
             "            '--enable_sidecars',\n        ];",
             "            '--enable_sidecars',\n        ];\n        const bridgeCloudFlag = args.indexOf('--cloud_code_endpoint');\n        if (bridgeCloudFlag < 0) throw new Error('Language server arguments have no Cloud Code endpoint');\n        args[bridgeCloudFlag + 1] = bridgeCloudEndpoint;",
             "language-server cloud endpoint",
         ),
         (
             "        const env = { ...process.env, ...loginShellEnv };",
-            "        const env = { ...process.env, ...loginShellEnv };\n        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'ecpa-agy';",
+            "        const env = { ...process.env, ...loginShellEnv };\n        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'antigravity-cli';",
             "language-server environment",
         ),
         (
@@ -109,11 +135,32 @@ const UPDATER_GUARDS: &[(&str, &str)] = &[
     ("function headlessQuitAndInstall(downloadedFilePath) {", "return;"),
 ];
 
+const OPTIONAL_UPDATER_GUARDS: &[(&str, &str)] = &[
+    ("function getHostUpdateStatus() {", "return null;"),
+];
+
 fn replace_once(text: &str, expected: &str, replacement: &str, desc: &str) -> Result<String, String> {
     let count = text.matches(expected).count();
     if count != 1 {
         return Err(format!("Unsupported runtime: expected 1 {desc}, found {count}"));
     }
+    Ok(text.replacen(expected, replacement, 1))
+}
+
+fn replace_variant(text: &str, variants: &[(&str, &str)], desc: &str) -> Result<String, String> {
+    let mut matched: Option<(&str, &str)> = None;
+    for &(expected, replacement) in variants {
+        let count = text.matches(expected).count();
+        if count == 0 {
+            continue;
+        }
+        if count > 1 || matched.is_some() {
+            return Err(format!("Unsupported runtime: expected 1 {desc}, found multiple matches"));
+        }
+        matched = Some((expected, replacement));
+    }
+    let (expected, replacement) =
+        matched.ok_or_else(|| format!("Unsupported runtime: expected 1 {desc}, found 0"))?;
     Ok(text.replacen(expected, replacement, 1))
 }
 
@@ -150,6 +197,11 @@ pub(crate) fn install_bridge_runtime(
             for &(expected, replacement, desc) in replacements {
                 src = replace_once(&src, expected, replacement, desc)?;
             }
+            if rel == "dist/main.js" {
+                src = replace_variant(&src, TRAY_VARIANTS, "Windows tray insertion point")?;
+            } else if rel == "dist/languageServer.js" {
+                src = replace_variant(&src, LS_STARTUP_VARIANTS, "language-server startup")?;
+            }
             Ok(src)
         })?;
     }
@@ -170,6 +222,12 @@ pub(crate) fn install_bridge_runtime(
         for &(sig, guard) in UPDATER_GUARDS {
             let rep = format!("{sig}\n    {guard} // This independent copy is managed by EasyCLIProxyAPI.");
             src = replace_once(&src, sig, &rep, &format!("updater {sig}"))?;
+        }
+        for &(sig, guard) in OPTIONAL_UPDATER_GUARDS {
+            if src.contains(sig) {
+                let rep = format!("{sig}\n    {guard} // This independent copy is managed by EasyCLIProxyAPI.");
+                src = replace_once(&src, sig, &rep, &format!("optional updater {sig}"))?;
+            }
         }
         Ok(src)
     })?;
@@ -238,6 +296,9 @@ pub(crate) mod tests {
         assert!(app_root.join("dist/ecpa-bridge/cloud-proxy.cjs").is_file());
         assert!(app_root.join("dist/ecpa-bridge/unoffered-tools.cjs").is_file());
         assert!(app_root.join("dist/ecpa-bridge/history-sync.cjs").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/history-projects.cjs").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/mcp-sync.cjs").is_file());
+        assert!(app_root.join("dist/ecpa-bridge/orchestrator-roles.cjs").is_file());
         assert!(app_root.join("dist/ecpa-bridge/bridge-target.json").is_file());
         let target: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(app_root.join("dist/ecpa-bridge/bridge-target.json")).unwrap(),
@@ -259,7 +320,7 @@ pub(crate) mod tests {
         let ls_js = fs::read_to_string(app_root.join("dist/languageServer.js")).unwrap();
         assert!(ls_js.contains("cloud-proxy.cjs"));
         assert!(ls_js.contains("args[bridgeCloudFlag + 1] = bridgeCloudEndpoint;"));
-        assert!(ls_js.contains("ANTIGRAVITY_AUTH_SUCCESS_APP"));
+        assert!(ls_js.contains("env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'antigravity-cli';"));
 
         let updater_js = fs::read_to_string(app_root.join("dist/updater.js")).unwrap();
         assert!(updater_js.contains("return false; // This independent copy is managed by EasyCLIProxyAPI."));
@@ -267,6 +328,40 @@ pub(crate) mod tests {
         let pkg: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(app_root.join("package.json")).unwrap()).unwrap();
         assert_eq!(pkg["productName"], "Antigravity CPA");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn js_patcher_supports_2_38_and_2_39_anchor_variants() {
+        let root = ecpa_core::unique_test_temp_path("cpa-agy-js-patch-239");
+        let app_root = root.join("app");
+        write_synthetic_app_tree(&app_root, "2.39.0");
+        let dist = app_root.join("dist");
+        fs::write(
+            dist.join("main.js"),
+            "\"use strict\";\nconst PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());\nif (!gotTheLock) {\n    electron_1.app.quit();\n    process.exit(0);\n}\nasync function init() {\n        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);\n                });\n                // The app menu bar isn't reachable on Windows (hidden title bar), so\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dist.join("languageServer.js"),
+            "async function start() {\n    const [loginShellEnv] = await Promise.all([\n        shellEnvReads.take(),\n        cond\n            ? readOther()\n            : Promise.resolve(''),\n    ]);\n    const args = [\n            '--cloud_code_endpoint', lsDefaults_1.LS_CLOUD_CODE_ENDPOINT,\n            '--enable_sidecars',\n        ];\n        const env = { ...process.env, ...loginShellEnv };\n        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dist.join("updater.js"),
+            "function initAutoUpdater(isHeadless, settingsService) {\n}\nfunction checkForUpdates(isManual = false) {\n}\nasync function quitAndInstall(isSilent = false) {\n}\nfunction applyHostUpdate() {\n    return true;\n}\nfunction headlessQuitAndInstall(downloadedFilePath) {\n}\nfunction getHostUpdateStatus() {\n    return { state: 'available' };\n}\n",
+        )
+        .unwrap();
+
+        install_bridge_runtime(&app_root, &root.join("cfg.json"), &root.join("diag"), &root.join("profile")).unwrap();
+
+        let main_js = fs::read_to_string(dist.join("main.js")).unwrap();
+        assert!(main_js.contains("                if (process.platform === \"win32\") require('./ecpa-bridge/main.cjs').addTrayMenu"));
+        let ls_js = fs::read_to_string(dist.join("languageServer.js")).unwrap();
+        assert!(ls_js.contains("const bridgeCloudEndpoint = await require('./ecpa-bridge/cloud-proxy.cjs')"));
+        let updater_js = fs::read_to_string(dist.join("updater.js")).unwrap();
+        assert!(updater_js.contains("function getHostUpdateStatus() {\n    return null;"));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -30,18 +30,37 @@ const STOCK_ELECTRON_EXECUTABLE: &str = "Electron";
 
 #[cfg(target_os = "windows")]
 pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-win32-x64.zip";
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-darwin-arm64.zip";
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-darwin-x64.zip";
+#[cfg(not(any(target_os = "windows", all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")))))]
 pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-linux-x64.zip";
 
 pub(crate) const ELECTRON_CHECKSUMS_FILE: &str = "electron-44.9.1-SHASUMS256.txt";
 const ELECTRON_RELEASE_BASE: &str = "https://github.com/electron/electron/releases/download/v44.9.1";
-const WINDOWS_UNPACKED_HASH: &str = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb";
-const WINDOWS_VERIFIED_VERSIONS: &[(&str, &str, &str)] = &[
-    ("2.35.1", "9f0aad7274795d7fbde04931d96b348dcfc5f3d81d7373e6b70aeb09307442df", "73ce9a2405b455a93d1f13db2ae555da50406110217a349b6dd85c377fbdb9d1"),
-    ("2.35.2", "e057115571cf5085406d20f2427a5afac272b712ec84332c7157da0113d4b2d0", "fcdf7454007c6edc8162e601628c28cc1e6f575be849f329bb864c41ba6e6b02"),
-    ("2.36.0", "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571", "a8895eeba5c358b02ef369ce239e334aa4627b2a4e95763497b5242e098ebdee"),
+const WINDOWS_UNPACKED_HASH_235_238: &str = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb";
+const WINDOWS_UNPACKED_HASH_239: &str = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89";
+const WINDOWS_VERIFIED_VERSIONS: &[(&str, &str, &str, &str)] = &[
+    ("2.35.1", "9f0aad7274795d7fbde04931d96b348dcfc5f3d81d7373e6b70aeb09307442df", "73ce9a2405b455a93d1f13db2ae555da50406110217a349b6dd85c377fbdb9d1", WINDOWS_UNPACKED_HASH_235_238),
+    ("2.35.2", "e057115571cf5085406d20f2427a5afac272b712ec84332c7157da0113d4b2d0", "fcdf7454007c6edc8162e601628c28cc1e6f575be849f329bb864c41ba6e6b02", WINDOWS_UNPACKED_HASH_235_238),
+    ("2.36.0", "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571", "a8895eeba5c358b02ef369ce239e334aa4627b2a4e95763497b5242e098ebdee", WINDOWS_UNPACKED_HASH_235_238),
+    ("2.37.0", "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f", "777e6d1cce5c93a9802d6dd47d708e330bbe1526cbc0b6a57db2b3cc0bf3023c", WINDOWS_UNPACKED_HASH_235_238),
+    ("2.38.0", "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192", "4faa9277c25164c81036012c6aa1c8ebfa49e1aa482f51a0ba64cd5ef0bf9fd4", WINDOWS_UNPACKED_HASH_235_238),
+    ("2.39.0", "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677", "967e455eb334c50c37c213663dd805c78ddbf530f46c47c3ab16931541927f7c", WINDOWS_UNPACKED_HASH_239),
+];
+const MACOS_HELPER_VARIANTS: &[(&str, &str)] = &[
+    ("", ""),
+    (" (GPU)", ".gpu"),
+    (" (Plugin)", ".plugin"),
+    (" (Renderer)", ".renderer"),
+];
+const TEAM_BOUND_ENTITLEMENTS: &[&str] = &[
+    "application-identifier",
+    "com.apple.application-identifier",
+    "com.apple.developer.team-identifier",
+    "com.apple.security.application-groups",
+    "keychain-access-groups",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -93,7 +112,10 @@ pub(crate) struct BuiltCopyStatus {
 }
 
 pub(crate) fn platform_supported() -> bool {
-    cfg!(any(all(target_os = "windows", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))
+    cfg!(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64"))
+    ))
 }
 
 pub(crate) fn default_source_path() -> PathBuf {
@@ -224,17 +246,24 @@ pub(crate) fn inspect_source(source: &Path) -> SourceInspection {
         return fail(false, "Antigravity resources/app.asar or language_server not found at this path.".into());
     }
     let version = match read_package_version_from_asar(&app_asar) { Ok(v) => v, Err(err) => return fail(true, err) };
-    let supported = version.as_deref().is_some_and(|v| binary_patch::SUPPORTED_VERSIONS.contains(&v));
+    let macos_is_x64 = cfg!(target_os = "macos")
+        && binary_patch::detect_macos_arch(&ls_bin).ok() == Some("x64");
+    let valid_versions = if macos_is_x64 {
+        binary_patch::SUPPORTED_MACOS_X64_VERSIONS
+    } else {
+        binary_patch::SUPPORTED_VERSIONS
+    };
+    let supported = version.as_deref().is_some_and(|v| valid_versions.contains(&v));
     let (hash_verified, message) = if cfg!(target_os = "windows") {
         let ok = verify_windows_source_hashes(source).is_ok();
         let msg = if !supported {
-            Some(format!("Detected Antigravity {}, supported versions are {}.", version.as_deref().unwrap_or("unknown"), binary_patch::SUPPORTED_VERSIONS.join(", ")))
+            Some(format!("Detected Antigravity {}, supported versions are {}.", version.as_deref().unwrap_or("unknown"), valid_versions.join(", ")))
         } else if !ok {
             Some("Detected supported version, but SHA-256 differs from the recorded official Windows build.".into())
         } else { None };
         (ok, msg)
     } else {
-        (supported, (!supported).then(|| format!("Supported versions are {}.", binary_patch::SUPPORTED_VERSIONS.join(", "))))
+        (supported, (!supported).then(|| format!("Supported versions are {}.", valid_versions.join(", "))))
     };
     SourceInspection { path, exists: true, version, supported_version: supported, hash_verified, message }
 }
@@ -242,7 +271,7 @@ pub(crate) fn inspect_source(source: &Path) -> SourceInspection {
 pub(crate) fn verify_windows_source_hashes(source: &Path) -> Result<String, String> {
     let resources = source.join("resources");
     let asar_hash = sha256_file(&resources.join("app.asar"))?;
-    let &(version, _, expected_ls) = WINDOWS_VERIFIED_VERSIONS.iter().find(|v| v.1 == asar_hash)
+    let &(version, _, expected_ls, expected_unpacked) = WINDOWS_VERIFIED_VERSIONS.iter().find(|v| v.1 == asar_hash)
         .ok_or_else(|| "resources\\app.asar does not match a supported official Windows x64 SHA-256".to_string())?;
     let ls_hash = sha256_file(&resources.join("bin/language_server.exe"))?;
     if ls_hash != expected_ls {
@@ -262,8 +291,8 @@ pub(crate) fn verify_windows_source_hashes(source: &Path) -> Result<String, Stri
     let unpacked = resources.join("app.asar.unpacked");
     if !unpacked.is_dir() { return Err("Missing official directory: resources\\app.asar.unpacked".into()); }
     let unpacked_hash = tree_sha256(&unpacked)?;
-    if unpacked_hash != WINDOWS_UNPACKED_HASH {
-        return Err(format!("resources\\app.asar.unpacked SHA-256 tree mismatch: expected {WINDOWS_UNPACKED_HASH}, found {unpacked_hash}"));
+    if unpacked_hash != expected_unpacked {
+        return Err(format!("resources\\app.asar.unpacked SHA-256 tree mismatch: expected {expected_unpacked}, found {unpacked_hash}"));
     }
     Ok(version.into())
 }
@@ -420,14 +449,33 @@ fn plist_dict(entries: impl IntoIterator<Item = (&'static str, plist::Value)>) -
     plist::Value::Dictionary(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn rewrite_macos_info_plist(plist_path: &Path, app_asar_header_sha256: &str) -> Result<(), String> {
+fn rewrite_macos_info_plist_with_branding(
+    plist_path: &Path,
+    app_asar_header_sha256: &str,
+    app_version: Option<&str>,
+    has_custom_icon: bool,
+    source_icon_name: Option<&str>,
+) -> Result<(), String> {
     let mut info: plist::Value = plist::from_reader_xml(File::open(plist_path).path_ctx("open", plist_path)?).path_ctx("parse", plist_path)?;
     let dict = info.as_dictionary_mut().ok_or_else(|| "Electron Info.plist is not a dictionary".to_string())?;
     if dict.get("CFBundleVersion").and_then(plist::Value::as_string) != Some(EXPECTED_ELECTRON_VERSION) {
         return Err(format!("Expected Electron {EXPECTED_ELECTRON_VERSION} in the bundle Info.plist"));
     }
+    dict.remove("LSUIElement");
     for (k, v) in [("CFBundleExecutable", DISPLAY_NAME), ("CFBundleDisplayName", DISPLAY_NAME), ("CFBundleName", DISPLAY_NAME), ("CFBundleIdentifier", MACOS_BUNDLE_IDENTIFIER)] {
         dict.insert(k.into(), v.into());
+    }
+    if let Some(ver) = app_version {
+        dict.insert("CFBundleShortVersionString".into(), ver.into());
+        dict.insert("CFBundleVersion".into(), ver.into());
+    }
+    if has_custom_icon {
+        dict.insert("CFBundleIconFile".into(), "icon.icns".into());
+    }
+    if let Some(icon_name) = source_icon_name {
+        dict.insert("CFBundleIconName".into(), icon_name.into());
+    } else {
+        dict.remove("CFBundleIconName");
     }
     dict.insert("ElectronAsarIntegrity".into(), plist_dict([("Resources/app.asar", plist_dict([("algorithm", "SHA256".into()), ("hash", app_asar_header_sha256.into())]))]));
     dict.insert("CFBundleURLTypes".into(), plist::Value::Array(vec![plist_dict([
@@ -435,6 +483,103 @@ fn rewrite_macos_info_plist(plist_path: &Path, app_asar_header_sha256: &str) -> 
         ("CFBundleURLSchemes", plist::Value::Array(vec![MACOS_URL_SCHEME.into()])),
     ])]));
     info.to_file_xml(plist_path).path_ctx("write", plist_path)
+}
+
+#[cfg(test)]
+fn rewrite_macos_info_plist(plist_path: &Path, app_asar_header_sha256: &str) -> Result<(), String> {
+    rewrite_macos_info_plist_with_branding(plist_path, app_asar_header_sha256, None, false, None)
+}
+
+fn brand_macos_helpers(frameworks_dir: &Path, version: &str) -> Result<Vec<PathBuf>, String> {
+    let mut helpers = Vec::new();
+    for &(suffix, id_suffix) in MACOS_HELPER_VARIANTS {
+        let orig_name = format!("Electron Helper{suffix}");
+        let orig_bundle = frameworks_dir.join(format!("{orig_name}.app"));
+        if !orig_bundle.is_dir() { continue; }
+        let next_name = format!("{DISPLAY_NAME} Helper{suffix}");
+        let next_bundle = frameworks_dir.join(format!("{next_name}.app"));
+        fs::rename(&orig_bundle, &next_bundle).path_ctx("rename helper bundle", &orig_bundle)?;
+        let macos_dir = next_bundle.join("Contents/MacOS");
+        let orig_bin = macos_dir.join(&orig_name);
+        if orig_bin.is_file() {
+            fs::rename(&orig_bin, macos_dir.join(&next_name)).path_ctx("rename helper executable", &orig_bin)?;
+        }
+        let plist_path = next_bundle.join("Contents/Info.plist");
+        if plist_path.is_file() {
+            let mut info: plist::Value = plist::from_file(&plist_path).path_ctx("parse helper Info.plist", &plist_path)?;
+            if let Some(dict) = info.as_dictionary_mut() {
+                dict.insert("CFBundleExecutable".into(), next_name.clone().into());
+                dict.insert("CFBundleName".into(), next_name.clone().into());
+                dict.insert("CFBundleDisplayName".into(), next_name.into());
+                dict.insert("CFBundleIdentifier".into(), format!("{MACOS_BUNDLE_IDENTIFIER}.helper{id_suffix}").into());
+                dict.insert("CFBundleVersion".into(), version.into());
+            }
+            info.to_file_xml(&plist_path).path_ctx("write helper Info.plist", &plist_path)?;
+        }
+        helpers.push(next_bundle);
+    }
+    Ok(helpers)
+}
+
+fn sign_macos_server_preserving_entitlements(original_server: &Path, target_server: &Path, scratch: &Path) -> Result<(), String> {
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--force".into(), "--sign".into(), "-".into(), "--timestamp=none".into(),
+    ];
+    if let Ok(meta) = Command::new("codesign").args(["-d", "--verbose=2"]).arg(original_server).output() {
+        let stderr = String::from_utf8_lossy(&meta.stderr);
+        if let Some(pos) = stderr.find("flags=0x") {
+            let hex_part: String = stderr[pos + 8..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            if u64::from_str_radix(&hex_part, 16).ok().is_some_and(|f| (f & 0x10000) != 0) {
+                args.push("--options".into());
+                args.push("runtime".into());
+            }
+        }
+    }
+    if let Ok(ent) = Command::new("codesign").args(["-d", "--entitlements", "-", "--xml"]).arg(original_server).output() {
+        if ent.status.success() && ent.stdout.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<') {
+            if let Ok(mut val) = plist::from_bytes::<plist::Value>(&ent.stdout) {
+                if let Some(dict) = val.as_dictionary_mut() {
+                    for &key in TEAM_BOUND_ENTITLEMENTS { dict.remove(key); }
+                }
+                let ent_file = scratch.join("server-entitlements.plist");
+                if val.to_file_xml(&ent_file).is_ok() {
+                    args.push("--entitlements".into());
+                    args.push(ent_file.into_os_string());
+                }
+            }
+        }
+    }
+    args.push(target_server.as_os_str().to_os_string());
+    let refs: Vec<&OsStr> = args.iter().map(std::ffi::OsString::as_os_str).collect();
+    run_codesign(&refs)
+}
+
+fn sign_macos_bundle_inside_out(app: &Path, helpers: &[PathBuf]) -> Result<(), String> {
+    let fw_dir = app.join("Contents/Frameworks");
+    let electron_cur = fw_dir.join("Electron Framework.framework/Versions/Current");
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for helper_name in ["app_shim_loader", "chrome_crashpad_handler"] {
+        let p = electron_cur.join("Helpers").join(helper_name);
+        if p.exists() { targets.push(p); }
+    }
+    if let Ok(libs) = fs::read_dir(electron_cur.join("Libraries")) {
+        let mut dylibs: Vec<PathBuf> = libs.flatten().map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("dylib")).collect();
+        dylibs.sort();
+        targets.extend(dylibs);
+    }
+    if let Ok(entries) = fs::read_dir(&fw_dir) {
+        let mut frameworks: Vec<PathBuf> = entries.flatten().map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("framework")).collect();
+        frameworks.sort();
+        targets.extend(frameworks);
+    }
+    targets.extend(helpers.iter().cloned());
+    targets.push(app.to_path_buf());
+    for target in &targets {
+        run_codesign(&["--force".as_ref(), "--sign".as_ref(), "-".as_ref(), "--timestamp=none".as_ref(), target.as_os_str()])?;
+    }
+    run_codesign(&["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref(), app.as_os_str()])
 }
 
 fn run_codesign(arguments: &[&OsStr]) -> Result<(), String> {
@@ -481,8 +626,13 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
         verify_windows_source_hashes(args.source_dir)?
     } else {
         let ver = read_package_version_from_asar(&original_asar)?.ok_or_else(|| "app.asar package.json is missing version".to_string())?;
-        if !is_win && !args.skip_binary_patch && !binary_patch::SUPPORTED_VERSIONS.contains(&ver.as_str()) {
-            return Err(format!("Unsupported macOS ARM64 language server version: {ver}"));
+        if !is_win && !args.skip_binary_patch {
+            let is_x64 = binary_patch::detect_macos_arch(&original_server).ok() == Some("x64");
+            let valid = if is_x64 { binary_patch::SUPPORTED_MACOS_X64_VERSIONS } else { binary_patch::SUPPORTED_VERSIONS };
+            if !valid.contains(&ver.as_str()) {
+                let arch_label = if is_x64 { "x64" } else { "ARM64" };
+                return Err(format!("Unsupported macOS {arch_label} language server version: {ver}"));
+            }
         }
         ver
     };
@@ -504,7 +654,7 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
 
         let staged = staging_root.join("staged");
         extract_zip_safely(args.electron_archive, &staged)?;
-        let (commit_dir, resources, metadata_dir, staged_server) = if is_win {
+        let (commit_dir, resources, metadata_dir, staged_server, macos_helpers, has_custom_icon, source_icon_name) = if is_win {
             let raw = fs::read_to_string(staged.join("version")).ctx("Electron archive is missing version file")?;
             let trimmed = raw.trim();
             if trimmed.strip_prefix('v').unwrap_or(trimmed) != EXPECTED_ELECTRON_VERSION {
@@ -517,7 +667,7 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
             fs::create_dir_all(resources.join("bin")).ctx("Failed to create staged resources/bin")?;
             let srv = resources.join("bin/language_server.exe");
             fs::copy(&original_server, &srv).ctx("Failed to copy language_server.exe to staging")?;
-            (staged.clone(), resources, staged, srv)
+            (staged.clone(), resources, staged, srv, Vec::new(), false, None)
         } else {
             let unpacked_app = staged.join("Electron.app");
             if !unpacked_app.join("Contents/MacOS").join(STOCK_ELECTRON_EXECUTABLE).is_file() {
@@ -529,8 +679,23 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
             fs::rename(macos_dir.join(STOCK_ELECTRON_EXECUTABLE), macos_dir.join(DISPLAY_NAME)).ctx("Failed to name the bundle executable")?;
             let resources = bundle.join("Contents/Resources");
             copy_tree(&original_resources.join("bin"), &resources.join("bin"))?;
+            let mut has_custom_icon = false;
+            if original_resources.join("icon.icns").is_file() {
+                let _ = fs::remove_file(resources.join("electron.icns"));
+                fs::copy(original_resources.join("icon.icns"), resources.join("icon.icns")).ctx("Failed to copy icon.icns")?;
+                has_custom_icon = true;
+            }
+            let has_assets_car = if original_resources.join("Assets.car").is_file() {
+                fs::copy(original_resources.join("Assets.car"), resources.join("Assets.car")).ctx("Failed to copy Assets.car")?;
+                true
+            } else { false };
+            let source_icon_name = if has_assets_car {
+                plist::from_file::<_, plist::Value>(args.source_dir.join("Contents/Info.plist")).ok()
+                    .and_then(|v| v.as_dictionary()?.get("CFBundleIconName")?.as_string().map(str::to_string))
+            } else { None };
+            let helpers = brand_macos_helpers(&bundle.join("Contents/Frameworks"), &verified_version)?;
             let srv = resources.join("bin/language_server");
-            (bundle, resources.clone(), resources, srv)
+            (bundle, resources.clone(), resources, srv, helpers, has_custom_icon, source_icon_name)
         };
 
         let _ = fs::remove_file(resources.join("default_app.asar"));
@@ -539,7 +704,15 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
         asar::pack_asar(&app_root, &app_asar, Some("node_modules/chrome-devtools-mcp"))?;
         let patch = if args.skip_binary_patch { binary_patch::BinaryPatchReport::default() }
             else { binary_patch::patch_language_server(&staged_server, &verified_version, is_win)? };
-        if !is_win { rewrite_macos_info_plist(&commit_dir.join("Contents/Info.plist"), &asar::header_sha256(&app_asar)?)?; }
+        if !is_win {
+            rewrite_macos_info_plist_with_branding(
+                &commit_dir.join("Contents/Info.plist"),
+                &asar::header_sha256(&app_asar)?,
+                Some(&verified_version),
+                has_custom_icon,
+                source_icon_name.as_deref(),
+            )?;
+        }
 
         let metadata = BuildMetadata {
             version: verified_version,
@@ -554,11 +727,9 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
         fs::write(metadata_dir.join(BUILD_METADATA_FILE), serde_json::to_string_pretty(&metadata).ctx("Failed to serialize build metadata")?)
             .ctx("Failed to write build metadata")?;
         if !is_win && !args.skip_codesign {
-            for sign_args in [
-                ["--force".as_ref(), "--sign".as_ref(), "-".as_ref(), staged_server.as_os_str()].as_slice(),
-                ["--force".as_ref(), "--deep".as_ref(), "--sign".as_ref(), "-".as_ref(), commit_dir.as_os_str()].as_slice(),
-                ["--verify".as_ref(), "--deep".as_ref(), "--strict".as_ref(), commit_dir.as_os_str()].as_slice(),
-            ] { run_codesign(sign_args)?; }
+            sign_macos_server_preserving_entitlements(&original_server, &staged_server, &staging_root)?;
+            run_codesign(&["--verify".as_ref(), "--strict".as_ref(), staged_server.as_os_str()])?;
+            sign_macos_bundle_inside_out(&commit_dir, &macos_helpers)?;
         }
         if is_isolated_copy_running(&output_exe) {
             return Err("Please close Antigravity CPA before rebuilding its copy.".into());
@@ -577,7 +748,7 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
 pub(crate) fn build_isolated_copy_for_host(args: &BuildIsolatedCopyArgs<'_>) -> Result<BuildMetadata, String> {
     if cfg!(target_os = "windows") { build_isolated_copy(true, args) }
     else if cfg!(target_os = "macos") { build_isolated_copy(false, args) }
-    else { Err("Antigravity CPA copy building is only supported on Windows x64 and macOS Apple Silicon.".into()) }
+    else { Err("Antigravity CPA copy building is only supported on Windows x64 and macOS (Apple Silicon / Intel).".into()) }
 }
 
 #[cfg(test)]

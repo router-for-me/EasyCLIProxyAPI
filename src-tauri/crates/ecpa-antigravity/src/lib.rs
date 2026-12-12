@@ -58,8 +58,14 @@ pub(crate) struct ConnectionCore {
     pub wire_mode: String,
     #[serde(default = "default_context_tokens")]
     pub context_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_context_tokens: Option<u32>,
+    #[serde(default)]
+    pub orchestrator_only: bool,
     #[serde(default = "default_reasoning_efforts")]
     pub reasoning_efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts_override: Option<Vec<String>>,
     #[serde(default = "default_true")]
     pub supports_images: bool,
     #[serde(default = "default_true")]
@@ -93,6 +99,7 @@ pub(crate) struct PublicModelConnection {
     pub core: ConnectionCore,
     pub has_api_key: bool,
     pub default_reasoning_efforts: Vec<String>,
+    pub effective_orchestrator_context_tokens: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -104,6 +111,7 @@ pub(crate) struct AntigravityBridgeConfig {
     #[serde(default = "default_true")]
     pub share_gemini_config: bool,
     pub sync_conversation_history: bool,
+    pub sync_mcp_config: bool,
     pub default_cpa_api_key: Option<String>,
     pub connections: Vec<StoredModelConnection>,
 }
@@ -111,7 +119,7 @@ impl Default for AntigravityBridgeConfig {
     fn default() -> Self {
         Self {
             source_path: None, output_dir: None, electron_archive_path: None,
-            share_gemini_config: true, sync_conversation_history: false,
+            share_gemini_config: true, sync_conversation_history: false, sync_mcp_config: false,
             default_cpa_api_key: None, connections: Vec::new(),
         }
     }
@@ -122,6 +130,7 @@ impl Default for AntigravityBridgeConfig {
 struct BridgeRuntimeBody {
     share_gemini_config: bool,
     sync_conversation_history: bool,
+    sync_mcp_config: bool,
     diagnostics_dir: String,
     connections: Vec<ResolvedConnection>,
 }
@@ -154,6 +163,7 @@ pub(crate) struct AntigravityBridgeStatus {
     pub profile_dir: String,
     pub share_gemini_config: bool,
     pub sync_conversation_history: bool,
+    pub sync_mcp_config: bool,
     pub original_running: bool,
     pub local_history: history_sync::LocalHistorySummary,
     pub source: builder::SourceInspection,
@@ -180,6 +190,7 @@ pub(crate) struct SaveBridgeSettingsInput {
     pub electron_archive_path: Option<String>,
     pub share_gemini_config: Option<bool>,
     pub sync_conversation_history: Option<bool>,
+    pub sync_mcp_config: Option<bool>,
     pub default_cpa_api_key: Option<String>,
 }
 
@@ -198,7 +209,10 @@ pub(crate) struct AddModelEntryInput {
     pub id: String,
     pub display_name: Option<String>,
     pub reasoning_efforts: Vec<String>,
+    pub reasoning_efforts_override: Option<Vec<String>>,
     pub context_tokens: Option<u32>,
+    pub orchestrator_context_tokens: Option<u32>,
+    pub orchestrator_only: Option<bool>,
     pub wire_mode: Option<String>,
     pub supports_images: Option<bool>,
 }
@@ -218,7 +232,12 @@ pub(crate) struct UpdateModelInput {
     pub id: String,
     pub display_name: Option<String>,
     pub context_tokens: Option<u32>,
+    pub orchestrator_context_tokens: Option<u32>,
+    pub clear_orchestrator_context: Option<bool>,
+    pub orchestrator_only: Option<bool>,
     pub reasoning_efforts: Option<Vec<String>>,
+    pub reasoning_efforts_override: Option<Vec<String>>,
+    pub reset_reasoning_efforts: Option<bool>,
     pub wire_mode: Option<String>,
     pub supports_images: Option<bool>,
     pub enabled: Option<bool>,
@@ -285,6 +304,7 @@ fn sync_bridge_config_at(root: &Path, config: &AntigravityBridgeConfig, cpa: &Cp
     let body = BridgeRuntimeBody {
         share_gemini_config: config.share_gemini_config,
         sync_conversation_history: config.sync_conversation_history,
+        sync_mcp_config: config.sync_mcp_config,
         diagnostics_dir: diag_dir.to_string_lossy().into_owned(),
         connections: resolve_connections(config, cpa),
     };
@@ -350,6 +370,7 @@ fn build_status_snapshot(root: &Path, config: &AntigravityBridgeConfig, gui: &Gu
         profile_dir: root.join("profile").to_string_lossy().into_owned(),
         share_gemini_config: config.share_gemini_config,
         sync_conversation_history: config.sync_conversation_history,
+        sync_mcp_config: config.sync_mcp_config,
         original_running,
         local_history,
         source,
@@ -359,6 +380,10 @@ fn build_status_snapshot(root: &Path, config: &AntigravityBridgeConfig, gui: &Gu
         connections: resolved.into_iter().map(|r| PublicModelConnection {
             has_api_key: !r.api_key.trim().is_empty(),
             default_reasoning_efforts: wire::known_reasoning_efforts(&r.model),
+            effective_orchestrator_context_tokens: wire::orchestrator_context_tokens_for(
+                r.context_tokens,
+                r.orchestrator_context_tokens,
+            ),
             core: r.core,
         }).collect(),
         diagnostics,
@@ -410,6 +435,7 @@ pub(crate) fn antigravity_bridge_save_settings(
             if let Some(v) = val { *slot = trim_non_empty(v); }
         }
         if let Some(share) = settings.share_gemini_config { config.share_gemini_config = share; }
+        if let Some(sync_mcp) = settings.sync_mcp_config { config.sync_mcp_config = sync_mcp; }
         if let Some(sync) = settings.sync_conversation_history {
             if config.sync_conversation_history != sync {
                 config.sync_conversation_history = sync;
@@ -451,18 +477,34 @@ pub(crate) fn antigravity_bridge_add_models(
         let source_str = if is_cpa { "cpa" } else { "custom" };
         for (model_id, details) in dedup {
             let efforts = wire::normalize_reasoning_efforts(&details.reasoning_efforts);
+            let effort_override = details.reasoning_efforts_override.as_ref().map(|e| wire::normalize_reasoning_efforts(e));
             let ctx = details.context_tokens.and_then(|v| wire::validate_context_tokens(v).ok());
+            let orch_ctx = details.orchestrator_context_tokens.and_then(|v| wire::validate_context_tokens(v).ok());
             if let Some(row) = config.connections.iter_mut().find(|i| {
                 i.source == source_str && i.model == model_id && (is_cpa || i.base_url == normalized_base)
             }) {
                 if let Some(c) = ctx.filter(|_| row.context_tokens == wire::DEFAULT_CONTEXT_TOKENS) { row.context_tokens = c; }
-                if !efforts.is_empty() { row.reasoning_efforts = efforts; }
+                if let Some(oc) = orch_ctx { row.orchestrator_context_tokens = Some(oc); }
+                if let Some(oo) = details.orchestrator_only { row.orchestrator_only = oo; }
+                if let Some(ov) = effort_override {
+                    row.reasoning_efforts = ov.clone();
+                    row.reasoning_efforts_override = Some(ov);
+                } else if !efforts.is_empty() {
+                    row.reasoning_efforts = efforts;
+                }
                 if let Some(name) = details.display_name { row.display_name = trim_non_empty(name); }
                 if let Some(mode) = details.wire_mode { row.wire_mode = normalize_wire_mode(&mode); }
                 if let Some(img) = details.supports_images { row.supports_images = img; }
                 if !is_cpa && custom_key.is_some() { row.api_key = custom_key.clone(); }
                 row.enabled = true;
             } else {
+                let initial_efforts = if let Some(ref ov) = effort_override {
+                    ov.clone()
+                } else if !efforts.is_empty() {
+                    efforts
+                } else {
+                    wire::default_reasoning_efforts()
+                };
                 config.connections.push(StoredModelConnection {
                     core: ConnectionCore {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -472,7 +514,10 @@ pub(crate) fn antigravity_bridge_add_models(
                         base_url: normalized_base.clone(),
                         wire_mode: details.wire_mode.as_deref().map_or_else(default_wire_mode, normalize_wire_mode),
                         context_tokens: ctx.unwrap_or(wire::DEFAULT_CONTEXT_TOKENS),
-                        reasoning_efforts: if efforts.is_empty() { wire::default_reasoning_efforts() } else { efforts },
+                        orchestrator_context_tokens: orch_ctx,
+                        orchestrator_only: details.orchestrator_only.unwrap_or(false),
+                        reasoning_efforts: initial_efforts,
+                        reasoning_efforts_override: effort_override,
                         supports_images: details.supports_images.unwrap_or(true),
                         enabled: true,
                     },
@@ -493,7 +538,24 @@ pub(crate) fn antigravity_bridge_update_model(
         let row = config.connections.iter_mut().find(|i| i.id == input.id)
             .ok_or_else(|| "Model connection not found.".to_string())?;
         if let Some(ctx) = input.context_tokens { row.context_tokens = wire::validate_context_tokens(ctx)?; }
-        if let Some(e) = input.reasoning_efforts { row.reasoning_efforts = wire::normalize_reasoning_efforts(&e); }
+        if input.clear_orchestrator_context == Some(true) {
+            row.orchestrator_context_tokens = None;
+        } else if let Some(oc) = input.orchestrator_context_tokens {
+            row.orchestrator_context_tokens = Some(wire::validate_context_tokens(oc)?);
+        }
+        if let Some(oo) = input.orchestrator_only { row.orchestrator_only = oo; }
+        if input.reset_reasoning_efforts == Some(true) {
+            row.reasoning_efforts_override = None;
+            row.reasoning_efforts = wire::known_reasoning_efforts(&row.model);
+        } else if let Some(ov) = input.reasoning_efforts_override {
+            let norm = wire::normalize_reasoning_efforts(&ov);
+            row.reasoning_efforts = norm.clone();
+            row.reasoning_efforts_override = Some(norm);
+        } else if let Some(e) = input.reasoning_efforts {
+            let norm = wire::normalize_reasoning_efforts(&e);
+            row.reasoning_efforts = norm.clone();
+            row.reasoning_efforts_override = Some(norm);
+        }
         if let Some(m) = input.wire_mode { row.wire_mode = normalize_wire_mode(&m); }
         if let Some(img) = input.supports_images { row.supports_images = img; }
         if let Some(en) = input.enabled { row.enabled = en; }
@@ -542,7 +604,7 @@ pub(crate) async fn antigravity_bridge_build_copy(
     gui_state: ecpa_core::runtime::State<'_, GuiConfigState>,
 ) -> Result<AntigravityBridgeStatus, String> {
     if !builder::platform_supported() {
-        return Err("Antigravity CPA copy building is currently supported on Windows x64 and macOS Apple Silicon.".to_string());
+        return Err("Antigravity CPA copy building is currently supported on Windows x64 and macOS (Apple Silicon / Intel).".to_string());
     }
     let _build_guard = BRIDGE_BUILD_LOCK.lock().await;
     let (source_path, output_dir, cache_dir, electron_override, mirror, root) = with_bridge_config(|root, config| {
@@ -675,7 +737,10 @@ mod tests {
                 base_url: String::new(),
                 wire_mode: "chat_completions".to_string(),
                 context_tokens: 512_000,
+                orchestrator_context_tokens: Some(300_000),
+                orchestrator_only: false,
                 reasoning_efforts: vec!["low".to_string(), "high".to_string()],
+                reasoning_efforts_override: None,
                 supports_images: true,
                 enabled: true,
             },
@@ -761,15 +826,19 @@ mod tests {
                 id: "id1".into(), source: "cpa".into(), model: "gpt-5.4".into(),
                 display_name: None, base_url: "http://127.0.0.1:8317/v1".into(),
                 wire_mode: "auto".into(), context_tokens: 512_000,
-                reasoning_efforts: vec!["low".into()], supports_images: true, enabled: true,
+                orchestrator_context_tokens: None, orchestrator_only: false,
+                reasoning_efforts: vec!["low".into()], reasoning_efforts_override: None,
+                supports_images: true, enabled: true,
             },
             has_api_key: true,
             default_reasoning_efforts: vec!["low".into()],
+            effective_orchestrator_context_tokens: 353_000,
         };
         let v = serde_json::to_value(&pub_conn).unwrap();
         for key in [
             "id", "source", "model", "displayName", "baseUrl", "hasApiKey", "wireMode",
-            "contextTokens", "reasoningEfforts", "defaultReasoningEfforts", "supportsImages", "enabled",
+            "contextTokens", "effectiveOrchestratorContextTokens", "orchestratorOnly",
+            "reasoningEfforts", "defaultReasoningEfforts", "supportsImages", "enabled",
         ] {
             assert!(v.get(key).is_some(), "missing key {key} in PublicModelConnection");
         }

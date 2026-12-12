@@ -12,9 +12,8 @@ const RUNTIME_DIR = path.join(
   '..',
   'src-tauri',
   'crates',
-  'ecpa-core',
+  'ecpa-antigravity',
   'src',
-  'antigravity_bridge',
   'bridge_runtime',
 );
 
@@ -506,23 +505,32 @@ test('SignatureStore isolates signatures by connection, session, and history pos
   assert.equal(replayAmbiguous[1].parts[0].thoughtSignature, undefined);
 });
 
-test('SlotTable preserves surviving bindings, reclaims removed slots, and clears empty tables', () => {
+test('SlotTable preserves surviving bindings, keeps retired slots reserved, and avoids officialSlots', () => {
   const { SlotTable, injectCatalogue } = require(path.join(RUNTIME_DIR, 'native-models.cjs'));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecpa-slots-'));
   const slotsFile = path.join(tmpDir, 'slots.json');
   try {
     const table = new SlotTable(slotsFile);
-    const first = table.assign(['ecpa-ext-a', 'ecpa-ext-b'], []);
-    assert.deepEqual(first, { 'ecpa-ext-a': 1200, 'ecpa-ext-b': 1201 });
+    const first = table.assign(['ecpa-ext-a', 'ecpa-ext-b'], [1200]);
+    assert.deepEqual(first, { 'ecpa-ext-a': 1201, 'ecpa-ext-b': 1202 });
 
-    // Remove a, add c (in reversed order) -> b keeps 1201, c reclaims 1200
-    const second = table.assign(['ecpa-ext-c', 'ecpa-ext-b'], []);
-    assert.deepEqual(second, { 'ecpa-ext-b': 1201, 'ecpa-ext-c': 1200 });
-    assert.deepEqual(JSON.parse(fs.readFileSync(slotsFile, 'utf8')), { 'ecpa-ext-b': 1201, 'ecpa-ext-c': 1200 });
+    // Remove a, add c -> b keeps 1202, a stays reserved at 1201, c allocates 1203 (never silently remaps a's slot!)
+    const second = table.assign(['ecpa-ext-c', 'ecpa-ext-b'], [1200]);
+    assert.deepEqual(second, { 'ecpa-ext-b': 1202, 'ecpa-ext-c': 1203 });
+    const persisted = JSON.parse(fs.readFileSync(slotsFile, 'utf8'));
+    assert.equal(persisted['ecpa-ext-a'], 1201);
+    assert.equal(persisted['ecpa-ext-b'], 1202);
+    assert.equal(persisted['ecpa-ext-c'], 1203);
+    assert.deepEqual(persisted.officialSlots, [1200]);
 
-    // Clearing all connections in injectCatalogue clears persisted slots too
+    // Re-adding a restores its original slot 1201
+    const third = table.assign(['ecpa-ext-a', 'ecpa-ext-b'], [1200]);
+    assert.equal(third['ecpa-ext-a'], 1201);
+
+    // Clearing all connections still preserves retired reservations
     injectCatalogue({ models: {} }, [], table);
-    assert.deepEqual(JSON.parse(fs.readFileSync(slotsFile, 'utf8')), {});
+    const afterClear = JSON.parse(fs.readFileSync(slotsFile, 'utf8'));
+    assert.equal(afterClear['ecpa-ext-a'], 1201);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -613,6 +621,152 @@ test('history-sync atomically links and restores conversation directories and ro
       originalRunning('win32', () => ({ status: 0, stdout: '"Antigravity CPA.exe","1234","Console","1","50,000 K"\r\n' })),
       false,
     );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator-roles disables AICode routing experiments and injects external & native role models', async () => {
+  const { allowExternalRoles } = require(path.join(RUNTIME_DIR, 'orchestrator-roles.cjs'));
+  const document = {
+    flags: [
+      { name: 'use-aicode-mendel', boolValue: true },
+      { name: 'enable-inference-traffic-migration', boolValue: true },
+      { name: 'enable-orchestrator-model-selection', boolValue: true },
+      {
+        name: 'orchestrator-model-roles',
+        stringValue: JSON.stringify({ orchestrators: ['gemini-pro-orchestrator'], executors: ['gemini-pro'] }),
+      },
+    ],
+  };
+  const connections = [
+    {
+      id: '11111111-aaaa-bbbb-cccc-000000000001',
+      source: 'cpa',
+      model: 'gpt-5.4',
+      baseUrl: 'http://127.0.0.1:8317/v1',
+      effortOverride: ['high'],
+    },
+  ];
+  const patched = await allowExternalRoles(document, connections, async () => ({
+    agentModelSorts: [{ groups: [{ modelIds: ['claude-sonnet-4-high'] }] }],
+    models: {
+      'claude-sonnet-4-high': { model: 'MODEL_CLAUDE_SONNET_4', modelProvider: 'MODEL_PROVIDER_ANTHROPIC' },
+    },
+  }));
+  const byName = Object.fromEntries(patched.flags.map((f) => [f.name, f]));
+  assert.equal(byName['use-aicode-mendel'].boolValue, false);
+  assert.equal(byName['enable-inference-traffic-migration'].boolValue, false);
+  const roles = JSON.parse(byName['orchestrator-model-roles'].stringValue);
+  assert.ok(roles.orchestrators.includes('ecpa-ext-11111111aaaa'));
+  assert.ok(roles.executors.includes('ecpa-ext-11111111aaaa-high'));
+  assert.ok(roles.orchestrators.includes('claude-sonnet-4'));
+});
+
+test('native-models supports orchestratorOnly, orchestratorContextTokens companions, and bare effortOverride', () => {
+  const { SlotTable, injectCatalogue } = require(path.join(RUNTIME_DIR, 'native-models.cjs'));
+  const table = new SlotTable(null);
+  const catalogue = { models: {}, agentModelSorts: [{ displayName: 'Default', groups: [{ modelIds: [] }] }] };
+  const result = injectCatalogue(
+    catalogue,
+    [
+      {
+        id: '11111111-aaaa-bbbb-cccc-000000000001',
+        source: 'cpa',
+        model: 'gpt-5.4',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        contextTokens: 512000,
+        orchestratorContextTokens: 256000,
+        orchestratorOnly: true,
+        effortOverride: [],
+        supportsImages: true,
+      },
+    ],
+    table,
+  );
+  // Single bare variant + 1 orchestrator exec companion because 256K != 512K
+  assert.equal(result.variants.size, 2);
+  const mainEntry = result.variants.get('ecpa-ext-11111111aaaa');
+  const execEntry = result.variants.get('ecpa-ext--exec-11111111aaaa');
+  assert.ok(mainEntry);
+  assert.ok(execEntry);
+  assert.equal(mainEntry.effort, undefined);
+  assert.equal(execEntry.contextTokens, 256000);
+  // orchestratorOnly models must stay out of primary chat modelIds (placed in hidden trailing group)
+  assert.deepEqual(result.catalogue.agentModelSorts[0].groups[0].modelIds, []);
+  assert.deepEqual(
+    result.catalogue.agentModelSorts[0].groups[1].modelIds,
+    ['ecpa-ext-11111111aaaa', 'ecpa-ext--exec-11111111aaaa'],
+  );
+});
+
+test('provider-wire accepts HTTPS, loopback, and LAN HTTP endpoints while rejecting public HTTP', () => {
+  const { normalizeBaseUrl } = require(path.join(RUNTIME_DIR, 'provider-wire.cjs'));
+  assert.equal(normalizeBaseUrl('https://api.openai.com/v1/'), 'https://api.openai.com/v1');
+  assert.equal(normalizeBaseUrl('http://127.0.0.1:8317/v1/'), 'http://127.0.0.1:8317/v1');
+  assert.equal(normalizeBaseUrl('http://192.168.100.230:8317/v1/'), 'http://192.168.100.230:8317/v1');
+  assert.equal(normalizeBaseUrl('http://10.0.0.12:11434/v1'), 'http://10.0.0.12:11434/v1');
+  assert.equal(normalizeBaseUrl('http://ollama:11434/v1'), 'http://ollama:11434/v1');
+  assert.throws(() => normalizeBaseUrl('http://example.com/v1'));
+});
+
+test('mcp-sync parses JSONC, syncs one-way with backup, protects local edits, and restores in separate mode', () => {
+  const { parseMcpConfig } = require(path.join(RUNTIME_DIR, 'mcp-json.cjs'));
+  const { applyMcpMode } = require(path.join(RUNTIME_DIR, 'mcp-sync.cjs'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecpa-mcp-sync-'));
+  const userData = path.join(tmpDir, 'profile');
+  const origGemini = path.join(tmpDir, 'orig-gemini');
+  const silentLog = { info() {}, warn() {}, error() {} };
+
+  try {
+    const parsed = parseMcpConfig('{\n  // comment\n  "mcpServers": { "a": { "command": "node", }, },\n}');
+    assert.equal(parsed.mcpServers.a.command, 'node');
+
+    fs.mkdirSync(path.join(origGemini, 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(origGemini, 'config', 'mcp_config.json'),
+      '{\n  /* global */\n  "mcpServers": { "globalTool": { "command": "npx", } }\n}\n',
+    );
+    fs.mkdirSync(path.join(userData, 'gemini', 'config'), { recursive: true });
+    const targetFile = path.join(userData, 'gemini', 'config', 'mcp_config.json');
+    fs.writeFileSync(targetFile, '{"mcpServers":{"localOnly":{"command":"python"}}}\n');
+
+    // Sync backs up pre-existing local file and writes normalized global config
+    const r1 = applyMcpMode(userData, origGemini, 'shared', { log: silentLog });
+    assert.equal(r1.status, 'synced');
+    assert.ok(fs.existsSync(`${targetFile}.ecpa-local`));
+    assert.equal(JSON.parse(fs.readFileSync(targetFile, 'utf8')).mcpServers.globalTool.command, 'npx');
+
+    // Local edit after sync protects file from being overwritten
+    fs.writeFileSync(targetFile, '{"mcpServers":{"userEdited":{"command":"ruby"}}}\n');
+    const r2 = applyMcpMode(userData, origGemini, 'shared', { log: silentLog });
+    assert.equal(r2.status, 'skipped-local-edits');
+    assert.equal(JSON.parse(fs.readFileSync(targetFile, 'utf8')).mcpServers.userEdited.command, 'ruby');
+
+    // Switching to separate keeps local edits without clobbering
+    const r3 = applyMcpMode(userData, origGemini, 'separate', { log: silentLog });
+    assert.equal(r3.status, 'kept-local-edits');
+    assert.equal(JSON.parse(fs.readFileSync(targetFile, 'utf8')).mcpServers.userEdited.command, 'ruby');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('history-projects merges missing projects with deduplicated display names', () => {
+  const { mergeProjectsIntoOriginal } = require(path.join(RUNTIME_DIR, 'history-projects.cjs'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecpa-projects-'));
+  const copyProjects = path.join(tmpDir, 'copy');
+  const origProjects = path.join(tmpDir, 'orig');
+  try {
+    fs.mkdirSync(copyProjects, { recursive: true });
+    fs.mkdirSync(origProjects, { recursive: true });
+    fs.writeFileSync(path.join(origProjects, 'p1.json'), JSON.stringify({ name: 'Main' }));
+    fs.writeFileSync(path.join(copyProjects, 'p2.json'), JSON.stringify({ name: 'Main' }));
+
+    const added = mergeProjectsIntoOriginal(copyProjects, origProjects);
+    assert.equal(added.length, 1);
+    const merged = JSON.parse(fs.readFileSync(path.join(origProjects, 'p2.json'), 'utf8'));
+    assert.equal(merged.name, 'Main (2)');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

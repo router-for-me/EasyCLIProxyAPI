@@ -1,30 +1,50 @@
 'use strict';
 
-// Optionally links conversation history directories between the isolated copy and the
-// original Antigravity installation before the language server starts.
+// Optionally links conversation history directories (and config/projects) between the
+// isolated copy and the original Antigravity installation before the language server starts.
 // Summary databases stay copy-local because the language server rebuilds them on startup.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { mergeProjectsIntoOriginal, rollbackMergedProjects } = require('./history-projects.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
 const MODES = ['separate', 'shared'];
 
+function entrySpecs(copyAppDir, originalAppDir) {
+  const specs = HISTORY.map(rel => ({
+    label: rel,
+    key: rel,
+    target: path.join(copyAppDir, rel),
+    source: path.join(originalAppDir, rel),
+    mergeProjects: false,
+  }));
+  const copyProjects = path.join(path.dirname(copyAppDir), 'config', 'projects');
+  const originalProjects = path.join(path.dirname(originalAppDir), 'config', 'projects');
+  specs.push({
+    label: 'config/projects',
+    key: 'config-projects',
+    target: copyProjects,
+    source: originalProjects,
+    mergeProjects: true,
+  });
+  return specs;
+}
+
 function prepareChanges(copyAppDir, originalAppDir, mode, staging, platform) {
   const changes = [];
-  for (const rel of HISTORY) {
-    const target = path.join(copyAppDir, rel);
+  for (const spec of entrySpecs(copyAppDir, originalAppDir)) {
+    const { label, key, target, source, mergeProjects } = spec;
     const current = fs.lstatSync(target, { throwIfNoEntry: false });
     const backup = `${target}.ecpa-local`;
-    const savedLink = path.join(staging, `${rel}.previous`);
+    const savedLink = path.join(staging, `${key}.previous`);
     if (mode === 'separate') {
       const replacement = fs.lstatSync(backup, { throwIfNoEntry: false }) ? backup : null;
       if (current?.isSymbolicLink() || (!current && replacement)) {
-        changes.push({ rel, target, previous: current ? savedLink : null, replacement, backup });
+        changes.push({ rel: label, target, previous: current ? savedLink : null, replacement, backup });
       }
       continue;
     }
-    const source = path.join(originalAppDir, rel);
     fs.mkdirSync(source, { recursive: true });
     if (
       current?.isSymbolicLink() &&
@@ -35,11 +55,14 @@ function prepareChanges(copyAppDir, originalAppDir, mode, staging, platform) {
     if (current && !current.isSymbolicLink() && fs.lstatSync(backup, { throwIfNoEntry: false })) {
       throw new Error(`无法保留 ${target}：备份目录 ${backup} 已存在。`);
     }
-    const replacement = path.join(staging, `${rel}.link`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const replacement = path.join(staging, `${key}.link`);
     fs.symlinkSync(source, replacement, platform === 'win32' ? 'junction' : 'dir');
     changes.push({
-      rel,
+      rel: label,
       target,
+      source,
+      mergeProjects,
       previous: current ? (current.isSymbolicLink() ? savedLink : backup) : null,
       replacement,
       backup,
@@ -48,7 +71,7 @@ function prepareChanges(copyAppDir, originalAppDir, mode, staging, platform) {
   return changes;
 }
 
-function rollbackChanges(changes, mode) {
+function rollbackChanges(changes, mode, addedProjects) {
   const failures = [];
   for (const change of changes.reverse()) {
     try {
@@ -61,19 +84,28 @@ function rollbackChanges(changes, mode) {
       failures.push(`${change.rel}: ${error.message}`);
     }
   }
+  if (addedProjects.length > 0) {
+    failures.push(...rollbackMergedProjects(addedProjects));
+  }
   return failures;
 }
 
 function applyHistoryMode(copyAppDir, originalAppDir, mode, { platform = process.platform, log = console } = {}) {
   if (!MODES.includes(mode)) throw new Error('会话同步模式无效。');
-  if (mode === 'separate' && !fs.existsSync(copyAppDir)) return;
+  if (mode === 'separate' && !fs.existsSync(copyAppDir) && !fs.existsSync(path.join(path.dirname(copyAppDir), 'config', 'projects'))) {
+    return;
+  }
   fs.mkdirSync(copyAppDir, { recursive: true });
   const staging = fs.mkdtempSync(path.join(copyAppDir, '.ecpa-history-'));
   let changes = [];
+  let addedProjects = [];
   let keepStaging = false;
   try {
     changes = prepareChanges(copyAppDir, originalAppDir, mode, staging, platform);
     for (const change of changes) {
+      if (mode === 'shared' && change.mergeProjects) {
+        addedProjects = mergeProjectsIntoOriginal(change.target, change.source);
+      }
       if (change.previous) {
         fs.renameSync(change.target, change.previous);
         change.moved = true;
@@ -84,7 +116,7 @@ function applyHistoryMode(copyAppDir, originalAppDir, mode, { platform = process
       }
     }
   } catch (error) {
-    const failures = rollbackChanges(changes, mode);
+    const failures = rollbackChanges(changes, mode, addedProjects);
     keepStaging = failures.length > 0;
     const recovery = keepStaging ? ` 回滚未完成：${failures.join('; ')}。中间文件保留在 ${staging}。` : '';
     throw new Error(`无法切换会话同步模式：${error.message}${recovery}`, { cause: error });

@@ -63,7 +63,7 @@ const PATCH_FLAGS: readonly ['loginIsolated' | 'contextCapLifted' | 'rendererPat
   ['rendererPatched', 'patchRenderer'],
 ];
 const CATALOGUE_COLS: readonly MsgKey[] = ['colDisplayName', 'colModelId', 'colSlot', 'colContext', 'colCapabilities'];
-const CALLS_COLS: readonly MsgKey[] = ['colTime', 'colModel', 'colTurns', 'colTokens'];
+const CALLS_COLS: readonly MsgKey[] = ['colTime', 'colModel', 'colTurns', 'colTokens', 'colStatus'];
 
 const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const normUrl = (url: string): string => url.trim().replace(/\/+$/, '');
@@ -188,7 +188,12 @@ const ModelConnectionItem = memo(function ModelConnectionItem({
   ctx: PageCtx;
 }) {
   const { t, runAction } = ctx;
-  const activeEfforts = conn.reasoningEfforts.length > 0 ? conn.reasoningEfforts : conn.defaultReasoningEfforts;
+  const hasExplicitOverride = Array.isArray(conn.reasoningEffortsOverride);
+  const activeEfforts = hasExplicitOverride
+    ? conn.reasoningEffortsOverride!
+    : conn.reasoningEfforts.length > 0
+      ? conn.reasoningEfforts
+      : conn.defaultReasoningEfforts;
   return (
     <li className={`agy-model-item${conn.enabled ? '' : ' is-disabled'}`}>
       <div className="agy-model-row-top">
@@ -201,6 +206,10 @@ const ModelConnectionItem = memo(function ModelConnectionItem({
             <span className="agy-model-name">{conn.displayName || conn.model}</span>
             <Badge size="sm" tone={conn.source === 'cpa' ? 'info' : 'neutral'}>{t(conn.source === 'cpa' ? 'badgeCpa' : 'badgeCustom')}</Badge>
             <Badge size="sm" tone="neutral">{fmtK(conn.contextTokens)}</Badge>
+            {conn.orchestratorContextTokens ? (
+              <Badge size="sm" tone="neutral">{t('badgeExecContext', { k: fmtK(conn.orchestratorContextTokens) })}</Badge>
+            ) : null}
+            {conn.orchestratorOnly ? <Badge size="sm" tone="warning">{t('badgeOrchestratorOnly')}</Badge> : null}
             <Badge size="sm" tone="neutral">{t(WIRE_KEYS[conn.wireMode])}</Badge>
             {conn.supportsImages ? <Badge size="sm" tone="accent">{t('imagesToggle')}</Badge> : null}
           </div>
@@ -210,6 +219,8 @@ const ModelConnectionItem = memo(function ModelConnectionItem({
             <span className="agy-meta-url" title={conn.baseUrl}>{conn.baseUrl}</span>
             {activeEfforts.length > 0 ? (
               <><span className="agy-meta-dot" aria-hidden="true">·</span><span>{t('effortsLabel')}: {activeEfforts.join(', ')}</span></>
+            ) : hasExplicitOverride ? (
+              <><span className="agy-meta-dot" aria-hidden="true">·</span><span>{t('effortsNone')}</span></>
             ) : null}
           </div>
         </div>
@@ -360,6 +371,13 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
           />
           <p className="agy-hint-line">{t('shareGeminiHint')}</p>
         </div>
+        <div className="agy-toggle-box">
+          <Switch
+            checked={status.syncMcpConfig} disabled={anyBusy} label={t('syncMcpLabel')}
+            onChange={(e) => void runAction('sync-mcp', () => bridge.saveAntigravityBridgeSettings({ syncMcpConfig: e.target.checked }))}
+          />
+          <p className="agy-hint-line">{t('syncMcpHint')}</p>
+        </div>
         <p className="agy-hint-line">{t('electronDesc', { version: electron.expectedVersion })}</p>
         {electron.error ? <Notice tone="error" live={false}>{electron.error}</Notice> : null}
         <div className="agy-card-actions">
@@ -396,9 +414,15 @@ const DiagnosticsPanel = memo(function DiagnosticsPanel({
               <td className="agy-cell-strong">{entry.displayName}</td>
               <td><code>{entry.id}</code></td>
               <td><code>{entry.placeholderModel}</code></td>
-              <td className="agy-cell-num">{`${fmtK(entry.contextTokens)} / ${fmtK(entry.maxOutputTokens)}`}</td>
+              <td className="agy-cell-num">
+                {`${fmtK(entry.contextTokens)} / ${fmtK(entry.maxOutputTokens)}`}
+                {entry.orchestratorContextTokens !== entry.contextTokens ? (
+                  <span className="agy-cell-sub">{` · ${t('badgeExecContext', { k: fmtK(entry.orchestratorContextTokens) })}`}</span>
+                ) : null}
+              </td>
               <td>
                 <div className="agy-patch-pills">
+                  {entry.orchestratorOnly ? <Badge size="sm" tone="warning">{t('badgeOrchestratorOnly')}</Badge> : null}
                   {entry.supportsThinking ? <Badge size="sm" tone="info">{`Thinking (${entry.effort})`}</Badge> : null}
                   {entry.supportsImages ? <Badge size="sm" tone="accent">Vision</Badge> : null}
                 </div>
@@ -426,9 +450,30 @@ const DiagnosticsPanel = memo(function DiagnosticsPanel({
           renderRow={(call) => (
             <>
               <td className="agy-cell-num">{fmtTime(locale, call.at, TIME_FMT)}</td>
-              <td><code>{call.model ?? '—'}</code></td>
+              <td>
+                <div className="agy-patch-pills">
+                  <code>{call.providerModel ?? call.model ?? '—'}</code>
+                  {call.reasoningEffort ? <Badge size="sm" tone="info">{call.reasoningEffort}</Badge> : null}
+                </div>
+              </td>
               <td className="agy-cell-num">{call.userTurns ?? '—'}</td>
-              <td className="agy-cell-num">{`${fmtNum(locale, call.promptTokens)} / ${fmtNum(locale, call.cachedTokens)}`}</td>
+              <td className="agy-cell-num">
+                {`${fmtNum(locale, call.promptTokens)} / ${fmtNum(locale, call.cachedTokens)} / ${fmtNum(locale, call.outputTokens)}`}
+              </td>
+              <td>
+                <div className="agy-patch-pills">
+                  {call.failed ? (
+                    <Badge size="sm" tone="danger">{t('callFailed')}</Badge>
+                  ) : call.cancelled ? (
+                    <Badge size="sm" tone="warning">{t('callCancelled')}</Badge>
+                  ) : (
+                    <Badge size="sm" tone="success">{t('callOk')}</Badge>
+                  )}
+                  {(call.postAttempts ?? 0) > 1 ? (
+                    <Badge size="sm" tone="neutral">{t('callRetries', { n: call.postAttempts ?? 0 })}</Badge>
+                  ) : null}
+                </div>
+              </td>
             </>
           )}
         />
@@ -683,12 +728,24 @@ const EditModelDialog = memo(function EditModelDialog({
   model, busyAction, onClose, ctx,
 }: { model: PublicModelConnection; busyAction: string | null; onClose: () => void; ctx: PageCtx }) {
   const { t, runAction } = ctx;
+  const initialHasOverride = Array.isArray(model.reasoningEffortsOverride);
+  const initialEfforts = initialHasOverride
+    ? model.reasoningEffortsOverride!
+    : model.reasoningEfforts.length > 0
+      ? model.reasoningEfforts
+      : model.defaultReasoningEfforts;
   const [displayName, setDisplayName] = useState(model.displayName ?? '');
   const [contextK, setContextK] = useState(String(Math.round(model.contextTokens / 1000)));
+  const [orchestratorContextK, setOrchestratorContextK] = useState(
+    model.orchestratorContextTokens ? String(Math.round(model.orchestratorContextTokens / 1000)) : '',
+  );
+  const [orchestratorOnly, setOrchestratorOnly] = useState(model.orchestratorOnly);
   const [wireMode, setWireMode] = useState<WireMode>(model.wireMode);
   const [supportsImages, setSupportsImages] = useState(model.supportsImages);
-  const [efforts, setEfforts] = useState<string[]>(model.reasoningEfforts);
+  const [efforts, setEfforts] = useState<string[]>(initialEfforts);
+  const [useAutoEfforts, setUseAutoEfforts] = useState(!initialHasOverride && model.reasoningEfforts.length === 0);
   const [error, setError] = useState<string | null>(null);
+  const [orchError, setOrchError] = useState<string | null>(null);
 
   const wireModeOptions: SelectMenuOption[] = useMemo(
     () => WIRE_MODES.map((value) => ({ value, label: t(WIRE_KEYS[value]) })),
@@ -698,17 +755,41 @@ const EditModelDialog = memo(function EditModelDialog({
   const handleSave = () => {
     const parsedK = Math.round(Number(contextK));
     if (!Number.isFinite(parsedK) || parsedK < 8 || parsedK > 10000) { setError(t('contextRangeError')); return; }
+    const trimmedOrch = orchestratorContextK.trim();
+    let parsedOrchK: number | undefined;
+    if (trimmedOrch !== '') {
+      const n = Math.round(Number(trimmedOrch));
+      if (!Number.isFinite(n) || n < 8 || n > 10000) { setOrchError(t('contextRangeError')); return; }
+      parsedOrchK = n;
+    }
     setError(null);
+    setOrchError(null);
     void runAction('save-edit', () => bridge.updateAntigravityModel({
-      id: model.id, displayName, contextTokens: parsedK * 1000, wireMode, supportsImages, reasoningEfforts: efforts,
+      id: model.id,
+      displayName,
+      contextTokens: parsedK * 1000,
+      ...(parsedOrchK !== undefined
+        ? { orchestratorContextTokens: parsedOrchK * 1000 }
+        : { clearOrchestratorContext: true }),
+      orchestratorOnly,
+      wireMode,
+      supportsImages,
+      ...(useAutoEfforts ? { resetReasoningEfforts: true } : { reasoningEffortsOverride: efforts }),
     }), onClose);
   };
 
-  const toggleEffort = (effort: string) =>
+  const toggleEffort = (effort: string) => {
+    setUseAutoEfforts(false);
     setEfforts((prev) => {
       const next = prev.includes(effort) ? prev.filter((item) => item !== effort) : [...prev, effort];
       return bridge.REASONING_EFFORT_OPTIONS.filter((item) => next.includes(item));
     });
+  };
+
+  const restoreAutoEfforts = () => {
+    setUseAutoEfforts(true);
+    setEfforts(model.defaultReasoningEfforts);
+  };
 
   return (
     <Dialog
@@ -737,7 +818,25 @@ const EditModelDialog = memo(function EditModelDialog({
             <SelectMenu className="agy-select-menu" value={wireMode} options={wireModeOptions} ariaLabel={t('wireModeLabel')} onChange={(v) => setWireMode(v as WireMode)} />
           </Field>
         </div>
-        <Field as="div" label={<><Sliders size={13} aria-hidden="true" />{t('effortsLabel')}</>}>
+        <Field label={t('orchestratorContextLabel')}>
+          <input
+            type="number" className={`agy-input${orchError ? ' is-invalid' : ''}`} min={8} max={10000} step={1}
+            value={orchestratorContextK} placeholder={t('orchestratorContextPlaceholder')} aria-invalid={Boolean(orchError)}
+            onChange={(e) => { setOrchestratorContextK(e.target.value); if (orchError) setOrchError(null); }}
+          />
+          {orchError ? <small className="agy-field-error">{orchError}</small> : <small className="agy-muted-note">{t('orchestratorContextHint')}</small>}
+        </Field>
+        <Field
+          as="div"
+          label={
+            <div className="agy-field-head-row">
+              <span className="agy-field-head-title"><Sliders size={13} aria-hidden="true" />{t('effortsLabel')}</span>
+              {!useAutoEfforts ? (
+                <Button variant="link" muted onClick={restoreAutoEfforts}>{t('effortsResetAuto')}</Button>
+              ) : null}
+            </div>
+          }
+        >
           <div className="agy-effort-pills">
             {bridge.REASONING_EFFORT_OPTIONS.map((effort) => (
               <button key={effort} type="button" className={`agy-effort-btn${efforts.includes(effort) ? ' active' : ''}`} onClick={() => toggleEffort(effort)}>
@@ -746,12 +845,18 @@ const EditModelDialog = memo(function EditModelDialog({
             ))}
           </div>
           <small className="agy-muted-note">
-            {efforts.length === 0
+            {useAutoEfforts
               ? (model.defaultReasoningEfforts.length > 0 ? t('effortsAutoHint', { efforts: model.defaultReasoningEfforts.join(', ') }) : t('effortsNone'))
-              : efforts.join(', ')}
+              : (efforts.length === 0 ? t('effortsBareActive') : efforts.join(', '))}
           </small>
         </Field>
-        <Switch checked={supportsImages} label={t('imagesToggle')} onChange={(e) => setSupportsImages(e.target.checked)} />
+        <div className="agy-dialog-switches">
+          <Switch checked={supportsImages} label={t('imagesToggle')} onChange={(e) => setSupportsImages(e.target.checked)} />
+          <div className="agy-switch-with-hint">
+            <Switch checked={orchestratorOnly} label={t('orchestratorOnlyToggle')} onChange={(e) => setOrchestratorOnly(e.target.checked)} />
+            <small className="agy-muted-note">{t('orchestratorOnlyHint')}</small>
+          </div>
+        </div>
       </div>
     </Dialog>
   );
