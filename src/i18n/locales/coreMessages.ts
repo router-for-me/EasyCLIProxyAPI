@@ -370,6 +370,7 @@ const coreTable: Record<string, CoreRow> = {
   "agents.catalog.modalities": ["输入类型", "Input types", "入力タイプ", "Типы входа", "Tipos de entrada"],
   "agents.catalog.text": ["文本", "Text", "テキスト", "Текст", "Texto"],
   "agents.catalog.image": ["图片", "Image", "画像", "Изображение", "Imagem"],
+  "agents.catalog.audio": ["音频", "Audio", "音声", "Аудио", "Áudio"],
   "agents.catalog.visible": ["在 Codex 模型列表中显示", "Show in the Codex model list", "Codex のモデル一覧に表示", "Show in the Codex Модель list", "Mostrar na lista de modelos do Codex"],
   "agents.catalog.showAll": ["全部显示", "Show all", "すべて表示", "Показать все", "Mostrar todos"],
   "agents.catalog.hideAll": ["全部隐藏", "Hide all", "すべて非表示", "Скрыть все", "Ocultar todos"],

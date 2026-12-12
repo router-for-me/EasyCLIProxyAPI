@@ -156,8 +156,8 @@ fn validate_field(name: &str, rule: FieldRule, value: &Value) -> Result<(), Stri
             let mods = value.as_array().ok_or("Input types must be an array")?;
             let mut seen = HashSet::new();
             ensure(
-                !mods.is_empty() && mods.iter().all(|v| matches!(v.as_str(), Some("text" | "image")) && seen.insert(v.as_str())),
-                "Input types may contain only unique text and image values, with at least one selected",
+                !mods.is_empty() && mods.iter().all(|v| matches!(v.as_str(), Some("text" | "image" | "audio")) && seen.insert(v.as_str())),
+                "Input types may contain only unique text, image, and audio values, with at least one selected",
             )
         }
         FieldRule::SupportedReasoning => {

@@ -114,7 +114,7 @@ fn embedded_catalog_is_valid() {
     validate_embedded_catalog().unwrap();
     let state = catalog_state().unwrap().read().unwrap();
     let sources = &state.sources;
-    assert_eq!((sources.templates.len(), sources.revision), (14, 10));
+    assert_eq!((sources.templates.len(), sources.revision), (17, 11));
     assert!(serde_json::from_str::<Value>(MODEL_CATALOG_JSON).unwrap().get("fallback_model").is_none());
     let fallback: Value = serde_json::from_str(FALLBACK_MODEL_JSON).unwrap();
     assert!(fallback.get("fallback_model").is_none());
@@ -136,21 +136,22 @@ fn embedded_catalog_is_valid() {
     assert_eq!(reasoning_efforts(&sources.fallback), ["low", "medium", "high", "xhigh", "max", "ultra"]);
 
     for slug in [
-        "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-astra", "gpt-6.1-sol",
+        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-astra", "gpt-6.1-sol",
         "gpt-6-sol", "gpt-6-luna", "gpt-reserve", "gpt-5.6-sol", "gpt-5.6-terra",
-        "gpt-5.6-luna", "gpt-5.5", "gpt-oss-120b-medium", "codex-auto-review",
+        "gpt-5.6-luna", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest", "gpt-5.5",
+        "gpt-oss-120b-medium", "codex-auto-review",
     ] {
         assert!(sources.templates.contains_key(slug), "{slug}");
     }
     let astra = &sources.templates["gpt-6-astra"].value;
     assert!(astra["model_messages"]["instructions_template"].as_str().is_some_and(|p| p.starts_with("You are Codex, an agent based on GPT-6.")));
-    for (slug, expected_efforts) in [
-        ("gpt-6-astra", &["low", "medium", "high", "xhigh", "max", "ultra"][..]),
-        ("gpt-6-sol", &["low", "medium", "high", "xhigh", "max", "ultra"][..]),
-        ("gpt-6-luna", &["low", "medium", "high", "xhigh", "max"][..]),
+    for (slug, expected_default, expected_efforts) in [
+        ("gpt-6-astra", "low", &["low", "medium", "high", "xhigh", "max", "ultra"][..]),
+        ("gpt-6-sol", "medium", &["low", "medium", "high", "xhigh", "max", "ultra"][..]),
+        ("gpt-6-luna", "medium", &["low", "medium", "high", "xhigh", "max"][..]),
     ] {
         let model = &sources.templates[slug].value;
-        assert_eq!((&model["context_window"], &model["max_context_window"], &model["default_reasoning_level"]), (&json!(272_000), &json!(872_000), &json!("medium")));
+        assert_eq!((&model["context_window"], &model["max_context_window"], &model["default_reasoning_level"]), (&json!(272_000), &json!(872_000), &json!(expected_default)));
         assert_eq!(model["base_instructions"], model["model_messages"]["instructions_template"].as_str().unwrap().replace("{{ personality }}", ""));
         assert_eq!(reasoning_efforts(model), expected_efforts);
     }
@@ -374,7 +375,7 @@ fn official_gpt_6_models_rank_and_preserve_templates() {
     let ordered: Vec<&str> = models.iter().map(|m| m["slug"].as_str().unwrap()).collect();
     assert_eq!(ordered, ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra"]);
 
-    for (index, (slug, expected_ctx, expected_prio)) in [("gpt-6.2-sol", 500_000_u64, 1_i64), ("gpt-6.2-astra", 272_000_u64, 2_i64)].into_iter().enumerate() {
+    for (index, (slug, expected_ctx, expected_prio)) in [("gpt-6.2-sol", 500_000_u64, 2_i64), ("gpt-6.2-astra", 272_000_u64, 3_i64)].into_iter().enumerate() {
         let model = &models[index];
         let template = &sources.templates[slug].value;
         assert_eq!((&model["slug"], &model["display_name"], &model["priority"]), (&json!(slug), &json!(slug), &json!(expected_prio)));
@@ -399,8 +400,29 @@ fn official_gpt_6_models_rank_and_preserve_templates() {
     assert_eq!((&sol["shell_type"], &sol["service_tiers"], &sol["additional_speed_tiers"]), (&json!("shell_command"), &sol_tpl["service_tiers"], &json!(["fast"])));
 
     let astra = first_generated(json!({"models":[{"id":"gpt-6-astra","context_window":1048576,"max_context_window":1048576,"default_reasoning_level":"high"}]}), &sources);
-    assert_eq!((&astra["context_window"], &astra["max_context_window"], &astra["default_reasoning_level"]), (&json!(1_048_576), &json!(1_048_576), &json!("medium")));
+    assert_eq!((&astra["context_window"], &astra["max_context_window"], &astra["default_reasoning_level"]), (&json!(1_048_576), &json!(1_048_576), &json!("low")));
     assert_eq!(astra["service_tiers"], sources.templates["gpt-6-astra"].value["service_tiers"]);
+}
+
+#[test]
+fn gpt_6_3_astra_preserves_persistent_template_metadata() {
+    let sources = parse_sources(MODEL_CATALOG_JSON).unwrap();
+    let models = runtime(json!({"models": [{"id": "proxy/gpt-6.3-astra", "supported_reasoning_levels": ["persistent"]}]}));
+    assert_eq!(models[0].reasoning_levels.as_deref(), Some(["persistent".to_string()].as_slice()));
+
+    let prepared = prepare_catalog_with_sources(&models, &sources).unwrap();
+    let output = output_models(&prepared);
+    let model = &output[0];
+    let template = &sources.templates["gpt-6.3-astra"].value;
+    assert_eq!(model["slug"], "proxy/gpt-6.3-astra");
+    assert_eq!(model["default_reasoning_level"], "low");
+    assert_eq!(reasoning_efforts(model), ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+    assert!(model["model_messages"]["persistent_instructions"].is_string());
+    assert!(model["model_messages"]["persistent_turn_budget"].is_object());
+    assert_eq!(model["model_messages"], template["model_messages"]);
+
+    let fallback = first_generated(json!({"models": [{"id": "third-party", "supported_reasoning_levels": ["persistent"]}]}), &sources);
+    assert!(!reasoning_efforts(&fallback).iter().any(|effort| effort == "persistent"));
 }
 
 #[test]
