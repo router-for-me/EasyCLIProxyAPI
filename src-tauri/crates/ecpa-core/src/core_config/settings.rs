@@ -355,6 +355,19 @@ pub fn merge_core_config_yaml(template: &str, current: Option<&str>, config: &Gu
     startup_config.usage_statistics_enabled = config.usage_statistics_disabled != Some(true);
     let managed = apply_gui_managed_settings(&base, &startup_config)?;
     let managed = patch_core_yaml_document(&managed, |doc| {
+        let mut changed = false;
+        let allow_remote_explicit = current_doc.as_ref().and_then(Value::as_mapping).is_some_and(|r| {
+            nested_yaml_value(r, &["management", "allow-remote"]).is_some()
+                || nested_yaml_value(r, &["remote-management", "allow-remote"]).is_some()
+        });
+        if !allow_remote_explicit {
+            changed |= set_core_yaml_schema_value(
+                doc,
+                &["remote-management", "allow-remote"],
+                &["management", "allow-remote"],
+                Value::Bool(true),
+            )?;
+        }
         for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
             let explicit = current_doc.as_ref().and_then(Value::as_mapping).is_some_and(|r| {
                 [
@@ -367,11 +380,11 @@ pub fn merge_core_config_yaml(template: &str, current: Option<&str>, config: &Gu
                 .any(|p| nested_yaml_value(r, p).is_some())
             });
             if !explicit {
-                set_core_yaml_schema_value(doc, &["client", "codex", field], &["client", "codex", field], Value::Bool(true))?;
+                changed |= set_core_yaml_schema_value(doc, &["client", "codex", field], &["client", "codex", field], Value::Bool(true))?;
             }
         }
-        if config.image_generation_user_selected { return Ok(false); }
-        let Some(root) = doc.as_mapping() else { return Ok(false); };
+        if config.image_generation_user_selected { return Ok(changed); }
+        let Some(root) = doc.as_mapping() else { return Ok(changed); };
         let has_codex_keys = nested_yaml_value(root, &["api-keys", "codex"])
             .and_then(Value::as_sequence)
             .is_some_and(|gs| gs.iter().any(|g| g.get("keys").and_then(Value::as_sequence).is_some_and(|k| !k.is_empty())))
@@ -383,8 +396,9 @@ pub fn merge_core_config_yaml(template: &str, current: Option<&str>, config: &Gu
                 || v.as_bool() == Some(false)
                 || v.as_str().is_some_and(|m| matches!(m.trim().to_ascii_lowercase().as_str(), "" | "false" | "0" | "off" | "no"))
         });
-        if !has_codex_keys || !auto_injects { return Ok(false); }
-        set_core_yaml_schema_value(doc, &["disable-image-generation"], &["multimedia", "disable-image-generation"], Value::String("chat".into()))
+        if !has_codex_keys || !auto_injects { return Ok(changed); }
+        changed |= set_core_yaml_schema_value(doc, &["disable-image-generation"], &["multimedia", "disable-image-generation"], Value::String("chat".into()))?;
+        Ok(changed)
     })?
     .unwrap_or(managed);
     sanitize_unsupported_provider_disabled_yaml(&managed)

@@ -1510,3 +1510,27 @@ fn webui_section_in_config_toml_roundtrips_and_coexists_with_gui_saves() {
     let loaded = read_webui_config_from_path(&path).unwrap();
     assert_eq!((loaded.host.as_deref(), loaded.port, loaded.trust_proxy, loaded.session_version), (Some("127.0.0.1"), Some(9517), Some(true), Some(5)));
 }
+
+#[test]
+fn fresh_template_enables_allow_remote_by_default_and_preserves_explicit_false() {
+    let cfg = GuiConfigFile::default();
+    let v8_tpl = "config-version: 8\nserver:\n  host: ''\n  port: 8317\nmanagement:\n  allow-remote: false\n  secret-key: ''\n";
+    let v7_tpl = "host: ''\nport: 8317\nremote-management:\n  allow-remote: false\n  secret-key: ''\n";
+
+    // Fresh configs generated from v8 or v7 templates default allow-remote to true.
+    let fresh_v8 = parse_yaml(&merge_core_config_yaml(v8_tpl, None, &cfg).unwrap());
+    assert_eq!(fresh_v8["management"]["allow-remote"], Yaml::from(true));
+
+    let fresh_v7 = parse_yaml(&merge_core_config_yaml(v7_tpl, None, &cfg).unwrap());
+    assert_eq!(fresh_v7["remote-management"]["allow-remote"], Yaml::from(true));
+
+    // Existing config without an explicit allow-remote key also defaults to true.
+    let existing_unset = "config-version: 8\nserver:\n  host: 192.168.100.230\n  port: 18317\nmanagement:\n  secret-key: secret\n";
+    let merged_unset = parse_yaml(&merge_core_config_yaml(v8_tpl, Some(existing_unset), &cfg).unwrap());
+    assert_eq!(merged_unset["management"]["allow-remote"], Yaml::from(true));
+
+    // Existing config with explicit allow-remote: false keeps false.
+    let existing_false = "config-version: 8\nserver:\n  host: 127.0.0.1\n  port: 8317\nmanagement:\n  allow-remote: false\n  secret-key: secret\n";
+    let merged_false = parse_yaml(&merge_core_config_yaml(v8_tpl, Some(existing_false), &cfg).unwrap());
+    assert_eq!(merged_false["management"]["allow-remote"], Yaml::from(false));
+}
