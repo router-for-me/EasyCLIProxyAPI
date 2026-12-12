@@ -189,6 +189,11 @@
 .agy-table code { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 11.5px; color: var(--text-secondary); }
 .agy-cell-strong { font-weight: 550; }
 .agy-cell-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.agy-cell-sub { color: var(--text-tertiary); font-size: 11.5px; }
+.agy-field-head-row { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 8px; }
+.agy-field-head-title { display: inline-flex; align-items: center; gap: 5px; }
+.agy-dialog-switches { display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+.agy-switch-with-hint { display: flex; flex-direction: column; gap: 4px; }
 .config-dialog-actions.agy-dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 .config-dialog-actions.agy-add-dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
 .agy-dialog-action-buttons { gap: 8px; margin-left: auto; }

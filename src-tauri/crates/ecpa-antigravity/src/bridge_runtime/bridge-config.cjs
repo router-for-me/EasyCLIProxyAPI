@@ -21,65 +21,64 @@ function readTarget() {
 
 function readBridgeConfig() {
   const target = readTarget();
-  if (!target.bridgeConfigPath || !fs.existsSync(target.bridgeConfigPath)) {
-    return {
-      connections: [],
-      shareGeminiConfig: true,
-      syncConversationHistory: false,
-      diagnosticsDir: target.diagnosticsDir,
-    };
-  }
+  const fallback = {
+    connections: [],
+    shareGeminiConfig: true,
+    syncConversationHistory: false,
+    syncMcpConfig: false,
+    diagnosticsDir: target.diagnosticsDir,
+  };
+  if (!target.bridgeConfigPath || !fs.existsSync(target.bridgeConfigPath)) return fallback;
   try {
     const parsed = JSON.parse(fs.readFileSync(target.bridgeConfigPath, 'utf8'));
     return {
       connections: Array.isArray(parsed.connections) ? parsed.connections : [],
       shareGeminiConfig: parsed.shareGeminiConfig !== false,
       syncConversationHistory: parsed.syncConversationHistory === true,
+      syncMcpConfig: parsed.syncMcpConfig === true,
       diagnosticsDir: parsed.diagnosticsDir || target.diagnosticsDir,
     };
   } catch (error) {
     console.error('[ecpa-antigravity] Failed to read EasyCLIProxyAPI bridge config:', error.message);
-    return {
-      connections: [],
-      shareGeminiConfig: true,
-      syncConversationHistory: false,
-      diagnosticsDir: target.diagnosticsDir,
-    };
+    return fallback;
   }
 }
 
-function listConnections() {
-  return readBridgeConfig()
-    .connections
-    .filter(item => item && item.enabled !== false && item.id && item.model && item.baseUrl)
-    .map(({ id, source, model, displayName, baseUrl, wireMode, contextTokens, reasoningEfforts, supportsImages }) => ({
-      id,
-      source: source || 'cpa',
-      model,
-      displayName: displayName || undefined,
-      baseUrl,
-      wireMode: wireMode || 'auto',
-      contextTokens,
-      reasoningEfforts: Array.isArray(reasoningEfforts) && reasoningEfforts.length ? reasoningEfforts : undefined,
-      supportsImages: supportsImages !== false,
-    }));
-}
-
-async function resolveConnection(id) {
-  const row = readBridgeConfig().connections.find(item => item && item.id === id && item.enabled !== false);
-  if (!row) throw new Error('该模型连接已移除或已停用，请在 EasyCLIProxyAPI 的 Antigravity管理中检查配置。');
+function mapConnection(row, includeKey) {
+  const effortOverride = Array.isArray(row.reasoningEffortsOverride)
+    ? row.reasoningEffortsOverride
+    : undefined;
+  const reasoningEfforts = effortOverride !== undefined
+    ? undefined
+    : (Array.isArray(row.reasoningEfforts) && row.reasoningEfforts.length ? row.reasoningEfforts : undefined);
   return {
     id: row.id,
     source: row.source || 'cpa',
     model: row.model,
     displayName: row.displayName || undefined,
     baseUrl: row.baseUrl,
-    apiKey: row.apiKey || '',
+    ...(includeKey ? { apiKey: row.apiKey || '' } : {}),
     wireMode: row.wireMode || 'auto',
     contextTokens: row.contextTokens,
-    reasoningEfforts: Array.isArray(row.reasoningEfforts) && row.reasoningEfforts.length ? row.reasoningEfforts : undefined,
+    orchestratorContextTokens: row.orchestratorContextTokens || undefined,
+    orchestratorOnly: row.orchestratorOnly === true,
+    effortOverride,
+    reasoningEfforts,
     supportsImages: row.supportsImages !== false,
   };
+}
+
+function listConnections() {
+  return readBridgeConfig()
+    .connections
+    .filter(item => item && item.enabled !== false && item.id && item.model && item.baseUrl)
+    .map(row => mapConnection(row, false));
+}
+
+async function resolveConnection(id) {
+  const row = readBridgeConfig().connections.find(item => item && item.id === id && item.enabled !== false);
+  if (!row) throw new Error('该模型连接已移除或已停用，请在 EasyCLIProxyAPI 的 Antigravity管理中检查配置。');
+  return mapConnection(row, true);
 }
 
 function diagnosticsDir(fallbackUserData) {
@@ -89,9 +88,7 @@ function diagnosticsDir(fallbackUserData) {
     try {
       fs.mkdirSync(configured, { recursive: true, mode: 0o700 });
       return configured;
-    } catch {
-      // Fall back to Electron userData
-    }
+    } catch { /* Fall back to Electron userData */ }
   }
   return fallbackUserData;
 }

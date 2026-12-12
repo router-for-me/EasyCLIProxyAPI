@@ -1,26 +1,33 @@
 'use strict';
 
-// Keeps provider reasoning signatures local while passing the standard placeholder to the host.
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
+const { orderedJsonValue } = require('./canonical-json.cjs');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
-const MAX_ENTRIES = 5000;
-
-function canonical(value) {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
-}
+const PROTOJSON_PLACEHOLDER = Buffer.from(PLACEHOLDER_SIGNATURE, 'base64url').toString('base64');
+const MAX_SIGNATURES = 5000;
 
 function update(hash, value) {
-  hash.update(JSON.stringify(canonical(value)) + '\n');
+  hash.update(JSON.stringify(orderedJsonValue(value)) + '\n');
+}
+
+function isPlaceholder(signature) {
+  return signature === PLACEHOLDER_SIGNATURE || signature === PROTOJSON_PLACEHOLDER;
 }
 
 class SignatureStore {
   constructor(file) {
     this.file = file;
-    this.entries = new Map(file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
+    this.entries = new Map(this.read());
+  }
+
+  read() {
+    try {
+      return this.file && fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : [];
+    } catch {
+      return [];
+    }
   }
 
   track({ connectionId, sessionId }, contents) {
@@ -39,7 +46,7 @@ class SignatureStore {
       for (const part of content.parts || []) {
         if (part.functionCall) {
           const call = part.functionCall;
-          if (part.thoughtSignature === PLACEHOLDER_SIGNATURE) {
+          if (isPlaceholder(part.thoughtSignature) || (sessionId && !part.thoughtSignature)) {
             const signature = sessionId && (this.entries.get(keyForId(call.id)) || this.entries.get(keyForCall(call)));
             if (signature) part.thoughtSignature = signature;
             else delete part.thoughtSignature;
@@ -54,33 +61,39 @@ class SignatureStore {
       }
     }
 
-    return {
-      conceal: parts => {
-        let changed = false;
-        for (const part of parts) {
-          if (!part.functionCall) continue;
-          const call = part.functionCall;
-          if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
-            for (const key of [keyForId(call.id), keyForCall(call)].filter(Boolean)) {
-              const previous = this.entries.get(key);
-              // Avoid guessing when regenerated turns produce different signatures at the same position.
-              this.entries.set(key, previous === undefined || previous === part.thoughtSignature ? part.thoughtSignature : null);
-            }
+    const conceal = parts => {
+      let changed = false;
+      for (const part of parts) {
+        if (!part.functionCall) continue;
+        const call = part.functionCall;
+        if (sessionId && part.thoughtSignature && !isPlaceholder(part.thoughtSignature)) {
+          for (const key of [keyForId(call.id), keyForCall(call)].filter(Boolean)) {
+            const previous = this.entries.get(key);
+            const next = previous === undefined || previous === part.thoughtSignature ? part.thoughtSignature : null;
+            this.entries.delete(key);
+            this.entries.set(key, next);
             changed = true;
           }
-          part.thoughtSignature = PLACEHOLDER_SIGNATURE;
-          addCall(call);
         }
-        if (changed) this.save();
-      },
+        part.thoughtSignature = PLACEHOLDER_SIGNATURE;
+        addCall(call);
+      }
+      if (!changed) return;
+      while (this.entries.size > MAX_SIGNATURES) this.entries.delete(this.entries.keys().next().value);
+      this.save();
     };
+    return { conceal };
   }
 
   save() {
-    while (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value);
     if (!this.file) return;
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify([...this.entries]), { mode: 0o600 });
-    fs.renameSync(this.file + '.tmp', this.file);
+    const temporary = `${this.file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify([...this.entries]), { mode: 0o600 });
+      fs.renameSync(temporary, this.file);
+    } catch (error) {
+      console.error('[ecpa-antigravity] 无法保存模型签名状态：', error.message);
+    }
   }
 }
 

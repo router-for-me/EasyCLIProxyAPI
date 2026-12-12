@@ -23,11 +23,22 @@ function freeName(base) {
   return name;
 }
 
+function seedOriginal(source, target, current, dir) {
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  if (current && !current.isSymbolicLink()) {
+    fs.cpSync(target, source, { recursive: dir });
+    return true;
+  }
+  return false;
+}
+
 function linkOne(isolatedDir, originalDir, { rel, dir }, platform) {
   const source = path.join(originalDir, rel);
   const target = path.join(isolatedDir, rel);
-  if (!fs.existsSync(source)) return 'missing';
   const current = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!fs.existsSync(source)) {
+    if (!seedOriginal(source, target, current, dir)) return 'missing';
+  }
   if (current?.isSymbolicLink() && sameLink(target, source)) return 'linked';
 
   fs.mkdirSync(path.dirname(target), { recursive: true });
