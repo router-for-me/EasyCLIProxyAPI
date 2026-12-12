@@ -1,5 +1,20 @@
 import { getPluginRepositorySlug, isDefaultPluginStoreSource } from './pluginResources';
 import type { PluginStoreEntry } from './plugins';
+import { ECPA_REGISTRY_URL } from './ecpaPlugins';
+
+const normalizeSourceUrl = (url: string): string => url.trim().replace(/\/+$/, '').toLowerCase();
+
+/**
+ * The ECPA featured registry is registered as a store source automatically and has
+ * its own tab. Its entries must not leak into the plugin store tab, where they show
+ * up next to the official cards (often under outdated IDs).
+ */
+export const isEcpaFeaturedSource = (entry: Pick<PluginStoreEntry, 'sourceUrl'>): boolean =>
+  normalizeSourceUrl(entry.sourceUrl ?? '') === normalizeSourceUrl(ECPA_REGISTRY_URL);
+
+/** Entries for the plugin store tab: ECPA featured entries removed, one card per plugin. */
+export const pluginStoreTabEntries = (entries: PluginStoreEntry[]): PluginStoreEntry[] =>
+  dedupePluginStoreEntries(entries.filter(entry => !isEcpaFeaturedSource(entry)));
 
 const safeRepositorySlug = (repository: string): string => {
   try { return getPluginRepositorySlug(repository); } catch { return ''; }
