@@ -70,6 +70,28 @@ fn req_from(snapshot: &CatalogEditorSnapshot, review_model: Option<ReviewModelSe
 }
 
 #[test]
+fn editing_reasoning_levels_preserves_persistent_metadata() {
+    let mut fx = EditorFixture::new();
+    let slug = "gpt-6.3-astra";
+    let runtime = [runtime_model(slug)];
+    let initial = fx.snapshot(&runtime);
+    let original = fx.generated(&runtime);
+    let mut config = initial.models[0].configuration.clone();
+    config.get_mut("supported_reasoning_levels").unwrap().as_array_mut().unwrap()
+        .retain(|level| level["effort"] != "medium");
+
+    fx.save_single(&runtime, initial.revision, slug, config).unwrap();
+    fx.state = fx.restarted(MODEL_CATALOG_JSON);
+    let generated = fx.generated(&runtime);
+    let model = &generated["models"][0];
+    let levels = model["supported_reasoning_levels"].as_array().unwrap();
+    assert!(levels.iter().any(|level| level["effort"] == "persistent"));
+    assert!(!levels.iter().any(|level| level["effort"] == "medium"));
+    assert_eq!(model["input_modalities"], json!(["text", "image", "audio"]));
+    assert_eq!(model["model_messages"], original["models"][0]["model_messages"]);
+}
+
+#[test]
 fn approval_model_persists_inherits_validates_and_resets() {
     for id in ["", " padded", "line\nbreak"] { assert!(validate_review_model(Some(id)).is_err()); }
     let mut fx = EditorFixture::new();

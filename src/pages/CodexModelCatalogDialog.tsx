@@ -169,13 +169,19 @@ export function CodexModelCatalogDialog({ onClose, onSaved }: CodexModelCatalogD
               const value = nullable ? (raw ?? '') : (typeof raw === 'number' && Number.isFinite(raw) ? raw : '');
               return <label key={key}><span>{t(label)}</span><input type="number" min="1" max={max} placeholder={nullable ? t('agents.catalog.automatic') : undefined} value={value} onChange={(e) => updateField(key, (e.currentTarget.value ? Number(e.currentTarget.value) : (nullable ? null : Number.NaN)) as never)} /></label>;
             })}
-            <CatalogChoiceChips legend={t('agents.catalog.reasoning')} options={codexReasoningEfforts} selected={activeEfforts}
+            <CatalogChoiceChips legend={t('agents.catalog.reasoning')} options={codexReasoningEfforts.filter((effort) =>
+              effort !== 'persistent' || activeEfforts.includes(effort) || activeModel.defaults.supported_reasoning_levels.some((level) => level.effort === effort))} selected={activeEfforts}
               onToggle={(effort, checked) => updateActive((cur) => toggleCodexReasoningLevel(cur, effort as CodexReasoningEffort, checked, activeModel.defaults.supported_reasoning_levels))} />
             <label><span>{t('agents.catalog.defaultReasoning')}</span><Select value={cfg.default_reasoning_level ?? ''} onChange={(e) => updateField('default_reasoning_level', (e.currentTarget.value || null) as CodexReasoningEffort | null)}><option value="">{t('agents.catalog.clientDefault')}</option>{cfg.supported_reasoning_levels.map((l) => <option key={l.effort} value={l.effort}>{l.effort}</option>)}</Select></label>
             <div className="codex-catalog-field" role="group" aria-labelledby="codex-catalog-modalities-label">
               <span id="codex-catalog-modalities-label">{t('agents.catalog.modalities')}</span>
               <div className="codex-catalog-checkboxes">
-                {(['text', 'image'] as const).map((mod) => <label key={mod}><Checkbox checked={cfg.input_modalities.includes(mod)} onChange={(e) => { const checked = e.currentTarget.checked; updateActive((c) => ({ ...c, input_modalities: (['text', 'image'] as const).filter((x) => (x === mod ? checked : c.input_modalities.includes(x))) })); }} />{t(`agents.catalog.${mod}`)}</label>)}
+                {(['text', 'image', 'audio'] as const).filter((mod) => mod !== 'audio' || cfg.input_modalities.includes(mod) || activeModel.defaults.input_modalities.includes(mod)).map((mod) => (
+                  <label key={mod}><Checkbox checked={cfg.input_modalities.includes(mod)} onChange={(e) => {
+                    const checked = e.currentTarget.checked;
+                    updateActive((c) => ({ ...c, input_modalities: (['text', 'image', 'audio'] as const).filter((x) => x === mod ? checked : c.input_modalities.includes(x)) }));
+                  }} />{t(`agents.catalog.${mod}`)}</label>
+                ))}
               </div>
             </div>
             <label className="codex-catalog-option"><Switch checked={cfg.visibility === 'list'} onChange={(e) => updateField('visibility', e.currentTarget.checked ? 'list' : 'hide')} /><span>{t('agents.catalog.visible')}</span></label>

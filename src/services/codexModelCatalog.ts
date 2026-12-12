@@ -1,7 +1,7 @@
 import { invokeAgentCommand as invoke } from './agents';
 import type { MessageKey } from '../i18n/resources';
 
-export const codexReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export const codexReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 export type CodexReasoningEffort = typeof codexReasoningEfforts[number];
 export const codexMultiAgentVersions = ['v2', 'v3', 'v1', 'disabled'] as const;
 export type CodexReasoningLevel = { effort: CodexReasoningEffort; description: string };
@@ -10,7 +10,7 @@ export type CodexModelConfiguration = {
   display_name: string; description: string | null; base_instructions: string;
   context_window: number; max_context_window: number; effective_context_window_percent: number;
   auto_compact_token_limit: number | null; default_reasoning_level: CodexReasoningEffort | null;
-  supported_reasoning_levels: CodexReasoningLevel[]; input_modalities: Array<'text' | 'image'>;
+  supported_reasoning_levels: CodexReasoningLevel[]; input_modalities: Array<'text' | 'image' | 'audio'>;
   visibility: 'list' | 'hide' | 'none'; supports_parallel_tool_calls: boolean;
   supports_search_tool: boolean; multi_agent_version?: string | null;
 };

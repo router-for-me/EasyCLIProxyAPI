@@ -661,7 +661,7 @@ fn normalize_id(value: &str) -> String {
 }
 
 fn is_allowed_reasoning_level(level: &str) -> bool {
-    matches!(level, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra")
+    matches!(level, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent")
 }
 
 #[cfg(test)]
