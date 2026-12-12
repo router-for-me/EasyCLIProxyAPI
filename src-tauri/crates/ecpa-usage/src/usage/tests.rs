@@ -66,7 +66,7 @@ impl TestUsageDb {
                 let seq = b * per_batch + i;
                 json!({"timestamp": format!("{day}T12:{:02}:{:02}+08:00", (seq / 60) % 60, seq % 60), "request_id": format!("{prefix}-{seq}"), "model": "retention-test", "failed": true, "failure_status": 429, "failure_body": payload, "tokens": {"input_tokens": 100, "output_tokens": 0}})
             }).collect();
-            enqueue_usage_queue_items(self.conn_mut(), source, items).unwrap();
+            enqueue_usage_queue_items(self.conn_mut(), source, items, false).unwrap();
             let out = process_usage_inbox(self.conn_mut(), &cfg).unwrap();
             assert_eq!(out.inserted, per_batch as usize);
             assert!(self.disk_bytes() <= BYTES_PER_MB, "disk size exceeded limit on batch {b}");
@@ -79,7 +79,7 @@ fn load_usage_events(conn: &Connection, query: &UsageQuery, cfg: &GuiConfigFile)
     load_usage_events_with_notes(conn, query, cfg, &HashMap::new())
 }
 
-fn norm(val: Value) -> UsageRecord { normalize_usage_record(val, &GuiConfigFile::default()).unwrap() }
+fn norm(val: Value) -> UsageRecord { normalize_usage_record(val, &GuiConfigFile::default(), Some(false)).unwrap() }
 
 fn manual_price(model: &str, prompt: f64, completion: f64, cache_read: Option<f64>) -> ModelPrice {
     ModelPrice {
@@ -96,6 +96,7 @@ pub(super) fn sample_record(id: &str, timestamp: &str, model: &str) -> UsageReco
         failed: false, canceled: false, failure_status: 0, failure_body: String::new(),
         provider: "openai".into(), api_group_key: "hash".into(), model: model.into(), response_model: String::new(),
         cost: None, alias: String::new(), client_ip: None, x_forwarded_for: None, user_agent: None,
+        recorded_client_ip: None, recorded_client_ip_kind: None,
         reasoning_effort: "high".into(), service_tier: String::new(), response_service_tier: String::new(),
         executor_type: String::new(), endpoint: "POST /v1/responses".into(), auth_type: "oauth".into(),
         api_key_hash: "hash".into(), api_key_display: "12••••".into(), api_key_remark: "Built-in key".into(),
@@ -285,7 +286,7 @@ async fn selected_instance_pulls_into_its_own_persistent_database() {
     let ev = |id: &str| json!({"request_id":id,"model":"shared-model","generate":true,"tokens":{"total_tokens":3}});
     let local = database_root(base.clone(), None);
     initialize_usage_storage_at(&local).unwrap();
-    persist_queue_items_from_source(&local, "local", vec![ev("built-in")], &gui).unwrap();
+    persist_queue_items_from_source(&local, "local", vec![ev("built-in")], &gui, false).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let fixture = tokio::spawn(async move {
@@ -294,7 +295,10 @@ async fn selected_instance_pulls_into_its_own_persistent_database() {
             let mut buf = [0; 4096]; let n = s.read(&mut buf).await.unwrap();
             let hdr = std::str::from_utf8(&buf[..n]).unwrap();
             assert!(hdr.starts_with(&format!("GET /{id}/v8/management/observability/usage/queue?count=")) && hdr.contains(&format!("authorization: Bearer key-{id}")));
-            let body = json!([ev(req_id)]).to_string();
+            let mut event = ev(req_id);
+            event["client_ip"] = json!(if req_id == "first-2" { "192.0.2.10" } else { "127.0.0.1" });
+            event["resolved_client_ip"] = event["client_ip"].clone();
+            let body = json!([event]).to_string();
             s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         }
     });
@@ -313,6 +317,8 @@ async fn selected_instance_pulls_into_its_own_persistent_database() {
         let conn = open_usage_database_at(&database_root(base.clone(), target)).unwrap();
         let keys: Vec<String> = query_vec(&conn, "SELECT event_key FROM usage_events ORDER BY id", [], "k", |r| r.get(0)).unwrap();
         assert_eq!(keys, exp, "{id}");
+        let ips: Vec<Option<String>> = query_vec(&conn, "SELECT recorded_client_ip FROM usage_events ORDER BY id", [], "ip", |r| r.get(0)).unwrap();
+        assert_eq!(ips, if id == "first" { vec![None, Some("192.0.2.10".into())] } else { vec![None] }, "{id}");
         assert_eq!(load_usage_overview(&conn, &UsageQuery::default()).unwrap().total_requests as usize, exp.len());
         assert_eq!(load_usage_database_limit(&conn).unwrap(), lim);
     }
@@ -398,7 +404,7 @@ fn database_limit_persistence_shrink_and_retention() {
     enqueue_usage_queue_items(ret.conn_mut(), "retention-test", vec![json!({
         "timestamp": "2026-09-18T12:00:00+08:00", "request_id": "newest-retained-record",
         "model": "retention-test", "tokens": {"input_tokens": 1, "output_tokens": 1}
-    })]).unwrap();
+    })], false).unwrap();
     let out = process_usage_inbox(ret.conn_mut(), &GuiConfigFile::default()).unwrap();
     assert!(out.inserted == 1 && out.deleted > 0);
     let (rem, oldest, newest): (u64, i64, u64) = ret.conn().query_row(
@@ -652,7 +658,7 @@ fn normalization_secrets_client_agent_and_response_model() {
         "timestamp": "2026-07-17T20:30:00+08:00", "request_id": "request-1", "api_key": "secret-client-key",
         "response_headers": {"authorization": ["secret-upstream-token"]}, "model": "gpt-test",
         "tokens": {"input_tokens": 10, "output_tokens": 20, "cached_tokens": 7, "cache_read_tokens": 5, "cache_creation_tokens": 2}
-    }), &cfg).unwrap();
+    }), &cfg, Some(false)).unwrap();
     let rendered = serde_json::to_string(&rec).unwrap();
     assert!(!rendered.contains("secret-client-key") && !rendered.contains("secret-upstream-token") && !rec.api_key_hash.is_empty());
     assert_eq!((rec.tokens.total_tokens, rec.tokens.cache_read_tokens), (30, 5));
@@ -667,7 +673,9 @@ fn normalization_secrets_client_agent_and_response_model() {
     assert_eq!(val["client_agent"], "openclaw");
     for k in ["user_agent", "client_ip", "x_forwarded_for"] { assert!(val.get(k).is_none()); }
     let text = val.to_string();
-    for p in ["/home/private", "person@example.test", "private-value", "192.0.2."] { assert!(!text.contains(p)); }
+    // Only the policy-normalized peer is exposed; the raw forwarding header never is.
+    for p in ["/home/private", "person@example.test", "private-value", "192.0.2.2"] { assert!(!text.contains(p)); }
+    assert_eq!((val["recorded_client_ip"].as_str(), val["recorded_client_ip_kind"].as_str()), (Some("192.0.2.1"), Some("proxy-peer")));
     assert_eq!(serde_json::to_value(norm(json!({"request_id": "sdk", "user_agent": "python-httpx/0.28 token=secret"}))).unwrap()["client_agent"], "other");
     assert!(serde_json::to_value(norm(json!({"request_id": "legacy", "provider": "codex", "model": "claude-code"}))).unwrap().get("client_agent").is_none());
     assert!(serde_json::to_value(norm(json!({"request_id": "not-header", "client_agent": "openclaw"}))).unwrap().get("client_agent").is_none());
@@ -782,11 +790,11 @@ fn inbox_filtering_recovery_cleanup_health_checks_and_failures() {
 
     let cfg = GuiConfigFile::default();
     let db = TestUsageDb::temp("control-msgs");
-    let ins = persist_queue_items_from_source(db.root(), HTTP_USAGE_QUEUE_SOURCE, vec![json!({"refresh":true}), json!({"support_refresh":true}), json!({"request_id":"real-usage","provider":"codex","model":"gpt-test"})], &cfg).unwrap();
+    let ins = persist_queue_items_from_source(db.root(), HTTP_USAGE_QUEUE_SOURCE, vec![json!({"refresh":true}), json!({"support_refresh":true}), json!({"request_id":"real-usage","provider":"codex","model":"gpt-test"})], &cfg, false).unwrap();
     assert_eq!((ins.inserted, db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), db.scalar::<i64>("SELECT COUNT(*) FROM usage_events")), (1, 1, 1));
 
     let mut no_id = TestUsageDb::temp("missing-req-id");
-    enqueue_usage_queue_items(no_id.conn_mut(), "redis_subscribe:usage", vec![json!({"provider":"codex","model":"gpt-test"})]).unwrap();
+    enqueue_usage_queue_items(no_id.conn_mut(), "redis_subscribe:usage", vec![json!({"provider":"codex","model":"gpt-test"})], false).unwrap();
     let out = process_usage_inbox(no_id.conn_mut(), &cfg).unwrap();
     assert_eq!((out.inserted, no_id.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), no_id.scalar::<String>("SELECT status FROM usage_inbox").as_str()), (0, 0, "decode_failed"));
 
@@ -794,7 +802,7 @@ fn inbox_filtering_recovery_cleanup_health_checks_and_failures() {
     let ins = persist_queue_items_from_source(hc.root(), HTTP_USAGE_QUEUE_SOURCE, vec![
         json!({"timestamp":"2026-07-29T10:00:00+08:00","request_id":"cherry-health-check","generate":false,"failed":false,"provider":"openai","model":"gpt-test","endpoint":"POST /v1/chat/completions","tokens":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}),
         json!({"timestamp":"2026-07-29T10:00:01+08:00","request_id":"websocket-zero-token","failed":false,"provider":"codex","model":"gpt-test","executor_type":"CodexWebsocketsExecutor","tokens":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}),
-    ], &cfg).unwrap();
+    ], &cfg, false).unwrap();
     let ev = load_usage_events(hc.conn(), &UsageQuery { failed: Some(false), ..Default::default() }, &cfg).unwrap();
     assert_eq!((ins.inserted, ev.total), (2, 2));
     assert!(ev.items.iter().all(|e| !e.failed) && ev.items.iter().any(|e| e.request_id == "cherry-health-check") && ev.items.iter().any(|e| e.request_id == "websocket-zero-token"));
@@ -804,7 +812,7 @@ fn inbox_filtering_recovery_cleanup_health_checks_and_failures() {
         json!({"timestamp":"2026-07-29T10:00:00+08:00","request_id":"success","failed":false,"provider":"antigravity","model":"gemini-test"}),
         json!({"timestamp":"2026-07-29T10:00:01+08:00","request_id":"upstream-failure","failed":true,"provider":"antigravity","model":"gemini-test","fail":{"status_code":429,"body":{"error":{"message":"quota exhausted"}}}}),
         json!({"timestamp":"2026-07-29T10:00:02+08:00","request_id":"client-canceled","failed":true,"provider":"antigravity","model":"gemini-test","fail":{"status_code":499,"body":"context canceled"}}),
-    ], &cfg).unwrap();
+    ], &cfg, false).unwrap();
     let ov = load_usage_overview(fail.conn(), &UsageQuery::default()).unwrap();
     assert_eq!((ov.total_requests, ov.success_count, ov.failure_count, ov.canceled_count, ov.success_rate), (3, 1, 1, 1, 50.0));
     let fl = load_usage_events(fail.conn(), &UsageQuery { failed: Some(true), ..Default::default() }, &cfg).unwrap();
@@ -814,7 +822,7 @@ fn inbox_filtering_recovery_cleanup_health_checks_and_failures() {
     assert_eq!((cn.total, cn.items[0].request_id.as_str(), cn.items[0].canceled), (1, "client-canceled", true));
 
     let mut dur = TestUsageDb::temp("durable-inbox");
-    enqueue_usage_queue_items(dur.conn_mut(), "http_pull", vec![json!({"timestamp":"2026-07-17T20:30:00+08:00","request_id":"request-1","model":"gpt-test","tokens":{"input_tokens":10,"output_tokens":20}}), json!("not-an-object")]).unwrap();
+    enqueue_usage_queue_items(dur.conn_mut(), "http_pull", vec![json!({"timestamp":"2026-07-17T20:30:00+08:00","request_id":"request-1","model":"gpt-test","tokens":{"input_tokens":10,"output_tokens":20}}), json!("not-an-object")], false).unwrap();
     dur.reopen();
     let ins = process_usage_inbox(dur.conn_mut(), &cfg).unwrap();
     assert_eq!((ins.inserted, dur.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), dur.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox WHERE status = 'processed'"), dur.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox WHERE status = 'decode_failed'")), (1, 1, 1, 1));
@@ -823,7 +831,7 @@ fn inbox_filtering_recovery_cleanup_health_checks_and_failures() {
     enqueue_usage_queue_items(dup.conn_mut(), "redis_subscribe:usage", vec![
         json!({"timestamp":"2026-07-17T20:30:00+08:00","request_id":"persistent-connection","model":"gpt-first","tokens":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}),
         json!({"timestamp":"2026-07-17T20:31:00+08:00","request_id":"persistent-connection","model":"gpt-second","tokens":{"input_tokens":30,"output_tokens":40,"total_tokens":70}}),
-    ]).unwrap();
+    ], false).unwrap();
     assert_eq!((process_usage_inbox(dup.conn_mut(), &cfg).unwrap().inserted, dup.scalar::<i64>("SELECT COUNT(*) FROM usage_events")), (2, 2));
     let rows = query_vec(dup.conn(), "SELECT event_key, model, total_tokens FROM usage_events ORDER BY id", [], "r", |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))).unwrap();
     assert_eq!(rows, vec![("persistent-connection".into(), "gpt-first".into(), 30), ("persistent-connection".into(), "gpt-second".into(), 70)]);
@@ -1145,4 +1153,82 @@ fn pricing_uses_original_model_then_manual_fallback_without_prefix_guessing() {
     let (ov, pr) = (load_usage_overview(db.conn(), &q).unwrap(), load_usage_pricing(db.conn(), &q).unwrap());
     assert_eq!((ov.priced_requests, pr.priced_requests), (2, 2));
     assert!((ov.estimated_cost - total).abs() < 1e-9 && (pr.total_cost - total).abs() < 1e-9);
+}
+
+#[test]
+fn client_ip_is_recorded_per_event_by_listener_policy_and_survives_bind_changes() {
+    let cfg = GuiConfigFile::default();
+    let mut db = TestUsageDb::temp("client-ip");
+    let ev = |id: &str, sec: u32, extra: Value| {
+        let mut v = json!({"timestamp": format!("2026-12-08T10:00:{sec:02}Z"), "request_id": id, "model": "gpt-test", "provider": "codex"});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    // Old record from before the feature: no recorded address.
+    db.insert(&[sample_record("old-record", "2026-12-08T09:00:00Z", "gpt-test")]);
+    // Loopback-only listener: a local request is not collected.
+    enqueue_usage_queue_items(db.conn_mut(), "redis_subscribe:usage", vec![ev("loopback-only", 1, json!({"client_ip": "127.0.0.1", "resolved_client_ip": "127.0.0.1"}))], false).unwrap();
+    // Wildcard listener: local, LAN, IPv6, untrusted XFF and ECPA reverse-proxy traffic, arriving interleaved
+    // with the same timestamp so only the per-event fields can tell them apart.
+    enqueue_usage_queue_items(db.conn_mut(), "redis_subscribe:usage", vec![
+        ev("local-wildcard", 2, json!({"client_ip": "::ffff:127.0.0.1", "resolved_client_ip": "127.0.0.1"})),
+        ev("lan-a", 3, json!({"client_ip": "192.168.1.20", "resolved_client_ip": "192.168.1.20"})),
+        ev("lan-b", 3, json!({"client_ip": "192.168.1.21", "resolved_client_ip": "192.168.1.21"})),
+        ev("ipv6", 3, json!({"client_ip": "2001:db8::42", "resolved_client_ip": "2001:db8::42"})),
+        ev("spoofed-xff", 3, json!({"client_ip": "192.168.1.22", "resolved_client_ip": "192.168.1.22", "x_forwarded_for": "8.8.8.8"})),
+        ev("via-ecpa-proxy", 3, json!({"client_ip": "127.0.0.1", "resolved_client_ip": "192.168.1.30", "x_forwarded_for": "192.168.1.30"})),
+        ev("no-address", 3, json!({})),
+    ], true).unwrap();
+    // After switching back to loopback-only, earlier rows keep their values and new local rows are skipped.
+    enqueue_usage_queue_items(db.conn_mut(), "redis_subscribe:usage", vec![ev("after-rebind", 4, json!({"client_ip": "::1"}))], false).unwrap();
+    process_usage_inbox(db.conn_mut(), &cfg).unwrap();
+
+    let page = load_usage_events(db.conn(), &UsageQuery::default(), &cfg).unwrap();
+    let got: HashMap<_, _> = page.items.iter().map(|r| (r.request_id.as_str(), (r.recorded_client_ip.as_deref(), r.recorded_client_ip_kind.as_deref()))).collect();
+    let none = (None, None);
+    assert_eq!(got["old-record"], none);
+    assert_eq!(got["loopback-only"], none);
+    assert_eq!(got["local-wildcard"], (Some("127.0.0.1"), Some("peer")));
+    assert_eq!(got["lan-a"], (Some("192.168.1.20"), Some("peer")));
+    assert_eq!(got["lan-b"], (Some("192.168.1.21"), Some("peer")));
+    assert_eq!(got["ipv6"], (Some("2001:db8::42"), Some("peer")));
+    assert_eq!(got["spoofed-xff"], (Some("192.168.1.22"), Some("proxy-peer")));
+    assert_eq!(got["via-ecpa-proxy"], (Some("192.168.1.30"), Some("forwarded")));
+    assert_eq!(got["no-address"], none);
+    assert_eq!(got["after-rebind"], none);
+    let old = serde_json::to_value(page.items.iter().find(|r| r.request_id == "old-record").unwrap()).unwrap();
+    assert!(old.get("recorded_client_ip").is_none());
+}
+
+#[test]
+fn client_ip_migration_does_not_collect_ips_from_legacy_pending_events() {
+    let mut db = TestUsageDb::temp("client-ip-migration");
+    db.conn().execute_batch("ALTER TABLE usage_events DROP COLUMN recorded_client_ip; ALTER TABLE usage_events DROP COLUMN recorded_client_ip_kind; ALTER TABLE usage_inbox DROP COLUMN listener_exposed;").unwrap();
+    let raw = json!({"request_id": "legacy-pending", "client_ip": "192.0.2.10", "model": "gpt-test"}).to_string();
+    db.conn().execute("INSERT INTO usage_inbox (source, message_hash, raw_message, received_at, created_at, updated_at) VALUES ('legacy', 'legacy-pending', ?1, ?2, ?2, ?2)",
+        params![raw, Local::now().to_rfc3339()]).unwrap();
+    db.reinit();
+    assert_eq!(process_usage_inbox(db.conn_mut(), &GuiConfigFile::default()).unwrap().inserted, 1);
+    assert_eq!(db.scalar::<Option<String>>("SELECT recorded_client_ip FROM usage_events WHERE request_id = 'legacy-pending'"), None);
+}
+
+#[test]
+fn client_ip_collection_uses_the_proxy_runtime_address() {
+    use crate::runtime::{AppHandle, RegisteredReverseProxyHooks, ReverseProxyHooks};
+    use std::{net::SocketAddr, sync::Arc};
+
+    #[derive(Default)]
+    struct Proxy(Mutex<Option<SocketAddr>>);
+    impl ReverseProxyHooks for Proxy {
+        fn active_listener(&self, _: &AppHandle) -> Option<SocketAddr> { *self.0.lock().unwrap() }
+    }
+
+    let app = AppHandle::mock();
+    app.manage(CoreProcessState::new(false));
+    let proxy = Arc::new(Proxy::default());
+    app.manage(RegisteredReverseProxyHooks(proxy.clone()));
+    for (active, exposed) in [(None, false), (Some("[::ffff:127.0.0.1]:8443"), false), (Some("0.0.0.0:8443"), true), (None, false)] {
+        *proxy.0.lock().unwrap() = active.map(|addr| addr.parse().unwrap());
+        assert_eq!(local_listener_exposed(&app), exposed, "{active:?}");
+    }
 }

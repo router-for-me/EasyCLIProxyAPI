@@ -1,4 +1,5 @@
 mod client_agent;
+mod client_ip;
 mod pricing;
 mod resp;
 mod rollups;
@@ -178,7 +179,7 @@ impl Default for UsageCollectorState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UsageDatabaseLayout { Empty, LegacyV2, CurrentV3 }
 #[derive(Debug)]
-struct UsageInboxRow { id: i64, source: String, raw_message: String, attempt_count: i64 }
+struct UsageInboxRow { id: i64, source: String, raw_message: String, attempt_count: i64, listener_exposed: Option<bool> }
 #[derive(Clone, Copy, Default)]
 struct UsagePersistOutcome { inserted: usize, deleted: u64 }
 impl UsagePersistOutcome {
@@ -220,6 +221,9 @@ pub(crate) struct UsageRecord {
     #[serde(default)] alias: String,
     #[serde(default, skip_serializing)] client_ip: Option<String>,
     #[serde(default, skip_serializing)] x_forwarded_for: Option<String>,
+    /// Normalized client address kept under the listener policy; `None` for old or uncollected records.
+    #[serde(default, skip_serializing_if = "Option::is_none")] recorded_client_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] recorded_client_ip_kind: Option<String>,
     #[serde(default, rename(serialize = "client_agent"), alias = "client_agent", skip_serializing_if = "Option::is_none", serialize_with = "client_agent::serialize", deserialize_with = "client_agent::deserialize")]
     user_agent: Option<String>,
     #[serde(default)] reasoning_effort: String, #[serde(default)] service_tier: String, #[serde(default)] response_service_tier: String,
@@ -612,6 +616,7 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
             api_key_hash TEXT NOT NULL DEFAULT '', api_key_display TEXT NOT NULL DEFAULT '', api_key_remark TEXT NOT NULL DEFAULT '',
             request_id TEXT NOT NULL DEFAULT '', api_group_key TEXT NOT NULL DEFAULT '',
             model_alias TEXT, client_ip TEXT, x_forwarded_for TEXT, user_agent TEXT,
+            recorded_client_ip TEXT, recorded_client_ip_kind TEXT,
             generate INTEGER NOT NULL DEFAULT 1, cached_tokens INTEGER NOT NULL DEFAULT 0, collector_source TEXT NOT NULL DEFAULT '',
             input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
             reasoning_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0,
@@ -631,7 +636,8 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
             id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, message_hash TEXT NOT NULL,
             raw_message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', attempt_count INTEGER NOT NULL DEFAULT 0,
             last_error TEXT NOT NULL DEFAULT '', usage_event_key TEXT NOT NULL DEFAULT '',
-            received_at TEXT NOT NULL, processed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            received_at TEXT NOT NULL, processed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            listener_exposed INTEGER
         );
         CREATE INDEX IF NOT EXISTS idx_usage_inbox_status_id ON usage_inbox(status, id);
         CREATE TABLE IF NOT EXISTS usage_aggregation_checkpoints (
@@ -665,11 +671,15 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
 
 fn ensure_usage_columns(conn: &Connection) -> Result<(), String> {
     let mut cols = usage_table_columns(conn, "usage_events")?;
-    for (col, def) in [("canceled", "INTEGER NOT NULL DEFAULT 0"), ("failure_status", "INTEGER NOT NULL DEFAULT 0"), ("failure_body", "TEXT NOT NULL DEFAULT ''"), ("response_model", "TEXT NOT NULL DEFAULT ''")] {
+    for (col, def) in [("canceled", "INTEGER NOT NULL DEFAULT 0"), ("failure_status", "INTEGER NOT NULL DEFAULT 0"), ("failure_body", "TEXT NOT NULL DEFAULT ''"), ("response_model", "TEXT NOT NULL DEFAULT ''"), ("recorded_client_ip", "TEXT"), ("recorded_client_ip_kind", "TEXT")] {
         if !cols.contains(col) {
             conn.execute(&format!("ALTER TABLE usage_events ADD COLUMN {col} {def}"), []).map_err(|e| format!("Failed to add SQLite usage record field {col}: {e}"))?;
             cols.insert(col.into());
         }
+    }
+    // Inbox rows written before this column existed carry no listener decision and stay uncollected.
+    if !usage_table_columns(conn, "usage_inbox")?.contains("listener_exposed") {
+        conn.execute("ALTER TABLE usage_inbox ADD COLUMN listener_exposed INTEGER", []).map_err(db_err("Failed to add SQLite usage inbox listener field"))?;
     }
     backfill_usage_failure_details(conn)
 }
@@ -956,7 +966,8 @@ async fn collect_external_batch(root: &Path, target: &crate::remote_cpa::Target,
         .error_for_status().map_err(|e| format!("Usage queue: HTTP {:?}", e.status()))?
         .json::<Vec<Value>>().await.map_err(|_| "Invalid usage queue response")?;
     let delay = if batch.len() >= USAGE_INBOX_PROCESS_LIMIT { 0 } else if batch.is_empty() { 3 } else { 1 };
-    Ok((persist_queue_items_from_source(root, HTTP_USAGE_QUEUE_SOURCE, batch, config)?, delay))
+    // The management URL may point to a proxy; it does not establish the request listener's bind.
+    Ok((persist_queue_items_from_source(root, HTTP_USAGE_QUEUE_SOURCE, batch, config, false)?, delay))
 }
 
 async fn collect_external(app: &crate::runtime::AppHandle, target: &crate::remote_cpa::Target, token: CancellationToken) {
@@ -1048,7 +1059,7 @@ async fn usage_collector_loop(app: crate::runtime::AppHandle, token: Cancellatio
                 Ok(next) => {
                     sub = Some(next); sub_cfg = Some((config.port, config.management_secret_key.clone()));
                     set_collector_status(&app, "collecting", "Connected to CPA usage live subscription", None);
-                    match backfill_usage_queue(&root, &config, &mut redis_q).await {
+                    match backfill_usage_queue(&root, &config, &mut redis_q, local_listener_exposed(&app)).await {
                         Ok(o) => { publish_collected_records(&app, o, &format!("Live subscription connected; imported {} queued records", o.inserted)); retry = 1; }
                         Err(e) => set_collector_status(&app, "collecting", &format!("Live subscription connected, but historical queue import failed: {e}"), None),
                     }
@@ -1063,7 +1074,7 @@ async fn usage_collector_loop(app: crate::runtime::AppHandle, token: Cancellatio
         if let Some(active) = sub.as_mut() {
             let batch = receive_subscription_batch(active, &token, Duration::from_secs(2), Duration::from_millis(USAGE_SUBSCRIBE_BATCH_WINDOW_MS), USAGE_SUBSCRIBE_BATCH_MAX_MESSAGES).await;
             if !batch.messages.is_empty() {
-                match persist_raw_usage_messages_from_source(&root, "redis_subscribe:usage", batch.messages, &config) {
+                match persist_raw_usage_messages_from_source(&root, "redis_subscribe:usage", batch.messages, &config, local_listener_exposed(&app)) {
                     Ok(o) => { publish_collected_records(&app, o, &format!("Live subscription saved {} new records", o.inserted)); retry = 1; }
                     Err(e) => backoff_error(&app, &token, &mut retry, e).await,
                 }
@@ -1086,7 +1097,7 @@ async fn usage_collector_loop(app: crate::runtime::AppHandle, token: Cancellatio
             Ok(b) => {
                 idle_polls = 0;
                 let label = collector_source_label(&b.source);
-                match persist_raw_usage_messages_from_source(&root, &b.source, b.messages, &config) {
+                match persist_raw_usage_messages_from_source(&root, &b.source, b.messages, &config, local_listener_exposed(&app)) {
                     Ok(o) => { publish_collected_records(&app, o, &format!("{label} saved {} new records", o.inserted)); retry = 1; }
                     Err(e) => backoff_error(&app, &token, &mut retry, e).await,
                 }
@@ -1120,7 +1131,7 @@ async fn receive_subscription_batch(
     SubscriptionBatch { messages, received_any: true, disconnect_error: disc, cancelled: canc }
 }
 
-async fn backfill_usage_queue(root: &Path, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource) -> Result<UsagePersistOutcome, String> {
+async fn backfill_usage_queue(root: &Path, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource, exposed: bool) -> Result<UsagePersistOutcome, String> {
     let (mut outcome, mut use_http) = (UsagePersistOutcome::default(), false);
     loop {
         let (source, messages) = if use_http {
@@ -1136,7 +1147,7 @@ async fn backfill_usage_queue(root: &Path, config: &GuiConfigFile, rq: &mut Redi
         };
         let n = messages.len();
         if n == 0 { return Ok(outcome); }
-        outcome.add(persist_raw_usage_messages_from_source(root, &source, messages, config)?);
+        outcome.add(persist_raw_usage_messages_from_source(root, &source, messages, config, exposed)?);
         if n < USAGE_QUEUE_BATCH_SIZE { return Ok(outcome); }
     }
 }
@@ -1154,9 +1165,19 @@ pub(crate) fn persist_local_usage_event(app: &crate::runtime::AppHandle, src: &s
     }
     initialize_usage_storage()?;
     let config = app.state::<GuiConfigState>().snapshot()?;
-    let o = persist_queue_items_from_source(&usage_root_dir()?, src, vec![value], &config)?;
+    let o = persist_queue_items_from_source(&usage_root_dir()?, src, vec![value], &config, false)?;
     publish_collected_records(app, o, "Saved desktop health check usage record");
     Ok(o.inserted)
+}
+
+/// Listeners active now for the managed core: the address the running core was started with,
+/// plus ECPA's reverse proxy, which forwards to that core. Queued events live only in that core's memory.
+fn local_listener_exposed(app: &crate::runtime::AppHandle) -> bool {
+    app.try_state::<CoreProcessState>().and_then(|state| state.active_endpoint())
+        .is_some_and(|(host, _)| client_ip::listener_accepts_remote(&host))
+        || app.try_state::<crate::runtime::RegisteredReverseProxyHooks>()
+            .and_then(|hooks| hooks.0.active_listener(app))
+            .is_some_and(|addr| !addr.ip().to_canonical().is_loopback())
 }
 
 fn idle_poll_seconds(empty: u32) -> u64 { match empty { 0 | 1 => 1, 2 => 2, _ => 3 } }
@@ -1198,21 +1219,22 @@ fn set_collector_status(app: &crate::runtime::AppHandle, state_name: &str, messa
     });
 }
 
-fn persist_queue_items_from_source(root: &Path, src: &str, items: Vec<Value>, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
-    with_usage_database_at(root, |c| { enqueue_usage_queue_items(c, src, items)?; process_usage_inbox(c, cfg) })
+fn persist_queue_items_from_source(root: &Path, src: &str, items: Vec<Value>, cfg: &GuiConfigFile, exposed: bool) -> Result<UsagePersistOutcome, String> {
+    with_usage_database_at(root, |c| { enqueue_usage_queue_items(c, src, items, exposed)?; process_usage_inbox(c, cfg) })
 }
-fn enqueue_usage_queue_items(conn: &mut Connection, src: &str, items: Vec<Value>) -> Result<usize, String> {
+fn enqueue_usage_queue_items(conn: &mut Connection, src: &str, items: Vec<Value>, exposed: bool) -> Result<usize, String> {
     let msgs = items.into_iter().map(|i| serde_json::to_string(&i).map_err(|e| format!("Failed to serialize CPA usage records: {e}"))).collect::<Result<Vec<_>, _>>()?;
-    enqueue_usage_raw_messages(conn, src, msgs)
+    enqueue_usage_raw_messages(conn, src, msgs, exposed)
 }
-fn enqueue_usage_raw_messages(conn: &mut Connection, src: &str, msgs: Vec<String>) -> Result<usize, String> {
+/// `exposed` is the listener decision at receipt, kept with the row so later reprocessing does not use a newer bind.
+fn enqueue_usage_raw_messages(conn: &mut Connection, src: &str, msgs: Vec<String>, exposed: bool) -> Result<usize, String> {
     let msgs: Vec<_> = msgs.into_iter().filter(|m| !is_ignorable_usage_message(m)).collect();
     if msgs.is_empty() { return Ok(0); }
     let tx = conn.transaction().map_err(db_err("Failed to begin SQLite usage records inbox transaction"))?;
-    let mut stmt = tx.prepare_cached("INSERT INTO usage_inbox (source, message_hash, raw_message, status, attempt_count, received_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?4, ?4)").map_err(db_err("Failed to prepare SQLite usage records inbox write"))?;
+    let mut stmt = tx.prepare_cached("INSERT INTO usage_inbox (source, message_hash, raw_message, status, attempt_count, received_at, created_at, updated_at, listener_exposed) VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?4, ?4, ?5)").map_err(db_err("Failed to prepare SQLite usage records inbox write"))?;
     let at = Local::now().to_rfc3339();
     let mut ins = 0_usize;
-    for raw in msgs { ins = ins.saturating_add(stmt.execute(params![src, hash_text(&raw), raw, at]).map_err(db_err("Failed to write SQLite usage records inbox"))?); }
+    for raw in msgs { ins = ins.saturating_add(stmt.execute(params![src, hash_text(&raw), raw, at, exposed]).map_err(db_err("Failed to write SQLite usage records inbox"))?); }
     drop(stmt);
     tx.commit().map_err(db_err("Failed to commit SQLite usage records inbox"))?;
     Ok(ins)
@@ -1226,20 +1248,20 @@ fn is_ignorable_usage_message(raw: &str) -> bool {
     o.len() == 1 && (o.get("refresh").and_then(Value::as_bool) == Some(true) || o.get("support_refresh").and_then(Value::as_bool) == Some(true))
 }
 
-fn persist_raw_usage_messages_from_source(root: &Path, src: &str, raw: Vec<String>, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
-    with_usage_database_at(root, |c| { enqueue_usage_raw_messages(c, src, raw)?; process_usage_inbox(c, cfg) })
+fn persist_raw_usage_messages_from_source(root: &Path, src: &str, raw: Vec<String>, cfg: &GuiConfigFile, exposed: bool) -> Result<UsagePersistOutcome, String> {
+    with_usage_database_at(root, |c| { enqueue_usage_raw_messages(c, src, raw, exposed)?; process_usage_inbox(c, cfg) })
 }
 
 fn process_usage_inbox(conn: &mut Connection, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
     let rows = query_vec(
-        conn, "SELECT id, source, raw_message, attempt_count FROM usage_inbox WHERE status IN ('pending', 'process_failed') AND attempt_count < ?1 ORDER BY id ASC LIMIT ?2",
+        conn, "SELECT id, source, raw_message, attempt_count, listener_exposed FROM usage_inbox WHERE status IN ('pending', 'process_failed') AND attempt_count < ?1 ORDER BY id ASC LIMIT ?2",
         params![USAGE_INBOX_MAX_ATTEMPTS, USAGE_INBOX_PROCESS_LIMIT.min(i64::MAX as usize) as i64], "Failed to read SQLite usage records inbox",
-        |r| Ok(UsageInboxRow { id: r.get(0)?, source: r.get(1)?, raw_message: r.get(2)?, attempt_count: r.get(3)? }),
+        |r| Ok(UsageInboxRow { id: r.get(0)?, source: r.get(1)?, raw_message: r.get(2)?, attempt_count: r.get(3)?, listener_exposed: r.get(4)? }),
     )?;
     if rows.is_empty() { return Ok(UsagePersistOutcome::default()); }
     let (mut valid, mut records) = (Vec::with_capacity(rows.len()), Vec::with_capacity(rows.len()));
     for row in rows {
-        match serde_json::from_str::<Value>(&row.raw_message).map_err(|e| format!("Failed to parse inbox JSON: {e}")).and_then(|v| normalize_usage_record(v, cfg)) {
+        match serde_json::from_str::<Value>(&row.raw_message).map_err(|e| format!("Failed to parse inbox JSON: {e}")).and_then(|v| normalize_usage_record(v, cfg, row.listener_exposed)) {
             Ok(mut rec) => { rec.collector_source = row.source.clone(); valid.push(row); records.push(rec); }
             Err(err) => {
                 conn.execute("UPDATE usage_inbox SET status = 'decode_failed', attempt_count = attempt_count + 1, last_error = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3",
@@ -1298,7 +1320,7 @@ fn insert_usage_records(conn: &mut Connection, records: &[UsageRecord]) -> Resul
 fn insert_usage_records_in_transaction(tx: &Transaction<'_>, records: &[UsageRecord]) -> Result<usize, String> {
     if records.is_empty() { return Ok(0); }
     let mut stmt = tx.prepare_cached(
-        "INSERT INTO usage_events (event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, model_alias, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, created_at, response_model) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41)",
+        "INSERT INTO usage_events (event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, model_alias, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, created_at, response_model, recorded_client_ip, recorded_client_ip_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43)",
     ).map_err(db_err("Failed to prepare SQLite usage records write"))?;
     let created_at = Local::now().to_rfc3339();
     let mut inserted = 0_usize;
@@ -1313,12 +1335,13 @@ fn insert_usage_records_in_transaction(tx: &Transaction<'_>, records: &[UsageRec
             to_sql_i64(r.cached_tokens), src, to_sql_i64(r.tokens.input_tokens), to_sql_i64(r.tokens.output_tokens),
             to_sql_i64(r.tokens.reasoning_tokens), to_sql_i64(r.tokens.cache_read_tokens), to_sql_i64(r.tokens.cache_creation_tokens),
             to_sql_i64(r.tokens.total_tokens), r.canceled, i64::from(r.failure_status), r.failure_body, created_at, r.response_model,
+            r.recorded_client_ip, r.recorded_client_ip_kind,
         ]).map_err(db_err("Failed to write SQLite usage records"))?);
     }
     Ok(inserted)
 }
 
-fn normalize_usage_record(value: Value, config: &GuiConfigFile) -> Result<UsageRecord, String> {
+fn normalize_usage_record(value: Value, config: &GuiConfigFile, listener_exposed: Option<bool>) -> Result<UsageRecord, String> {
     let o = value.as_object().ok_or("CPA usage record must be a JSON object")?;
     let timestamp = string_field(o, "timestamp").filter(|v| DateTime::parse_from_rfc3339(v).is_ok()).unwrap_or_else(|| Local::now().to_rfc3339());
     let request_id = string_field(o, "request_id").ok_or("CPA usage record must contain request_id")?;
@@ -1352,6 +1375,10 @@ fn normalize_usage_record(value: Value, config: &GuiConfigFile) -> Result<UsageR
         !(executor_type == "CodexWebsocketsExecutor" && !failed && [tokens.input_tokens, tokens.output_tokens, tokens.reasoning_tokens, tokens.cache_read_tokens, tokens.cache_creation_tokens, tokens.total_tokens].iter().all(|&v| v == 0))
     });
     let api_group_key = [api_key_hash.as_str(), provider.as_str(), endpoint.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("unknown").into();
+    let (client_ip, x_forwarded_for) = (string_field(o, "client_ip"), string_field(o, "x_forwarded_for"));
+    let recorded = listener_exposed.and_then(|exposed| {
+        client_ip::recorded_client_ip(client_ip.as_deref(), string_field(o, "resolved_client_ip").as_deref(), x_forwarded_for.as_deref(), exposed)
+    });
     Ok(UsageRecord {
         id: request_id.clone(), row_id: None, timestamp, latency_ms: u64_field(o, "latency_ms"), ttft_ms: optional_u64_field(o, "ttft_ms"),
         source: string_field(o, "source").unwrap_or_default(), source_display: String::new(), auth_index: string_field(o, "auth_index").unwrap_or_default(),
@@ -1359,7 +1386,8 @@ fn normalize_usage_record(value: Value, config: &GuiConfigFile) -> Result<UsageR
         model: first_string(o, &["resolved_model", "resolvedModel", "model"]).unwrap_or_else(|| "unknown".into()),
         response_model: first_string(o, &["response_model", "responseModel"]).unwrap_or_default(), cost: None,
         alias: first_string(o, &["alias", "requested_model", "requestedModel"]).unwrap_or_default(),
-        client_ip: string_field(o, "client_ip"), x_forwarded_for: string_field(o, "x_forwarded_for"), user_agent: string_field(o, "user_agent"),
+        client_ip, x_forwarded_for, user_agent: string_field(o, "user_agent"),
+        recorded_client_ip_kind: recorded.as_ref().map(|r| r.1.to_string()), recorded_client_ip: recorded.map(|r| r.0),
         reasoning_effort: string_field(o, "reasoning_effort").unwrap_or_default(), service_tier: string_field(o, "service_tier").unwrap_or_default(),
         response_service_tier: string_field(o, "response_service_tier").unwrap_or_default(), executor_type, endpoint, auth_type, api_key_hash,
         api_key_display: mask_api_key(&api_key), api_key_remark, request_id, generate, cached_tokens: norm.cached,
@@ -1642,7 +1670,7 @@ fn load_usage_events_with_notes(conn: &Connection, query: &UsageQuery, config: &
     let page = query.page.unwrap_or(1).clamp(1, total_pages);
     let offset = (page - 1).saturating_mul(page_size);
     let sql = format!(
-        "SELECT event_key, timestamp, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, id, response_model FROM usage_events{} ORDER BY timestamp_ms DESC, id DESC LIMIT ? OFFSET ?",
+        "SELECT event_key, timestamp, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, id, response_model, recorded_client_ip, recorded_client_ip_kind FROM usage_events{} ORDER BY timestamp_ms DESC, id DESC LIMIT ? OFFSET ?",
         f.clause
     );
     let mut vals = f.params;
@@ -1674,6 +1702,7 @@ fn usage_record_from_row(r: &Row<'_>) -> rusqlite::Result<UsageRecord> {
         failure_status: r.get::<_, i64>(34)?.clamp(0, u16::MAX as i64) as u16, failure_body: r.get(35)?,
         provider: r.get(7)?, api_group_key: r.get(20)?, model: r.get(8)?, response_model: r.get(37)?,
         cost: None, alias: r.get(9)?, client_ip: r.get(21)?, x_forwarded_for: r.get(22)?, user_agent: r.get(23)?,
+        recorded_client_ip: r.get(38)?, recorded_client_ip_kind: r.get(39)?,
         reasoning_effort: r.get(10)?, service_tier: r.get(11)?, response_service_tier: r.get(12)?,
         executor_type: r.get(13)?, endpoint: r.get(14)?, auth_type: r.get(15)?,
         api_key_hash: r.get(16)?, api_key_display: r.get(17)?, api_key_remark: r.get(18)?, request_id: r.get(19)?,

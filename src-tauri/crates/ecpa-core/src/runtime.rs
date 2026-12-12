@@ -68,6 +68,7 @@ pub trait UsageHooks: Send + Sync + 'static {
 }
 
 pub trait ReverseProxyHooks: Send + Sync + 'static {
+    fn active_listener(&self, _app: &AppHandle) -> Option<std::net::SocketAddr> { None }
     fn restore(&self, _app: AppHandle) {}
     fn restore_after_core_start(&self, _app: AppHandle) -> ReverseProxyFuture { Box::pin(async { Ok(()) }) }
 }
