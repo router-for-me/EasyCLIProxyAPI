@@ -265,6 +265,64 @@ fn fast_capabilities_and_template_speed_tiers() {
 }
 
 #[test]
+fn client_speed_tiers_follow_public_ids_without_changing_reasoning_or_prompts() {
+    let sources = parse_sources(MODEL_CATALOG_JSON).unwrap();
+    let mut public = parse_public_models(&json!({"data": [
+        {"id": "gpt-6.2-sol"}, {"id": "work/gpt-6.2-astra"}, {"id": "other/gpt-6.2-astra"},
+        {"id": "private", "service_tiers": [], "additional_speed_tiers": ["ultrafast"]}
+    ]})).unwrap();
+    let tiers = json!([
+        {"id":"priority", "name":"Fast", "description":"2x speed"},
+        {"id":"ultrafast", "name":"Ultrafast", "description":"Highest speed"}
+    ]);
+    let client = runtime(json!({"models": [
+        {"slug":"GPT-6.2-SOL", "service_tiers":tiers, "additional_speed_tiers":["fast","ultrafast"],
+         "default_service_tier":null, "supported_reasoning_levels":["low"], "base_instructions":"untrusted"},
+        {"slug":"work/gpt-6.2-astra", "serviceTiers":tiers, "defaultServiceTier":"priority"},
+        {"slug":"private", "service_tiers":tiers}, {"slug":"client-only", "service_tiers":tiers}
+    ]}));
+    merge_codex_client_metadata(&mut public, &client);
+    let models = output_models(&prepare_catalog_with_sources(&public, &sources).unwrap());
+    assert_eq!(models.len(), 4);
+    let find = |slug: &str| models.iter().find(|model| model["slug"] == slug).unwrap();
+    for slug in ["gpt-6.2-sol", "work/gpt-6.2-astra"] {
+        let model = find(slug);
+        let template = &sources.template_for_slug(slug).unwrap().value;
+        assert_eq!(model["service_tiers"], tiers);
+        assert_eq!(model["additional_speed_tiers"], json!(["fast", "ultrafast"]));
+        assert_eq!(model["supported_reasoning_levels"], template["supported_reasoning_levels"]);
+        assert_eq!(model["base_instructions"], template["base_instructions"]);
+    }
+    assert!(find("gpt-6.2-sol")["default_service_tier"].is_null());
+    assert_eq!(find("work/gpt-6.2-astra")["default_service_tier"], "priority");
+    assert_eq!(find("other/gpt-6.2-astra")["additional_speed_tiers"], json!(["fast"]));
+    assert_eq!(find("private")["additional_speed_tiers"], json!([]));
+}
+
+#[test]
+fn fallback_speeds_validate_deduplicate_and_support_legacy_aliases() {
+    let sources = test_sources();
+    let models = runtime(json!({"models":[
+        {"slug":"remote", "alias":"alias", "fork":true, "default_service_tier":"ultrafast",
+         "service_tiers":[null, {"id":"ultrafast"}, {"id":" priority ", "name":"Fast", "description":"2x", "extra":"untrusted"},
+                          {"id":"priority", "name":"Duplicate", "description":"1x"}],
+         "additional_speed_tiers":["fast", "ultrafast"]}
+    ]}));
+    assert_eq!(models.len(), 2);
+    for model in output_models(&prepare_catalog_with_sources(&models, &sources).unwrap()) {
+        assert_eq!(model["service_tiers"], json!([{"id":"priority", "name":"Fast", "description":"2x"}]));
+        assert_eq!(model["additional_speed_tiers"], json!(["fast"]));
+        assert!(model["default_service_tier"].is_null());
+    }
+    let legacy = first_generated(json!([{"slug":"remote", "additionalSpeedTiers":["fast", "ultrafast", "ultrafast", null]}]), &sources);
+    assert_eq!(legacy["service_tiers"][0]["id"], "priority");
+    assert_eq!(legacy["service_tiers"][1]["id"], "ultrafast");
+    assert_eq!(legacy["additional_speed_tiers"], json!(["fast", "ultrafast"]));
+    let malformed = first_generated(json!([{"slug":"remote", "service_tiers":[{}, false, {"id":"ultrafast"}]}]), &sources);
+    assert_eq!(malformed["service_tiers"], default_fast_tier());
+}
+
+#[test]
 fn known_and_unknown_models_compose_and_preserve_template_fields() {
     let sources = test_sources();
     let models = output_models(&prepare_catalog_with_sources(
@@ -283,7 +341,7 @@ fn known_and_unknown_models_compose_and_preserve_template_fields() {
         }
     }
     assert_eq!((&model["slug"], &model["display_name"], &model["nested"]["unknown"]), (&json!("a"), &json!("a"), &json!(true)));
-    assert_eq!((&model["service_tiers"], &model["additional_speed_tiers"]), (&default_fast_tier(), &json!(["fast"])));
+    assert_eq!((&model["service_tiers"], &model["additional_speed_tiers"]), (&json!([]), &json!([])));
 
     let known = first_generated(json!({"models":[{"id":"A","display_name":"Friendly A"}]}), &sources);
     assert_eq!((&known["slug"], &known["display_name"]), (&json!("A"), &json!("A")));

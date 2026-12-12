@@ -5,11 +5,13 @@ use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 mod customizations;
 mod runtime_context;
+mod speed_tiers;
 pub use customizations::{
     editor_snapshot, load_customizations, save_customizations, CatalogEditorRequest,
     CatalogEditorSnapshot,
 };
 pub use runtime_context::apply_configured_context_limits;
+pub use speed_tiers::SpeedTiers;
 
 const MODEL_CATALOG_JSON: &str = include_str!("../../../resources/codex_models/model-catalog.json");
 const FALLBACK_MODEL_JSON: &str = include_str!("../../../resources/codex_models/fallback-model.json");
@@ -27,6 +29,7 @@ pub struct CodexRuntimeModel {
     input_modalities: Option<Vec<String>>,
     default_reasoning_level: Option<String>,
     reasoning_levels: Option<Vec<String>>,
+    pub speed_tiers: Option<SpeedTiers>,
     hidden: bool,
 }
 
@@ -188,6 +191,7 @@ fn parse_models_slice(values: &[Value], public_mode: bool) -> Result<Vec<CodexRu
             .map(|v| v.to_ascii_lowercase())
             .filter(|v| is_allowed_reasoning_level(v));
         let reasoning_levels = parse_reasoning_levels(value);
+        let speed_tiers = SpeedTiers::from_model(value);
         let hidden = optional_string(value, &["visibility"]).is_some_and(|v| v.eq_ignore_ascii_case("hide"));
 
         let make = |slug: &str, display_name: Option<String>| CodexRuntimeModel {
@@ -200,6 +204,7 @@ fn parse_models_slice(values: &[Value], public_mode: bool) -> Result<Vec<CodexRu
             input_modalities: input_modalities.clone(),
             default_reasoning_level: default_reasoning_level.clone(),
             reasoning_levels: reasoning_levels.clone(),
+            speed_tiers: speed_tiers.clone(),
             hidden,
         };
         if let Some(alias) = model_alias {
@@ -297,6 +302,7 @@ pub fn merge_codex_client_metadata(public_models: &mut [CodexRuntimeModel], clie
         if model.input_modalities.is_none() { model.input_modalities = client.input_modalities.clone(); }
         if model.reasoning_levels.is_none() { model.reasoning_levels = client.reasoning_levels.clone(); }
         if model.default_reasoning_level.is_none() { model.default_reasoning_level = client.default_reasoning_level.clone(); }
+        if model.speed_tiers.is_none() { model.speed_tiers = client.speed_tiers.clone(); }
     });
 }
 
@@ -451,7 +457,11 @@ fn prepare_catalog_with_customizations(
             disable_fallback_capabilities(&mut value);
             (value, None)
         };
-        enable_fast_mode(&mut value);
+        if let Some(tiers) = &runtime.speed_tiers {
+            tiers.apply(&mut value);
+        } else {
+            enable_fast_mode(&mut value);
+        }
         value.insert("supports_parallel_tool_calls".into(), Value::Bool(true));
         customizations::apply_customizations(&mut value, customizations)?;
         let slug = string_value(&value, "slug");
