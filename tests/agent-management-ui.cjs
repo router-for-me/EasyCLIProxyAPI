@@ -91,7 +91,24 @@ const path = require('node:path');
     };
 
     for (const mode of ['', 'embedded&']) {
+      await open(mode + 'client=codex&state=needs-update&no-models');
+      await tab('配置管理').click();
+      const block = page.locator('.agent-connect-block');
+      await block.waitFor();
+      const blockLayout = await block.evaluate(el => ({
+        width: el.getBoundingClientRect().width,
+        panelWidth: el.closest('.agent-config-panel').getBoundingClientRect().width,
+        iconBackground: getComputedStyle(el.querySelector('.notice-icon')).backgroundColor,
+      }));
+      assert.ok(blockLayout.width < blockLayout.panelWidth);
+      assert.equal(blockLayout.iconBackground, 'rgba(0, 0, 0, 0)');
       await open(mode + 'defer-restart');
+      await tab('配置管理').click();
+      assert.equal(await page.locator('.agent-connect-block').count(), 0);
+      const managementApply = page.locator('#agent-subpage-panel-management .agent-management-actions button.primary-button').first();
+      assert.ok(await managementApply.isDisabled());
+      assert.match(await managementApply.getAttribute('title'), /当前没有需要应用的更改，请先修改设置。/);
+      await tab('基础配置').click();
       assert.equal(await button('手动备份').count(), 0);
       assert.equal(await button('应用 ezcpa 模板').count(), 0);
       assert.ok(await page.locator('#agent-subpage-panel-core').getByRole('button', { name: '模型列表设置', exact: true }).isVisible());
