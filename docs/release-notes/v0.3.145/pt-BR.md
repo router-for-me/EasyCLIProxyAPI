@@ -1,0 +1,1 @@
+- **Catálogo de modelos do Codex atualizado**: GPT‑6.3 Astra foi adicionado. O modo de tarefas de longa duração (`persistent`) e a opção de entrada de áudio são preservados ao editar a configuração do modelo.

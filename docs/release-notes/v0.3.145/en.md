@@ -1,0 +1,1 @@
+- **Updated the Codex model catalog**: Added GPT‑6.3 Astra. Its long-running task mode (`persistent`) and audio input option are preserved when editing the model configuration.
