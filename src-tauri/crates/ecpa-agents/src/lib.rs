@@ -1,4 +1,5 @@
 pub mod backups;
+mod codex_speeds;
 pub mod commands;
 mod configuration;
 pub mod deepseek_harness;

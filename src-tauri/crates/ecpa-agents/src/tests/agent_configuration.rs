@@ -4,6 +4,8 @@ use crate::zcode::{save_zcode_editor, ZCodeCatalogEditorSaveRequest};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 
+mod oauth_speeds;
+
 const BASE: &str = "http://127.0.0.1:8317";
 const BASE_V1: &str = "http://127.0.0.1:8317/v1";
 const ZCODE_FIXTURE: &str = include_str!("fixtures/zcode-provider-config-3.14.4.json");
@@ -161,9 +163,9 @@ fn test_gui_config(port: u16, api_key: &str) -> GuiConfigFile {
     }
 }
 
-fn spawn_mock_http<F>(count: usize, handler: F) -> (u16, std::thread::JoinHandle<Vec<String>>)
+fn spawn_mock_http<F, Body: AsRef<str>>(count: usize, handler: F) -> (u16, std::thread::JoinHandle<Vec<String>>)
 where
-    F: Fn(&str, &str) -> (&'static str, &'static str) + Send + 'static,
+    F: Fn(&str, &str) -> (&'static str, Body) + Send + 'static,
 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -178,9 +180,18 @@ where
                 assert!(n > 0);
                 req.extend_from_slice(&buf[..n]);
             }
+            let header_end = req.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap() + 4;
+            let length = std::str::from_utf8(&req[..header_end]).unwrap().lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+            }).unwrap_or(0);
+            let received = req.len();
+            req.resize(header_end + length, 0);
+            socket.read_exact(&mut req[received..]).unwrap();
             let req_str = String::from_utf8(req).unwrap();
             let path = req_str.split_whitespace().nth(1).unwrap().to_string();
             let (status, body) = handler(&path, &req_str);
+            let body = body.as_ref();
             write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             paths.push(path);
         }
