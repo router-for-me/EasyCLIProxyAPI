@@ -59,7 +59,7 @@ fn runtime_model(slug: &str) -> CodexRuntimeModel {
     CodexRuntimeModel {
         slug: slug.into(), display_name: None, description: None, context_window: None, max_context_window: None,
         context_source: "template", input_modalities: None, default_reasoning_level: None, reasoning_levels: None,
-        speed_tiers: None, hidden: false,
+        owned_by_openai: false, speed_tiers: None, hidden: false,
     }
 }
 

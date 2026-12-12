@@ -111,7 +111,7 @@ async fn prepare_template_plan(
         (model, None, before, after, None)
     } else {
         let parsed = AgentClient::parse(client)?;
-        let prepared = fetch_prepared_agent_models(parsed, config).await?;
+        let prepared = fetch_agent_models_for_configuration(parsed, config).await?;
         let model = resolve_agent_configuration_model(parsed, &prepared.models, model, claude_desktop_model_mappings.as_ref())?;
         let code_mappings = resolve_claude_code_model_mappings(parsed, &prepared.models, &model, claude_code_model_mappings)?;
         let mut mappings = resolve_claude_desktop_model_mappings(parsed, &prepared.models, &model, claude_desktop_model_mappings)?;

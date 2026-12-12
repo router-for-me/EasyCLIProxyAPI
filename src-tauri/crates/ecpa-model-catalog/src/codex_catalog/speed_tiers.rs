@@ -60,6 +60,8 @@ impl SpeedTiers {
         Some(Self { services, default })
     }
 
+    pub fn is_empty(&self) -> bool { self.services.is_empty() }
+
     pub fn intersect(&mut self, other: &Self) {
         self.services.retain(|tier| other.services.iter().any(|candidate| candidate.id == tier.id));
         if self.default != other.default { self.default = None; }

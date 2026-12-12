@@ -559,7 +559,7 @@ pub(crate) async fn get_codex_model_catalog_editor(
 ) -> Result<codex_catalog::CatalogEditorSnapshot, String> {
     with_agent_dirs(config_directories, async move {
         let _guard = CODEX_CATALOG_SYNC_LOCK.lock().await;
-        let runtime_models = fetch_codex_catalog_runtime_models(&gui_config_state.snapshot()?).await?;
+        let runtime_models = fetch_codex_catalog_runtime_models(&gui_config_state.snapshot()?, CatalogUse::List).await?;
         reload_changed_codex_catalog_files(&app);
         codex_catalog::editor_snapshot(&runtime_models)
     }).await
@@ -580,7 +580,7 @@ pub(crate) async fn save_codex_model_catalog_editor(
     with_agent_dirs(config_directories, async move {
         let _guard = CODEX_CATALOG_SYNC_LOCK.lock().await;
         let config = gui_config_state.snapshot()?;
-        let runtime_models = fetch_codex_catalog_runtime_models(&config).await?;
+        let runtime_models = fetch_codex_catalog_runtime_models(&config, CatalogUse::Configure).await?;
         reload_changed_codex_catalog_files(&app);
         let path = codex_model_customizations_path(&app)?;
         let snapshot = codex_catalog::save_customizations(&path, &runtime_models, request)?;
@@ -842,7 +842,11 @@ async fn fetch_client_runtime_models(
     Err("Local kernel does not support the Codex model list endpoint".into())
 }
 
-async fn fetch_codex_catalog_runtime_models(config: &GuiConfigFile) -> Result<Vec<codex_catalog::CodexRuntimeModel>, String> {
+enum CatalogUse { List, Configure }
+
+async fn fetch_codex_catalog_runtime_models(
+    config: &GuiConfigFile, usage: CatalogUse,
+) -> Result<Vec<codex_catalog::CodexRuntimeModel>, String> {
     let api_key = effective_agent_api_key(config);
     let (runtime, client_models, content) = tokio::join!(
         fetch_agent_model_payload(config.port, api_key),
@@ -850,18 +854,29 @@ async fn fetch_codex_catalog_runtime_models(config: &GuiConfigFile) -> Result<Ve
         fetch_management_config_yaml(config),
     );
     let mut runtime = codex_catalog::parse_public_models(&runtime?)?;
+    let content = content?;
+    if matches!(usage, CatalogUse::Configure) {
+        codex_speeds::enrich(config, &mut runtime, client_models.as_deref().unwrap_or_default()).await;
+    }
     match client_models {
         Ok(models) => codex_catalog::merge_codex_client_metadata(&mut runtime, &models),
         Err(e) => eprintln!("Codex client model metadata unavailable, using catalog defaults: {e}"),
     }
-    codex_catalog::apply_configured_context_limits(&mut runtime, &content?)?;
+    codex_catalog::apply_configured_context_limits(&mut runtime, &content)?;
     Ok(runtime)
+}
+
+pub(crate) async fn fetch_agent_models_for_configuration(client: AgentClient, config: &GuiConfigFile) -> Result<PreparedAgentModels, String> {
+    if client == AgentClient::Codex {
+        return prepare_codex_agent_models(&fetch_codex_catalog_runtime_models(config, CatalogUse::Configure).await?);
+    }
+    fetch_prepared_agent_models(client, config).await
 }
 
 pub async fn fetch_prepared_agent_models(client: AgentClient, config: &GuiConfigFile) -> Result<PreparedAgentModels, String> {
     let api_key = effective_agent_api_key(config);
     if client == AgentClient::Codex {
-        return prepare_codex_agent_models(&fetch_codex_catalog_runtime_models(config).await?);
+        return prepare_codex_agent_models(&fetch_codex_catalog_runtime_models(config, CatalogUse::List).await?);
     }
     let models = match client {
         AgentClient::DeepSeekHarness => fetch_deepseek_harness_models(config).await?,
@@ -932,7 +947,7 @@ pub(crate) async fn refresh_managed_codex_model_catalog(
     if !inspect_agent_managed_config(AgentClient::Codex, &paths, config.port, effective_agent_api_key(&config))?.0 {
         return Ok(false);
     }
-    let runtime_models = fetch_codex_catalog_runtime_models(&config).await?;
+    let runtime_models = fetch_codex_catalog_runtime_models(&config, CatalogUse::Configure).await?;
     reload_changed_codex_catalog_files(&app);
     sync_prepared_codex_model_catalog(&app, &config, &prepare_codex_agent_models(&runtime_models)?)
 }
@@ -1073,7 +1088,7 @@ async fn apply_agent_config_core(
                 }
                 validate_agent_can_enable(client, &h, port, &k, ov.as_ref())
             }).await?;
-            let prepared = fetch_prepared_agent_models(client, &config).await?;
+            let prepared = fetch_agent_models_for_configuration(client, &config).await?;
             let model = resolve_agent_configuration_model(client, &prepared.models, &args.model, args.claude_desktop_model_mappings.as_ref())?;
             let code_mappings = resolve_claude_code_model_mappings(client, &prepared.models, &model, args.claude_code_model_mappings)?;
             let desktop_mappings = resolve_claude_desktop_model_mappings(client, &prepared.models, &model, args.claude_desktop_model_mappings)?;

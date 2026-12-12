@@ -73,6 +73,7 @@ If you juggle multiple AI subscriptions, third-party API providers, and AI codin
 
 - Automatically detects installed AI CLI tools and desktop apps on your machine (including Windows WSL environments).
 - Apply configurations in one click: sync available models, set default and subagent models, manage system prompts, and browse or edit Codex sessions.
+- For managed Codex, use **Refresh Model Catalogs** after changing OAuth accounts. Fast and Ultrafast are [model-specific speeds](docs/codex-speed-tiers.md), separate from reasoning effort.
 - Every change automatically backs up your original config so you can restore it safely at any time.
 
 ### Quota Monitoring, Usage Analytics & Community Ranking

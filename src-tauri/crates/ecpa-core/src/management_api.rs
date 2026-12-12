@@ -30,7 +30,7 @@ pub(crate) fn is_safe_path_segment(segment: &str) -> bool {
         && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-pub(crate) async fn read_bounded_bytes(mut response: reqwest::Response, limit: usize, limit_err: &str) -> Result<Vec<u8>, String> {
+pub async fn read_bounded_bytes(mut response: reqwest::Response, limit: usize, limit_err: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
         if bytes.len() + chunk.len() > limit { return Err(limit_err.into()); }
@@ -39,7 +39,7 @@ pub(crate) async fn read_bounded_bytes(mut response: reqwest::Response, limit: u
     Ok(bytes)
 }
 
-pub(crate) fn local_management_request(config: &GuiConfigFile, method: Method, path: &str) -> Result<reqwest::RequestBuilder, String> {
+pub fn local_management_request(config: &GuiConfigFile, method: Method, path: &str) -> Result<reqwest::RequestBuilder, String> {
     Ok(management_http_client()?
         .request(method, management_endpoint(config, path)?)
         .header("Authorization", management_authorization(config)?))

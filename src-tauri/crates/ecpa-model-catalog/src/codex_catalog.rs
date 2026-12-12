@@ -21,6 +21,8 @@ static CATALOG_STATE: OnceLock<Result<RwLock<CatalogState>, String>> = OnceLock:
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexRuntimeModel {
     pub slug: String,
+    pub owned_by_openai: bool,
+    pub speed_tiers: Option<SpeedTiers>,
     display_name: Option<String>,
     description: Option<String>,
     context_window: Option<u64>,
@@ -29,7 +31,6 @@ pub struct CodexRuntimeModel {
     input_modalities: Option<Vec<String>>,
     default_reasoning_level: Option<String>,
     reasoning_levels: Option<Vec<String>>,
-    pub speed_tiers: Option<SpeedTiers>,
     hidden: bool,
 }
 
@@ -196,6 +197,7 @@ fn parse_models_slice(values: &[Value], public_mode: bool) -> Result<Vec<CodexRu
 
         let make = |slug: &str, display_name: Option<String>| CodexRuntimeModel {
             slug: slug.to_string(),
+            owned_by_openai: optional_string(value, &["owned_by", "ownedBy"]).is_some_and(|owner| owner.eq_ignore_ascii_case("openai")),
             display_name,
             description: description.clone(),
             context_window,
@@ -302,7 +304,9 @@ pub fn merge_codex_client_metadata(public_models: &mut [CodexRuntimeModel], clie
         if model.input_modalities.is_none() { model.input_modalities = client.input_modalities.clone(); }
         if model.reasoning_levels.is_none() { model.reasoning_levels = client.reasoning_levels.clone(); }
         if model.default_reasoning_level.is_none() { model.default_reasoning_level = client.default_reasoning_level.clone(); }
-        if model.speed_tiers.is_none() { model.speed_tiers = client.speed_tiers.clone(); }
+        if model.speed_tiers.is_none() {
+            model.speed_tiers = client.speed_tiers.as_ref().filter(|tiers| model.owned_by_openai || !tiers.is_empty()).cloned();
+        }
     });
 }
 
