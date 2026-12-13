@@ -81,6 +81,109 @@ fn load_usage_events(conn: &Connection, query: &UsageQuery, cfg: &GuiConfigFile)
 
 fn norm(val: Value) -> UsageRecord { normalize_usage_record(val, &GuiConfigFile::default()).unwrap() }
 
+#[test]
+fn usage_export_keeps_an_open_readers_previous_snapshot() {
+    use std::io::Read;
+    let dir = TempDir::new("export-reader");
+    let file = dir.path().join("usage.csv");
+    fs::write(&file, "previous export").unwrap();
+    let mut reader = fs::File::open(&file).unwrap();
+
+    write_usage_events_export(&file.to_string_lossy(), "complete replacement").unwrap();
+
+    let mut snapshot = String::new();
+    reader.read_to_string(&mut snapshot).unwrap();
+    assert_eq!(snapshot, "previous export");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "complete replacement");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+fn assert_failed_usage_export_is_not_published(test_name: &str, existing: bool) {
+    const CHILD_PATH: &str = "ECPA_TEST_USAGE_EXPORT_FILE_LIMIT_PATH";
+    if let Some(path) = std::env::var_os(CHILD_PATH) {
+        let path = PathBuf::from(path);
+        let result = write_usage_events_export(&path.to_string_lossy(), &"x".repeat(16 * 1024));
+        assert!(result.is_err(), "the child file-size limit must reject the write");
+        if existing {
+            assert_eq!(fs::read(&path).unwrap(), b"previous export");
+        } else {
+            assert!(!path.exists(), "a failed export must not publish a partial file");
+        }
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), usize::from(existing));
+        return;
+    }
+
+    let dir = TempDir::new("export-write-failure");
+    let file = dir.path().join("usage.csv");
+    if existing { fs::write(&file, "previous export").unwrap(); }
+    // Restrict only the child process. The shell's file-size unit is 512 or
+    // 1024 bytes on supported Unix platforms, both below the 16 KiB payload.
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$@\"", "usage-export-test"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(CHILD_PATH, &file)
+        .output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"), "child did not run the requested test");
+    assert!(output.status.success(), "child failed: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+#[cfg(unix)]
+fn usage_export_preserves_previous_file_on_a_disk_write_failure() {
+    assert_failed_usage_export_is_not_published("usage::tests::usage_export_preserves_previous_file_on_a_disk_write_failure", true);
+}
+
+#[test]
+#[cfg(unix)]
+fn usage_export_does_not_publish_a_new_partial_file_on_write_failure() {
+    assert_failed_usage_export_is_not_published("usage::tests::usage_export_does_not_publish_a_new_partial_file_on_write_failure", false);
+}
+
+#[test]
+#[cfg(unix)]
+fn usage_export_preserves_existing_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("export-permissions");
+    let file = dir.path().join("usage.csv");
+    fs::write(&file, "previous").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    write_usage_events_export(&file.to_string_lossy(), "replacement").unwrap();
+
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+#[cfg(unix)]
+fn usage_export_follows_existing_and_dangling_file_symlinks() {
+    use std::os::unix::fs::symlink;
+    for existing in [true, false] {
+        let dir = TempDir::new("export-symlink");
+        let file = dir.path().join("actual.csv");
+        let link = dir.path().join("selected.csv");
+        if existing { fs::write(&file, "previous").unwrap(); }
+        symlink("actual.csv", &link).unwrap();
+
+        write_usage_events_export(&link.to_string_lossy(), "replacement").unwrap();
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "replacement");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn usage_export_supports_a_long_destination_filename() {
+    let dir = TempDir::new("export-long-name");
+    let file = dir.path().join(format!("{}.csv", "x".repeat(240)));
+
+    write_usage_events_export(&file.to_string_lossy(), "complete").unwrap();
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), "complete");
+}
+
 fn manual_price(model: &str, prompt: f64, completion: f64, cache_read: Option<f64>) -> ModelPrice {
     ModelPrice {
         model: model.into(), prompt, completion, cache_read: cache_read.unwrap_or(0.0),
