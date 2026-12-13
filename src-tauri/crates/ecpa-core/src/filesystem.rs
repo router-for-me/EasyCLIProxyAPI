@@ -81,13 +81,28 @@ fn default_start_dir() -> Result<PathBuf, String> {
     crate::runtime::resolve_home_dir().or_else(|_| crate::core_runtime::core_base_dir())
 }
 
+fn expand_home_path(path: &str) -> Result<PathBuf, String> {
+    match path {
+        "~" => crate::runtime::resolve_home_dir(),
+        path if path.starts_with("~/") || path.starts_with("~\\") => Ok(crate::runtime::resolve_home_dir()?.join(&path[2..])),
+        path => Ok(PathBuf::from(path)),
+    }
+}
+
 fn expand_start_path(raw: Option<&str>) -> Result<PathBuf, String> {
-    let candidate = match raw.filter(|s| !s.trim().is_empty()) {
+    let raw = raw.filter(|s| !s.trim().is_empty());
+    let mut candidate = match raw {
         None => default_start_dir()?,
-        Some("~") => crate::runtime::resolve_home_dir()?,
-        Some(path) if path.starts_with("~/") || path.starts_with("~\\") => crate::runtime::resolve_home_dir()?.join(&path[2..]),
-        Some(path) => PathBuf::from(path),
+        Some(path) => expand_home_path(path)?,
     };
+    // Existing entry paths are exact. Retain the pasted-input convenience only
+    // when that exact path lookup fails, so a real suffix is never removed.
+    if let Some(path) = raw {
+        let trimmed = path.trim();
+        if trimmed != path && fs::symlink_metadata(&candidate).is_err() {
+            candidate = expand_home_path(trimmed)?;
+        }
+    }
     if candidate.is_dir() { return Ok(candidate); }
     for ancestor in candidate.ancestors().skip(1) {
         if ancestor.is_dir() { return Ok(ancestor.to_path_buf()); }
@@ -193,6 +208,17 @@ mod tests {
     #[test]
     fn browse_server_path_keeps_blank_input_as_the_default_directory() {
         assert_eq!(expand_start_path(Some(" \t ")).unwrap(), default_start_dir().unwrap());
+    }
+
+    #[test]
+    fn browse_server_path_accepts_pasted_padding_when_no_exact_path_exists() {
+        let root = crate::unique_test_temp_path("ecpa-browse-pasted-path");
+        fs::create_dir_all(&root).unwrap();
+        let padded = format!(" \t{}\t ", root.display());
+        let result = expand_start_path(Some(&padded));
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(result.unwrap(), root);
     }
 
     #[test]
