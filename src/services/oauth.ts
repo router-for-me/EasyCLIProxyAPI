@@ -25,3 +25,7 @@ const OAUTH_BROWSER_STORAGE_KEY = 'easy-cli-proxy-api.oauth-browser.v3';
 export const NO_AUTO_OPEN_BROWSER_ID = 'none';
 export const loadOAuthBrowserPreference = (): string => readStorage(OAUTH_BROWSER_STORAGE_KEY)?.trim() || '';
 export const saveOAuthBrowserPreference = (browser: string): void => { writeStorage(OAUTH_BROWSER_STORAGE_KEY, browser); };
+export const resolveWebOAuthBrowser = (preferred: string): string =>
+  preferred === NO_AUTO_OPEN_BROWSER_ID ? NO_AUTO_OPEN_BROWSER_ID : 'default';
+export const shouldAutoOpenWebOAuth = (canOpenLocalBrowser: boolean, browser: string, url?: string | null): boolean =>
+  !canOpenLocalBrowser && Boolean(url?.trim()) && browser !== NO_AUTO_OPEN_BROWSER_ID;

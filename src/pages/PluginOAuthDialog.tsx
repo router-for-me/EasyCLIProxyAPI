@@ -7,7 +7,8 @@ import { useI18n } from '../i18n';
 import { pluginOAuthText, type PluginOAuthMessage } from '../i18n/pluginOAuth';
 import { copyTextToClipboard } from '../services/clipboard';
 import { managementApi } from '../services/managementApi';
-import { getOAuthStatus, openOAuthUrl, startOAuthLogin, submitOAuthCallback } from '../services/oauth';
+import { getOAuthStatus, NO_AUTO_OPEN_BROWSER_ID, openOAuthUrl, shouldAutoOpenWebOAuth, startOAuthLogin, submitOAuthCallback } from '../services/oauth';
+import { useRuntimeCapabilities } from '../services/platform';
 import { pluginsApi, type PluginListEntry } from '../services/plugins';
 import { errorMessage } from './PluginShared';
 import './PluginOAuthDialog.css';
@@ -20,6 +21,7 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
   plugin: PluginListEntry; targetProvider?: string; browser?: string; onClose: () => void; onCompleted: () => void;
 }) {
   const { t, locale, formatDate } = useI18n();
+  const canPick = useRuntimeCapabilities().canOpenLocalBrowser;
   const text = (key: PluginOAuthMessage) => pluginOAuthText(key, locale);
   const id = useId();
   const [attempt, setAttempt] = useState(0);
@@ -75,7 +77,7 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
         else fail(res.status === 'error' ? (res.error || tr('failed')) : tr('failed'));
       } catch (r) { fail(errorMessage(r)); }
     };
-    void startOAuthLogin({ provider, browser, pluginProvider: true }).then(res => {
+    void startOAuthLogin({ provider, browser: canPick ? browser : NO_AUTO_OPEN_BROWSER_ID, pluginProvider: true }).then(res => {
       const st = res.state?.trim() ?? '';
       if (!current()) { cancel(st); return; }
       state = st;
@@ -84,6 +86,7 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
       const dur = typeof res.expiresIn === 'number' && Number.isFinite(res.expiresIn) && res.expiresIn > 0 ? Math.min(res.expiresIn * 1000, MAX_SESSION_MS) : MAX_SESSION_MS;
       setSession({ state, url: res.url, code: res.userCode?.trim() ?? '', device: res.flow?.toLowerCase() === 'device' || Boolean(res.userCode), expires: Date.now() + dur });
       setPhase('waiting');
+      if (shouldAutoOpenWebOAuth(canPick, browser, res.url)) window.open(res.url, '_blank', 'noopener,noreferrer');
       expT = window.setTimeout(() => fail(tr('expired')), dur);
       pollT = window.setTimeout(() => void poll(), 3000);
     }).catch(r => fail(errorMessage(r)));
@@ -95,7 +98,7 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
   const open = async () => {
     if (!session || !activeSession() || openPending.current) return;
     const g = genRef.current; openPending.current = true; setOpening(true); setError('');
-    try { await openOAuthUrl({ url: session.url, browser }); }
+    try { await openOAuthUrl({ url: session.url, browser: browser === NO_AUTO_OPEN_BROWSER_ID ? 'default' : browser }); }
     catch (r) { if (genRef.current === g && phaseRef.current === 'waiting') setError(errorMessage(r)); }
     finally { if (genRef.current === g) { openPending.current = false; setOpening(false); } }
   };

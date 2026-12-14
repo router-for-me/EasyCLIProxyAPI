@@ -16,6 +16,7 @@ import { pluginText } from "../i18n/plugins";
 import { openExternalUrl } from "../services/appSettings";
 import { restartCoreProcess } from "../services/coreLifecycle";
 import { openCoreLogsDirectory } from "../services/coreSettings";
+import { loadOAuthBrowserPreference } from "../services/oauth";
 import { useRuntimeCapabilities } from "../services/platform";
 import { waitForPluginInstall, waitForPluginToggle, type PluginActionStatus } from "../services/pluginPolling";
 import { filterInstalledStorePlugins, refreshPluginReleaseVersions } from "../services/pluginReleaseVersions";
@@ -401,7 +402,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, in
       </div>
       {configPlugin && <PluginConfigDialog plugin={configPlugin} onClose={() => setConfigPlugin(null)} onSaved={() => { notice.showNotice(pt("saved")); void load(); }} />}
       {installEntry && <PluginInstallDialog key={installEntry.storeId} entry={installEntry} onClose={() => setInstallEntry(null)} onInstalled={installed} />}
-      {oauthPlugin && <PluginOAuthDialog plugin={oauthPlugin} onClose={() => setOAuthPlugin(null)} onCompleted={() => { notice.showNotice(pt("authorized")); void load(); }} />}
+      {oauthPlugin && <PluginOAuthDialog plugin={oauthPlugin} browser={loadOAuthBrowserPreference() || 'default'} onClose={() => setOAuthPlugin(null)} onCompleted={() => { notice.showNotice(pt("authorized")); void load(); }} />}
       {confirmationDialog}<FloatingNotice notice={notice.notice} onDismiss={notice.clearNotice} />
     </div>
   );

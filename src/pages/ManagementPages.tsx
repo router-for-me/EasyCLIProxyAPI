@@ -22,7 +22,8 @@ import { validateDevinCallback } from '../services/devinOAuth';
 import { managementApi, responseList } from '../services/managementApi';
 import {
   getOAuthStatus, listOAuthBrowsers, loadOAuthBrowserPreference, NO_AUTO_OPEN_BROWSER_ID,
-  openOAuthUrl, saveOAuthBrowserPreference, startOAuthLogin, submitOAuthCallback, type OAuthBrowserOption,
+  openOAuthUrl, resolveWebOAuthBrowser, saveOAuthBrowserPreference, shouldAutoOpenWebOAuth,
+  startOAuthLogin, submitOAuthCallback, type OAuthBrowserOption,
 } from '../services/oauth';
 import { createOAuthLoginSuccessCache } from '../services/oauthLoginState';
 import { useRuntimeCapabilities } from '../services/platform';
@@ -86,7 +87,10 @@ export function OAuthManagementPage() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [canPick]);
-  useEffect(() => saveOAuthBrowserPreference(browser), [browser]);
+  useEffect(() => { if (browser) saveOAuthBrowserPreference(browser); }, [browser]);
+
+  const effectiveBrowser = canPick ? browser : resolveWebOAuthBrowser(browser);
+  const pickerLabel = t(canPick ? 'oauth.browser.label' : 'oauth.browser.webLabel');
 
   const nav = useCallback((detail: unknown) => window.dispatchEvent(new CustomEvent('app:navigate', { detail })), []);
   const openAuthFiles = useCallback((provider?: string) => nav(provider ? { page: 'auth-files', provider } : 'auth-files'), [nav]);
@@ -98,20 +102,27 @@ export function OAuthManagementPage() {
         tabs={<Tabs className="oauth-subpage-tabs secondary-page-tabs" aria-label={t('oauth.tabs.label')} value={subpage} onChange={setSubpage}
           items={oauthSubpages.map(s => ({ value: s.id, id: `oauth-subpage-tab-${s.id}`, panelId: 'oauth-subpage-panel', label: t(s.labelKey) }))} />}
         actions={subpage === 'login' ? <>
-          {canPick ? (
-            <label className="oauth-browser-picker"><span>{t('oauth.browser.label')}</span>
-              <Select value={browser} onChange={e => setBrowser(e.currentTarget.value)} aria-label={t('oauth.browser.label')} disabled={loading}>
-                {loading ? <option value="">{t('oauth.browser.detecting')}</option> : null}
-                {browsers.map(b => <option value={b.id} key={b.id}>{b.id === 'default' ? t('oauth.browser.systemDefault') : b.label}</option>)}
-                <option value={NO_AUTO_OPEN_BROWSER_ID}>{t('oauth.browser.noAutoOpen')}</option>
-              </Select>
-            </label>
-          ) : null}
+          <label className="oauth-browser-picker"><span>{pickerLabel}</span>
+            <Select value={effectiveBrowser} onChange={e => setBrowser(e.currentTarget.value)} aria-label={pickerLabel} disabled={canPick && loading}>
+              {canPick ? (
+                <>
+                  {loading ? <option value="">{t('oauth.browser.detecting')}</option> : null}
+                  {browsers.map(b => <option value={b.id} key={b.id}>{b.id === 'default' ? t('oauth.browser.systemDefault') : b.label}</option>)}
+                  <option value={NO_AUTO_OPEN_BROWSER_ID}>{t('oauth.browser.noAutoOpen')}</option>
+                </>
+              ) : (
+                <>
+                  <option value="default">{t('oauth.browser.webAutoOpen')}</option>
+                  <option value={NO_AUTO_OPEN_BROWSER_ID}>{t('oauth.browser.webNoAutoOpen')}</option>
+                </>
+              )}
+            </Select>
+          </label>
           <button type="button" className="secondary-button compact-button" onClick={notifyPluginResourcesChanged}><RefreshCw size={15} aria-hidden="true" />{t('common.refresh')}</button>
         </> : undefined}
       />
       <div className="oauth-subpage-panel" id="oauth-subpage-panel" role="tabpanel" aria-labelledby={`oauth-subpage-tab-${subpage}`}>
-        {subpage === 'login' ? <OAuthLoginPage onOpenAuthFiles={openAuthFiles} onOpenFeaturedPlugins={openFeatured} selectedBrowser={browser} browsersLoading={loading} /> : <AcpAccessPage />}
+        {subpage === 'login' ? <OAuthLoginPage onOpenAuthFiles={openAuthFiles} onOpenFeaturedPlugins={openFeatured} selectedBrowser={effectiveBrowser} browsersLoading={canPick && loading} /> : <AcpAccessPage />}
       </div>
     </section>
   );
@@ -209,8 +220,8 @@ export function OAuthLoginPage({
       updateState(p, { url: res.url, state: res.state, userCode: res.userCode ?? undefined, status: 'waiting', polling: true, refreshing: false });
       startPolling(p, res.state);
       if (isRefresh) showNotice({ key: 'oauth.dialog.regenerated' }, 'success');
-      if (!canPick && res.url) window.open(res.url, '_blank', 'noopener,noreferrer');
-      else if (!res.opened && (res.openError || selectedBrowser !== NO_AUTO_OPEN_BROWSER_ID)) {
+      if (shouldAutoOpenWebOAuth(canPick, selectedBrowser, res.url)) window.open(res.url, '_blank', 'noopener,noreferrer');
+      else if (canPick && !res.opened && (res.openError || selectedBrowser !== NO_AUTO_OPEN_BROWSER_ID)) {
         showNotice(res.openError ? t('oauth.openFailedDetail', { error: res.openError }) : t('oauth.openFailed'), 'info');
       }
     } catch (e) {
