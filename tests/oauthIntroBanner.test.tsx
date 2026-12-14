@@ -2,11 +2,12 @@ import { describe, expect, it } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider, supportedLocales, translate } from '../src/i18n';
 import { pluginOAuthText } from '../src/i18n/pluginOAuth';
-import { OAuthLoginPage } from '../src/pages/ManagementPages';
+import { OAuthLoginPage, OAuthManagementPage } from '../src/pages/ManagementPages';
 import { OAuthAccountPreview } from '../src/pages/OAuthAccountPreview';
 import { OAuthLoginDialog } from '../src/pages/OAuthLoginDialog';
 import { PluginsPage } from '../src/pages/PluginsPage';
 import type { OAuthAccountSummary } from '../src/services/authFiles';
+import { NO_AUTO_OPEN_BROWSER_ID, resolveWebOAuthBrowser, shouldAutoOpenWebOAuth } from '../src/services/oauth';
 
 describe('OAuth intro banner, card layout polish, and login dialog', () => {
   it('localizes the updated OAuth intro copy, plugin card, and dialog keys in every locale', () => {
@@ -46,6 +47,10 @@ describe('OAuth intro banner, card layout polish, and login dialog', () => {
         translate(locale, 'oauth.dialog.starting'),
         translate(locale, 'oauth.dialog.regenerated'),
         translate(locale, 'oauth.dialog.headlessHint'),
+        translate(locale, 'oauth.browser.webLabel'),
+        translate(locale, 'oauth.browser.webAutoOpen'),
+        translate(locale, 'oauth.browser.webNoAutoOpen'),
+        translate(locale, 'oauth.browser.noAutoOpen'),
       ]) {
         expect(value.trim()).not.toBe('');
       }
@@ -161,5 +166,24 @@ describe('OAuth intro banner, card layout polish, and login dialog', () => {
     expect(html).toContain('id="plugin-tab-ecpa"');
     expect(html).toContain('aria-labelledby="plugin-tab-ecpa"');
     expect(html).toContain('ecpa-plugins-page');
+  });
+
+  it('supports disabling OAuth auto-open in WebUI mode', () => {
+    expect(resolveWebOAuthBrowser('')).toBe('default');
+    expect(resolveWebOAuthBrowser('chrome')).toBe('default');
+    expect(resolveWebOAuthBrowser(NO_AUTO_OPEN_BROWSER_ID)).toBe(NO_AUTO_OPEN_BROWSER_ID);
+
+    expect(shouldAutoOpenWebOAuth(false, 'default', 'https://example.test/oauth')).toBe(true);
+    expect(shouldAutoOpenWebOAuth(false, NO_AUTO_OPEN_BROWSER_ID, 'https://example.test/oauth')).toBe(false);
+    expect(shouldAutoOpenWebOAuth(false, 'default', '')).toBe(false);
+    expect(shouldAutoOpenWebOAuth(true, 'default', 'https://example.test/oauth')).toBe(false);
+
+    const html = renderToStaticMarkup(
+      <I18nProvider syncNativeLocale={false}>
+        <OAuthManagementPage />
+      </I18nProvider>,
+    );
+    expect(html).toContain('oauth-browser-picker');
+    expect(html).toContain(`value="${NO_AUTO_OPEN_BROWSER_ID}"`);
   });
 });

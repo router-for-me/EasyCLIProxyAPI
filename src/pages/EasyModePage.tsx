@@ -4,7 +4,8 @@ import { Checkbox } from '../components/Checkbox';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { Notice } from '../components/Notice';
 import { ThemeSelector } from '../components/ThemeSelector';
-import { getOAuthStatus, openOAuthUrl, startOAuthLogin } from '../services/oauth';
+import { getOAuthStatus, loadOAuthBrowserPreference, NO_AUTO_OPEN_BROWSER_ID, openOAuthUrl, shouldAutoOpenWebOAuth, startOAuthLogin } from '../services/oauth';
+import { getRuntimeCapabilities } from '../services/platform';
 import { copyTextToClipboard } from '../services/clipboard';
 import { useCoreRuntime } from '../coreRuntime';
 import { startCoreProcess } from '../services/coreLifecycle';
@@ -207,12 +208,19 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
     const finishOAuth = () => { setOauthLoggingIn(null); setOauthAuth(null); setOauthDeviceCode((cur) => (cur?.provider === provider ? null : cur)); };
 
     try {
-      const result = await startOAuthLogin({ provider, browser: 'default' });
+      const canOpenLocalBrowser = getRuntimeCapabilities().canOpenLocalBrowser;
+      const preferred = loadOAuthBrowserPreference();
+      const manualOnly = preferred === NO_AUTO_OPEN_BROWSER_ID;
+      const browser = manualOnly ? NO_AUTO_OPEN_BROWSER_ID : (preferred || 'default');
+      const result = await startOAuthLogin({ provider, browser: canOpenLocalBrowser ? browser : NO_AUTO_OPEN_BROWSER_ID });
       if (generation !== oauthGeneration.current) return;
       if (result.url) setOauthAuth({ provider, url: result.url });
       if (!result.state) { showOAuthNotice({ key: 'easyMode.notice.oauthStateFailed' }, 'error'); setOauthLoggingIn(null); return; }
       if (result.userCode?.trim()) setOauthDeviceCode({ provider, code: result.userCode.trim() });
-      if (!result.opened) showOAuthNotice(result.openError ? { key: 'oauth.openFailedDetail', variables: { error: result.openError } } : { key: 'oauth.openFailed' }, 'info');
+      if (shouldAutoOpenWebOAuth(canOpenLocalBrowser, browser, result.url)) window.open(result.url, '_blank', 'noopener,noreferrer');
+      else if (canOpenLocalBrowser && !result.opened && (result.openError || !manualOnly)) {
+        showOAuthNotice(result.openError ? { key: 'oauth.openFailedDetail', variables: { error: result.openError } } : { key: 'oauth.openFailed' }, 'info');
+      }
 
       const stateKey = result.state;
       const expiry = result.expiresIn;
