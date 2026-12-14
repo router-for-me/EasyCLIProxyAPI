@@ -435,7 +435,11 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
       <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
       {signInCount > 0 ? (
         <Notice tone="warn" className="auth-signin-banner" title={t('authFiles.signIn.bannerTitle', { count: signInCount })}
-          action={statusFilter !== 'problem' ? <button type="button" className="secondary-button compact-button" onClick={() => setStatusFilter('problem')}>{t('authFiles.signIn.showAccounts')}</button> : null}>
+          action={
+            <button type="button" className="secondary-button compact-button" onClick={() => setStatusFilter((cur) => (cur === 'problem' ? 'all' : 'problem'))}>
+              {statusFilter === 'problem' ? t('authFiles.signIn.showAll') : t('authFiles.signIn.showAccounts')}
+            </button>
+          }>
           <p>{t('authFiles.signIn.bannerBody')}</p>
         </Notice>
       ) : null}
