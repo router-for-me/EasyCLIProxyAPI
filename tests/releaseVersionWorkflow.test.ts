@@ -285,7 +285,23 @@ describe('CI Rust cache sharing and quota safeguards', () => {
   it('allows overriding macOS runner image via workflow_dispatch input without touching Linux or Windows', () => {
     const matrixStep = releaseWorkflow.jobs.version.steps.find((step: any) => step.id === 'matrix');
     expect(matrixStep.env.MACOS_RUNNER).toBe("${{ inputs.macos_runner || '' }}");
-    expect(releaseWorkflow.on.workflow_dispatch.inputs.macos_runner.options).toContain('macos-15-intel');
+    expect(releaseWorkflow.on.workflow_dispatch.inputs.macos_runner.default).toBe('default');
+    expect(releaseWorkflow.on.workflow_dispatch.inputs.macos_runner.options).toEqual([
+      'default',
+      'macos-15',
+      'macos-15-intel',
+      'macos-26',
+      'macos-26-intel',
+    ]);
+
+    const defaults = resolveBuildMatrix({ macosRunner: 'default' });
+    const defaultDarwin = defaults.matrix.include
+      .filter((item) => item.os === 'darwin')
+      .map((item) => ({ arch: item.arch, runner: item.runner, target: item.macos_deployment_target }));
+    expect(defaultDarwin).toEqual([
+      { arch: 'amd64', runner: 'macos-15-intel', target: '10.15' },
+      { arch: 'aarch64', runner: 'macos-26', target: '11.0' },
+    ]);
 
     const overridden = resolveBuildMatrix({
       macosRunner: 'macos-15-intel',

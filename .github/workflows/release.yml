@@ -28,14 +28,16 @@ on:
         default: false
         type: boolean
       macos_runner:
-        description: macOS runner image (switch to macos-15-intel when ARM64 pool is congested)
+        description: Optional macOS runner override (default uses macos-15-intel for amd64 and macos-26 for aarch64)
         required: false
-        default: macos-15
+        default: default
         type: choice
         options:
+          - default
           - macos-15
           - macos-15-intel
           - macos-26
+          - macos-26-intel
 
 concurrency:
   group: portable-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || inputs.release_tag || (github.event_name == 'push' && github.ref_type == 'branch' && 'cache' || 'release') }}
@@ -293,6 +295,9 @@ jobs:
           GITCODE_CORE_REPOSITORY: ${{ vars.GITCODE_CORE_REPOSITORY }}
         run: |
           set -euo pipefail
+          if [ -n "${{ matrix.macos_deployment_target }}" ]; then
+            export MACOSX_DEPLOYMENT_TARGET="${{ matrix.macos_deployment_target }}"
+          fi
           target_args=()
           if [ -n "$RUST_TARGET" ]; then
             target_args=(--target "$RUST_TARGET")

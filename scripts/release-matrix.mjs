@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url';
 export const fullReleaseMatrix = [
   { runner: 'ubuntu-22.04', os: 'linux', display_os: 'Linux', arch: 'amd64', suffix: 'tar.gz' },
   { runner: 'ubuntu-22.04-arm', os: 'linux', display_os: 'Linux', arch: 'aarch64', suffix: 'tar.gz' },
-  { runner: 'macos-15', os: 'darwin', display_os: 'Darwin', arch: 'amd64', suffix: 'dmg', rust_target: 'x86_64-apple-darwin' },
-  { runner: 'macos-15', os: 'darwin', display_os: 'Darwin', arch: 'aarch64', suffix: 'dmg', rust_target: 'aarch64-apple-darwin' },
+  { runner: 'macos-15-intel', os: 'darwin', display_os: 'Darwin', arch: 'amd64', suffix: 'dmg', rust_target: 'x86_64-apple-darwin', macos_deployment_target: '10.15' },
+  { runner: 'macos-26', os: 'darwin', display_os: 'Darwin', arch: 'aarch64', suffix: 'dmg', rust_target: 'aarch64-apple-darwin', macos_deployment_target: '11.0' },
   { runner: 'windows-2025', os: 'windows', display_os: 'Windows', arch: 'amd64', suffix: 'zip' },
   { runner: 'windows-11-arm', os: 'windows', display_os: 'Windows', arch: 'aarch64', suffix: 'zip' },
 ];
@@ -18,7 +18,8 @@ export const allowedMacosRunners = new Set([
 ]);
 
 export function resolveBuildMatrix({ macosRunner = '' } = {}) {
-  const requestedMacosRunner = String(macosRunner ?? '').trim();
+  const rawMacosRunner = String(macosRunner ?? '').trim();
+  const requestedMacosRunner = rawMacosRunner === 'default' ? '' : rawMacosRunner;
   if (requestedMacosRunner && !allowedMacosRunners.has(requestedMacosRunner)) {
     throw new Error(`Unsupported macOS runner: ${requestedMacosRunner}`);
   }
