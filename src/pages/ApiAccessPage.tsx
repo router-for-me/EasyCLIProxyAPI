@@ -982,6 +982,44 @@ export function ApiAccessPage() {
 
 type ProviderModelHealthState = { status: 'checking' } | ProviderModelHealthResult;
 
+const ProviderHealthModelRow = memo(function ProviderHealthModelRow({ model, state, enabled, busy, onCheck, onModelToggle }: {
+  model: ModelOption;
+  state?: ProviderModelHealthState;
+  enabled: boolean;
+  busy: boolean;
+  onCheck: (model: ModelOption) => Promise<void>;
+  onModelToggle?: (name: string, enabled: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const statusLabel = (state: ProviderModelHealthState | undefined) =>
+    !state ? t('apiAccess.health.notChecked') : state.status === 'checking' ? t('apiAccess.health.checking') : state.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhausted') : t(state.status === 'healthy' ? 'apiAccess.health.healthy' : 'apiAccess.health.failed');
+  const checked = state && state.status !== 'checking' ? state : null;
+  const errMsg = checked?.status === 'failed' ? checked.errorCode === 'missing-direct-key' ? t('apiAccess.health.missingDirectKey') : checked.timedOut ? t('apiAccess.health.timeout') : checked.error || t('apiAccess.health.failed') : '';
+  const latencyTitle = checked?.firstTokenLatencyMs !== undefined ? t('apiAccess.health.firstTokenLatencyResult', { latency: checked.firstTokenLatencyMs }) : checked?.responseLatencyMs !== undefined ? t('apiAccess.health.responseLatencyResult', { latency: checked.responseLatencyMs }) : errMsg || undefined;
+  const latencyInline = checked?.firstTokenLatencyMs !== undefined ? t('apiAccess.health.firstTokenInline', { latency: checked.firstTokenLatencyMs }) : checked?.responseLatencyMs !== undefined ? t('apiAccess.health.responseInline', { latency: checked.responseLatencyMs }) : '';
+  return (
+    <div className={`provider-health-model-row ${checked?.status === 'failed' ? 'failed' : ''}${enabled ? '' : ' disabled'}`}>
+      <div className="provider-health-model-name">
+        <strong title={model.name}>{model.name}</strong>
+        {errMsg ? <small className="error" title={errMsg}>{errMsg}</small> : (model.alias || model.displayName) ? <small title={model.alias || model.displayName}>{model.alias || model.displayName}</small> : null}
+      </div>
+      {onModelToggle ? (
+        <label className="provider-health-toggle">
+          <span>{t(enabled ? 'apiAccess.status.enabled' : 'apiAccess.status.disabled')}</span>
+          <Switch checked={enabled} disabled={busy} aria-label={t('apiAccess.health.toggleAria', { model: model.name, action: t(enabled ? 'common.disable' : 'common.enable') })}
+            onChange={() => onModelToggle(model.name, !enabled)} />
+        </label>
+      ) : null}
+      <span className={`state-pill provider-health-pill provider-health-model-pill ${state?.status === 'checking' ? 'checking' : checked?.status === 'healthy' ? 'success' : checked?.status === 'failed' ? 'error' : checked?.status === 'budget-exhausted' ? 'warning' : ''}`} title={checked?.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhaustedDetail') : latencyTitle}>
+        {statusLabel(state)}{latencyInline ? ` · ${latencyInline}` : ''}
+      </span>
+      <button type="button" className="secondary-button compact-button provider-health-single-button" onClick={() => void onCheck(model)} disabled={busy || state?.status === 'checking'}>
+        {t(checked ? 'apiAccess.health.retryOne' : 'apiAccess.health.checkOne')}
+      </button>
+    </div>
+  );
+});
+
 function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: ProviderRow; onClose: () => void; onModelToggle?: (modelName: string, enabled: boolean) => Promise<void> }) {
   const { t } = useI18n();
   const groupKeys = useMemo(() => providerGroupKeys(baseRow.record), [baseRow.record]);
@@ -1057,12 +1095,21 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
     return { checked, healthy, failed, exhausted, checking };
   }, [results]);
 
-  const saveResult = (res: ProviderModelHealthResult) => setResults((cur) => ({ ...cur, [res.model.toLowerCase()]: res }));
-  const checkOneModel = async (model: ModelOption) => {
+  const excludedModels = useMemo(() => new Set(
+    models.filter((model) => isModelExcluded(row.record, model.name)).map((model) => model.name),
+  ), [models, row.record]);
+  const toggleModel = useCallback((name: string, enabled: boolean) => {
+    const key = name.toLowerCase();
+    setModelEnabled((cur) => ({ ...cur, [key]: enabled }));
+    void onModelToggle?.(name, enabled).catch(() => setModelEnabled((cur) => ({ ...cur, [key]: !enabled })));
+  }, [onModelToggle]);
+  const checkOneModel = useCallback(async (model: ModelOption) => {
     const signal = controllerRef.current?.signal;
     const probeGroup = probeGroupRef.current;
     if (!signal || signal.aborted) return;
-    setResults((cur) => ({ ...cur, [model.name.toLowerCase()]: { status: 'checking' } }));
+    const key = model.name.toLowerCase();
+    const saveResult = (result: ProviderModelHealthResult) => setResults((cur) => ({ ...cur, [key]: result }));
+    setResults((cur) => ({ ...cur, [key]: { status: 'checking' } }));
     try {
       const res = await checkProviderModelHealth(healthOptions, model.name, signal, probeGroup);
       if (!signal.aborted) saveResult(res);
@@ -1075,18 +1122,36 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
         });
       }
     }
-  };
+  }, [healthOptions]);
   const checkAllModels = async () => {
     const signal = controllerRef.current?.signal;
     const probeGroup = probeGroupRef.current;
     if (!models.length || checkingAll || !signal || signal.aborted) return;
     setCheckingAll(true);
     setResults(Object.fromEntries(models.map((m) => [m.name.toLowerCase(), { status: 'checking' } satisfies ProviderModelHealthState])));
-    try { await checkProviderModelsHealth(healthOptions, models, saveResult, undefined, signal, probeGroup); } finally { if (!signal.aborted) setCheckingAll(false); }
+    // Coalesce bursts of fast responses, but publish the last results before enabling retries.
+    const pending = new Map<string, ProviderModelHealthResult>();
+    let timer: number | undefined;
+    const flush = () => {
+      timer = undefined;
+      if (signal.aborted || !pending.size) return;
+      const batch = Object.fromEntries(pending);
+      pending.clear();
+      setResults((cur) => ({ ...cur, ...batch }));
+    };
+    try {
+      await checkProviderModelsHealth(healthOptions, models, (result) => {
+        pending.set(result.model.toLowerCase(), result);
+        timer ??= window.setTimeout(flush, 50);
+      }, undefined, signal, probeGroup);
+    } finally {
+      window.clearTimeout(timer);
+      if (!signal.aborted) {
+        flush();
+        setCheckingAll(false);
+      }
+    }
   };
-  const statusLabel = (state: ProviderModelHealthState | undefined) =>
-    !state ? t('apiAccess.health.notChecked') : state.status === 'checking' ? t('apiAccess.health.checking') : state.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhausted') : t(state.status === 'healthy' ? 'apiAccess.health.healthy' : 'apiAccess.health.failed');
-
   return (
     <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">
@@ -1114,32 +1179,10 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
           <div className="model-discovery-message"><strong>{models.length ? t('apiAccess.health.noMatch') : t('apiAccess.health.noModel')}</strong></div>
         ) : visibleModels.map((model) => {
           const key = model.name.toLowerCase();
-          const state = results[key];
-          const checked = state && state.status !== 'checking' ? state : null;
-          const errMsg = checked?.status === 'failed' ? checked.errorCode === 'missing-direct-key' ? t('apiAccess.health.missingDirectKey') : checked.timedOut ? t('apiAccess.health.timeout') : checked.error || t('apiAccess.health.failed') : '';
-          const latencyTitle = checked?.firstTokenLatencyMs !== undefined ? t('apiAccess.health.firstTokenLatencyResult', { latency: checked.firstTokenLatencyMs }) : checked?.responseLatencyMs !== undefined ? t('apiAccess.health.responseLatencyResult', { latency: checked.responseLatencyMs }) : errMsg || undefined;
-          const latencyInline = checked?.firstTokenLatencyMs !== undefined ? t('apiAccess.health.firstTokenInline', { latency: checked.firstTokenLatencyMs }) : checked?.responseLatencyMs !== undefined ? t('apiAccess.health.responseInline', { latency: checked.responseLatencyMs }) : '';
-          const enabled = modelEnabled[key] ?? !isModelExcluded(row.record, model.name);
           return (
-            <div className={`provider-health-model-row ${checked?.status === 'failed' ? 'failed' : ''}${enabled ? '' : ' disabled'}`} key={model.name}>
-              <div className="provider-health-model-name">
-                <strong title={model.name}>{model.name}</strong>
-                {errMsg ? <small className="error" title={errMsg}>{errMsg}</small> : (model.alias || model.displayName) ? <small title={model.alias || model.displayName}>{model.alias || model.displayName}</small> : null}
-              </div>
-              {onModelToggle ? (
-                <label className="provider-health-toggle">
-                  <span>{t(enabled ? 'apiAccess.status.enabled' : 'apiAccess.status.disabled')}</span>
-                  <Switch checked={enabled} disabled={checkingAll || modelLoading} aria-label={t('apiAccess.health.toggleAria', { model: model.name, action: t(enabled ? 'common.disable' : 'common.enable') })}
-                    onChange={() => { const nextEn = !enabled; setModelEnabled((cur) => ({ ...cur, [key]: nextEn })); void onModelToggle(model.name, nextEn).catch(() => setModelEnabled((cur) => ({ ...cur, [key]: !nextEn }))); }} />
-                </label>
-              ) : null}
-              <span className={`state-pill provider-health-pill provider-health-model-pill ${state?.status === 'checking' ? 'checking' : checked?.status === 'healthy' ? 'success' : checked?.status === 'failed' ? 'error' : checked?.status === 'budget-exhausted' ? 'warning' : ''}`} title={checked?.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhaustedDetail') : latencyTitle}>
-                {statusLabel(state)}{latencyInline ? ` · ${latencyInline}` : ''}
-              </span>
-              <button type="button" className="secondary-button compact-button provider-health-single-button" onClick={() => void checkOneModel(model)} disabled={modelLoading || checkingAll || state?.status === 'checking'}>
-                {t(checked ? 'apiAccess.health.retryOne' : 'apiAccess.health.checkOne')}
-              </button>
-            </div>
+            <ProviderHealthModelRow key={model.name} model={model} state={results[key]}
+              enabled={modelEnabled[key] ?? !excludedModels.has(model.name)} busy={checkingAll || modelLoading}
+              onCheck={checkOneModel} onModelToggle={onModelToggle ? toggleModel : undefined} />
           );
         })}
       </div>
