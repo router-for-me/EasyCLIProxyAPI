@@ -73,12 +73,11 @@ export function ServerPathPickerHost() {
   };
 
   const title = request.options.title || t(directoriesOnly ? 'ui.pathPicker.defaultDirTitle' : 'ui.pathPicker.defaultFileTitle');
-  const effectiveSelection = directoriesOnly ? (selectedPath || listing?.currentPath || pathInput.trim() || null) : (selectedPath || null);
+  const effectiveSelection = directoriesOnly ? (selectedPath || listing?.currentPath || (pathInput.trim() ? pathInput : null)) : (selectedPath || null);
 
   const handleGoSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const trimmed = pathInput.trim();
-    if (trimmed) void loadDirectory(trimmed, directoriesOnly, extensions);
+    if (pathInput.trim()) void loadDirectory(pathInput, directoriesOnly, extensions);
   };
   const handleEntryClick = (entry: ServerPathEntry) => {
     if (!entry.isDir) { setSelectedPath(entry.path); return; }
