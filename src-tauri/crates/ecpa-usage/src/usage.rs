@@ -1627,7 +1627,56 @@ fn load_api_key_categories(conn: &Connection, query: &UsageQuery) -> Result<Vec<
 
 fn write_usage_events_export(path: &str, contents: &str) -> Result<(), String> {
     let p = validated_usage_export_path(path)?;
-    fs::write(&p, contents.as_bytes()).map_err(|e| format!("Failed to write usage export {}: {e}", p.display()))
+    write_usage_export_atomically(&p, contents.as_bytes())
+        .map_err(|e| format!("Failed to write usage export {}: {e}", p.display()))
+}
+
+fn usage_export_target(path: &Path) -> std::io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    for _ in 0..=40 {
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = fs::read_link(&target)?;
+                target = if link.is_absolute() { link } else { target.parent().unwrap_or(Path::new(".")).join(link) };
+            }
+            Ok(_) => return Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::other("Too many symbolic links in usage export path"))
+}
+
+fn write_usage_export_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    let target = usage_export_target(path)?;
+    let permissions = match fs::metadata(&target) {
+        Ok(metadata) => {
+            // Retain the direct writer's permission check without truncating it.
+            fs::OpenOptions::new().write(true).open(&target)?;
+            Some(metadata.permissions())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let directory = target.parent().unwrap_or(Path::new("."));
+    let temporary = directory.join(format!(
+        ".usage-export-{}-{}-{}.tmp", std::process::id(), unique_file_stamp(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let result = (|| {
+        if let Some(permissions) = permissions { file.set_permissions(permissions)?; }
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        ecpa_runtime::replace_file_atomically(&temporary, &target)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result
 }
 
 fn validated_usage_export_path(path: &str) -> Result<PathBuf, String> {
