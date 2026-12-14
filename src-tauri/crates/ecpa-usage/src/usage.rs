@@ -53,7 +53,7 @@ const USAGE_DATABASE_MAX_MB_KEY: &str = "max_database_size_mb";
 pub const USAGE_RANKING_HORIZON_KEY: &str = "ranking_detail_horizon_ms";
 const USAGE_UPDATED_EVENT: &str = "usage-records-updated";
 const USAGE_SCHEMA_VERSION: u8 = 1;
-const USAGE_DATABASE_SCHEMA_VERSION: i64 = 8;
+const USAGE_DATABASE_SCHEMA_VERSION: i64 = 9;
 const MAX_USAGE_FAILURE_BODY_CHARS: usize = 2_000;
 const USAGE_QUEUE_BATCH_SIZE: usize = 10_000;
 const USAGE_INBOX_PROCESS_LIMIT: usize = 500;
@@ -226,6 +226,8 @@ pub(crate) struct UsageRecord {
     #[serde(default)] executor_type: String, #[serde(default)] endpoint: String, #[serde(default)] auth_type: String,
     #[serde(default)] api_key_hash: String, #[serde(default)] api_key_display: String, #[serde(default)] api_key_remark: String,
     #[serde(default)] request_id: String,
+    #[serde(default, alias = "sessionId")] session_id: String,
+    #[serde(default, alias = "parentSessionId")] parent_session_id: String,
     #[serde(default = "default_usage_generate", skip_serializing)] generate: bool,
     #[serde(default, skip_serializing)] cached_tokens: u64,
     #[serde(default, skip_serializing)] collector_source: String,
@@ -610,7 +612,7 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
             service_tier TEXT NOT NULL DEFAULT '', response_service_tier TEXT NOT NULL DEFAULT '',
             executor_type TEXT NOT NULL DEFAULT '', endpoint TEXT NOT NULL DEFAULT '', auth_type TEXT NOT NULL DEFAULT '',
             api_key_hash TEXT NOT NULL DEFAULT '', api_key_display TEXT NOT NULL DEFAULT '', api_key_remark TEXT NOT NULL DEFAULT '',
-            request_id TEXT NOT NULL DEFAULT '', api_group_key TEXT NOT NULL DEFAULT '',
+            request_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '', parent_session_id TEXT NOT NULL DEFAULT '', api_group_key TEXT NOT NULL DEFAULT '',
             model_alias TEXT, client_ip TEXT, x_forwarded_for TEXT, user_agent TEXT,
             generate INTEGER NOT NULL DEFAULT 1, cached_tokens INTEGER NOT NULL DEFAULT 0, collector_source TEXT NOT NULL DEFAULT '',
             input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -658,6 +660,8 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
     ensure_ranking_tables(connection)?;
     connection.execute("CREATE INDEX IF NOT EXISTS idx_usage_events_canceled_timestamp ON usage_events(canceled, timestamp_ms DESC)", [])
         .map_err(db_err("Failed to create SQLite canceled-record index"))?;
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_usage_events_session_timestamp ON usage_events(session_id, timestamp_ms DESC)", [])
+        .map_err(db_err("Failed to create SQLite session-record index"))?;
     connection.execute_batch(ROLLUP_TABLES_AND_INDEXES_SQL).map_err(db_err("Failed to initialize SQLite usage rollup schema"))?;
     ensure_usage_rollup_triggers(connection)?;
     connection.pragma_update(None, "user_version", USAGE_DATABASE_SCHEMA_VERSION).map_err(db_err("Failed to update SQLite usage records version"))
@@ -665,7 +669,7 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
 
 fn ensure_usage_columns(conn: &Connection) -> Result<(), String> {
     let mut cols = usage_table_columns(conn, "usage_events")?;
-    for (col, def) in [("canceled", "INTEGER NOT NULL DEFAULT 0"), ("failure_status", "INTEGER NOT NULL DEFAULT 0"), ("failure_body", "TEXT NOT NULL DEFAULT ''"), ("response_model", "TEXT NOT NULL DEFAULT ''")] {
+    for (col, def) in [("canceled", "INTEGER NOT NULL DEFAULT 0"), ("failure_status", "INTEGER NOT NULL DEFAULT 0"), ("failure_body", "TEXT NOT NULL DEFAULT ''"), ("response_model", "TEXT NOT NULL DEFAULT ''"), ("session_id", "TEXT NOT NULL DEFAULT ''"), ("parent_session_id", "TEXT NOT NULL DEFAULT ''")] {
         if !cols.contains(col) {
             conn.execute(&format!("ALTER TABLE usage_events ADD COLUMN {col} {def}"), []).map_err(|e| format!("Failed to add SQLite usage record field {col}: {e}"))?;
             cols.insert(col.into());
@@ -1298,7 +1302,7 @@ fn insert_usage_records(conn: &mut Connection, records: &[UsageRecord]) -> Resul
 fn insert_usage_records_in_transaction(tx: &Transaction<'_>, records: &[UsageRecord]) -> Result<usize, String> {
     if records.is_empty() { return Ok(0); }
     let mut stmt = tx.prepare_cached(
-        "INSERT INTO usage_events (event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, model_alias, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, created_at, response_model) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41)",
+        "INSERT INTO usage_events (event_key, timestamp, timestamp_ms, local_hour, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, model_alias, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, created_at, response_model, session_id, parent_session_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41,?42,?43)",
     ).map_err(db_err("Failed to prepare SQLite usage records write"))?;
     let created_at = Local::now().to_rfc3339();
     let mut inserted = 0_usize;
@@ -1313,6 +1317,7 @@ fn insert_usage_records_in_transaction(tx: &Transaction<'_>, records: &[UsageRec
             to_sql_i64(r.cached_tokens), src, to_sql_i64(r.tokens.input_tokens), to_sql_i64(r.tokens.output_tokens),
             to_sql_i64(r.tokens.reasoning_tokens), to_sql_i64(r.tokens.cache_read_tokens), to_sql_i64(r.tokens.cache_creation_tokens),
             to_sql_i64(r.tokens.total_tokens), r.canceled, i64::from(r.failure_status), r.failure_body, created_at, r.response_model,
+            r.session_id, r.parent_session_id,
         ]).map_err(db_err("Failed to write SQLite usage records"))?);
     }
     Ok(inserted)
@@ -1362,7 +1367,10 @@ fn normalize_usage_record(value: Value, config: &GuiConfigFile) -> Result<UsageR
         client_ip: string_field(o, "client_ip"), x_forwarded_for: string_field(o, "x_forwarded_for"), user_agent: string_field(o, "user_agent"),
         reasoning_effort: string_field(o, "reasoning_effort").unwrap_or_default(), service_tier: string_field(o, "service_tier").unwrap_or_default(),
         response_service_tier: string_field(o, "response_service_tier").unwrap_or_default(), executor_type, endpoint, auth_type, api_key_hash,
-        api_key_display: mask_api_key(&api_key), api_key_remark, request_id, generate, cached_tokens: norm.cached,
+        api_key_display: mask_api_key(&api_key), api_key_remark, request_id,
+        session_id: first_string(o, &["session_id", "sessionId"]).unwrap_or_default(),
+        parent_session_id: first_string(o, &["parent_session_id", "parentSessionId"]).unwrap_or_default(),
+        generate, cached_tokens: norm.cached,
         collector_source: HTTP_USAGE_QUEUE_SOURCE.into(), tokens,
     })
 }
@@ -1642,7 +1650,7 @@ fn load_usage_events_with_notes(conn: &Connection, query: &UsageQuery, config: &
     let page = query.page.unwrap_or(1).clamp(1, total_pages);
     let offset = (page - 1).saturating_mul(page_size);
     let sql = format!(
-        "SELECT event_key, timestamp, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, id, response_model FROM usage_events{} ORDER BY timestamp_ms DESC, id DESC LIMIT ? OFFSET ?",
+        "SELECT event_key, timestamp, latency_ms, ttft_ms, source, auth_index, failed, provider, model, alias, reasoning_effort, service_tier, response_service_tier, executor_type, endpoint, auth_type, api_key_hash, api_key_display, api_key_remark, request_id, api_group_key, client_ip, x_forwarded_for, user_agent, generate, cached_tokens, collector_source, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, canceled, failure_status, failure_body, id, response_model, session_id, parent_session_id FROM usage_events{} ORDER BY timestamp_ms DESC, id DESC LIMIT ? OFFSET ?",
         f.clause
     );
     let mut vals = f.params;
@@ -1677,6 +1685,7 @@ fn usage_record_from_row(r: &Row<'_>) -> rusqlite::Result<UsageRecord> {
         reasoning_effort: r.get(10)?, service_tier: r.get(11)?, response_service_tier: r.get(12)?,
         executor_type: r.get(13)?, endpoint: r.get(14)?, auth_type: r.get(15)?,
         api_key_hash: r.get(16)?, api_key_display: r.get(17)?, api_key_remark: r.get(18)?, request_id: r.get(19)?,
+        session_id: r.get(38)?, parent_session_id: r.get(39)?,
         generate: r.get::<_, i64>(24)? != 0, cached_tokens: from_sql_i64(r.get(25)?), collector_source: r.get(26)?,
         tokens: UsageTokenStats {
             input_tokens: from_sql_i64(r.get(27)?), output_tokens: from_sql_i64(r.get(28)?), reasoning_tokens: from_sql_i64(r.get(29)?),
