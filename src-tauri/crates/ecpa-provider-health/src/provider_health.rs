@@ -271,13 +271,36 @@ impl SseScanState {
     }
 }
 
-/// Single-pass streaming SSE scanner with a moving byte cursor.
-/// Parses each completed `\n`-delimited event line at most once (`O(bytes)` total)
-/// while still inspecting an incomplete trailing line in real time for low-latency TTFT.
+fn stream_data_value(line: &[u8]) -> Option<&[u8]> {
+    if line == b"data" { return Some(&[]); }
+    line.strip_prefix(b"data:").map(|value| value.strip_prefix(b" ").unwrap_or(value))
+}
+
+fn scan_health_stream_line(protocol: &str, state: &mut SseScanState, data: &mut Option<Vec<u8>>, line: &[u8]) {
+    if line.is_empty() {
+        *data = None;
+    } else if let Some(value) = stream_data_value(line) {
+        let accumulated = match data {
+            Some(accumulated) => { accumulated.push(b'\n'); accumulated }
+            None => data.insert(Vec::new()),
+        };
+        accumulated.extend_from_slice(value);
+        state.scan_line(protocol, accumulated);
+    } else {
+        // NDJSON records and the existing bare-JSON compatibility path.
+        state.scan_line(protocol, line);
+    }
+}
+
+/// Scans completed SSE/NDJSON lines and JSON text-sequence records with a
+/// moving byte cursor, retaining the existing low-latency JSON token preview.
 pub(crate) struct SseStreamScanner<'a> {
     protocol: &'a str,
     buffer: Vec<u8>,
     cursor: usize,
+    json_sequence: Option<bool>,
+    data: Option<Vec<u8>>,
+    after_cr: bool,
     state: SseScanState,
 }
 
@@ -287,6 +310,9 @@ impl<'a> SseStreamScanner<'a> {
             protocol,
             buffer: Vec::new(),
             cursor: 0,
+            json_sequence: None,
+            data: None,
+            after_cr: false,
             state: SseScanState::default(),
         }
     }
@@ -294,9 +320,8 @@ impl<'a> SseStreamScanner<'a> {
     #[cfg(test)]
     pub(crate) fn scan_all(protocol: &'a str, bytes: &[u8]) -> Self {
         let mut scanner = Self::new(protocol);
-        for line in bytes.split(|&b| b == b'\n') {
-            scanner.state.scan_line(protocol, line);
-        }
+        scanner.push(bytes).expect("test stream exceeds the health probe limit");
+        scanner.finish();
         scanner
     }
 
@@ -307,22 +332,63 @@ impl<'a> SseStreamScanner<'a> {
             );
         }
         self.buffer.extend_from_slice(chunk);
-        while let Some(rel) = self.buffer[self.cursor..].iter().position(|&b| b == b'\n') {
+        if self.json_sequence.is_none() {
+            if let Some(first) = self.buffer.iter().find(|byte| !byte.is_ascii_whitespace()) {
+                self.json_sequence = Some(*first == 0x1e);
+            }
+        }
+        if self.json_sequence == Some(true) {
+            while let Some(rel) = self.buffer[self.cursor..].iter().position(|&byte| byte == 0x1e) {
+                let end = self.cursor + rel;
+                self.state.scan_line(self.protocol, &self.buffer[self.cursor..end]);
+                self.cursor = end + 1;
+            }
+            self.state.scan_line(self.protocol, &self.buffer[self.cursor..]);
+            return Ok(());
+        }
+
+        loop {
+            if self.after_cr {
+                let Some(next) = self.buffer.get(self.cursor) else { break; };
+                if *next == b'\n' { self.cursor += 1; }
+                self.after_cr = false;
+            }
+            let Some(rel) = self.buffer[self.cursor..].iter().position(|&byte| byte == b'\r' || byte == b'\n') else { break; };
             let end = self.cursor + rel;
-            self.state.scan_line(self.protocol, &self.buffer[self.cursor..end]);
+            let line = &self.buffer[self.cursor..end];
+            let line = if self.cursor == 0 { line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line) } else { line };
+            scan_health_stream_line(self.protocol, &mut self.state, &mut self.data, line);
+            self.after_cr = self.buffer[end] == b'\r';
             self.cursor = end + 1;
         }
         if self.cursor < self.buffer.len() {
-            self.state.scan_line(self.protocol, &self.buffer[self.cursor..]);
+            let line = &self.buffer[self.cursor..];
+            let line = if self.cursor == 0 { line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line) } else { line };
+            if let (Some(data), Some(value)) = (&self.data, stream_data_value(line)) {
+                let mut preview = Vec::with_capacity(data.len() + value.len() + 1);
+                preview.extend_from_slice(data);
+                preview.push(b'\n');
+                preview.extend_from_slice(value);
+                self.state.scan_line(self.protocol, &preview);
+            } else {
+                self.state.scan_line(self.protocol, line);
+            }
         }
         Ok(())
     }
 
     pub(crate) fn finish(&mut self) {
         if self.cursor < self.buffer.len() {
-            self.state.scan_line(self.protocol, &self.buffer[self.cursor..]);
+            let line = &self.buffer[self.cursor..];
+            let line = if self.cursor == 0 { line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line) } else { line };
+            if self.json_sequence == Some(true) {
+                self.state.scan_line(self.protocol, line);
+            } else {
+                scan_health_stream_line(self.protocol, &mut self.state, &mut self.data, line);
+            }
             self.cursor = self.buffer.len();
         }
+        self.data = None;
     }
 }
 
