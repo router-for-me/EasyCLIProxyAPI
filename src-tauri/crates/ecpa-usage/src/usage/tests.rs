@@ -99,7 +99,7 @@ pub(super) fn sample_record(id: &str, timestamp: &str, model: &str) -> UsageReco
         reasoning_effort: "high".into(), service_tier: String::new(), response_service_tier: String::new(),
         executor_type: String::new(), endpoint: "POST /v1/responses".into(), auth_type: "oauth".into(),
         api_key_hash: "hash".into(), api_key_display: "12••••".into(), api_key_remark: "Built-in key".into(),
-        request_id: id.into(), generate: true, cached_tokens: 2, collector_source: "test".into(),
+        request_id: id.into(), session_id: String::new(), parent_session_id: String::new(), generate: true, cached_tokens: 2, collector_source: "test".into(),
         tokens: UsageTokenStats { input_tokens: 10, output_tokens: 20, reasoning_tokens: 5, cache_read_tokens: 2, cache_creation_tokens: 0, total_tokens: 30 },
     }
 }
@@ -855,7 +855,8 @@ fn sqlite_pragmas_migrations_and_duplicate_keys() {
     initialize_usage_storage_at(v2.root()).unwrap();
     v2.reinit();
     assert_eq!(v2.scalar::<i64>("PRAGMA user_version"), USAGE_DATABASE_SCHEMA_VERSION);
-    assert!(usage_table_columns(v2.conn(), "usage_events").unwrap().contains("response_model"));
+    let cols = usage_table_columns(v2.conn(), "usage_events").unwrap();
+    assert!(cols.contains("response_model") && cols.contains("session_id") && cols.contains("parent_session_id"));
     let mig: (i64, i64, String, Option<String>, i64, String) = v2.conn().query_row("SELECT COUNT(*), SUM(total_tokens), api_group_key, model_alias, cached_tokens, collector_source FROM usage_events", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
     assert_eq!(mig, (1, 30, "legacy-hash".into(), Some("alias-test".into()), 5, "legacy_migration".into()));
     assert!(!get_metadata(v2.conn(), USAGE_DATABASE_MIGRATION_KEY, "m").unwrap().unwrap().is_empty());
@@ -1145,4 +1146,89 @@ fn pricing_uses_original_model_then_manual_fallback_without_prefix_guessing() {
     let (ov, pr) = (load_usage_overview(db.conn(), &q).unwrap(), load_usage_pricing(db.conn(), &q).unwrap());
     assert_eq!((ov.priced_requests, pr.priced_requests), (2, 2));
     assert!((ov.estimated_cost - total).abs() < 1e-9 && (pr.total_cost - total).abs() < 1e-9);
+}
+
+#[test]
+fn session_id_and_parent_session_id_persistence_and_migration() {
+    for (sid, psid, exp_sid, exp_psid) in [
+        (None, None, "", ""),
+        (Some(json!(null)), Some(json!("  ")), "", ""),
+        (Some(json!(" 550e8400-e29b-41d4-a716-446655440000 ")), None, "550e8400-e29b-41d4-a716-446655440000", ""),
+        (Some(json!("child-session-1")), Some(json!(" parent-session-0 ")), "child-session-1", "parent-session-0"),
+    ] {
+        let mut v = json!({"request_id": "sess-norm", "model": "claude-sonnet-4-5"});
+        if let Some(sid) = sid { v["session_id"] = sid; }
+        if let Some(psid) = psid { v["parent_session_id"] = psid; }
+        let r = norm(v);
+        assert_eq!((r.session_id.as_str(), r.parent_session_id.as_str()), (exp_sid, exp_psid));
+    }
+    let camel = norm(json!({"request_id": "sess-camel", "sessionId": " s-1 ", "parentSessionId": " p-0 "}));
+    assert_eq!((camel.session_id.as_str(), camel.parent_session_id.as_str()), ("s-1", "p-0"));
+
+    let mut rec = sample_record("sess-json", "2026-07-17T20:30:00+08:00", "claude-sonnet-4-5");
+    rec.session_id = "sess-a".into();
+    rec.parent_session_id = "sess-root".into();
+    let mut enc = serde_json::to_value(&rec).unwrap();
+    let dec_full: UsageRecord = serde_json::from_value(enc.clone()).unwrap();
+    assert_eq!((dec_full.session_id.as_str(), dec_full.parent_session_id.as_str()), ("sess-a", "sess-root"));
+    enc.as_object_mut().unwrap().remove("session_id");
+    enc.as_object_mut().unwrap().remove("parent_session_id");
+    let dec_legacy: UsageRecord = serde_json::from_value(enc).unwrap();
+    assert!(dec_legacy.session_id.is_empty() && dec_legacy.parent_session_id.is_empty());
+
+    // End-to-end inbox -> usage_events persistence and indexed lookup
+    let db = TestUsageDb::temp("session-feed");
+    let root_msg = json!({
+        "request_id": "req-root",
+        "timestamp": "2026-07-17T20:30:00+08:00",
+        "model": "claude-sonnet-4-5",
+        "provider": "claude",
+        "source": "acct-a",
+        "session_id": "550e8400-e29b-41d4-a716-446655440000",
+        "tokens": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}
+    }).to_string();
+    let sub_msg = json!({
+        "request_id": "req-sub",
+        "timestamp": "2026-07-17T20:31:00+08:00",
+        "model": "claude-sonnet-4-5",
+        "provider": "claude",
+        "source": "acct-a",
+        "session_id": "660e8400-e29b-41d4-a716-446655440001",
+        "parent_session_id": "550e8400-e29b-41d4-a716-446655440000",
+        "tokens": {"input_tokens": 50, "output_tokens": 10, "total_tokens": 60}
+    }).to_string();
+    let outcome = persist_raw_usage_messages_from_source(db.root(), "redis_subscribe:usage", vec![root_msg, sub_msg], &GuiConfigFile::default()).unwrap();
+    assert_eq!(outcome.inserted, 2);
+
+    let page = load_usage_events(db.conn(), &UsageQuery::default(), &GuiConfigFile::default()).unwrap();
+    assert_eq!(page.total, 2);
+    assert_eq!((page.items[0].request_id.as_str(), page.items[0].session_id.as_str(), page.items[0].parent_session_id.as_str()), ("req-sub", "660e8400-e29b-41d4-a716-446655440001", "550e8400-e29b-41d4-a716-446655440000"));
+    assert_eq!((page.items[1].request_id.as_str(), page.items[1].session_id.as_str(), page.items[1].parent_session_id.as_str()), ("req-root", "550e8400-e29b-41d4-a716-446655440000", ""));
+
+    let plan: String = db.conn().query_row(
+        "EXPLAIN QUERY PLAN SELECT source FROM usage_events WHERE session_id = ?1 ORDER BY timestamp_ms DESC LIMIT 1",
+        params!["550e8400-e29b-41d4-a716-446655440000"],
+        |r| r.get(3),
+    ).unwrap();
+    assert!(plan.contains("idx_usage_events_session_timestamp"), "unexpected query plan: {plan}");
+
+    // Existing v8 database migration preserves old rows with empty session fields
+    let mut v8 = TestUsageDb::temp("v8-session-mig");
+    v8.insert(&[sample_record("legacy-v8", "2026-07-17T20:30:00+08:00", "claude-sonnet-4-5")]);
+    v8.conn().execute_batch("DROP INDEX IF EXISTS idx_usage_events_session_timestamp; ALTER TABLE usage_events DROP COLUMN session_id; ALTER TABLE usage_events DROP COLUMN parent_session_id; PRAGMA user_version = 8;").unwrap();
+    let cols_before = usage_table_columns(v8.conn(), "usage_events").unwrap();
+    assert!(!cols_before.contains("session_id") && !cols_before.contains("parent_session_id"));
+    v8.reinit();
+    let cols_after = usage_table_columns(v8.conn(), "usage_events").unwrap();
+    assert!(cols_after.contains("session_id") && cols_after.contains("parent_session_id"));
+    assert_eq!(v8.scalar::<i64>("PRAGMA user_version"), USAGE_DATABASE_SCHEMA_VERSION);
+    let lp = load_usage_events(v8.conn(), &UsageQuery::default(), &GuiConfigFile::default()).unwrap();
+    assert_eq!((lp.total, lp.items[0].session_id.is_empty(), lp.items[0].parent_session_id.is_empty(), lp.items[0].tokens.total_tokens), (1, true, true, 30));
+
+    let mut v9r = sample_record("new-v9", "2026-07-17T20:31:00+08:00", "claude-sonnet-4-5");
+    v9r.session_id = "sess-after-mig".into();
+    v9r.parent_session_id = "sess-parent".into();
+    v8.insert(&[v9r]);
+    let p2 = load_usage_events(v8.conn(), &UsageQuery::default(), &GuiConfigFile::default()).unwrap();
+    assert_eq!((p2.total, p2.items[0].session_id.as_str(), p2.items[0].parent_session_id.as_str(), p2.items[1].session_id.is_empty()), (2, "sess-after-mig", "sess-parent", true));
 }
