@@ -81,13 +81,28 @@ fn default_start_dir() -> Result<PathBuf, String> {
     crate::runtime::resolve_home_dir().or_else(|_| crate::core_runtime::core_base_dir())
 }
 
+fn expand_home_path(path: &str) -> Result<PathBuf, String> {
+    match path {
+        "~" => crate::runtime::resolve_home_dir(),
+        path if path.starts_with("~/") || path.starts_with("~\\") => Ok(crate::runtime::resolve_home_dir()?.join(&path[2..])),
+        path => Ok(PathBuf::from(path)),
+    }
+}
+
 fn expand_start_path(raw: Option<&str>) -> Result<PathBuf, String> {
-    let candidate = match raw.map(str::trim).filter(|s| !s.is_empty()) {
+    let raw = raw.filter(|s| !s.trim().is_empty());
+    let mut candidate = match raw {
         None => default_start_dir()?,
-        Some("~") => crate::runtime::resolve_home_dir()?,
-        Some(path) if path.starts_with("~/") || path.starts_with("~\\") => crate::runtime::resolve_home_dir()?.join(&path[2..]),
-        Some(path) => PathBuf::from(path),
+        Some(path) => expand_home_path(path)?,
     };
+    // Existing entry paths are exact. Retain the pasted-input convenience only
+    // when that exact path lookup fails, so a real suffix is never removed.
+    if let Some(path) = raw {
+        let trimmed = path.trim();
+        if trimmed != path && fs::symlink_metadata(&candidate).is_err() {
+            candidate = expand_home_path(trimmed)?;
+        }
+    }
     if candidate.is_dir() { return Ok(candidate); }
     for ancestor in candidate.ancestors().skip(1) {
         if ancestor.is_dir() { return Ok(ancestor.to_path_buf()); }
@@ -144,6 +159,67 @@ pub fn browse_server_path_inner(req: BrowseServerPathRequest) -> Result<BrowseSe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn assert_trailing_whitespace_directory(suffix: &str) {
+        let root = crate::unique_test_temp_path("ecpa-browse-whitespace");
+        let ordinary = root.join("workspace");
+        let selected = root.join(format!("workspace{suffix}"));
+        fs::create_dir_all(&ordinary).unwrap();
+        fs::create_dir_all(&selected).unwrap();
+        fs::write(ordinary.join("wrong.txt"), "neighbor").unwrap();
+        fs::write(selected.join("selected.txt"), "selected").unwrap();
+        let expected = display_path(&fs::canonicalize(&selected).unwrap());
+
+        let result = browse_server_path(Some(display_path(&selected)), Some(false), None, None);
+        fs::remove_dir_all(&root).unwrap();
+
+        let result = result.unwrap();
+        assert_eq!(result.current_path, expected);
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].name, "selected.txt");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn browse_server_path_keeps_a_directory_name_ending_in_a_space() {
+        assert_trailing_whitespace_directory(" ");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn browse_server_path_keeps_a_directory_name_ending_in_a_tab() {
+        assert_trailing_whitespace_directory("\t");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn browse_server_path_falls_back_to_an_ancestor_with_trailing_whitespace() {
+        let root = crate::unique_test_temp_path("ecpa-browse-whitespace-ancestor");
+        let selected = root.join("workspace ");
+        fs::create_dir_all(&selected).unwrap();
+        let expected = selected.clone();
+        let result = expand_start_path(selected.join("missing.txt").to_str());
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(result.unwrap(), expected);
+    }
+
+    #[test]
+    fn browse_server_path_keeps_blank_input_as_the_default_directory() {
+        assert_eq!(expand_start_path(Some(" \t ")).unwrap(), default_start_dir().unwrap());
+    }
+
+    #[test]
+    fn browse_server_path_accepts_pasted_padding_when_no_exact_path_exists() {
+        let root = crate::unique_test_temp_path("ecpa-browse-pasted-path");
+        fs::create_dir_all(&root).unwrap();
+        let padded = format!(" \t{}\t ", root.display());
+        let result = expand_start_path(Some(&padded));
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(result.unwrap(), root);
+    }
 
     #[test]
     fn browse_server_path_lists_directories_before_files_and_filters_extensions() {
