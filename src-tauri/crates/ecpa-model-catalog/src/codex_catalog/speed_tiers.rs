@@ -3,6 +3,8 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
+pub(super) const DEFAULT_ULTRAFAST_DESCRIPTION: &str = "The fastest available responses for latency-sensitive work.";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct ServiceTier {
     id: String,
@@ -40,7 +42,7 @@ impl ServiceTier {
         let id = service_id(value.as_str()?);
         let (name, description) = match id {
             "priority" => ("Fast", "Faster responses, increased usage"),
-            "ultrafast" => ("Ultrafast", "The fastest available responses for latency-sensitive work."),
+            "ultrafast" => ("Ultrafast", DEFAULT_ULTRAFAST_DESCRIPTION),
             _ => return None,
         };
         Some(Self { id: id.into(), name: name.into(), description: description.into() })
@@ -60,12 +62,7 @@ impl SpeedTiers {
         Some(Self { services, default })
     }
 
-    pub fn is_empty(&self) -> bool { self.services.is_empty() }
-
-    pub fn intersect(&mut self, other: &Self) {
-        self.services.retain(|tier| other.services.iter().any(|candidate| candidate.id == tier.id));
-        if self.default != other.default { self.default = None; }
-    }
+    pub(super) fn is_empty(&self) -> bool { self.services.is_empty() }
 
     pub(super) fn apply(&self, model: &mut Map<String, Value>) {
         let speeds: Vec<_> = self.services.iter().map(|tier| match tier.id.as_str() {
