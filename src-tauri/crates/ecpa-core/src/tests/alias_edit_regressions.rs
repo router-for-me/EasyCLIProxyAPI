@@ -42,6 +42,19 @@ fn alias_shared_rename_keeps_the_other_mapping_and_its_rules() {
 }
 
 #[test]
+fn alias_delete_last_mapping_keeps_an_editable_empty_channel() {
+    let source = test_codex_oauth_thinking_source("gpt-test");
+    for indent in ["  ", "    "] {
+        let input = format!("oauth-model-alias:\n  codex:\n{indent}- name: gpt-test\n{indent}  alias: my-alias\n{indent}  fork: true\ndebug: true\n");
+        let entry = thinking_aliases_from_yaml(&input).unwrap().remove(0);
+        let deleted = remove_model_alias_mapping_from_yaml(&input, "my-alias", &entry).unwrap();
+        assert_eq!(json(&deleted), serde_json::json!({"oauth-model-alias": {"codex": []}, "debug": true}));
+        let recreated = add_model_alias_to_yaml(&deleted, &source, "my-alias", "", false).unwrap();
+        assert_eq!(json(&recreated), json(&input));
+    }
+}
+
+#[test]
 fn alias_shared_delete_only_removes_the_selected_mapping() {
     let entry = thinking_aliases_from_yaml(SHARED).unwrap().remove(1);
     let val = json(&remove_model_alias_mapping_from_yaml(&format!("debug: true\n{SHARED}"), "shared", &entry).unwrap());

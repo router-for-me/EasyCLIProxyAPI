@@ -900,7 +900,14 @@ pub fn replace_yaml_sequence_value(content: &str, path: &[String], value: &Value
     let original = &content[start..end];
     let trailing = &original[original.trim_end_matches(char::is_whitespace).len()..];
 
-    let serialized = if prefix.trim().is_empty() {
+    let serialized = if prefix.trim().is_empty() && value.as_sequence().is_some_and(Vec::is_empty) {
+        // Unlike block list items, a flow-style [] must be indented past its parent key.
+        let parent = content[..line_start].lines().rev().find(|line| {
+            let text = line.trim_start();
+            !text.is_empty() && !text.starts_with('#')
+        });
+        if parent.is_some_and(|line| line.starts_with(prefix)) { "  []" } else { "[]" }.to_string()
+    } else if prefix.trim().is_empty() {
         let s = serde_norway::to_string(value).map_err(|e| format!("Failed to serialize kernel configuration sequence: {e}"))?;
         s.trim_end_matches(['\r', '\n']).replace('\n', &format!("\n{prefix}"))
     } else {
