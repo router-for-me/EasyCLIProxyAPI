@@ -915,7 +915,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       setAuthFilesNavIntent((prev) => ({
         key: prev.key + 1,
         provider: undefined,
-        focusAlerts: signInAlerts.length > 0,
+        focusAlerts: false,
       }));
     }
     select(pageId);

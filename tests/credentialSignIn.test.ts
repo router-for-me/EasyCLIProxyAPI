@@ -603,6 +603,7 @@ describe('sign-in alert localization', () => {
       'authFiles.signIn.bannerTitle',
       'authFiles.signIn.bannerBody',
       'authFiles.signIn.showAccounts',
+      'authFiles.signIn.showAll',
       'authFiles.signIn.badge',
       'notifications.signIn.title',
       'notifications.signIn.body',
