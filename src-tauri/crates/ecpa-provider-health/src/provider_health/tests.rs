@@ -1,4 +1,125 @@
 use super::*;
+
+fn health_framed_text() -> &'static str {
+    r#"{"choices":[{"delta":{"content":"你好"}}]}"#
+}
+
+#[test]
+fn health_stream_frames_multiline_sse_data() {
+    for newline in ["\n", "\r\n", "\r"] {
+        let body = ["data: {", r#"data: "choices":[{"delta":{"content":"你好"}}]"#, "data: }", "", ""].join(newline);
+        let mut scanner = SseStreamScanner::new("openai-chat");
+        scanner.push(body.as_bytes()).unwrap();
+        scanner.finish();
+        assert!(scanner.state.has_text, "line ending {newline:?}");
+    }
+}
+
+#[test]
+fn health_stream_frames_carriage_return_lines() {
+    let body = format!("event: message\rdata: {}\r\r", health_framed_text());
+    let mut scanner = SseStreamScanner::new("openai-chat");
+    scanner.push(body.as_bytes()).unwrap();
+    assert!(scanner.state.has_text);
+}
+
+#[test]
+fn health_stream_frames_bom_prefixed_sse() {
+    let body = format!("\u{feff}data: {}\n\n", health_framed_text());
+    let mut scanner = SseStreamScanner::new("openai-chat");
+    scanner.push(body.as_bytes()).unwrap();
+    assert!(scanner.state.has_text);
+}
+
+#[test]
+fn health_stream_frames_json_text_sequences() {
+    for text in [health_framed_text().to_string(), serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(health_framed_text()).unwrap()).unwrap()] {
+        let body = format!("\u{1e}{{\"choices\":[]}}\n\u{1e}{text}\n");
+        let mut scanner = SseStreamScanner::new("openai-chat");
+        scanner.push(body.as_bytes()).unwrap();
+        scanner.finish();
+        assert!(scanner.state.has_text, "record {text}");
+    }
+}
+
+#[test]
+fn health_stream_frames_multiline_errors() {
+    let mut scanner = SseStreamScanner::new("openai-chat");
+    scanner.push(b"data: {\"error\":\ndata: {\"message\":\"denied\"}}\n\n").unwrap();
+    assert!(scanner.state.error.as_deref().is_some_and(|error| error.contains("denied")));
+}
+
+#[test]
+fn health_stream_frames_all_byte_boundaries() {
+    let bodies = [
+        format!("data: {{\n{}\ndata: }}\n\n", r#"data: "choices":[{"delta":{"content":"你好"}}]"#),
+        format!("\u{feff}data: {}\r\n\r\n", health_framed_text()),
+        format!("event: message\rdata: {}\r\r", health_framed_text()),
+        format!("\u{1e}{}\n", health_framed_text()),
+    ];
+    for body in bodies {
+        let mut scanner = SseStreamScanner::new("openai-chat");
+        for byte in body.as_bytes() { scanner.push(std::slice::from_ref(byte)).unwrap(); }
+        scanner.finish();
+        assert!(scanner.state.has_text, "stream {body:?}");
+    }
+}
+
+#[test]
+fn health_stream_frames_preserves_unterminated_token_preview() {
+    let mut scanner = SseStreamScanner::new("openai-chat");
+    scanner.push(format!("data: {}", health_framed_text()).as_bytes()).unwrap();
+    assert!(scanner.state.has_text);
+}
+
+#[test]
+fn health_stream_frames_resets_data_at_event_boundaries() {
+    let mut scanner = SseStreamScanner::new("openai-chat");
+    scanner.push(b"data: {\"choices\":\n\ndata: [{\"delta\":{\"content\":\"wrong\"}}]}\n\n").unwrap();
+    assert!(!scanner.state.has_text);
+}
+
+#[test]
+fn health_stream_frames_enforces_existing_size_limit() {
+    let mut scanner = SseStreamScanner::new("openai-chat");
+    assert!(scanner.push(&vec![b'x'; MAX_PROVIDER_HEALTH_STREAM_BYTES + 1]).is_err());
+}
+
+#[tokio::test]
+async fn health_probe_framing_works_through_http_response() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (content_type, body) in [
+        ("text/event-stream", format!("data: {{\ndata: \"choices\":[{{\"delta\":{{\"content\":\"hello\"}}}}]\ndata: }}\n\n")),
+        ("text/event-stream", format!("event: message\rdata: {}\r\r", health_framed_text())),
+        ("application/json-seq", format!("\u{1e}{}\n", health_framed_text())),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/probe", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            loop {
+                let mut chunk = [0; 4096];
+                let count = socket.read(&mut chunk).await.unwrap();
+                assert!(count > 0, "request closed before its body");
+                request.extend_from_slice(&chunk[..count]);
+                if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                    if request.len() >= end + 4 + 2 { break; }
+                }
+            }
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let result = execute_health_probe(None, reqwest::Client::builder().no_proxy().build().unwrap(), ProviderHealthProbeRequest {
+            url, header: HashMap::new(), data: "{}".into(), protocol: "openai-chat".into(),
+            source_provider: None, proxy_url: None, timeout_ms: Some(1000), model: "fixture".into(),
+            source: String::new(), auth_index: String::new(), probe_group: None,
+        }).await;
+        server.await.unwrap();
+        let response = result.unwrap_or_else(|error| panic!("{content_type}: {error}"));
+        assert!(response.first_token_latency_ms.is_some());
+    }
+}
 use ecpa_core::GuiApiKeyEntry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
