@@ -20,6 +20,7 @@ import { useRuntimeCapabilities } from "../services/platform";
 import { waitForPluginInstall, waitForPluginToggle, type PluginActionStatus } from "../services/pluginPolling";
 import { filterInstalledStorePlugins, refreshPluginReleaseVersions } from "../services/pluginReleaseVersions";
 import { buildPluginResourceRoute, collectPluginResourceEntries, getPluginRepositorySlug, getPluginTitle, notifyPluginResourcesChanged, type PluginResourceEntry } from "../services/pluginResources";
+import { pluginStoreTabEntries } from "../services/pluginStoreDedupe";
 import { getPluginStatus, isPluginInstalled } from "../services/pluginStatus";
 import {
   getPluginStoreLocalizedDescription, getPluginSupport, pluginsApi, pluginStoreApi,
@@ -275,9 +276,10 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, in
   const openResource = (e: PluginResourceEntry) => window.dispatchEvent(new CustomEvent("app:navigate", { detail: buildPluginResourceRoute(e.pluginID, e.menuIndex) }));
   const matches = (vals: (string | undefined)[]) => vals.join(" ").toLowerCase().includes(search.trim().toLowerCase());
   const plugins = (data?.plugins ?? []).filter(p => matches([p.id, p.metadata?.name, p.metadata?.author]));
-  const storeAllTags = useMemo(() => Array.from(new Set((store?.plugins ?? []).flatMap(e => e.tags).filter(Boolean))), [store]);
+  const storeTabEntries = useMemo(() => pluginStoreTabEntries(store?.plugins ?? []), [store]);
+  const storeAllTags = useMemo(() => Array.from(new Set(storeTabEntries.flatMap(e => e.tags).filter(Boolean))), [storeTabEntries]);
   const { selectedTags: storeTags, toggleTag: toggleStoreTag, clearTags: clearStoreTags } = useTagSelection(storeAllTags);
-  const storePlugins = (store?.plugins ?? []).filter(p =>
+  const storePlugins = storeTabEntries.filter(p =>
     matches([p.id, p.name, p.description, getPluginStoreLocalizedDescription(p, locale), p.author, ...p.tags])
     && (filter === "all" || (filter === "installed" && p.installed) || (filter === "updates" && p.updateAvailable))
     && (!storeTags.length || storeTags.some(tag => p.tags.includes(tag))));
