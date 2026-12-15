@@ -48,6 +48,10 @@ test('masks longer overlapping identities before shorter prefixes', () => {
   ).toBe('codex-al***@e***.com.json');
 });
 
+test('masks identities whose lowercase form expands into multiple characters', () => {
+  expect(maskSensitiveText('İstanbulProject', ['İstanbulProject'])).toBe('İs***ct');
+});
+
 test('does not interpret $ replacement sequences inside masked identities', () => {
   expect(maskSensitiveText('Account: $&dev@example.com', ['$&dev@example.com']))
     .toBe('Account: $&***@e***.com');

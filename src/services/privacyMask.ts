@@ -49,11 +49,14 @@ export function maskSensitiveText(text: string, identities: readonly string[] = 
   if (entries.length > 0) {
     entries.sort((a, b) => b.variant.length - a.variant.length);
     const replacements = new Map<string, string>();
+    const variants = new Set<string>();
     for (const { variant, replacement } of entries) {
+      // Keep original spellings for the regex: lowercasing can expand characters like İ.
+      variants.add(variant);
       const key = variant.toLowerCase();
       if (!replacements.has(key)) replacements.set(key, replacement);
     }
-    const pattern = new RegExp([...replacements.keys()].map(escapeRegExp).join('|'), 'gi');
+    const pattern = new RegExp([...variants].map(escapeRegExp).join('|'), 'gi');
     masked = masked.replace(pattern, (match) => replacements.get(match.toLowerCase()) ?? MASK);
   }
   return masked.replace(URL_USERINFO_PATTERN, `$1${MASK}@`).replace(EMAIL_PATTERN, maskEmail);
