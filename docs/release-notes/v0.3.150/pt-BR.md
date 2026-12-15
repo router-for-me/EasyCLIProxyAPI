@@ -1,0 +1,14 @@
+- Se você tiver dúvidas, sugestões ou encontrar algum problema no software, envie seu feedback pelo [GitHub Issues](https://github.com/router-for-me/EasyCLIProxyAPI/issues) ou pelo [Discord](https://discord.gg/PxvX4D9kgs) e responderemos o mais rápido possível.
+
+## Correções
+
+- **Corrigida a perda de associação de projetos e projetos ausentes na barra lateral do modo API após sincronizar sessões do Codex**: a sincronização de sessões históricas agora lê os mapeamentos de projetos migrados nas configurações SQLite da nova versão desktop do Codex para manter a associação a projetos locais e restaura projetos locais e remotos compartilhados na ordem da barra lateral do modo API sem alterar preferências de outras contas.
+- **Corrigido o piscar da janela de console durante sondagens de CLI em segundo plano no Windows desktop**: no Windows desktop, a inicialização do app e o monitoramento de arquivos de configuração não disparam mais sondagens de CLI de agentes imediatamente em segundo plano; o cache é limpo e recarregado sob demanda ao abrir «Configuração de agentes».
+- **Corrigido o mascaramento do Modo de Privacidade para identificadores sobrepostos, caracteres especiais e texto Unicode**: identificadores de conta que se contêm agora são substituídos do mais longo para o mais curto em uma única passagem, evitando que substrings curtas quebrem o mascaramento; caracteres `$` literais deixam de ser expandidos como tokens de substituição e a grafia Unicode original é preservada na correspondência.
+- Corrigida a sincronização de troca de conta do Codex para o WSL para remover o `openai_base_url` gerenciado e restaurar automaticamente o `config.toml` original se a gravação do arquivo de autenticação falhar.
+
+## Melhorias
+
+- **Maior confiabilidade e praticidade na sincronização do histórico de sessões do Codex**: os arquivos de sessão agora são reescritos linha por linha em streaming e em paralelo com verificação de releitura antes de publicar; antes de sincronizar, há um diálogo de confirmação que valida o provedor de destino e, ao concluir, uma verificação independente de todos os arquivos e registros SQLite destaca itens pendentes ou bloqueados. A barra de ações do Codex em «Configuração de agentes» (ao usar o diretório de configuração padrão) também ganhou o atalho «Sincronizar sessões do histórico» (recomenda-se fechar o Codex antes de sincronizar).
+- **Unificada a identidade do provedor do Codex entre o modo de chave de API e o CPA OAuth**: ambos os modos usam `cpa-gui` por padrão, com o modo de chave de API definindo também `openai_base_url` para manter compatibilidade com sessões antigas `openai`; o seletor de identidade do provedor agora aparece apenas no modo CPA OAuth.
+- Simplificados os rótulos dos botões de atualização de cota nas páginas «Gerenciamento de cotas» e «Arquivos de autenticação» quando há filtros ativos, mantendo a barra de ferramentas concisa.
