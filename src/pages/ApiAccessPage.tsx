@@ -12,7 +12,7 @@ import metaIcon from '../assets/icons/meta.svg';
 import openaiIcon from '../assets/icons/openai-light.svg';
 import vertexIcon from '../assets/icons/vertex.svg';
 import zaiIcon from '../assets/icons/zai.svg';
-import { FloatingNotice, MessageNotice, useAppNotice } from '../appNotice';
+import { FloatingNotice, InlineNotice, MessageNotice, useAppNotice } from '../appNotice';
 import { Button } from '../components/Button';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { Dialog } from '../components/Dialog';
@@ -1170,8 +1170,14 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
       <div className="provider-health-overview">
         <p>{t('apiAccess.health.warning')}</p>
         <span>{t('apiAccess.health.summary', { checked: summary.checked, total: models.length, healthy: summary.healthy, failed: summary.failed })}{summary.exhausted ? ` · ${t('apiAccess.health.budgetSummary', { count: summary.exhausted })}` : ''}</span>
-        {modelError ? <MessageNotice message={t('apiAccess.health.modelLoadFailed', { error: modelError })} onDismiss={() => setModelError('')} /> : modelLoading ? <small>{t('apiAccess.health.loadingModels')}</small> : null}
+        {modelLoading ? <small>{t('apiAccess.health.loadingModels')}</small> : null}
       </div>
+      {modelError ? (
+        <InlineNotice
+          notice={{ owner: 'provider-health', tone: 'error', message: t('apiAccess.health.modelLoadFailed', { error: modelError }) }}
+          onDismiss={() => setModelError('')}
+        />
+      ) : null}
       <div className="model-discovery-list provider-health-model-list">
         {modelLoading && !models.length ? (
           <div className="model-discovery-message"><LoaderCircle size={20} className="spin" /><strong>{t('apiAccess.health.loadingModels')}</strong></div>

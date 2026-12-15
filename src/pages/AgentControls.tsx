@@ -116,12 +116,9 @@ export const AgentConnectBlockNotice = memo(function AgentConnectBlockNotice({
 }) {
   const { t } = useI18n();
   if (!reason || isTransientConnectBlockReason(reason)) return null;
-  const shownModels = models.slice(0, 5);
-  const extraModels = models.length - shownModels.length;
-  const modelList = (reason === 'noModels' || reason === 'modelSelectionGone' || reason === 'mappingIncomplete') && models.length > 0
-    ? [t('agents.model.count', { count: models.length }), shownModels.join(', '),
-      extraModels > 0 ? t('agents.connectBlock.moreModels', { count: extraModels }) : ''].filter(Boolean).join(' ').trim()
-    : '';
+  const showModels = (reason === 'noModels' || reason === 'modelSelectionGone' || reason === 'mappingIncomplete') && models.length > 0;
+  const shownModels = showModels ? models.slice(0, 5) : [];
+  const extraModels = showModels ? models.length - shownModels.length : 0;
   const actionSpecs: Array<[string, boolean, string, () => void]> = [
     ['template', reason === 'configInvalid' && Boolean(canTemplate && onTemplate), 'agents.modify.default', onTemplate!],
     ['management', (reason === 'configInvalid' || reason === 'clientUnavailable') && Boolean(onOpenManagement), 'agents.executablePath.openManagement', onOpenManagement!],
@@ -135,8 +132,18 @@ export const AgentConnectBlockNotice = memo(function AgentConnectBlockNotice({
   return (
     <Notice id={id} tone="warn" variant="box" className="agent-connect-block"
       action={actions.length ? <div className="agent-connect-block-actions">{actions}</div> : undefined}>
-      <span>{connectBlockNoticeText(reason, t)}</span>
-      {modelList ? <span className="agent-connect-block-models">{modelList}</span> : null}
+      <span className="agent-connect-block-message">{connectBlockNoticeText(reason, t)}</span>
+      {showModels ? (
+        <div className="agent-connect-block-models">
+          <span className="agent-connect-block-model-count">{t('agents.model.count', { count: models.length })}</span>
+          {shownModels.map((model) => (
+            <code key={model} className="agent-connect-block-model-chip" title={model}>{model}</code>
+          ))}
+          {extraModels > 0 ? (
+            <span className="agent-connect-block-model-more">{t('agents.connectBlock.moreModels', { count: extraModels })}</span>
+          ) : null}
+        </div>
+      ) : null}
     </Notice>
   );
 });

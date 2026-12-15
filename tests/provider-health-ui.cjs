@@ -88,6 +88,37 @@ const path = require('node:path');
     assert.equal(await health.locator('.provider-health-pill.checking').count(), 0);
     await health.locator('.provider-health-actions .secondary-button').click();
     await health.waitFor({ state: 'detached' });
+    // A failed refresh must still allow checking configured models and closing the dialog.
+    await page.evaluate(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, args, options) => {
+        if (command === 'management_request' && args.request.path === '/requests/api-call') {
+          throw new Error('Management API error (502): request failed');
+        }
+        if (command === 'provider_health_probe') throw new Error('Health check request failed');
+        return invoke(command, args, options);
+      };
+    });
+    // Offscreen rows in a long list must not cause the error notice to cover the footer.
+    await page.setViewportSize({ width: 520, height: 650 });
+    await page.locator('.provider-health-button').click();
+    await health.getByText(/Management API error .*502/).waitFor();
+    await health.locator('.provider-health-actions .secondary-button').click();
+    await health.waitFor({ state: 'detached' });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('.provider-category-panel button').filter({ hasText: 'Claude' }).first().click();
+    for (const close of ['footer', 'header', 'escape']) {
+      await page.locator('.provider-health-button').click();
+      await health.getByText(/Management API error .*502/).waitFor();
+      await all.click();
+      await health.locator('.provider-health-pill.error').waitFor();
+      assert.equal(await rows.count(), 1);
+      if (close === 'escape') await page.keyboard.press('Escape');
+      else await health.locator(close === 'footer' ? '.provider-health-actions .secondary-button' : '.model-discovery-header button').click();
+      await health.waitFor({ state: 'detached' });
+      assert.equal(await page.getByText(/Management API error .*502/).count(), 0);
+    }
     assert.deepEqual(errors, []);
     console.log('PASS: #780 Gemini batch search, retry, close and cancellation.');
   } finally {
