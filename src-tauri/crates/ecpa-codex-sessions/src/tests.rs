@@ -29,7 +29,8 @@ impl TestCodexHome {
     pub(crate) fn path(&self, rel: &str) -> PathBuf { self.root.join(rel) }
 
     pub(crate) fn write(&self, rel: &str, data: impl AsRef<[u8]>) -> PathBuf {
-        let p = self.root.join(rel);
+        // Match the native separators returned by directory enumeration.
+        let p = self.root.join(Path::new(rel).components().collect::<PathBuf>());
         if let Some(parent) = p.parent() { fs::create_dir_all(parent).unwrap(); }
         fs::write(&p, data).unwrap();
         p
@@ -730,6 +731,39 @@ fn provider_repair_heals_shrunk_projection_and_protects_history_base_ancestors()
         ),
         head_text.len() as i64
     );
+}
+
+#[test]
+fn provider_repair_restores_explicit_local_projects_across_switches() {
+    let h = TestCodexHome::new("repair-projects");
+    let local = json!({"projectKind":"local", "projectId":"legacy"});
+    h.write(".codex-global-state.json", json!({
+        "app-server-project-id-by-legacy-project-id-by-host": {
+            (format!("local:{}", h.root.display())): {"legacy":"new", "deleted":"gone"},
+            "local:other": {"legacy":"other"}
+        },
+        "thread-project-assignments": {
+            "root":local, "keep":local, "free":local,
+            "remote":{"projectKind":"remote", "projectId":"legacy"},
+            "deleted":{"projectKind":"local", "projectId":"deleted"}
+        },
+        "projectless-thread-ids":["free"]
+    }).to_string());
+    h.exec("state_5.sqlite", "CREATE TABLE projects(id TEXT PRIMARY KEY);
+        INSERT INTO projects VALUES ('new'), ('other');
+        CREATE TABLE threads(id TEXT PRIMARY KEY, model_provider TEXT DEFAULT 'cpa-gui', project_id TEXT);
+        INSERT INTO threads(id,project_id) VALUES ('root',NULL), ('keep','other'), ('free',NULL), ('remote',NULL), ('deleted',NULL);");
+    h.exec("sqlite/codex.db", "CREATE TABLE local_thread_catalog(host_id TEXT, thread_id TEXT, model_provider TEXT, project_id TEXT);
+        INSERT INTO local_thread_catalog VALUES ('local','root','cpa-gui',NULL), ('ssh:box','root','openai',NULL), ('local','keep','cpa-gui','other');");
+    for provider in ["cpa-gui", "openai", "cpa-gui"] {
+        repair_codex_session_metadata_from_home(&h.root, provider, |_| {}).unwrap();
+        for (db, table, id) in [("state_5.sqlite", "threads", "id"), ("sqlite/codex.db", "local_thread_catalog", "thread_id")] {
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE project_id IS NOT NULL");
+            assert_eq!(h.query::<i64>(db, &sql, [], |r| r.get(0)), 2);
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE model_provider=?1 AND (({id}='root' AND project_id='new') OR ({id}='keep' AND project_id='other'))");
+            assert_eq!(h.query::<i64>(db, &sql, [provider], |r| r.get(0)), 2);
+        }
+    }
 }
 
 #[test]

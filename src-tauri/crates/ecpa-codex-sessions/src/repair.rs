@@ -926,8 +926,37 @@ fn collect_non_root_and_attached_thread_ids(
     (ids, attached_ids, warnings)
 }
 
+// Legacy sidebar IDs are not app-server project IDs. Only trust explicit
+// assignments with a migration entry for this home, never a cwd match.
+fn local_project_assignments(
+    home: &Path,
+    state: Option<&Map<String, Value>>,
+    projectless: &HashSet<String>,
+) -> HashMap<String, String> {
+    let Some(state) = state else { return HashMap::new() };
+    let home = normalize_workspace_path(&home.to_string_lossy());
+    let mappings = state.get("app-server-project-id-by-legacy-project-id-by-host")
+        .and_then(Value::as_object)
+        .and_then(|hosts| hosts.iter().find_map(|(host, ids)| {
+            let path = normalize_workspace_path(host.strip_prefix("local:")?)?;
+            let home = home.as_deref()?;
+            (path == home || (cfg!(windows) && path.eq_ignore_ascii_case(home)))
+                .then(|| ids.as_object()).flatten()
+        }));
+    let Some(mappings) = mappings else { return HashMap::new() };
+    state.get("thread-project-assignments").and_then(Value::as_object)
+        .into_iter().flatten().filter_map(|(id, assignment)| {
+            if projectless.contains(id) || assignment.get("projectKind")?.as_str()? != "local" {
+                return None;
+            }
+            let project = mappings.get(assignment.get("projectId")?.as_str()?)?.as_str()?;
+            (!project.is_empty()).then(|| (id.clone(), project.to_string()))
+        }).collect()
+}
+
 fn collect_catalog_thread_records(
     paths: &[PathBuf],
+    assignments: &HashMap<String, String>,
     non_root_ids: &mut HashSet<String>,
     attached_ids: &HashSet<String>,
 ) -> HashMap<String, CatalogThreadRecord> {
@@ -959,6 +988,13 @@ fn collect_catalog_thread_records(
         let git_branch = sqlite_text_expr(&cols, "git_branch", "NULL");
         let thread_source = sqlite_text_expr(&cols, "thread_source", "NULL");
         let project_id = sqlite_text_expr(&cols, "project_id", "NULL");
+        let projects = if cols.contains("project_id") && !assignments.is_empty() {
+            conn.prepare("SELECT id FROM projects").and_then(|mut stmt| {
+                stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<HashSet<_>>>()
+            }).unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
         let archived = if cols.contains("archived") {
             "COALESCE(archived, 0)"
         } else {
@@ -1015,6 +1051,9 @@ fn collect_catalog_thread_records(
             {
                 non_root_ids.insert(record.id.clone());
                 continue;
+            }
+            if record.backfill_eligible && record.project_id.as_deref().unwrap_or_default().is_empty() {
+                record.project_id = assignments.get(&record.id).filter(|id| projects.contains(*id)).cloned();
             }
             match records.entry(record.id.clone()) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
@@ -1343,6 +1382,17 @@ fn run_sqlite_repairs_on(
         }
     }
 
+    if cols.contains("id") && cols.contains("project_id") && table_columns(conn, "projects")?.contains("id") {
+        let sql = repair_sql(dry_run, "threads", "project_id = ?1",
+            "id = ?2 AND COALESCE(project_id, '') = '' AND EXISTS (SELECT 1 FROM projects WHERE id = ?1)");
+        let mut stmt = conn.prepare(&sql).map_err(|e| format!("Failed to prepare thread project repair: {e}"))?;
+        for record in catalog_records.values().filter(|r| r.backfill_eligible) {
+            if let Some(project) = record.project_id.as_deref().filter(|id| !id.is_empty()) {
+                total += stmt_step(&mut stmt, dry_run, (project, &record.id), "restore thread project")?;
+            }
+        }
+    }
+
     // 2. Reconcile `local_thread_catalog` (scoped strictly to local host entries).
     if catalog_cols.contains("model_provider")
         && catalog_cols.contains("host_id")
@@ -1411,6 +1461,17 @@ fn run_sqlite_repairs_on(
                 (target_provider, host_id.as_str()),
                 "update session catalog provider",
             )?;
+
+            if has_thread_id && catalog_cols.contains("project_id") {
+                let sql = repair_sql(dry_run, "local_thread_catalog", "project_id = ?1",
+                    "host_id = ?2 AND thread_id = ?3 AND COALESCE(project_id, '') = ''");
+                let mut stmt = conn.prepare(&sql).map_err(|e| format!("Failed to prepare catalog project repair: {e}"))?;
+                for record in catalog_records.values().filter(|r| r.backfill_eligible) {
+                    if let Some(project) = record.project_id.as_deref().filter(|id| !id.is_empty()) {
+                        catalog_changed += stmt_step(&mut stmt, dry_run, (project, host_id, &record.id), "restore catalog project")?;
+                    }
+                }
+            }
 
             // 2c. Normalize Windows verbatim cwd paths in local catalog.
             if has_cwd && has_thread_id {
@@ -2714,7 +2775,8 @@ pub(crate) fn sync_history_from_home(
     let (mut non_root_ids, attached_ids, non_root_warnings) =
         collect_non_root_and_attached_thread_ids(&database_paths, &rollout_subagents);
     warnings.extend(non_root_warnings);
-    let catalog_records = collect_catalog_thread_records(&database_paths, &mut non_root_ids, &attached_ids);
+    let assignments = local_project_assignments(codex_home, global_state_obj.as_ref(), &projectless);
+    let catalog_records = collect_catalog_thread_records(&database_paths, &assignments, &mut non_root_ids, &attached_ids);
 
     let empty_skipped = HashSet::new();
     let (sqlite_updates_needed, count_warnings) = run_sqlite_repairs(
