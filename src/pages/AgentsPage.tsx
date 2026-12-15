@@ -1264,7 +1264,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
             <Tabs className="agent-subpage-tabs secondary-page-tabs" aria-label={t('agents.tabs.label')} value={activeSubpage} onChange={setActiveSubpage} disabled={busy}
               items={availableSubpages.map((sp) => ({ value: sp.id, id: `agent-subpage-tab-${sp.id}`, panelId: `agent-subpage-panel-${sp.id}`, label: t(sp.labelKey) }))} />
           ) : null}
-          {connectBlockNotice}
+          {activeSubpage !== 'sessions' ? connectBlockNotice : null}
           <div className="agent-config-scroll-region">
             {embedded && selected === 'vscode-copilot' && activeSubpage === 'core' && activeStatus ? (
               <CopilotPluginStatus installed={activeStatus.pluginInstalled} version={activeStatus.pluginVersion} />
@@ -1449,14 +1449,14 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
 
             {activeSubpage === 'management' ? (
               <div id="agent-subpage-panel-management" role="tabpanel" aria-labelledby="agent-subpage-tab-management">
-                <div className="agent-management-sections" style={{ marginBottom: '16px' }}>
+                <div className="agent-management-sections agent-management-api-key-section">
                   <section className="agent-management-row">
                     <div>
                       <h3>{t('agents.apiKey.title')}</h3>
                       <p>{coreApiKeys.length > 1 ? t('agents.apiKey.hintMultiple', { count: coreApiKeys.length }) : t('agents.apiKey.hint')}</p>
                     </div>
-                    <div className="agent-management-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <div style={{ minWidth: '220px' }}>
+                    <div className="agent-management-actions agent-management-api-key-actions">
+                      <div className="agent-management-api-key-select">
                         <Select value={effectiveSelectedApiKey} disabled={busy || !canConfigureActiveClient} onChange={(e) => selectApiKey(e.currentTarget.value)}>
                           {coreApiKeys.map((entry, i) => {
                             const suffix = i === 0 ? ` · ${t('agents.apiKey.default')}` : '';
@@ -1468,8 +1468,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                           {coreApiKeys.length === 0 && !configuredApiKey ? <option value="">{t('agents.apiKey.defaultUnset')}</option> : null}
                         </Select>
                       </div>
-                      <button type="button" className="primary-button" onClick={applySelectedConfiguration} disabled={connectApplyDisabled}
-                        style={{ height: '36px', padding: '0 14px', whiteSpace: 'nowrap' }}
+                      <button type="button" className="primary-button compact-button" onClick={applySelectedConfiguration} disabled={connectApplyDisabled}
                         title={connectApplyDisabled ? shownBlockReasonText || undefined : undefined}
                         aria-describedby={shownBlockVisible ? connectBlockNoticeId : undefined}>
                         {['apply', 'install-pi', 'repair-pi'].includes(busyAction ?? '') ? <LoaderCircle size={15} className="spin" /> : null}{configurationActionLabel}

@@ -23,6 +23,21 @@ describe('agent disconnect controls and UI polish', () => {
     expect(html).not.toContain('notice-text');
     expect(html).toContain('secondary-button compact-button');
     expect(html).not.toContain('link-button');
+
+    const withModelsHtml = renderToStaticMarkup(
+      <I18nProvider>
+        <AgentConnectBlockNotice
+          reason="modelSelectionGone"
+          models={['OAuth/gpt-6.1-sol', 'OAuth/gpt-6-astra', 'OAuth/gpt-6-sol', 'OAuth/gpt-6-luna', 'OAuth/gpt-5.6-sol', 'OAuth/gpt-5.4']}
+          onRefreshModels={() => {}}
+        />
+      </I18nProvider>,
+    );
+    expect(withModelsHtml).toContain('agent-connect-block-model-count');
+    expect(withModelsHtml).toContain('agent-connect-block-model-chip');
+    expect(withModelsHtml).toContain('OAuth/gpt-6.1-sol');
+    expect(withModelsHtml).toContain('agent-connect-block-model-more');
+    expect(withModelsHtml).not.toContain('OAuth/gpt-5.4');
   });
 
   it('shows an explicit disconnect action in configuration management for Codex and non-Codex clients', () => {
@@ -138,11 +153,14 @@ describe('agent disconnect controls and UI polish', () => {
   it('restores the green installed indicator and removes the phantom save-bar spacer', () => {
     const stylesCss = readFileSync(join(rootDir, 'src/styles.css'), 'utf8');
     const featureCss = readFileSync(join(rootDir, 'src/styles/feature-pages.css'), 'utf8');
+    const agentsCss = readFileSync(join(rootDir, 'src/styles/agents-page.css'), 'utf8');
     const agentsTsx = readFileSync(join(rootDir, 'src/pages/AgentsPage.tsx'), 'utf8');
 
     expect(stylesCss).toMatch(/\.agent-installed-indicator\s*\{[^}]*background:\s*var\(--color-success\)/);
     expect(featureCss).not.toContain('.agent-connect-block-slot');
     expect(agentsTsx).not.toContain('agent-connect-block-slot');
     expect(agentsTsx).not.toContain("selected !== 'codex' && connectionState === 'needs-update'");
+    expect(agentsCss).toMatch(/\.agent-connect-block\s*\{[^}]*flex:\s*none;/);
+    expect(agentsCss).toMatch(/\.agent-config-scroll-region\s*\{[^}]*flex:\s*1\s+1\s+0;/);
   });
 });
