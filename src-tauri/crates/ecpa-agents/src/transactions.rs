@@ -610,6 +610,19 @@ fn validate_unmanaged_preserved(
         "stepcode" => return validate_stepcode_unmanaged(path, before, after),
         _ => {}
     }
+    // The API-key transaction owns the built-in endpoint only while it exactly
+    // matches the managed local or selected remote route.
+    let api_history_route = client == "codex"
+        && after.get("model_provider").and_then(Value::as_str) == Some("openai")
+        && after.pointer(&format!("/model_providers/{MANAGED_AGENT_PROVIDER_ID}")).is_some_and(|p| {
+            p.get("requires_openai_auth").and_then(Value::as_bool) != Some(true)
+                && p.get("name").and_then(Value::as_str).is_some_and(is_codex_managed_provider_name)
+                && p.get("base_url") == after.get("openai_base_url")
+                && p.get("base_url").and_then(Value::as_str).is_some_and(|url| {
+                    remote_cpa::AGENT_ORIGIN.try_with(|origin| url.strip_suffix("/v1") == Some(origin.as_str()))
+                        .unwrap_or_else(|_| is_managed_agent_base_url(url))
+                })
+        });
     let project = |val: &Value| -> Result<Value, String> {
         let mut value = val.clone();
         if client == "codex" && path.file_name().and_then(|v| v.to_str()) == Some("config.toml") {
@@ -618,7 +631,7 @@ fn validate_unmanaged_preserved(
                 let parsed = parse(path, Some(&settings.to_string()))?;
                 if let (Some(root), Some(sel)) = (value.as_object_mut(), parsed.as_object()) { root.extend(sel.clone()); }
             }
-            if codex_uses_openai_proxy(&doc) {
+            if api_history_route || codex_uses_openai_proxy(&doc) {
                 if let Some(root) = value.as_object_mut() { root.remove("openai_base_url"); }
             }
         }

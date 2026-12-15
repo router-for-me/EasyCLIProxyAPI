@@ -142,9 +142,17 @@ pub(crate) fn open_rollout_reader(path: &Path) -> io::Result<(Box<dyn Read>, boo
 pub(crate) fn stream_rollout_lines(
     path: &Path,
     err_ctx: &str,
-    mut on_line: impl FnMut(&[u8]) -> Result<(), String>,
+    on_line: impl FnMut(&[u8]) -> Result<(), String>,
 ) -> Result<(bool, u64), String> {
     let (reader, compressed) = open_rollout_reader(path).map_err(|e| format!("{err_ctx}: {e}"))?;
+    Ok((compressed, stream_reader_lines(reader, err_ctx, on_line)?))
+}
+
+pub(crate) fn stream_reader_lines(
+    reader: impl Read,
+    err_ctx: &str,
+    mut on_line: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u64, String> {
     let mut buffered = BufReader::with_capacity(BUF_READ_CAP, reader);
     let mut buf = Vec::with_capacity(4096);
     let mut total_bytes = 0u64;
@@ -164,7 +172,7 @@ pub(crate) fn stream_rollout_lines(
         }
         on_line(&buf)?;
     }
-    Ok((compressed, total_bytes))
+    Ok(total_bytes)
 }
 
 pub(crate) fn decode_rollout_bytes(

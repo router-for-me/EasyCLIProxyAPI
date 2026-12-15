@@ -170,13 +170,29 @@ pub(crate) mod wsl {
         Ok(format!("Synced to WSL: {}", dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join(", ")))
     }
     pub(crate) fn sync_codex_to_dir(rec: &AccountRecord, codex_dir: &Path) -> Result<(), String> {
-        write_codex_auth_json(codex_dir, rec, false)?;
         let cfg = codex_dir.join("config.toml");
-        if let Some(mut doc) = fs::read_to_string(&cfg).ok().and_then(|r| r.parse::<toml_edit::DocumentMut>().ok()) {
-            if doc.get("model_provider").and_then(toml_edit::Item::as_str) == Some(ecpa_core::MANAGED_AGENT_PROVIDER_ID) {
+        let mut previous = None;
+        if cfg.try_exists().map_err(|e| e.to_string())? {
+            let raw = fs::read_to_string(&cfg).map_err(|e| e.to_string())?;
+            let mut doc = raw.parse::<toml_edit::DocumentMut>().map_err(|_| "Invalid WSL Codex config.toml")?;
+            let id = ecpa_core::MANAGED_AGENT_PROVIDER_ID;
+            let selected = doc.get("model_provider").and_then(toml_edit::Item::as_str);
+            let managed_endpoint = doc.get("model_providers").and_then(|p| p.get(id)).is_some_and(|p| {
+                matches!(p.get("name").and_then(toml_edit::Item::as_str), Some("EasyCLIProxyAPI" | "OpenAI"))
+                    && p.get("base_url").and_then(toml_edit::Item::as_str).is_some_and(|url| {
+                        doc.get("openai_base_url").and_then(toml_edit::Item::as_str) == Some(url)
+                    })
+            });
+            if selected == Some(id) || (selected == Some("openai") && managed_endpoint) {
                 doc.remove("model_provider");
+                if managed_endpoint { doc.remove("openai_base_url"); }
                 write_atomic_secure(&cfg, doc.to_string().as_bytes())?;
+                previous = Some(raw);
             }
+        }
+        if let Err(err) = write_codex_auth_json(codex_dir, rec, false) {
+            if let Some(raw) = previous { write_atomic_secure(&cfg, raw.as_bytes())?; }
+            return Err(err);
         }
         Ok(())
     }

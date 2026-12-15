@@ -1142,6 +1142,7 @@ pub(crate) fn inspect_agent_managed_config_from_parsed(
                 }
             };
             let configured = jstr(root, "model_provider") == Some(pid)
+                && (oauth || pid == "openai")
                 && jstr(root, "model_catalog_json") == Some(CODEX_MODEL_CATALOG_FILE)
                 && prov.is_some_and(|p| {
                     p.get("name").and_then(Value::as_str).is_some_and(is_codex_managed_provider_name)

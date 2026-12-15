@@ -122,19 +122,32 @@ pub(crate) fn codex_openai_proxy_enabled(home: &Path) -> Result<bool, String> {
     Ok(codex_uses_openai_proxy(&read_codex_doc(home)?))
 }
 
+// A user may edit or remove the endpoint after applying the configuration.
+// Keep the original login snapshot, but don't undo that edit on close.
+fn recorded_openai_identity(doc: &DocumentMut, state: &NativeOAuthState) -> bool {
+    !native_selected(doc, state) && state.original_openai_override.is_some()
+        && toml_str(doc.as_table(), "model_provider") == Some("openai")
+        && toml_str(doc.as_table(), "model_catalog_json") == Some(CODEX_MODEL_CATALOG_FILE)
+        && codex_provider_table(doc).is_some_and(|p| toml_str(p, "name").is_some_and(is_codex_managed_provider_name))
+}
+
 fn restore_cpa_provider_identity(doc: &mut DocumentMut, state: &mut NativeOAuthState) -> Result<(), String> {
     let drifted = toml_str(doc.as_table(), "model_provider") == Some("openai") && toml_str(doc.as_table(), "openai_base_url").is_some_and(is_managed_agent_base_url);
-    if !codex_uses_openai_proxy(doc) && !drifted { return Ok(()); }
-    let saved = parse_codex_document(state.original_openai_override.as_deref(), "Saved OpenAI provider")?;
-    restore_codex_table_item(doc.as_table_mut(), Some(saved.as_table()), "openai_base_url");
+    if codex_uses_openai_proxy(doc) || drifted {
+        let saved = parse_codex_document(state.original_openai_override.as_deref(), "Saved OpenAI provider")?;
+        restore_codex_table_item(doc.as_table_mut(), Some(saved.as_table()), "openai_base_url");
+    } else if !recorded_openai_identity(doc, state) {
+        return Ok(());
+    }
     doc["model_provider"] = toml_edit::value(MANAGED_AGENT_PROVIDER_ID);
     state.original_openai_override = None;
     Ok(())
 }
 
 pub(crate) fn restore_codex_proxy_identity_for_removal(doc: &mut DocumentMut, config_path: &Path) -> Result<(), String> {
-    if !codex_uses_openai_proxy(doc) { return Ok(()); }
+    if toml_str(doc.as_table(), "model_provider") != Some("openai") { return Ok(()); }
     let mut state = parse_state(read_agent_bytes(&config_path.with_file_name(CODEX_NATIVE_OAUTH_STATE_FILE))?.as_deref())?;
+    if !codex_uses_openai_proxy(doc) && !recorded_openai_identity(doc, &state) { return Ok(()); }
     restore_cpa_provider_identity(doc, &mut state)
 }
 
@@ -150,6 +163,9 @@ pub(crate) fn switch_codex_openai_provider(home: &Path, enabled: bool) -> Result
     }
     if toml_str(doc.as_table(), "profile").is_some_and(|p| !p.trim().is_empty()) {
         return Err("An active Codex profile can override the provider. Remove the profile selection before switching".into());
+    }
+    if !enabled && currently && codex_provider_table(&doc).and_then(|p| p.get("requires_openai_auth")).and_then(Item::as_bool) != Some(true) {
+        return Err("Codex API key mode requires the openai provider identity".into());
     }
     if enabled != currently {
         if enabled {
@@ -411,7 +427,8 @@ pub(crate) fn prepare_codex_cpa_configuration(
     let mut state = parse_state(native_after[0].1.as_deref())?;
     let current_doc = parse_codex_document(text(native_before[2].1.as_deref())?, "Codex config.toml")?;
     let auth = text(native_before[1].1.as_deref())?;
-    if !codex_uses_openai_proxy(&current_doc) && toml_str(current_doc.as_table(), "model_provider") != Some(MANAGED_AGENT_PROVIDER_ID) {
+    if !codex_uses_openai_proxy(&current_doc) && !recorded_openai_identity(&current_doc, &state)
+        && toml_str(current_doc.as_table(), "model_provider") != Some(MANAGED_AGENT_PROVIDER_ID) {
         state.restore_full_routing = native_selected(&current_doc, &parse_state(native_before[0].1.as_deref())?);
         state.original_settings = Some(routing_settings(&current_doc).to_string());
         state.original_auth = auth.map(str::to_string);
@@ -431,7 +448,7 @@ pub(crate) fn prepare_codex_cpa_configuration(
     let mut restored_doc = parse_codex_document(text(restored_config.1.as_deref())?, "Codex CPA configuration")?;
     restore_cpa_provider_identity(&mut restored_doc, &mut state)?;
     state.enabled = false;
-    native_after[0].1 = Some(encode_state(&state, "Failed to save Codex switch record")?);
+    let endpoint = format!("{}/v1", managed_core_loopback_origin(port));
     restored_config.1 = Some(restored_doc.to_string().into_bytes());
     let mut baseline = current.clone();
     baseline.iter_mut().find(|(p, _)| p == &restored_config.0).ok_or("Codex configuration path mismatch")?.1 = restored_config.1.clone();
@@ -441,7 +458,7 @@ pub(crate) fn prepare_codex_cpa_configuration(
         AgentFileUpdate {
             path: restored_config.0.clone(),
             after: build_codex_agent_config_with_oauth(
-                text(restored_config.1.as_deref())?, &format!("{}/v1", managed_core_loopback_origin(port)),
+                text(restored_config.1.as_deref())?, &endpoint,
                 api_key, model, options.oauth_configuration,
             )?,
         },
@@ -449,6 +466,14 @@ pub(crate) fn prepare_codex_cpa_configuration(
         build_codex_auth_update(home, api_key, options.oauth_configuration)?,
     ];
     let updated = prepare_config_updates("codex", &config_paths, &baseline, &updates, false)?;
+    // Pair this override with the API-key auth image in the same transaction.
+    // OAuth credentials must never be implicitly routed through this override.
+    if !options.oauth_configuration {
+        let mut previous = DocumentMut::new();
+        restore_keys(&mut previous, &restored_doc, ["openai_base_url"]);
+        state.original_openai_override = Some(previous.to_string());
+    }
+    native_after[0].1 = Some(encode_state(&state, "Failed to save Codex switch record")?);
     let (mut before, mut after) = (vec![native_before[0].clone()], vec![native_after[0].clone()]);
     for i in [1, 2, 0] { before.push(current[i].clone()); after.push(updated[i].clone()); }
     Ok((before, after))

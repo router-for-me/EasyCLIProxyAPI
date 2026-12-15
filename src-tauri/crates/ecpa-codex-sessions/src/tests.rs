@@ -269,6 +269,37 @@ fn deletion_skips_optional_columns_and_handles_transaction_failures() {
 }
 
 #[test]
+fn provider_repair_streams_parallel_rollouts_and_reports_each_phase() {
+    let home = TestCodexHome::new("stream-repair");
+    let message = format!("{{\"type\":\"event_msg\",\"payload\":{{\"text\":\"{}\"}}}}\n", "x".repeat(8192));
+    let body = message.repeat(64);
+    let mut paths = Vec::new();
+    for n in 0..8 {
+        let meta = json!({"type":"session_meta", "payload":{"id":format!("thread-{n}"),"model_provider":"openai"}});
+        let input = format!("{meta}\n{body}");
+        // Alternate plain and compressed content, even with the same extension.
+        let bytes = if n % 2 == 0 { input.into_bytes() } else { zstd::encode_all(input.as_bytes(), 3).unwrap() };
+        paths.push(home.write(&format!("sessions/rollout-{n}.jsonl"), bytes));
+    }
+    let mut events = Vec::new();
+    let result = repair_codex_session_metadata_from_home(&home.root, "cpa-gui", |p| events.push(p)).unwrap();
+    assert_eq!(result.changed_rollout_files, paths.len());
+    assert!(events.windows(2).all(|w| w[0].percent <= w[1].percent));
+    for phase in ["scanning", "backingUp", "rewriting"] {
+        assert!(events.iter().any(|p| p.phase == phase && p.processed == paths.len() && p.total == paths.len()));
+    }
+    for (n, path) in paths.iter().enumerate() {
+        let raw = fs::read(path).unwrap();
+        let (plain, compressed) = crate::rollout::decode_rollout_bytes(&raw, false, "test").unwrap();
+        assert_eq!(compressed, n % 2 == 1);
+        let (meta, rest) = std::str::from_utf8(&plain).unwrap().split_once('\n').unwrap();
+        assert_eq!(serde_json::from_str::<Value>(meta).unwrap()["payload"]["model_provider"], "cpa-gui");
+        assert_eq!(rest, body);
+    }
+    assert_eq!(fs::read_dir(home.path("sessions")).unwrap().count(), paths.len());
+}
+
+#[test]
 fn provider_repair_rollout_sqlite_projectless_no_change_and_crlf() {
     // Updates rollout + sqlite, preserves projectless cwd
     let h = TestCodexHome::new("repair");
@@ -361,6 +392,7 @@ fn repair_backup_wal_vacuum_rotation_and_lock_detection() {
         &HashSet::new(),
         "provider-repair",
         "cpa-gui",
+        |_| {},
     )
     .unwrap();
     let backed_db = backup.dir.join("databases/state_5.sqlite");

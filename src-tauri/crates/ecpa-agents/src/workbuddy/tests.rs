@@ -290,10 +290,10 @@ fn workbuddy_reads_xml_and_binary_bundle_executable() {
         "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
         "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Electron</string></dict></plist>",
     ));
-    assert_eq!(read_workbuddy_bundle_executable(&xml).as_deref(), Some("Electron"));
+    assert_eq!(read_macos_plist_string(&xml, "CFBundleExecutable").as_deref(), Some("Electron"));
     let binary = home.0.join("Info.binary.plist");
     assert!(Command::new("/usr/bin/plutil").args(["-convert", "binary1", "-o"]).arg(&binary).arg(&xml).status().unwrap().success());
-    assert_eq!(read_workbuddy_bundle_executable(&binary).as_deref(), Some("Electron"));
+    assert_eq!(read_macos_plist_string(&binary, "CFBundleExecutable").as_deref(), Some("Electron"));
 }
 
 #[cfg(target_os = "windows")]

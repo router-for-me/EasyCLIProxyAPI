@@ -572,6 +572,15 @@ fn companion_sync_merges_without_overwriting_other_providers() {
     assert!(!wsl_cfg.contains("cpa-gui"));
     assert!(wsl_cfg.contains("keep = 1"));
 
+    fs::write(wsl_codex.join("config.toml"), concat!(
+        "model_provider = 'openai'\nopenai_base_url = 'http://127.0.0.1:8317/v1'\n",
+        "[model_providers.cpa-gui]\nname = 'EasyCLIProxyAPI'\nbase_url = 'http://127.0.0.1:8317/v1'\n",
+    )).unwrap();
+    sync::wsl::sync_codex_to_dir(&codex_rec, &wsl_codex).unwrap();
+    let config = fs::read_to_string(wsl_codex.join("config.toml")).unwrap();
+    assert!(!config.contains("openai_base_url") && !config.contains("model_provider ="));
+    assert!(config.contains("[model_providers.cpa-gui]"));
+
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -910,15 +910,36 @@ fn write_json_atomically(path: &Path, value: &Value) -> Result<(), String> {
     ecpa_runtime::write_bytes_atomically(path, &bytes)
 }
 
-fn par_map<T: Sync, R: Send>(items: &[T], min_par: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
-    if items.len() < min_par || workers <= 1 { return items.iter().map(f).collect(); }
-    let chunk_size = items.len().div_ceil(workers);
-    std::thread::scope(|s| {
-        let handles: Vec<_> = items.chunks(chunk_size).map(|c| { let f = &f; s.spawn(move || c.iter().map(f).collect::<Vec<_>>()) }).collect();
-        let mut out = Vec::with_capacity(items.len());
-        for h in handles { out.extend(h.join().expect("rollout worker thread panicked")); }
-        out
+// Report completion on the caller thread, but keep results in input order for backup/rollback.
+fn par_map<T: Sync, R: Send>(
+    items: &[T], max_workers: usize, f: impl Fn(&T) -> R + Sync, mut progress: impl FnMut(usize),
+) -> Vec<R> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(max_workers);
+    if items.len() < 4 || workers <= 1 {
+        return items.iter().enumerate().map(|(i, item)| {
+            let result = f(item);
+            progress(i + 1);
+            result
+        }).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..workers {
+            let (tx, next, f) = (tx.clone(), &next, &f);
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, AtomicOrdering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                if tx.send((i, f(item))).is_err() { break; }
+            });
+        }
+        drop(tx);
+        let mut results: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
+        for (done, (i, result)) in rx.into_iter().enumerate() {
+            results[i] = Some(result);
+            progress(done + 1);
+        }
+        results.into_iter().map(|r| r.expect("missing rollout worker result")).collect()
     })
 }
 
@@ -1009,7 +1030,7 @@ fn scan_live_ids_in_rollout(path: &Path) -> Result<Vec<String>, String> {
 fn collect_live_thread_ids(codex_home: &Path) -> Result<HashSet<String>, String> {
     let mut ids = HashSet::new();
     let rollouts = collect_rollout_files(codex_home)?;
-    for batch in par_map(&rollouts, 8, |p| scan_live_ids_in_rollout(p)) { ids.extend(batch?); }
+    for batch in par_map(&rollouts, 8, |p| scan_live_ids_in_rollout(p), |_| {}) { ids.extend(batch?); }
     let (database_paths, db_warnings) = discover_database_paths(codex_home, true);
     if !db_warnings.is_empty() {
         return Err(format!("Unable to fully verify all Codex databases; invalid session record check aborted: {}", db_warnings.join("；")));

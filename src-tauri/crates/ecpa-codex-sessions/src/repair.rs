@@ -1,5 +1,5 @@
 use crate::rollout::{
-    encode_rollout_bytes, rollout_file_ids_from_file_name, stream_rollout_lines,
+    open_rollout_reader, rollout_file_ids_from_file_name, stream_reader_lines, stream_rollout_lines,
     try_acquire_existing_writer_locks, RolloutFileIdentity,
 };
 use crate::{
@@ -17,6 +17,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use tempfile::NamedTempFile;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use toml_edit::DocumentMut;
@@ -58,7 +60,15 @@ struct RolloutOffsetRewrite {
     physical_thread_id: String,
     old_decoded_len: i64,
     new_decoded_len: i64,
-    old_to_new_offset: HashMap<i64, i64>,
+    // Input is already ordered. Keep exact boundaries without a hash table per file.
+    boundaries: Vec<(i64, i64)>,
+}
+
+impl RolloutOffsetRewrite {
+    fn map_offset(&self, offset: i64) -> Option<i64> {
+        let i = self.boundaries.binary_search_by_key(&offset, |&(old, _)| old).ok()?;
+        Some(self.boundaries[i].1)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -614,10 +624,24 @@ fn scan_rollout_provider(path: &Path, target_provider: &str) -> Result<RolloutSc
     }))
 }
 
+fn rollout_tempfile(path: &Path) -> io::Result<NamedTempFile> {
+    NamedTempFile::new_in(path.parent().ok_or_else(|| io::Error::other("Missing rollout directory"))?)
+}
+
+fn restore_rollout_backup(repair: &RolloutRepair, backup: &Path) -> io::Result<()> {
+    let mut temp = rollout_tempfile(&repair.path)?;
+    io::copy(&mut File::open(backup)?, &mut temp)?;
+    temp.as_file().sync_all()?;
+    ecpa_runtime::replace_file_atomically(&temp.into_temp_path(), &repair.path)?;
+    restore_modified_time(&repair.path, repair.original_mtime);
+    Ok(())
+}
+
 fn rewrite_rollout_provider(
     codex_home: &Path,
     repair: &RolloutRepair,
     target_provider: &str,
+    has_history_db: bool,
 ) -> Result<RolloutWriteOutcome, String> {
     if let Some(expected) = repair.identity {
         match expected.matches_path(&repair.path) {
@@ -647,16 +671,26 @@ fn rewrite_rollout_provider(
     };
 
     let err_ctx = format!("Failed to read rollout {}", repair.path.display());
-    let mut next_plain = Vec::with_capacity((repair.decoded_len as usize).saturating_add(256));
+    let write_error = |e: io::Error| format!("Failed to write rollout {}: {e}", repair.path.display());
+    let (reader, compressed) = open_rollout_reader(&repair.path).map_err(|e| format!("{err_ctx}: {e}"))?;
+    let mut temp = rollout_tempfile(&repair.path).map_err(write_error)?;
+    let mut output = BufWriter::with_capacity(256 * 1024, temp.as_file_mut());
+    let mut encoder = None;
+    let writer: &mut dyn Write = if compressed {
+        encoder.insert(zstd::stream::Encoder::new(&mut output, 3).map_err(write_error)?)
+    } else {
+        &mut output
+    };
+    let track_offsets = has_history_db && repair.physical_thread_id.is_some();
     let mut old_offset = 0i64;
     let mut new_offset = 0i64;
-    let mut old_to_new_offset = HashMap::new();
+    let mut boundaries = Vec::new();
     let mut mutated_any = false;
 
-    let (is_compressed, _) = stream_rollout_lines(&repair.path, &err_ctx, |buf| {
+    stream_reader_lines(reader, &err_ctx, |buf| {
         let text = std::str::from_utf8(buf)
             .map_err(|e| format!("Rollout is not UTF-8 {}: {e}", repair.path.display()))?;
-        old_to_new_offset.insert(old_offset, new_offset);
+        if track_offsets { boundaries.push((old_offset, new_offset)); }
 
         let mut rewritten = None;
         if bytes_contains(buf, b"session_meta") || bytes_contains(buf, b"thread_settings_applied") {
@@ -704,11 +738,11 @@ fn rewrite_rollout_provider(
         }
 
         let written_len = if let Some((out, ending)) = rewritten {
-            next_plain.extend_from_slice(out.as_bytes());
-            next_plain.extend_from_slice(ending.as_bytes());
+            writer.write_all(out.as_bytes()).map_err(write_error)?;
+            writer.write_all(ending.as_bytes()).map_err(write_error)?;
             out.len() + ending.len()
         } else {
-            next_plain.extend_from_slice(buf);
+            writer.write_all(buf).map_err(write_error)?;
             buf.len()
         };
 
@@ -716,13 +750,16 @@ fn rewrite_rollout_provider(
         new_offset += written_len as i64;
         Ok(())
     })?;
-    old_to_new_offset.insert(old_offset, new_offset);
+    if track_offsets { boundaries.push((old_offset, new_offset)); }
 
     if !mutated_any {
         return Ok(RolloutWriteOutcome::SkippedLocked);
     }
 
-    let encoded = encode_rollout_bytes(&next_plain, is_compressed, &err_ctx)?;
+    if let Some(encoder) = encoder { encoder.finish().map_err(write_error)?; }
+    output.flush().map_err(write_error)?;
+    drop(output);
+    temp.as_file().sync_all().map_err(write_error)?;
 
     // Re-check file identity right before atomic replace so concurrent appends are never lost.
     if let Some(expected) = repair.identity {
@@ -739,17 +776,18 @@ fn rewrite_rollout_provider(
         }
     }
 
-    ecpa_runtime::write_bytes_atomically(&repair.path, &encoded)?;
+    ecpa_runtime::replace_file_atomically(&temp.into_temp_path(), &repair.path).map_err(write_error)?;
     restore_modified_time(&repair.path, repair.original_mtime);
 
     let offset_rewrite = repair
         .physical_thread_id
         .as_ref()
+        .filter(|_| track_offsets)
         .map(|physical_thread_id| RolloutOffsetRewrite {
             physical_thread_id: physical_thread_id.clone(),
             old_decoded_len: old_offset,
             new_decoded_len: new_offset,
-            old_to_new_offset,
+            boundaries,
         });
     Ok(RolloutWriteOutcome::Written(offset_rewrite))
 }
@@ -1841,7 +1879,7 @@ fn reconcile_thread_history_projections(
                 // Attempt exact in-place byte-offset remapping when every stored offset lies on a
                 // known line boundary; otherwise safely invalidate derived projection rows so Codex
                 // re-projects cleanly without throwing `durable rollout shrank before projection`.
-                let mapped_cursor = rewrite.old_to_new_offset.get(&current_offset).copied();
+                let mapped_cursor = rewrite.map_offset(current_offset);
                 let mut turn_updates: Option<Vec<(String, Option<i64>, Option<i64>)>> = None;
 
                 if mapped_cursor.is_some() {
@@ -1871,7 +1909,7 @@ fn reconcile_thread_history_projections(
                                 format!("Failed to read turn offset for {physical_id}: {e}")
                             })?;
                             let next_bo = match bo {
-                                Some(v) => match rewrite.old_to_new_offset.get(&v).copied() {
+                                Some(v) => match rewrite.map_offset(v) {
                                     Some(nv) => Some(nv),
                                     None => {
                                         all_mapped = false;
@@ -1881,7 +1919,7 @@ fn reconcile_thread_history_projections(
                                 None => None,
                             };
                             let next_ebo = match ebo {
-                                Some(v) => match rewrite.old_to_new_offset.get(&v).copied() {
+                                Some(v) => match rewrite.map_offset(v) {
                                     Some(nv) => Some(nv),
                                     None => {
                                         all_mapped = false;
@@ -2356,6 +2394,7 @@ pub(crate) fn create_repair_backup(
     invalidate_history_ids: &HashSet<String>,
     label: &str,
     target_provider: &str,
+    progress: impl FnMut(usize),
 ) -> Result<RepairBackupSummary, String> {
     let dir = create_operation_directory(codex_home, "session-repair", label)?;
     let result = (|| -> Result<RepairBackupSummary, String> {
@@ -2433,7 +2472,7 @@ pub(crate) fn create_repair_backup(
                     (idx, r.path.clone(), rollouts_dir.join(&name), name)
                 })
                 .collect();
-            let copy_results = par_map(&jobs, 4, |(idx, src, dst, _)| {
+            let copy_results = par_map(&jobs, REPAIR_WORKERS, |(idx, src, dst, _)| {
                 match fs::copy(src, dst) {
                     Ok(_) => Ok((*idx, dst.clone(), true)),
                     Err(e) if is_locked_io_error(&e) => {
@@ -2442,7 +2481,7 @@ pub(crate) fn create_repair_backup(
                     }
                     Err(e) => Err(format!("Failed to back up rollout {}: {e}", src.display())),
                 }
-            });
+            }, progress);
             for (res, (_, src, _, name)) in copy_results.into_iter().zip(jobs) {
                 let (idx, dst, copied) = res?;
                 if copied {
@@ -2509,6 +2548,21 @@ pub(crate) fn prune_repair_backups(codex_home: &Path) -> Result<(), String> {
     )
 }
 
+const REPAIR_WORKERS: usize = 2;
+
+fn phase_progress<'a>(
+    emit: &'a mut impl FnMut(&str, u8, usize, usize),
+    phase: &'static str, start: u8, span: u8, total: usize,
+) -> impl FnMut(usize) + 'a {
+    let mut last = std::time::Instant::now();
+    move |done| {
+        if done == total || last.elapsed().as_millis() >= 100 {
+            emit(phase, start + (done * span as usize / total.max(1)) as u8, done, total);
+            last = std::time::Instant::now();
+        }
+    }
+}
+
 pub(crate) fn repair_codex_session_metadata_from_home<F>(
     codex_home: &Path,
     target_provider: &str,
@@ -2534,12 +2588,12 @@ where
     emit("scanning", 10, 0, 0);
     let rollout_paths = collect_rollout_files(codex_home)?;
     let total = rollout_paths.len();
-    let scan_results = par_map(&rollout_paths, 8, |p| {
+    let scan_results = par_map(&rollout_paths, REPAIR_WORKERS, |p| {
         scan_rollout_provider(p, target_provider)
-    });
+    }, phase_progress(&mut emit, "scanning", 10, 25, total));
 
     let (mut repairs, mut skipped_locked_files, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    for (idx, (path, result)) in rollout_paths.iter().zip(scan_results).enumerate() {
+    for (path, result) in rollout_paths.iter().zip(scan_results) {
         match result {
             Ok(RolloutScanOutcome::Matched(repair)) => repairs.push(repair),
             Ok(RolloutScanOutcome::SkippedNonUtf8(warning)) => warnings.push(warning),
@@ -2548,14 +2602,6 @@ where
                 skipped_locked_files.push(path.to_string_lossy().to_string());
             }
             Err(e) => warnings.push(e),
-        }
-        if idx % 25 == 0 || idx + 1 == total {
-            emit(
-                "scanning",
-                10 + (((idx + 1) * 25 / total.max(1)) as u8),
-                idx + 1,
-                total,
-            );
         }
     }
 
@@ -2652,6 +2698,7 @@ where
             &preexisting_shrunk_ids,
             "provider-repair",
             target_provider,
+            phase_progress(&mut emit, "backingUp", 45, 15, changed_repairs.len()),
         )?;
         warnings.extend(summary.warnings.iter().cloned());
         Some(summary)
@@ -2708,22 +2755,16 @@ where
 
     let rollback_written = |written: &[(&RolloutRepair, PathBuf)]| {
         for (repair, backup_file) in written.iter().rev() {
-            if let Ok(bytes) = fs::read(backup_file) {
-                let _ = ecpa_runtime::write_bytes_atomically(&repair.path, &bytes);
-                restore_modified_time(&repair.path, repair.original_mtime);
-            }
+            let _ = restore_rollout_backup(repair, backup_file);
         }
     };
 
-    let rewrite_results = par_map(&eligible_rewrites, 4, |(_, repair)| {
-        rewrite_rollout_provider(codex_home, repair, target_provider)
-    });
+    let rewrite_results = par_map(&eligible_rewrites, REPAIR_WORKERS, |(_, repair)| {
+        rewrite_rollout_provider(codex_home, repair, target_provider, !history_dbs.is_empty())
+    }, phase_progress(&mut emit, "rewriting", 60, 15, eligible_rewrites.len()));
 
     let mut first_fatal = None;
-    let rewrite_total = eligible_rewrites.len().max(1);
-    for (step, ((orig_idx, repair), res)) in
-        eligible_rewrites.iter().zip(rewrite_results).enumerate()
-    {
+    for ((orig_idx, repair), res) in eligible_rewrites.iter().zip(rewrite_results) {
         let backup_file = rollout_backup_map.get(orig_idx).cloned().unwrap_or_default();
         match res {
             Ok(RolloutWriteOutcome::Written(offset_info)) => {
@@ -2747,12 +2788,6 @@ where
             Err(e) if first_fatal.is_none() => first_fatal = Some(e),
             Err(_) => {}
         }
-        emit(
-            "rewriting",
-            60 + (((step + 1) * 15 / rewrite_total) as u8),
-            step + 1,
-            eligible_rewrites.len(),
-        );
     }
 
     if let Some(e) = first_fatal {
