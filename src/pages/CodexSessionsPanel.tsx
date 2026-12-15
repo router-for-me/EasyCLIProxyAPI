@@ -5,11 +5,12 @@ import { Checkbox } from '../components/Checkbox';
 import { EmptyState } from '../components/EmptyState';
 import { useI18n } from '../i18n';
 import type { MessageKey } from '../i18n/resources';
-import { applyCodexSessionIndexCleanup, deleteCodexSessions, listCodexSessions, previewCodexSessionIndexCleanup, repairCodexSessionMetadata } from '../services/codexSessions';
-import { codexSessionPageCounts, retainVisibleCodexSessionIds, type CodexSessionPage, type CodexSessionRepairProgress, type CodexSessionSummary, type SessionIndexCleanupPreview } from '../services/codexSessionState';
+import { useConfirmation } from '../components/ConfirmationDialog';
+import { applyCodexSessionIndexCleanup, deleteCodexSessions, listCodexSessions, previewCodexSessionIndexCleanup } from '../services/codexSessions';
+import { codexRepairIncomplete, codexSessionPageCounts, retainVisibleCodexSessionIds, type CodexSessionPage, type CodexSessionRepairProgress, type CodexSessionSummary, type SessionIndexCleanupPreview } from '../services/codexSessionState';
 import { onCodexSessionRepairProgress } from '../services/events';
 import { formatCachedDate } from '../services/intlCache';
-import { CodexActionDialog, formatRepairNotice, toErrorMessage, toggleSetItem } from './CodexCatalogShared';
+import { CodexActionDialog, confirmAndRepairHistory, formatRepairNotice, toErrorMessage, toggleSetItem } from './CodexCatalogShared';
 import { CodexSessionContextEditor } from './CodexSessionContextEditor';
 
 type PanelNotice = { kind: 'success' | 'warning' | 'error'; message: string };
@@ -46,6 +47,7 @@ const SessionRow = memo(function SessionRow({
 
 export function CodexSessionsPanel() {
   const { locale, t } = useI18n();
+  const { askConfirmation, confirmationDialog } = useConfirmation();
   const [page, setPage] = useState<CodexSessionPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [operation, setOperation] = useState<Operation>(null);
@@ -135,8 +137,9 @@ export function CodexSessionsPanel() {
   const repairSessions = () => {
     setRepairProgress({ phase: 'scanning', percent: 4, processed: 0, total: 0 });
     void runOp('repair', 'agents.sessions.repairFailed', async () => {
-      const res = await repairCodexSessionMetadata();
-      setNotice({ kind: res.encryptedContentWarning || res.warnings.length ? 'warning' : 'success', message: formatRepairNotice(t, res, undefined, '；') });
+      const res = await confirmAndRepairHistory(t, askConfirmation);
+      if (!res) return;
+      setNotice({ kind: res.encryptedContentWarning || codexRepairIncomplete(res) ? 'warning' : 'success', message: formatRepairNotice(t, res, undefined, '；') });
       await loadPage(currentOffset, true);
     });
   };
@@ -164,6 +167,7 @@ export function CodexSessionsPanel() {
 
   return (
     <div className="codex-sessions-page">
+      {confirmationDialog}
       <section className="surface-section surface-muted codex-session-overview">
         <div className="codex-session-overview-head">
           <div><strong>{t('agents.sessions.title')}</strong><span>{t('agents.sessions.description')}</span></div>

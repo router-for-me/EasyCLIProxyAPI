@@ -109,13 +109,22 @@ fn commit_prepared_codex(
     commit_config("codex", &paths, before, after, action, model)
 }
 
-// This is CPA routing under the built-in provider ID, not official direct access.
+fn has_cpa_openai_route(doc: &DocumentMut) -> bool {
+    codex_provider_table(doc).is_some_and(|p| {
+        toml_str(p, "name").is_some_and(is_codex_managed_provider_name)
+            && toml_str(doc.as_table(), "openai_base_url").is_some_and(|b| toml_str(p, "base_url") == Some(b))
+    })
+}
+
+// The history route alone does not select the built-in provider for new threads.
 pub fn codex_uses_openai_proxy(doc: &DocumentMut) -> bool {
-    toml_str(doc.as_table(), "model_provider") == Some("openai")
-        && codex_provider_table(doc).is_some_and(|p| {
-            toml_str(p, "name").is_some_and(is_codex_managed_provider_name)
-                && toml_str(doc.as_table(), "openai_base_url").is_some_and(|b| toml_str(p, "base_url") == Some(b))
-        })
+    toml_str(doc.as_table(), "model_provider") == Some("openai") && has_cpa_openai_route(doc)
+}
+
+fn uses_api_history_route(doc: &DocumentMut) -> bool {
+    toml_str(doc.as_table(), "model_provider") == Some(MANAGED_AGENT_PROVIDER_ID)
+        && has_cpa_openai_route(doc)
+        && codex_provider_table(doc).and_then(|p| p.get("requires_openai_auth")).and_then(Item::as_bool) != Some(true)
 }
 
 pub(crate) fn codex_openai_proxy_enabled(home: &Path) -> Result<bool, String> {
@@ -133,10 +142,13 @@ fn recorded_openai_identity(doc: &DocumentMut, state: &NativeOAuthState) -> bool
 
 fn restore_cpa_provider_identity(doc: &mut DocumentMut, state: &mut NativeOAuthState) -> Result<(), String> {
     let drifted = toml_str(doc.as_table(), "model_provider") == Some("openai") && toml_str(doc.as_table(), "openai_base_url").is_some_and(is_managed_agent_base_url);
-    if codex_uses_openai_proxy(doc) || drifted {
+    if codex_uses_openai_proxy(doc) || uses_api_history_route(doc) || drifted {
         let saved = parse_codex_document(state.original_openai_override.as_deref(), "Saved OpenAI provider")?;
         restore_codex_table_item(doc.as_table_mut(), Some(saved.as_table()), "openai_base_url");
     } else if !recorded_openai_identity(doc, state) {
+        if toml_str(doc.as_table(), "model_provider") == Some(MANAGED_AGENT_PROVIDER_ID) {
+            state.original_openai_override = None;
+        }
         return Ok(());
     }
     doc["model_provider"] = toml_edit::value(MANAGED_AGENT_PROVIDER_ID);
@@ -145,9 +157,9 @@ fn restore_cpa_provider_identity(doc: &mut DocumentMut, state: &mut NativeOAuthS
 }
 
 pub(crate) fn restore_codex_proxy_identity_for_removal(doc: &mut DocumentMut, config_path: &Path) -> Result<(), String> {
-    if toml_str(doc.as_table(), "model_provider") != Some("openai") { return Ok(()); }
+    if toml_str(doc.as_table(), "model_provider") != Some("openai") && !uses_api_history_route(doc) { return Ok(()); }
     let mut state = parse_state(read_agent_bytes(&config_path.with_file_name(CODEX_NATIVE_OAUTH_STATE_FILE))?.as_deref())?;
-    if !codex_uses_openai_proxy(doc) && !recorded_openai_identity(doc, &state) { return Ok(()); }
+    if !has_cpa_openai_route(doc) && !recorded_openai_identity(doc, &state) { return Ok(()); }
     restore_cpa_provider_identity(doc, &mut state)
 }
 
@@ -164,8 +176,8 @@ pub(crate) fn switch_codex_openai_provider(home: &Path, enabled: bool) -> Result
     if toml_str(doc.as_table(), "profile").is_some_and(|p| !p.trim().is_empty()) {
         return Err("An active Codex profile can override the provider. Remove the profile selection before switching".into());
     }
-    if !enabled && currently && codex_provider_table(&doc).and_then(|p| p.get("requires_openai_auth")).and_then(Item::as_bool) != Some(true) {
-        return Err("Codex API key mode requires the openai provider identity".into());
+    if enabled != currently && codex_provider_table(&doc).and_then(|p| p.get("requires_openai_auth")).and_then(Item::as_bool) != Some(true) {
+        return Err("Apply the Codex API key configuration to use the cpa-gui provider identity".into());
     }
     if enabled != currently {
         if enabled {

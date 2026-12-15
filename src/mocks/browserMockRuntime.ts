@@ -1377,9 +1377,13 @@ export function createBrowserMockRuntime(
       }
       case 'set_codex_remote_compaction': { const c = state.agentStatuses.find((s) => s.id === 'codex'); if (c) c.codexRemoteCompaction = Boolean(payload.enabled); return {}; }
       case 'set_codex_openai_provider': { const c = state.agentStatuses.find((s) => s.id === 'codex'); if (c) c.codexOpenaiProvider = Boolean(payload.enabled); return createActionResult(payload); }
+      case 'get_codex_history_status': {
+        const targetProvider = state.agentStatuses.find((s) => s.id === 'codex')?.codexOpenaiProvider ? 'openai' : 'cpa-gui';
+        return { targetProvider };
+      }
       case 'repair_codex_session_metadata':
         emit('codex-session-repair-progress', { phase: 'complete', percent: 100, processed: state.codexSessions.length, total: state.codexSessions.length });
-        return { targetProvider: state.agentStatuses.find((s) => s.id === 'codex')?.codexOpenaiProvider ? 'openai' : 'cpa-gui', changedRolloutFiles: 2, sqliteRowsUpdated: 2, skippedLockedFiles: [], backupPath: 'C:\\Users\\Mock\\.codex\\backups\\repair.zip', encryptedContentWarning: null, warnings: [] };
+        return { targetProvider: state.agentStatuses.find((s) => s.id === 'codex')?.codexOpenaiProvider ? 'openai' : 'cpa-gui', checkedFiles: state.codexSessions.length, unresolvedFiles: [], mismatchedRows: 0, changedRolloutFiles: 2, sqliteRowsUpdated: 2, skippedLockedFiles: [], backupPath: 'C:\\Users\\Mock\\.codex\\backups\\repair.zip', encryptedContentWarning: null, warnings: [] };
       case 'preview_codex_session_index_cleanup': return { snapshotSha256: 'mock-snapshot-sha256', candidates: [{ id: 'stale-thread-1', threadName: 'Missing session', updatedAt: isoHoursAgo(72) }] };
       case 'apply_codex_session_index_cleanup': return { prunedEntries: asArray(asObject(payload.request).threadIds).length, backupPath: 'C:\\Users\\Mock\\.codex\\backups\\index.json' };
 

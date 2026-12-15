@@ -104,8 +104,13 @@ camel_dto! {
         phase: String, percent: u8, processed: usize, total: usize,
     }
     #[derive(Serialize)]
+    pub(crate) struct CodexHistoryStatus {
+        target_provider: String,
+    }
+    #[derive(Serialize)]
     pub(crate) struct CodexSessionRepairResult {
         target_provider: String, changed_rollout_files: usize, sqlite_rows_updated: usize,
+        checked_files: usize, unresolved_files: Vec<String>, mismatched_rows: Option<usize>,
         skipped_locked_files: Vec<String>, backup_path: Option<String>,
         encrypted_content_warning: Option<String>, warnings: Vec<String>,
     }
@@ -224,6 +229,14 @@ pub(crate) async fn delete_codex_sessions(app: ecpa_runtime::runtime::AppHandle,
 }
 
 #[ecpa_macros::ecpa_command]
+pub(crate) async fn get_codex_history_status(app: ecpa_runtime::runtime::AppHandle) -> Result<CodexHistoryStatus, String> {
+    run_codex_task(&app, "Failed to check Codex history", move |home| {
+        let target_provider = resolve_current_codex_provider(&home)?;
+        Ok(CodexHistoryStatus { target_provider })
+    }).await
+}
+
+#[ecpa_macros::ecpa_command]
 pub(crate) async fn repair_codex_session_metadata(app: ecpa_runtime::runtime::AppHandle, expected_provider: Option<String>) -> Result<CodexSessionRepairResult, String> {
     let progress_app = app.clone();
     run_codex_task(&app, "Failed to restore Codex historical session task", move |home| {
@@ -232,7 +245,12 @@ pub(crate) async fn repair_codex_session_metadata(app: ecpa_runtime::runtime::Ap
         if expected_provider.as_deref().is_some_and(|e| e != target_provider) {
             return Err("Codex provider changed before session synchronization. Refresh and try again".to_string());
         }
-        repair_codex_session_metadata_from_home(&home, &target_provider, |p| { let _ = progress_app.emit(REPAIR_PROGRESS_EVENT, p); })
+        let progress = |p| { let _ = progress_app.emit(REPAIR_PROGRESS_EVENT, p); };
+        if expected_provider.is_some() {
+            repair::sync_history_from_home(&home, &target_provider, true, progress)
+        } else {
+            repair_codex_session_metadata_from_home(&home, &target_provider, progress)
+        }
     }).await
 }
 

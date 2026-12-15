@@ -6,7 +6,8 @@ import { useConfirmation } from '../components/ConfirmationDialog';
 import { Dialog } from '../components/Dialog';
 import { useI18n } from '../i18n';
 import type { MessageKey, MessageVariables } from '../i18n/resources';
-import type { CodexSessionRepairResult } from '../services/codexSessionState';
+import { getCodexHistoryStatus, repairCodexSessionMetadata } from '../services/codexSessions';
+import { codexRepairIncomplete, type CodexSessionRepairResult } from '../services/codexSessionState';
 
 export const toErrorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 export const toggleSetItem = <T,>(current: ReadonlySet<T>, item: T, enabled: boolean): Set<T> => {
@@ -15,6 +16,20 @@ export const toggleSetItem = <T,>(current: ReadonlySet<T>, item: T, enabled: boo
   return next;
 };
 
+export async function confirmAndRepairHistory(
+  t: ReturnType<typeof useI18n>['t'],
+  ask: ReturnType<typeof useConfirmation>['askConfirmation'],
+) {
+  const { targetProvider } = await getCodexHistoryStatus();
+  if (!await ask({
+    title: t('agents.sessions.repairTitle'),
+    message: t('agents.provider.historyChanged', { provider: targetProvider }),
+    warning: t('agents.provider.historyWarning'),
+    confirmText: t('agents.sessions.repairNow'), cancelText: t('agents.provider.syncLater'),
+  })) return null;
+  return repairCodexSessionMetadata({ expectedProvider: targetProvider });
+}
+
 export const formatRepairNotice = (
   t: (key: MessageKey, variables?: MessageVariables) => string,
   r: CodexSessionRepairResult,
@@ -22,7 +37,11 @@ export const formatRepairNotice = (
   warningSeparator = ' ',
 ): string => [
   prefix,
-  t('agents.sessions.repairResult', { provider: r.targetProvider, files: r.changedRolloutFiles, rows: r.sqliteRowsUpdated, skipped: r.skippedLockedFiles.length }),
+  t(codexRepairIncomplete(r) ? 'agents.sessions.repairIncomplete' : 'agents.sessions.repairResult', {
+    provider: r.targetProvider, files: r.changedRolloutFiles, rows: r.sqliteRowsUpdated, skipped: r.skippedLockedFiles.length,
+    checked: r.checkedFiles, pending: r.unresolvedFiles.length, remaining: r.mismatchedRows ?? '—',
+  }),
+  r.unresolvedFiles.slice(0, 3).join(warningSeparator),
   r.encryptedContentWarning,
   r.warnings.length ? r.warnings.join(warningSeparator) : '',
   r.backupPath ? t('agents.sessions.backupAt', { path: r.backupPath }) : '',

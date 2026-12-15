@@ -81,9 +81,10 @@ mockIPC(async (cmd,args:any) => {
    if(params.has('fail-provider'))throw new Error('CPA_CODEX_OAUTH_AUTH_UNSUPPORTED');
    openaiProvider=!!args.enabled;return {outcome:'updated'};
  }
+ if(cmd==='get_codex_history_status') return {targetProvider:openaiProvider?'openai':'cpa-gui'};
  if(cmd==='repair_codex_session_metadata') {
    if(params.has('fail-provider-sync'))throw new Error('模拟会话同步失败');
-   return {targetProvider:openaiProvider?'openai':'cpa-gui',changedRolloutFiles:2,sqliteRowsUpdated:2,skippedLockedFiles:[],backupPath:'C:/test/backup',encryptedContentWarning:null,warnings:[]};
+   return {targetProvider:openaiProvider?'openai':'cpa-gui',checkedFiles:2,unresolvedFiles:[],mismatchedRows:0,changedRolloutFiles:2,sqliteRowsUpdated:2,skippedLockedFiles:[],backupPath:'C:/test/backup',encryptedContentWarning:null,warnings:[]};
  }
  if(cmd==='close_codex_config_modification') {
    closeCount++;

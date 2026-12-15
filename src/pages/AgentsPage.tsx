@@ -1129,6 +1129,12 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
     <div className="agent-save-bar">
       {configurationFeedback}
       <div className={`agent-save-actions${!isPiClient ? ' agent-codex-save-actions' : ''}`}>
+        {!embedded && selected === 'codex' && !configDirectories.codex && (
+          <button type="button" className="secondary-button" disabled={busy}
+            onClick={() => setActiveSubpage('sessions')}>
+            {t('agents.sessions.repairTitle')}
+          </button>
+        )}
         {!isPiClient ? (
           <button type="button" className="secondary-button agent-close-configuration"
             title={connectionState === 'invalid' ? t('agents.modify.invalid') : t(selected === 'codex' ? 'agents.modify.closeHint' : 'agents.clearIntegration.description')}

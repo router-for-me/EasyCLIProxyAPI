@@ -281,8 +281,16 @@ fn provider_repair_streams_parallel_rollouts_and_reports_each_phase() {
         let bytes = if n % 2 == 0 { input.into_bytes() } else { zstd::encode_all(input.as_bytes(), 3).unwrap() };
         paths.push(home.write(&format!("sessions/rollout-{n}.jsonl"), bytes));
     }
+    let coord = home.write("thread-writer-locks/.coordination.lock", b"");
+    let external = fs::OpenOptions::new().read(true).write(true).open(&coord).unwrap();
+    external.try_lock().unwrap();
+    let blocked = crate::repair::sync_history_from_home(&home.root, "cpa-gui", true, |_| {});
+    assert!(matches!(blocked, Err(e) if e.contains("coordination is busy")));
+    assert!(fs::read_to_string(&paths[0]).unwrap().contains("openai"));
+    drop(external);
     let mut events = Vec::new();
-    let result = repair_codex_session_metadata_from_home(&home.root, "cpa-gui", |p| events.push(p)).unwrap();
+    let result = crate::repair::sync_history_from_home(&home.root, "cpa-gui", true, |p| events.push(p)).unwrap();
+    assert!(coord.is_file());
     assert_eq!(result.changed_rollout_files, paths.len());
     assert!(events.windows(2).all(|w| w[0].percent <= w[1].percent));
     for phase in ["scanning", "backingUp", "rewriting"] {
@@ -297,6 +305,33 @@ fn provider_repair_streams_parallel_rollouts_and_reports_each_phase() {
         assert_eq!(rest, body);
     }
     assert_eq!(fs::read_dir(home.path("sessions")).unwrap().count(), paths.len());
+}
+
+#[test]
+fn configuration_sync_retries_locked_history_without_moving_its_sqlite_index() {
+    let h = TestCodexHome::new("config-sync");
+    h.write("config.toml", "model_provider = \"cpa-gui\"\n");
+    let original = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-1\",\"model_provider\":\"openai\"}}\n";
+    let rollout = h.write("sessions/rollout.jsonl", original);
+    h.seed_threads_db(&rollout);
+    let other = h.write("archived_sessions/rollout-other.jsonl", original.replace("thread-1", "thread-2"));
+    let lock = h.write("thread-writer-locks/thread-1.lock", b"");
+    let file = fs::OpenOptions::new().read(true).write(true).open(lock).unwrap();
+    file.try_lock().unwrap();
+    let sync = || crate::repair::sync_history_from_home(&h.root, "cpa-gui", true, |_| {});
+    let provider = || h.query::<String>("state_5.sqlite", "SELECT model_provider FROM threads WHERE id='thread-1'", [], |r| r.get(0));
+    assert!(sync().is_err());
+    assert_eq!(provider(), "openai");
+    assert_eq!(fs::read_to_string(&rollout).unwrap(), original);
+    assert!(fs::read_to_string(&other).unwrap().contains("openai"));
+    drop(file);
+    let result = sync().unwrap();
+    assert_eq!(result.changed_rollout_files, 2);
+    assert_eq!(provider(), "cpa-gui");
+    let backup = PathBuf::from(result.backup_path.unwrap());
+    assert!(backup.join("config.toml").is_file());
+    assert!(backup.join("databases/state_5.sqlite").is_file());
+    assert_eq!(sync().unwrap().changed_rollout_files, 0);
 }
 
 #[test]
@@ -356,7 +391,10 @@ fn provider_repair_thread_settings_and_local_catalog_backup() {
         INSERT INTO local_thread_catalog_hosts VALUES ('local', 'local'), ('chatgpt:account', 'chatgpt'), ('ssh:box', 'ssh');
         INSERT INTO local_thread_catalog VALUES ('local', 'thread-1', 'openai'), ('chatgpt:account', 'cloud-1', NULL), ('ssh:box', 'remote-1', 'openai');
     ");
-    assert_eq!(repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap().changed_rollout_files, 1);
+    assert_eq!(crate::repair::provider_mismatch_count(&h.root, "cpa-gui", &HashSet::new()).unwrap(), 2);
+    let result = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    assert_eq!((result.checked_files, result.changed_rollout_files, result.mismatched_rows), (1, 1, Some(0)));
+    assert!(result.unresolved_files.is_empty());
     let updated = fs::read_to_string(&rollout).unwrap();
     assert!(!updated.contains("\"model_provider_id\":\"openai\"") && updated.contains("\"model_provider_id\":\"cpa-gui\""));
     let provider_of = |t: &str| h.query::<Option<String>>("sqlite/codex-dev.db", "SELECT model_provider FROM local_thread_catalog WHERE thread_id = ?1", [t], |r| r.get(0));
@@ -370,6 +408,43 @@ fn provider_repair_thread_settings_and_local_catalog_backup() {
     assert_eq!((res.changed_rollout_files, res.sqlite_rows_updated), (0, 1));
     let backed = Connection::open(PathBuf::from(res.backup_path.expect("catalog rewrite needs backup")).join("databases/sqlite/codex-dev.db")).unwrap();
     assert_eq!(backed.query_row("SELECT model_provider FROM local_thread_catalog", [], |r| r.get::<_, String>(0)).unwrap(), "openai");
+}
+
+#[test]
+fn deep_sync_preserves_windows_bom_and_reports_unrecognized_rollouts() {
+    let h = TestCodexHome::new("sync-bom");
+    let path = h.write("sessions/rollout-old.jsonl", "\u{feff}{\"type\":\"session_meta\",\"payload\":{\"model_provider\":\"openai\"}}\r\n");
+    let unknown = h.write("sessions/rollout-unknown.jsonl", "{}\n");
+    let result = crate::repair::sync_history_from_home(&h.root, "cpa-gui", true, |_| {}).unwrap();
+    assert_eq!(result.checked_files, 2);
+    assert_eq!(result.unresolved_files, vec![unknown.to_string_lossy().to_string()]);
+    let content = fs::read_to_string(path).unwrap();
+    assert!(content.starts_with('\u{feff}') && content.ends_with("\r\n") && content.contains("cpa-gui"));
+}
+
+#[test]
+fn deep_sync_finds_file_only_residue_and_rechecks_published_files_and_index() {
+    let h = TestCodexHome::new("sync-residue");
+    let stale = concat!(
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread-1\",\"model_provider\":\"cpa-gui\"}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"thread_settings_applied\",\"thread_settings\":{\"model_provider_id\":null}}}\n"
+    );
+    let path = h.write("archived_sessions/rollout-old.jsonl", stale);
+    h.seed_threads_db(&path);
+    h.exec("state_5.sqlite", "UPDATE threads SET model_provider='cpa-gui'");
+    assert_eq!(crate::repair::provider_mismatch_count(&h.root, "cpa-gui", &HashSet::new()).unwrap(), 0);
+    let result = crate::repair::sync_history_from_home(&h.root, "cpa-gui", true, |progress| {
+        if progress.phase == "verifying" && progress.processed == 0 {
+            assert!(fs::read_to_string(&path).unwrap().contains("\"model_provider_id\":\"cpa-gui\""));
+            fs::write(&path, stale).unwrap();
+            h.exec("state_5.sqlite", "UPDATE threads SET model_provider='openai'");
+        }
+    }).unwrap();
+    assert_eq!(result.unresolved_files, vec![path.to_string_lossy().to_string()]);
+    assert_eq!(result.mismatched_rows, Some(1));
+    let retry = crate::repair::sync_history_from_home(&h.root, "cpa-gui", true, |_| {}).unwrap();
+    assert!(retry.unresolved_files.is_empty());
+    assert_eq!(retry.mismatched_rows, Some(0));
 }
 
 #[test]
@@ -617,6 +692,7 @@ fn provider_repair_heals_shrunk_projection_and_protects_history_base_ancestors()
     );
 
     let res = repair_codex_session_metadata_from_home(&h.root, "cpa-gui", |_| {}).unwrap();
+    assert_eq!(res.unresolved_files.len(), 1);
     // Only the head rollout is rewritten; ancestor is strictly preserved untouched!
     assert_eq!(res.changed_rollout_files, 1);
     assert_eq!(fs::read(&anc_path).unwrap(), anc_bytes);

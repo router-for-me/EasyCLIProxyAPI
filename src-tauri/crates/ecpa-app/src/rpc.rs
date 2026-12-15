@@ -181,7 +181,7 @@ ecpa_core::runtime::rpc_routes! {
             stop_core_process, restart_core_process,
         ],
         ecpa_codex_sessions => [
-            list_codex_sessions, delete_codex_sessions, repair_codex_session_metadata,
+            list_codex_sessions, delete_codex_sessions, get_codex_history_status, repair_codex_session_metadata,
             preview_codex_session_index_cleanup, apply_codex_session_index_cleanup,
         ],
         ecpa_codex_sessions::context => [

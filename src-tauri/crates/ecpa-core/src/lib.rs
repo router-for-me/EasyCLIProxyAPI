@@ -1661,16 +1661,20 @@ pub fn start_local_background_services(app: &AppHandle, switch_start: bool, port
         if let Some(h) = usage_app.try_state::<runtime::RegisteredUsageHooks>() { h.0.start_collector(usage_app.clone()); }
     });
 
-    let agent_app = app.clone();
-    runtime::async_runtime::spawn_blocking(move || {
-        if let Some(h) = agent_app.try_state::<runtime::RegisteredAgentHooks>() {
-            let gui = agent_app.state::<GuiConfigState>();
-            let cache = agent_app.state::<AgentConfigStatusCache>();
-            if let Err(e) = h.0.refresh_config_status_cache(&agent_app, gui.inner(), cache.inner()) {
-                eprintln!("Failed to refresh agent configuration status in the background: {e}");
+    // CLI wrappers can spawn their own consoles. On Windows desktop let the first
+    // agent status request populate the cache instead of probing every CLI at startup.
+    if !cfg!(windows) || app.capabilities().mode != "desktop" {
+        let agent_app = app.clone();
+        runtime::async_runtime::spawn_blocking(move || {
+            if let Some(h) = agent_app.try_state::<runtime::RegisteredAgentHooks>() {
+                let gui = agent_app.state::<GuiConfigState>();
+                let cache = agent_app.state::<AgentConfigStatusCache>();
+                if let Err(e) = h.0.refresh_config_status_cache(&agent_app, gui.inner(), cache.inner()) {
+                    eprintln!("Failed to refresh agent configuration status in the background: {e}");
+                }
             }
-        }
-    });
+        });
+    }
 
     let core_app = app.clone();
     let runtime_update_ack = portable_update_ack;

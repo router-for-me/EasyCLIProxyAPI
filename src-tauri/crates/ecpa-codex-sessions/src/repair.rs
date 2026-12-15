@@ -530,7 +530,7 @@ fn scan_rollout_provider(path: &Path, target_provider: &str) -> Result<RolloutSc
             return Ok(());
         }
         let (body, _) = split_line_ending(text);
-        if let Ok(record) = serde_json::from_str::<Value>(body) {
+        if let Ok(record) = serde_json::from_str::<Value>(body.trim_start_matches('\u{feff}')) {
             let rec_type = record.get("type").and_then(Value::as_str).unwrap_or_default();
             if let Some(p) = record.get("payload").and_then(Value::as_object) {
                 let mut check_provider = |map: &Map<String, Value>, key: &str, allow_missing: bool| {
@@ -538,7 +538,7 @@ fn scan_rollout_provider(path: &Path, target_provider: &str) -> Result<RolloutSc
                     if let Some(pr) = cur {
                         providers.push(pr.to_string());
                     }
-                    if (allow_missing || cur.is_some()) && cur != Some(target_provider) {
+                    if (allow_missing || map.contains_key(key)) && cur != Some(target_provider) {
                         changed = true;
                     }
                 };
@@ -584,7 +584,11 @@ fn scan_rollout_provider(path: &Path, target_provider: &str) -> Result<RolloutSc
                     }
                     _ => {}
                 }
+            } else if rec_type == "session_meta" {
+                return Err(format!("Invalid session metadata in {}", path.display()));
             }
+        } else {
+            return Err(format!("Unreadable session metadata in {}", path.display()));
         }
         Ok(())
     })?;
@@ -695,7 +699,8 @@ fn rewrite_rollout_provider(
         let mut rewritten = None;
         if bytes_contains(buf, b"session_meta") || bytes_contains(buf, b"thread_settings_applied") {
             let (body, ending) = split_line_ending(text);
-            if let Ok(mut record) = serde_json::from_str::<Value>(body) {
+            let json_body = body.trim_start_matches('\u{feff}');
+            if let Ok(mut record) = serde_json::from_str::<Value>(json_body) {
                 let rec_type = record
                     .get("type")
                     .and_then(Value::as_str)
@@ -708,7 +713,7 @@ fn rewrite_rollout_provider(
                                      label: &'static str,
                                      allow_missing: bool| {
                         let cur = map.get(key).and_then(Value::as_str);
-                        if (allow_missing || cur.is_some()) && cur != Some(target_provider) {
+                        if (allow_missing || map.contains_key(key)) && cur != Some(target_provider) {
                             map.insert(key.to_string(), json!(target_provider));
                             mutate_label = Some(label);
                         }
@@ -731,7 +736,8 @@ fn rewrite_rollout_provider(
                 if let Some(label) = mutate_label {
                     let serialized = serde_json::to_string(&record)
                         .map_err(|e| format!("Failed to serialize {label}: {e}"))?;
-                    rewritten = Some((serialized, ending.to_string()));
+                    let prefix = &body[..body.len() - json_body.len()];
+                    rewritten = Some((format!("{prefix}{serialized}"), ending.to_string()));
                     mutated_any = true;
                 }
             }
@@ -760,6 +766,14 @@ fn rewrite_rollout_provider(
     output.flush().map_err(write_error)?;
     drop(output);
     temp.as_file().sync_all().map_err(write_error)?;
+
+    // Read back the finalized stream before publishing it or updating any SQLite index.
+    match scan_rollout_provider(temp.path(), target_provider)? {
+        RolloutScanOutcome::Matched(check) if !check.changed
+            && check.decoded_len == new_offset as u64
+            && check.providers.iter().all(|p| p == target_provider) => {}
+        _ => return Err(format!("Provider verification failed for {}", repair.path.display())),
+    }
 
     // Re-check file identity right before atomic replace so concurrent appends are never lost.
     if let Some(expected) = repair.identity {
@@ -1052,6 +1066,43 @@ fn local_catalog_host_ids(conn: &Connection) -> Result<Vec<String>, String> {
         }
     }
     Ok(hosts)
+}
+
+// Read-only index verification after an explicitly requested sync.
+pub(crate) fn provider_mismatch_count(
+    home: &Path, provider: &str, subagents: &HashSet<String>,
+) -> Result<usize, String> {
+    let (paths, mut warnings) = discover_database_paths(home, false);
+    let (excluded, _, errors) = collect_non_root_and_attached_thread_ids(&paths, subagents);
+    warnings.extend(errors);
+    if !warnings.is_empty() { return Err(warnings.join("\n")); }
+    let mut count = 0;
+    for path in paths {
+        let db = open_db(&path, false)?;
+        for (table, key) in [("threads", "id"), ("local_thread_catalog", "thread_id")] {
+            let cols = table_columns(&db, table)?;
+            if !cols.contains("model_provider") { continue; }
+            let id = sqlite_text_expr(&cols, key, "''");
+            let mut sql = format!("SELECT {id} FROM {table} WHERE COALESCE(model_provider, '') <> ?1");
+            let hosts = if table == "local_thread_catalog" {
+                if !cols.contains("host_id") { continue; }
+                sql.push_str(" AND host_id = ?2");
+                local_catalog_host_ids(&db)?.into_iter().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            let mut stmt = db.prepare(&sql).map_err(|e| e.to_string())?;
+            for host in hosts {
+                let params = std::iter::once(provider).chain(host.as_deref());
+                let mut rows = stmt.query(params_from_iter(params)).map_err(|e| e.to_string())?;
+                while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                    let id: String = row.get(0).map_err(|e| e.to_string())?;
+                    if !excluded.contains(&id) { count += 1; }
+                }
+            }
+        }
+    }
+    Ok(count)
 }
 
 fn repair_sql(dry_run: bool, table: &str, set: &str, cond: &str) -> String {
@@ -2571,6 +2622,16 @@ pub(crate) fn repair_codex_session_metadata_from_home<F>(
 where
     F: FnMut(CodexSessionRepairProgress),
 {
+    sync_history_from_home(codex_home, target_provider, false, &mut progress)
+}
+
+// Configuration changes require a complete migration. Manual repair can salvage readable files.
+pub(crate) fn sync_history_from_home(
+    codex_home: &Path,
+    target_provider: &str,
+    strict: bool,
+    mut progress: impl FnMut(CodexSessionRepairProgress),
+) -> Result<CodexSessionRepairResult, String> {
     let target_provider = target_provider.trim();
     if target_provider.is_empty() {
         return Err("Current Codex provider cannot be empty".to_string());
@@ -2602,6 +2663,13 @@ where
                 skipped_locked_files.push(path.to_string_lossy().to_string());
             }
             Err(e) => warnings.push(e),
+        }
+    }
+
+    if strict {
+        if let Some(error) = warnings.first() { return Err(error.clone()); }
+        if let Some(path) = skipped_locked_files.first() {
+            return Err(format!("Quit Codex and retry. Session in use: {path}"));
         }
     }
 
@@ -2640,6 +2708,7 @@ where
         .and_then(plan_global_state_normalization);
 
     let (database_paths, db_warnings) = discover_database_paths(codex_home, false);
+    if strict && !db_warnings.is_empty() { return Err(db_warnings.join("\n")); }
     warnings.extend(db_warnings);
 
     let (mut non_root_ids, attached_ids, non_root_warnings) =
@@ -2660,6 +2729,7 @@ where
         true,
     )?;
     let sqlite_scan_incomplete = !count_warnings.is_empty();
+    if strict && sqlite_scan_incomplete { return Err(count_warnings.join("\n")); }
     warnings.extend(count_warnings);
 
     let history_dbs = discover_thread_history_databases(codex_home);
@@ -2669,6 +2739,7 @@ where
         .collect();
     let (preexisting_shrunk_ids, history_scan_warnings) =
         scan_shrunk_history_projections(&history_dbs, &decoded_len_by_physical);
+    if strict && !history_scan_warnings.is_empty() { return Err(history_scan_warnings.join("\n")); }
     warnings.extend(history_scan_warnings);
 
     let changed_repairs: Vec<&RolloutRepair> = repairs.iter().filter(|r| r.changed).collect();
@@ -2700,6 +2771,10 @@ where
             target_provider,
             phase_progress(&mut emit, "backingUp", 45, 15, changed_repairs.len()),
         )?;
+        if strict && (!summary.skipped_dbs.is_empty() || !summary.skipped_history_dbs.is_empty()
+            || !summary.skipped_locked_rollout_indices.is_empty()) {
+            return Err(format!("Incomplete session backup. Quit Codex and retry. Backup: {}", summary.dir.display()));
+        }
         warnings.extend(summary.warnings.iter().cloned());
         Some(summary)
     };
@@ -2749,6 +2824,12 @@ where
         eligible_rewrites.push((idx, repair));
     }
 
+    // Workers share the batch coordination lock but still check individual thread locks.
+    let coordination = if eligible_rewrites.is_empty() {
+        Vec::new()
+    } else {
+        crate::rollout::acquire_batch_coordination(codex_home)?
+    };
     emit("rewriting", 60, 0, eligible_rewrites.len());
     let mut written: Vec<(&RolloutRepair, PathBuf)> = Vec::new();
     let mut offset_rewrites: HashMap<String, RolloutOffsetRewrite> = HashMap::new();
@@ -2759,7 +2840,16 @@ where
         }
     };
 
-    let rewrite_results = par_map(&eligible_rewrites, REPAIR_WORKERS, |(_, repair)| {
+    // Multiple physical rollouts can share one logical writer lock.
+    let mut ids = HashSet::new();
+    let overlapping = eligible_rewrites.iter().any(|(_, r)| {
+        let logical = r.logical_thread_id.as_deref();
+        let physical = r.physical_thread_id.as_deref();
+        logical.is_some_and(|id| !ids.insert(id))
+            || (physical != logical && physical.is_some_and(|id| !ids.insert(id)))
+    });
+    let workers = if overlapping { 1 } else { REPAIR_WORKERS };
+    let rewrite_results = par_map(&eligible_rewrites, workers, |(_, repair)| {
         rewrite_rollout_provider(codex_home, repair, target_provider, !history_dbs.is_empty())
     }, phase_progress(&mut emit, "rewriting", 60, 15, eligible_rewrites.len()));
 
@@ -2790,6 +2880,12 @@ where
         }
     }
 
+    if strict && !skipped_locked_files.is_empty() {
+        first_fatal.get_or_insert_with(|| format!(
+            "Session changed or in use. Quit Codex and retry. Affected files: {}. First: {}",
+            skipped_locked_files.len(), skipped_locked_files[0]
+        ));
+    }
     if let Some(e) = first_fatal {
         rollback_written(&written);
         return Err(format!(
@@ -2839,6 +2935,11 @@ where
         false,
     ) {
         Ok((updated, lock_warnings)) => {
+            // Never overwrite a database another process has opened since preflight.
+            if strict && !lock_warnings.is_empty() {
+                let backup = backup_summary.as_ref().map(|s| s.dir.display().to_string()).unwrap_or_default();
+                return Err(format!("Session sync incomplete. Quit Codex and retry. Backup: {backup}. {}", lock_warnings.join("\n")));
+            }
             warnings.extend(lock_warnings);
             updated.saturating_add(history_rows_updated)
         }
@@ -2854,6 +2955,7 @@ where
         }
     };
 
+    drop(coordination);
     // Normalize workspace paths in `.codex-global-state.json` if needed and backed up safely.
     if let Some(next_state) = global_state_plan {
         let can_write_global_state = backup_summary
@@ -2875,6 +2977,24 @@ where
         }
     }
 
+    // Read the published files independently of the repair plan, including protected ancestors.
+    emit("verifying", 90, 0, total);
+    let final_paths = collect_rollout_files(codex_home)?;
+    let checked_files = final_paths.len();
+    if final_paths != rollout_paths {
+        warnings.push("Session files changed during synchronization. Quit Codex and retry.".into());
+    }
+    let checks = par_map(&final_paths, REPAIR_WORKERS, |path| {
+        matches!(scan_rollout_provider(path, target_provider),
+            Ok(RolloutScanOutcome::Matched(r)) if !r.changed || r.is_subagent)
+    }, phase_progress(&mut emit, "verifying", 90, 9, checked_files));
+    let unresolved_files = final_paths.iter().zip(checks)
+        .filter(|(_, ok)| !ok)
+        .map(|(path, _)| path.to_string_lossy().into_owned()).collect();
+    let mismatched_rows = match provider_mismatch_count(codex_home, target_provider, &rollout_subagents) {
+        Ok(count) => Some(count),
+        Err(error) => { warnings.push(error); None }
+    };
     let backup_path = backup_summary.map(|s| s.dir);
     if backup_path.is_some() {
         prune_repair_backups(codex_home)?;
@@ -2884,6 +3004,7 @@ where
     emit("complete", 100, total, total);
     Ok(CodexSessionRepairResult {
         target_provider: target_provider.to_string(),
+        checked_files, unresolved_files, mismatched_rows,
         changed_rollout_files: written.len(),
         sqlite_rows_updated,
         skipped_locked_files,

@@ -613,7 +613,7 @@ fn validate_unmanaged_preserved(
     // The API-key transaction owns the built-in endpoint only while it exactly
     // matches the managed local or selected remote route.
     let api_history_route = client == "codex"
-        && after.get("model_provider").and_then(Value::as_str) == Some("openai")
+        && after.get("model_provider").and_then(Value::as_str) == Some(MANAGED_AGENT_PROVIDER_ID)
         && after.pointer(&format!("/model_providers/{MANAGED_AGENT_PROVIDER_ID}")).is_some_and(|p| {
             p.get("requires_openai_auth").and_then(Value::as_bool) != Some(true)
                 && p.get("name").and_then(Value::as_str).is_some_and(is_codex_managed_provider_name)

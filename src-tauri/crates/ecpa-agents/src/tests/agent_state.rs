@@ -391,7 +391,7 @@ fn codex_catalog_sync_clears_empty_list_and_recovers_when_models_return() {
     assert!(sync_codex_model_catalog_if_configured(&home, 8317, DEFAULT_API_KEY, &empty.models, empty_catalog).unwrap());
     let doc = read_toml(&config_path);
     assert!(doc.get("model").is_none());
-    assert_eq!(doc["model_provider"].as_str(), Some("openai"));
+    assert_eq!(doc["model_provider"].as_str(), Some(MANAGED_AGENT_PROVIDER_ID));
     assert_eq!(read_text(&catalog_path), empty_catalog);
     assert_eq!(fs::read(&auth_path).unwrap(), original_auth);
     assert!(!sync_codex_model_catalog_if_configured(&home, 8317, DEFAULT_API_KEY, &empty.models, empty_catalog).unwrap());
