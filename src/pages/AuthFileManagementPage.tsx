@@ -424,7 +424,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
           <span className="auth-heading-divider" aria-hidden="true" />
           <button type="button" className="secondary-button small-button ghost" onClick={() => void loadFiles()} disabled={loading || busy}><RefreshCw size={15} className={loading ? 'spin' : ''} />{t('authFiles.toolbar.refreshList')}</button>
           <button type="button" className="secondary-button small-button" onClick={() => void refreshAllQuotas(scopeFiles)} disabled={loading || busy || quotaRefreshing || queryableCount === 0}>
-            <RefreshCw size={15} className={quotaRefreshing ? 'spin' : ''} />{isFiltered ? t('ui.ux.refreshFilteredQuota', { count: queryableCount }) : t('authFiles.toolbar.refreshQuota')}
+            <RefreshCw size={15} className={quotaRefreshing ? 'spin' : ''} />{t('authFiles.toolbar.refreshQuota')}
           </button>
           <button type="button" className="primary-button small-button" onClick={() => fileInputRef.current?.click()} disabled={busy}><Import size={15} />{t('authFiles.import')}</button>
           <input ref={fileInputRef} type="file" accept=".json,application/json" multiple hidden onChange={(e) => void handleUpload(e)} />

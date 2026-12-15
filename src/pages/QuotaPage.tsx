@@ -260,7 +260,7 @@ export function QuotaPage() {
         <Button variant="secondary" size="compact" onClick={() => void loadFiles()} disabled={loading || refreshing || querying} icon={loading ? <RefreshCw size={15} className="spin" /> : <ListRestart size={15} />}>{t('quota.readList')}</Button>
         <Button variant="primary" size="compact" onClick={() => void refreshAll(isQuotaFiltered ? filteredRows.map((item) => item.file) : files)}
           disabled={refreshing || loading || querying || (isQuotaFiltered ? filteredRows.length === 0 : files.length === 0)} icon={<RefreshCw size={15} className={refreshing ? 'spin' : ''} />}>
-          {isQuotaFiltered ? t('ui.ux.refreshFilteredQuota', { count: filteredRows.length }) : t('quota.refreshAll')}
+          {t('quota.refreshAll')}
         </Button>
       </OAuthPageToolbar>
       {loading ? (

@@ -79,7 +79,6 @@ const messages = {
   "ux.stayOnPage": ["继续编辑", "Keep Editing", "編集を続ける", "Продолжить редактирование", "Continuar editando"],
   "ux.openQuotaOverview": ["额度总览", "Quota Overview", "クォータ一覧", "Обзор квот", "Visão geral de cotas"],
   "ux.openAuthFilesManage": ["管理凭证文件", "Manage Credential Files", "認証情報ファイルを管理", "Управление файлами учётных данных", "Gerenciar arquivos de credenciais"],
-  "ux.refreshFilteredQuota": ["刷新当前筛选 ({count})", "Refresh Filtered ({count})", "絞り込み対象を更新 ({count})", "Обновить отфильтрованные ({count})", "Atualizar filtrados ({count})"],
   "ux.clearFilters": ["清空筛选条件", "Clear Filters", "絞り込みを解除", "Сбросить фильтры", "Limpar filtros", "清除篩選條件"],
   "ux.usageScopeProxy": ["统计范围：经由 CPA 代理网关转发的请求", "Scope: Requests routed through CPA proxy gateway", "集計対象：CPA プロキシ経由のリクエスト", "Охват: запросы через прокси-шлюз CPA", "Escopo: requisições roteadas pelo gateway proxy CPA", "統計範圍：經由 CPA 代理閘道轉發的請求"],
   "ux.usageScopeAgent": ["统计范围：本机客户端本地会话记录（含直连）", "Scope: Local client session logs on disk (including direct)", "集計対象：ローカルクライアントのセッション履歴（直結を含む）", "Охват: локальные сессии клиентов на диске (включая прямые)", "Escopo: sessões locais dos clientes em disco (incluindo diretas)", "統計範圍：本機用戶端本機工作階段記錄（含直連）"],
