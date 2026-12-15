@@ -83,22 +83,15 @@ function CopyBadge({ copy, t }: { copy: AntigravityBridgeStatus['copy']; t: TFn 
   return <Badge tone={tone} dot>{label}</Badge>;
 }
 
-function SourceBadge({ source, supportedVersions, compact, t }: {
-  source: AntigravityBridgeStatus['source']; supportedVersions: string[]; compact?: boolean; t: TFn;
+function SourceBadge({ source, compact, t }: {
+  source: AntigravityBridgeStatus['source']; compact?: boolean; t: TFn;
 }) {
-  const ok = source.hashVerified;
-  const tone: BadgeTone = ok ? 'success' : source.exists || compact ? 'warning' : 'neutral';
-  const iconSize = compact ? 12 : 13;
-  const label = ok
-    ? t(compact ? 'setupCheckSourceOk' : 'sourceStatusVerified', { version: source.version ?? '' })
+  const label = source.version
+    ? t('sourceStatusDetected', { version: source.version })
     : source.exists
-      ? t('sourceStatusFoundUnverified', { version: source.version ?? '?', msg: source.message ?? '' })
-      : t('sourceStatusMissing', { versions: supportedVersions.join(' / ') });
-  return (
-    <Badge size={compact ? 'sm' : undefined} tone={tone} icon={ok ? <CheckCircle2 size={iconSize} /> : <AlertTriangle size={iconSize} />}>
-      {label}
-    </Badge>
-  );
+      ? source.message || t('sourceStatusUnreadable')
+      : t('sourceStatusMissing', { versions: source.minimumVersion });
+  return <Badge size={compact ? 'sm' : undefined} tone={source.version ? 'neutral' : 'warning'}>{label}</Badge>;
 }
 
 function SectionCard({ title, extra, children }: { title: ReactNode; extra?: ReactNode; children: ReactNode }) {
@@ -138,11 +131,11 @@ const SetupReadinessStrip = memo(function SetupReadinessStrip({
   status, busyAction, ctx,
 }: { status: AntigravityBridgeStatus; busyAction: string | null; ctx: PageCtx }) {
   const { t, buildCopy, browsePath } = ctx;
-  const { source, electron, supportedVersions } = status;
-  const verified = source.hashVerified;
-  const versions = supportedVersions.join(' / ');
-  const titleKey: MsgKey = verified ? 'setupReadyTitle' : source.exists ? 'setupSourceIncompatibleTitle' : 'setupNeedSourceTitle';
-  const desc = verified
+  const { source, electron } = status;
+  const { canBuild } = source;
+  const versions = source.minimumVersion;
+  const titleKey: MsgKey = canBuild ? 'setupReadyTitle' : source.exists ? 'setupSourceIncompatibleTitle' : 'setupNeedSourceTitle';
+  const desc = canBuild
     ? t('setupReadyDesc', { version: electron.expectedVersion })
     : source.exists ? t('setupSourceIncompatibleDesc', { version: source.version ?? '?', versions }) : t('setupNeedSourceDesc', { versions });
 
@@ -150,12 +143,12 @@ const SetupReadinessStrip = memo(function SetupReadinessStrip({
     <section className="agy-setup-strip surface-card">
       <div className="agy-setup-strip-body">
         <div className="agy-setup-strip-title">
-          {verified ? <Package size={16} aria-hidden="true" /> : <AlertTriangle size={16} aria-hidden="true" />}
+          {canBuild ? <Package size={16} aria-hidden="true" /> : <AlertTriangle size={16} aria-hidden="true" />}
           <strong>{t(titleKey)}</strong>
         </div>
         <p className="agy-hint-line">{desc}</p>
         <div className="agy-setup-checks">
-          <SourceBadge source={source} supportedVersions={supportedVersions} compact t={t} />
+          <SourceBadge source={source} compact t={t} />
           <Badge size="sm" tone={electron.verified ? 'success' : 'neutral'}>
             {t(electron.verified ? 'setupCheckElectronReady' : 'setupCheckElectronAuto')}
           </Badge>
@@ -163,8 +156,8 @@ const SetupReadinessStrip = memo(function SetupReadinessStrip({
         </div>
       </div>
       <div className="agy-setup-strip-actions">
-        {verified ? (
-          <Button variant="primary" size="sm" icon={<Hammer size={14} />} loading={busyAction === 'build-copy'} disabled={Boolean(busyAction)} onClick={buildCopy}>
+        {canBuild ? (
+          <Button variant="primary" size="sm" icon={<Hammer size={14} />} loading={busyAction === 'build-copy'} disabled={Boolean(busyAction) || !status.platformSupported || status.copy.running} onClick={buildCopy}>
             {t(busyAction === 'build-copy' ? 'buildingCopy' : 'oneClickBuild')}
           </Button>
         ) : (
@@ -317,7 +310,7 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
         <div className="agy-card-actions agy-build-actions">
           <Button
             variant="primary" size="sm" icon={<Hammer size={14} />} loading={busyAction === 'build-copy'}
-            disabled={anyBusy || !status.platformSupported || !source.hashVerified || copy.running} onClick={buildCopy}
+            disabled={anyBusy || !status.platformSupported || !source.canBuild || copy.running} onClick={buildCopy}
           >
             {t(busyAction === 'build-copy' ? 'buildingCopy' : copy.built ? 'rebuildCopy' : 'buildCopy')}
           </Button>
@@ -339,7 +332,7 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
         </div>
       </SectionCard>
 
-      <SectionCard title={<h2>{t('stepSourceTitle')}</h2>} extra={<SourceBadge source={source} supportedVersions={status.supportedVersions} t={t} />}>
+      <SectionCard title={<h2>{t('stepSourceTitle')}</h2>} extra={<SourceBadge source={source} t={t} />}>
         <Field label={t('sourcePathLabel')}>
           <div className="agy-path-row">
             <input

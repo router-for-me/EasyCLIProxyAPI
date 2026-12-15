@@ -69,7 +69,9 @@ pub(crate) struct SourceInspection {
     pub path: String,
     pub exists: bool,
     pub version: Option<String>,
+    pub minimum_version: String,
     pub supported_version: bool,
+    pub can_build: bool,
     pub hash_verified: bool,
     pub message: Option<String>,
 }
@@ -234,48 +236,59 @@ fn read_package_version_from_asar(asar_path: &Path) -> Result<Option<String>, St
     })
 }
 
+fn source_layouts(is_win: bool, server: &Path) -> &'static [&'static str] {
+    let intel_mac = !is_win && binary_patch::detect_macos_arch(server)
+        .map_or(cfg!(target_arch = "x86_64"), |arch| arch == "x64");
+    if intel_mac { binary_patch::SUPPORTED_MACOS_X64_VERSIONS } else { binary_patch::SUPPORTED_VERSIONS }
+}
+
+// Select a candidate only. The staged server must still pass every layout check before writing.
+fn candidate_layout(version: &str, layouts: &'static [&'static str]) -> Result<&'static str, String> {
+    let actual = semver::Version::parse(version).map_err(|_| format!("Invalid Antigravity version: {version:?}"))?;
+    layouts.iter().rev().copied()
+        .find(|v| actual.cmp_precedence(&semver::Version::parse(v).unwrap()).is_ge())
+        .ok_or_else(|| format!("Antigravity {version} is below the minimum version {}.", layouts[0]))
+}
+
 pub(crate) fn inspect_source(source: &Path) -> SourceInspection {
     let path = source.to_string_lossy().into_owned();
     let resources = source.join(if cfg!(target_os = "macos") { "Contents/Resources" } else { "resources" });
     let app_asar = resources.join("app.asar");
     let ls_bin = resources.join(if cfg!(target_os = "macos") { "bin/language_server" } else { "bin/language_server.exe" });
-    let fail = |exists, msg: String| SourceInspection {
-        path: path.clone(), exists, version: None, supported_version: false, hash_verified: false, message: Some(msg),
+    let layouts = source_layouts(!cfg!(target_os = "macos"), &ls_bin);
+    let mut result = SourceInspection {
+        path, exists: app_asar.is_file() && ls_bin.is_file(), version: None, minimum_version: layouts[0].into(),
+        supported_version: false, can_build: false, hash_verified: false, message: None,
     };
-    if !app_asar.is_file() || !ls_bin.is_file() {
-        return fail(false, "Antigravity resources/app.asar or language_server not found at this path.".into());
-    }
-    let version = match read_package_version_from_asar(&app_asar) { Ok(v) => v, Err(err) => return fail(true, err) };
-    let macos_is_x64 = cfg!(target_os = "macos")
-        && binary_patch::detect_macos_arch(&ls_bin).ok() == Some("x64");
-    let valid_versions = if macos_is_x64 {
-        binary_patch::SUPPORTED_MACOS_X64_VERSIONS
-    } else {
-        binary_patch::SUPPORTED_VERSIONS
+    let mut check = || -> Result<(), String> {
+        if !result.exists {
+            return Err("Antigravity resources/app.asar or language_server not found at this path.".into());
+        }
+        result.version = read_package_version_from_asar(&app_asar)?;
+        let version = result.version.as_deref().ok_or("app.asar package.json is missing version")?;
+        candidate_layout(version, layouts)?;
+        result.supported_version = true;
+        if cfg!(target_os = "windows") {
+            result.hash_verified = verify_windows_source(source, version)?;
+        }
+        result.can_build = true;
+        Ok(())
     };
-    let supported = version.as_deref().is_some_and(|v| valid_versions.contains(&v));
-    let (hash_verified, message) = if cfg!(target_os = "windows") {
-        let ok = verify_windows_source_hashes(source).is_ok();
-        let msg = if !supported {
-            Some(format!("Detected Antigravity {}, supported versions are {}.", version.as_deref().unwrap_or("unknown"), valid_versions.join(", ")))
-        } else if !ok {
-            Some("Detected supported version, but SHA-256 differs from the recorded official Windows build.".into())
-        } else { None };
-        (ok, msg)
-    } else {
-        (supported, (!supported).then(|| format!("Supported versions are {}.", valid_versions.join(", "))))
-    };
-    SourceInspection { path, exists: true, version, supported_version: supported, hash_verified, message }
+    result.message = check().err();
+    result
 }
 
-pub(crate) fn verify_windows_source_hashes(source: &Path) -> Result<String, String> {
+// Unknown releases have no pinned digest. Keep the directory checks for every release.
+fn verify_windows_source(source: &Path, version: &str) -> Result<bool, String> {
     let resources = source.join("resources");
-    let asar_hash = sha256_file(&resources.join("app.asar"))?;
-    let &(version, _, expected_ls, expected_unpacked) = WINDOWS_VERIFIED_VERSIONS.iter().find(|v| v.1 == asar_hash)
-        .ok_or_else(|| "resources\\app.asar does not match a supported official Windows x64 SHA-256".to_string())?;
-    let ls_hash = sha256_file(&resources.join("bin/language_server.exe"))?;
-    if ls_hash != expected_ls {
-        return Err(format!("resources\\bin\\language_server.exe SHA-256 mismatch: expected {expected_ls}, found {ls_hash}"));
+    let known = WINDOWS_VERIFIED_VERSIONS.iter().find(|v| v.0 == version);
+    if let Some(&(_, expected_asar, expected_ls, _)) = known {
+        if sha256_file(&resources.join("app.asar"))? != expected_asar {
+            return Err("Windows app.asar SHA-256 mismatch".into());
+        }
+        if sha256_file(&resources.join("bin/language_server.exe"))? != expected_ls {
+            return Err("Windows language_server.exe SHA-256 mismatch".into());
+        }
     }
     let mut key_bins: Vec<String> = fs::read_dir(resources.join("bin")).ctx("Failed to read resources\\bin")?
         .collect::<Result<Vec<_>, _>>().ctx("Failed to read resources\\bin entry")?
@@ -290,11 +303,12 @@ pub(crate) fn verify_windows_source_hashes(source: &Path) -> Result<String, Stri
     }
     let unpacked = resources.join("app.asar.unpacked");
     if !unpacked.is_dir() { return Err("Missing official directory: resources\\app.asar.unpacked".into()); }
-    let unpacked_hash = tree_sha256(&unpacked)?;
-    if unpacked_hash != expected_unpacked {
-        return Err(format!("resources\\app.asar.unpacked SHA-256 tree mismatch: expected {expected_unpacked}, found {unpacked_hash}"));
+    if let Some(&(_, _, _, expected_unpacked)) = known {
+        if tree_sha256(&unpacked)? != expected_unpacked {
+            return Err("Windows app.asar.unpacked SHA-256 mismatch".into());
+        }
     }
-    Ok(version.into())
+    Ok(known.is_some())
 }
 
 fn expected_electron_checksum(content: &str, archive_name: &str) -> Result<String, String> {
@@ -622,20 +636,12 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
     }
     verify_electron_archive(args.electron_archive, args.electron_checksums)?;
 
-    let verified_version = if is_win && !args.skip_strict_source_hashes {
-        verify_windows_source_hashes(args.source_dir)?
-    } else {
-        let ver = read_package_version_from_asar(&original_asar)?.ok_or_else(|| "app.asar package.json is missing version".to_string())?;
-        if !is_win && !args.skip_binary_patch {
-            let is_x64 = binary_patch::detect_macos_arch(&original_server).ok() == Some("x64");
-            let valid = if is_x64 { binary_patch::SUPPORTED_MACOS_X64_VERSIONS } else { binary_patch::SUPPORTED_VERSIONS };
-            if !valid.contains(&ver.as_str()) {
-                let arch_label = if is_x64 { "x64" } else { "ARM64" };
-                return Err(format!("Unsupported macOS {arch_label} language server version: {ver}"));
-            }
-        }
-        ver
-    };
+    let source_version = read_package_version_from_asar(&original_asar)?
+        .ok_or("app.asar package.json is missing version")?;
+    let layout = candidate_layout(&source_version, source_layouts(is_win, &original_server))?;
+    if is_win && !args.skip_strict_source_hashes {
+        verify_windows_source(args.source_dir, &source_version)?;
+    }
 
     let parent = args.output_dir.parent().ok_or_else(|| "Invalid output directory".to_string())?;
     fs::create_dir_all(parent).ctx("Failed to create output parent directory")?;
@@ -648,8 +654,8 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
         let pkg: serde_json::Value = serde_json::from_str(&fs::read_to_string(app_root.join("package.json")).ctx("Failed to read extracted package.json")?)
             .ctx("Failed to parse extracted package.json")?;
         let pkg_ver = pkg.get("version").and_then(serde_json::Value::as_str).unwrap_or("");
-        if pkg_ver != verified_version {
-            return Err(format!("app.asar package version {pkg_ver:?} does not match verified source {verified_version:?}"));
+        if pkg_ver != source_version {
+            return Err(format!("app.asar package version {pkg_ver:?} does not match inspected source {source_version:?}"));
         }
 
         let staged = staging_root.join("staged");
@@ -693,7 +699,7 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
                 plist::from_file::<_, plist::Value>(args.source_dir.join("Contents/Info.plist")).ok()
                     .and_then(|v| v.as_dictionary()?.get("CFBundleIconName")?.as_string().map(str::to_string))
             } else { None };
-            let helpers = brand_macos_helpers(&bundle.join("Contents/Frameworks"), &verified_version)?;
+            let helpers = brand_macos_helpers(&bundle.join("Contents/Frameworks"), &source_version)?;
             let srv = resources.join("bin/language_server");
             (bundle, resources.clone(), resources, srv, helpers, has_custom_icon, source_icon_name)
         };
@@ -702,20 +708,24 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
         js_patch::install_bridge_runtime(&app_root, args.bridge_config_path, args.diagnostics_dir, args.profile_dir)?;
         let app_asar = resources.join("app.asar");
         asar::pack_asar(&app_root, &app_asar, Some("node_modules/chrome-devtools-mcp"))?;
-        let patch = if args.skip_binary_patch { binary_patch::BinaryPatchReport::default() }
-            else { binary_patch::patch_language_server(&staged_server, &verified_version, is_win)? };
+        let patch = if args.skip_binary_patch {
+            binary_patch::BinaryPatchReport::default()
+        } else {
+            binary_patch::patch_language_server(&staged_server, layout, is_win)
+                .map_err(|err| format!("Antigravity {source_version}: {err}"))?
+        };
         if !is_win {
             rewrite_macos_info_plist_with_branding(
                 &commit_dir.join("Contents/Info.plist"),
                 &asar::header_sha256(&app_asar)?,
-                Some(&verified_version),
+                Some(&source_version),
                 has_custom_icon,
                 source_icon_name.as_deref(),
             )?;
         }
 
         let metadata = BuildMetadata {
-            version: verified_version,
+            version: source_version,
             source_path: args.source_dir.to_string_lossy().into_owned(),
             built_at: chrono::Utc::now().to_rfc3339(),
             executable_path: output_exe.to_string_lossy().into_owned(),

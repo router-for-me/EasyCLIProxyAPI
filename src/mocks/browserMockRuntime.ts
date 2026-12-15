@@ -895,7 +895,7 @@ export function createBrowserMockRuntime(
       diagnosticsDir: `${BRIDGE_ROOT}\\diagnostics`, profileDir: `${BRIDGE_ROOT}\\profile`,
       shareGeminiConfig: true, syncConversationHistory: Boolean((payload.settings as { syncConversationHistory?: boolean } | undefined)?.syncConversationHistory),
       originalRunning: false, localHistory: { copyConversationCount: 0, mergeableCount: 0, alreadyInOriginalCount: 0, fromBackup: false },
-      source: { path: 'C:\\Mock\\Programs\\antigravity', exists: true, version: '2.36.0', supportedVersion: true, hashVerified: true, message: null },
+      source: { path: 'C:\\Mock\\Programs\\antigravity', exists: true, version: '2.36.0', minimumVersion: '2.35.1', supportedVersion: true, canBuild: true, hashVerified: true, message: null },
       electron: { expectedVersion: '44.9.1', archiveName: 'electron-v44.9.1-win32-x64.zip', archivePath: 'C:\\Mock\\cache\\electron-v44.9.1-win32-x64.zip', checksumsPath: 'C:\\Mock\\cache\\electron-44.9.1-SHASUMS256.txt', archiveExists: true, checksumsExists: true, verified: true, sizeBytes: 118489088, error: null },
       copy: {
         outputDir: `${BRIDGE_ROOT}\\dist\\Antigravity CPA`, built, executablePath: exe, running: command === 'antigravity_bridge_launch_copy',

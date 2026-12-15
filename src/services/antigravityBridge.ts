@@ -7,7 +7,7 @@ export type BridgeDirectoryTarget = 'root' | 'copy' | 'diagnostics' | 'cache' | 
 
 export type SourceInspection = {
   path: string; exists: boolean; version: string | null;
-  supportedVersion: boolean; hashVerified: boolean; message: string | null;
+  minimumVersion: string; supportedVersion: boolean; canBuild: boolean; hashVerified: boolean; message: string | null;
 };
 export type ElectronCacheStatus = {
   expectedVersion: string; archiveName: string; archivePath: string; checksumsPath: string;
