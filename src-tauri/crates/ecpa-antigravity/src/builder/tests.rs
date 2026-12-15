@@ -13,10 +13,18 @@ fn isolated_windows_copy_builds_end_to_end_with_synthetic_fixtures() {
 
     // 1. Build synthetic Antigravity source tree (NEVER touching real local Antigravity!)
     let app_src = root.join("app-src");
-    js_patch::tests::write_synthetic_app_tree(&app_src, "2.36.0");
+    js_patch::tests::write_synthetic_app_tree(&app_src, "2.40.1");
     fs::create_dir_all(source.join("resources/bin")).unwrap();
+    fs::create_dir_all(source.join("resources/app.asar.unpacked")).unwrap();
     asar::pack_asar(&app_src, &source.join("resources/app.asar"), None).unwrap();
     fs::write(source.join("resources/bin/language_server.exe"), b"MOCK_LS").unwrap();
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let inspection = inspect_source(&source);
+        assert!(inspection.supported_version && inspection.can_build);
+        assert!(!inspection.hash_verified);
+    }
 
     // 2. Build synthetic Electron 44.9.1 zip + SHASUMS256.txt
     fs::create_dir_all(&cache).unwrap();
@@ -48,13 +56,13 @@ fn isolated_windows_copy_builds_end_to_end_with_synthetic_fixtures() {
         bridge_config_path: &bridge_cfg,
         diagnostics_dir: &diag_dir,
         profile_dir: &profile_dir,
-        skip_strict_source_hashes: true,
+        skip_strict_source_hashes: false,
         skip_binary_patch: true,
         skip_codesign: false,
     })
     .unwrap();
 
-    assert_eq!(meta.version, "2.36.0");
+    assert_eq!(meta.version, "2.40.1");
     assert!(output.join("Antigravity CPA.exe").is_file());
     assert!(output.join("resources/app.asar").is_file());
     assert!(output.join(BUILD_METADATA_FILE).is_file());
@@ -425,13 +433,13 @@ fn copy_tree_preserves_files_and_symlinks() {
 }
 
 #[test]
-fn macos_builder_rejects_unsupported_version_before_extracting_electron() {
+fn macos_builder_rejects_below_minimum_version_before_extracting_electron() {
     let root = ecpa_core::unique_test_temp_path("cpa-agy-macos-unsupported-ver");
     let source = root.join("Antigravity.app");
     let cache = root.join("cache");
     let output = root.join("dist/Antigravity CPA.app");
     let app_src = root.join("app-src");
-    js_patch::tests::write_synthetic_app_tree(&app_src, "9.99.0");
+    js_patch::tests::write_synthetic_app_tree(&app_src, "2.35.0");
     let source_resources = source.join("Contents/Resources");
     fs::create_dir_all(source_resources.join("bin")).unwrap();
     asar::pack_asar(&app_src, &source_resources.join("app.asar"), None).unwrap();
@@ -461,7 +469,39 @@ fn macos_builder_rejects_unsupported_version_before_extracting_electron() {
         skip_codesign: true,
     })
     .unwrap_err();
-    assert!(err.contains("Unsupported macOS ARM64 language server version: 9.99.0"));
+    assert!(err.contains("below the minimum version"));
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn version_floor_allows_unlisted_releases_and_keeps_architecture_minimums() {
+    let standard = binary_patch::SUPPORTED_VERSIONS;
+    let intel = binary_patch::SUPPORTED_MACOS_X64_VERSIONS;
+    for invalid in ["", "2.9.9", "2.35.0", "2.35.1-beta.1", "2.40.invalid"] {
+        assert!(candidate_layout(invalid, standard).is_err());
+    }
+    assert_eq!(candidate_layout("2.35.1", standard).unwrap(), "2.35.1");
+    assert!(candidate_layout("2.35.9", intel).is_err());
+    assert_eq!(candidate_layout("2.36.0", intel).unwrap(), "2.36.0");
+    assert_eq!(candidate_layout("2.36.5", intel).unwrap(), "2.36.0");
+    for version in ["2.40.1", "2.100.0", "3.0.0"] {
+        assert!(candidate_layout(version, standard).is_ok());
+        assert!(candidate_layout(version, intel).is_ok());
+    }
+}
+
+#[test]
+fn windows_unlisted_release_still_checks_source_files() {
+    let root = ecpa_core::unique_test_temp_path("agy-source-check");
+    let resources = root.join("resources");
+    fs::create_dir_all(resources.join("bin")).unwrap();
+    fs::create_dir_all(resources.join("app.asar.unpacked")).unwrap();
+    fs::write(resources.join("app.asar"), b"mock").unwrap();
+    fs::write(resources.join("bin/language_server.exe"), b"mock").unwrap();
+    assert!(!verify_windows_source(&root, "2.40.1").unwrap());
+    assert!(verify_windows_source(&root, "2.39.0").is_err());
+    fs::write(resources.join("bin/extra.exe"), b"mock").unwrap();
+    assert!(verify_windows_source(&root, "2.40.1").is_err());
+    fs::remove_dir_all(root).unwrap();
 }
