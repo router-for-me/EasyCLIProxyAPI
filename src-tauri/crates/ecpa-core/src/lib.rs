@@ -239,6 +239,11 @@ pub struct ConfigFilesChangedPayload {
 }
 
 impl AgentConfigStatusCache {
+    // Windows CLI wrappers may open a console even when their parent is hidden.
+    pub fn defer_background_probes(app: &AppHandle) -> bool {
+        cfg!(windows) && app.capabilities().mode == "desktop"
+    }
+
     pub fn get(&self, port: u16, api_key: &str) -> Result<Option<Vec<AgentConfigStatus>>, String> {
         let hash = sha256_bytes(api_key.as_bytes());
         Ok(lock_mutex(&self.entry, "Agent configuration status cache")?
@@ -1661,9 +1666,7 @@ pub fn start_local_background_services(app: &AppHandle, switch_start: bool, port
         if let Some(h) = usage_app.try_state::<runtime::RegisteredUsageHooks>() { h.0.start_collector(usage_app.clone()); }
     });
 
-    // CLI wrappers can spawn their own consoles. On Windows desktop let the first
-    // agent status request populate the cache instead of probing every CLI at startup.
-    if !cfg!(windows) || app.capabilities().mode != "desktop" {
+    if !AgentConfigStatusCache::defer_background_probes(app) {
         let agent_app = app.clone();
         runtime::async_runtime::spawn_blocking(move || {
             if let Some(h) = agent_app.try_state::<runtime::RegisteredAgentHooks>() {

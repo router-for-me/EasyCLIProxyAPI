@@ -181,7 +181,11 @@ fn handle_configuration_file_changes(
     }
 
     if refresh_agents {
-        if let Some(hooks) = app.try_state::<ecpa_core::runtime::RegisteredAgentHooks>() {
+        // Kernel startup can rewrite tracked files. Invalidate the cache without
+        // launching CLI probes; the agents page reloads on the event below.
+        if AgentConfigStatusCache::defer_background_probes(app) {
+            if let Err(err) = cache.clear() { errors.push(err); }
+        } else if let Some(hooks) = app.try_state::<ecpa_core::runtime::RegisteredAgentHooks>() {
             if let Err(err) = hooks.0.refresh_config_status_cache(app, gui_state.inner(), cache.inner()) {
                 errors.push(err);
             }
