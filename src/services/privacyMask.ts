@@ -38,12 +38,23 @@ const identityVariants = (identity: string) => {
 
 export function maskSensitiveText(text: string, identities: readonly string[] = []): string {
   if (!text) return text;
-  let masked = text;
+  const entries: { variant: string; replacement: string }[] = [];
   for (const identity of identities) {
     const replacement = maskIdentifier(identity);
     for (const variant of identityVariants(identity)) {
-      masked = masked.replace(new RegExp(escapeRegExp(variant), 'gi'), replacement);
+      entries.push({ variant, replacement });
     }
+  }
+  let masked = text;
+  if (entries.length > 0) {
+    entries.sort((a, b) => b.variant.length - a.variant.length);
+    const replacements = new Map<string, string>();
+    for (const { variant, replacement } of entries) {
+      const key = variant.toLowerCase();
+      if (!replacements.has(key)) replacements.set(key, replacement);
+    }
+    const pattern = new RegExp([...replacements.keys()].map(escapeRegExp).join('|'), 'gi');
+    masked = masked.replace(pattern, (match) => replacements.get(match.toLowerCase()) ?? MASK);
   }
   return masked.replace(URL_USERINFO_PATTERN, `$1${MASK}@`).replace(EMAIL_PATTERN, maskEmail);
 }
