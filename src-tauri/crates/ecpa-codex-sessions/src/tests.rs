@@ -767,6 +767,79 @@ fn provider_repair_restores_explicit_local_projects_across_switches() {
 }
 
 #[test]
+fn provider_repair_merges_shared_local_and_remote_projects_only_into_api_sidebar() {
+    let h = TestCodexHome::new("sidebar-sync");
+    let db = ".codex-global-state.sqlite";
+    let api = "electron-owner-atoms:signed-out";
+    let oauth = "electron-owner-atoms:other";
+    let key = "unified-sidebar-project-order-v1";
+    h.exec(db, "CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key));");
+    for (scope, name, value) in [
+        ("global", "project-order", json!(["remote","recent","gone","pin","existing"])),
+        ("global", "local-projects", json!({"recent":{},"existing":{},"pin":{}})),
+        ("global", "pinned-project-ids", json!(["pin"])),
+        ("global", "remote-projects", json!([{"id":"remote","hostId":"ssh:box"}])),
+        ("global", "thread-project-assignments", json!({"one":{"projectId":"remote"},"two":{"projectId":"recent"}})),
+        (api, key, json!(["custom","codex:project:existing"])),
+        (api, "sidebar-project-expanded-v1-codex:recent", json!(false)),
+        (oauth, key, json!(["private"])),
+    ] {
+        h.exec_params(db, "INSERT INTO settings VALUES (?1,?2,?3)", (scope, name, value.to_string()));
+    }
+    let get = |scope: &str, name: &str| h.query::<String>(db,
+        "SELECT value FROM settings WHERE scope=?1 AND key=?2", [scope, name], |r| r.get(0));
+    let repair = |provider| repair_codex_session_metadata_from_home(&h.root, provider, |_| {}).unwrap();
+    repair("openai");
+    let original = get(api, key);
+    assert_eq!(original, json!(["custom","codex:project:existing"]).to_string());
+    let result = repair("cpa-gui");
+    let backup = PathBuf::from(result.backup_path.unwrap()).join("databases").join(db);
+    let saved = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(saved.query_row("SELECT value FROM settings WHERE scope=?1 AND key=?2", [api, key], |r| r.get::<_, String>(0)).unwrap(), original);
+    assert_eq!(get(api, key), json!(["custom","codex:project:remote","codex:project:recent","codex:project:existing"]).to_string());
+    assert_eq!(get(api, "sidebar-project-expanded-v1-codex:recent"), "false");
+    assert_eq!(get(api, "sidebar-project-expanded-v1-codex:remote"), "true");
+    assert_eq!(get(oauth, key), json!(["private"]).to_string());
+    assert!(repair("cpa-gui").backup_path.is_none());
+}
+
+#[test]
+fn provider_repair_prefers_live_global_settings_over_stale_json() {
+    let h = TestCodexHome::new("sqlite-projects");
+    let db = ".codex-global-state.sqlite";
+    let mapping = json!({(format!("local:{}", h.root.display())): {"a":"current", "b":"old"}});
+    let local = json!({"projectKind":"local", "projectId":"a"});
+    let stale = json!({
+        "app-server-project-id-by-legacy-project-id-by-host": mapping,
+        "thread-project-assignments": {"removed": local},
+        "projectless-thread-ids": ["recent"]
+    }).to_string();
+    h.write(".codex-global-state.json", &stale);
+    h.exec(db, "CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key));");
+    for (key, value) in [
+        ("app-server-project-id-by-legacy-project-id-by-host", mapping),
+        ("thread-project-assignments", json!({"recent":local, "free":local})),
+        ("projectless-thread-ids", json!(["free"])),
+    ] {
+        h.exec_params(db, "INSERT INTO settings VALUES ('global',?1,?2)", (key, value.to_string()));
+    }
+    h.exec_params(db, "INSERT INTO settings VALUES ('owner','thread-project-assignments',?1)",
+        [json!({"recent":{"projectKind":"local","projectId":"b"}}).to_string()]);
+    h.exec("state_5.sqlite", "CREATE TABLE projects(id TEXT PRIMARY KEY);
+        INSERT INTO projects VALUES ('current'), ('old');
+        CREATE TABLE threads(id TEXT PRIMARY KEY, model_provider TEXT DEFAULT 'openai', project_id TEXT);
+        INSERT INTO threads(id) VALUES ('recent'), ('free'), ('removed');");
+    h.exec("sqlite/codex.db", "CREATE TABLE local_thread_catalog(host_id TEXT, thread_id TEXT, model_provider TEXT, project_id TEXT);
+        INSERT INTO local_thread_catalog VALUES ('local','recent','openai',NULL);");
+    for provider in ["cpa-gui", "openai"] {
+        repair_codex_session_metadata_from_home(&h.root, provider, |_| {}).unwrap();
+        assert_eq!(h.query::<String>("state_5.sqlite", "SELECT group_concat(id || ':' || project_id) FROM threads", [], |r| r.get(0)), "recent:current");
+        assert_eq!(h.query::<String>("sqlite/codex.db", "SELECT project_id FROM local_thread_catalog WHERE model_provider=?1", [provider], |r| r.get(0)), "current");
+        assert_eq!(fs::read_to_string(h.path(".codex-global-state.json")).unwrap(), stale);
+    }
+}
+
+#[test]
 fn provider_repair_reconciles_threads_subagents_catalog_and_global_state() {
     let h = TestCodexHome::new("repair-full-reconcile");
     // UTF-8 BOM in global state + extended projectless keys + Windows verbatim paths + project IDs.

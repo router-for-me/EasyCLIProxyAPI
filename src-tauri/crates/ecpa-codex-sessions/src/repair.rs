@@ -269,6 +269,78 @@ pub(crate) fn normalize_workspace_path(value: &str) -> Option<String> {
     Some(normalized)
 }
 
+// New desktop versions retain a stale JSON snapshot after migrating to SQLite.
+// Read the shared project keys together, never merge different owners' preferences.
+fn read_sqlite_project_state(conn: &Connection) -> Result<Map<String, Value>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT key, value FROM settings WHERE scope = 'global' AND (key IN (
+            'app-server-project-id-by-legacy-project-id-by-host', 'thread-project-assignments',
+            'projectless-thread-ids', 'thread-projectless-output-directories',
+            'project-order', 'local-projects', 'remote-projects', 'pinned-project-ids'
+        ) OR key LIKE 'electron-owner-value:projectless-thread-ids:%')",
+    ).map_err(|e| format!("Cannot query Codex project settings: {e}"))?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| format!("Cannot read Codex project settings: {e}"))?;
+    let mut state = Map::new();
+    for row in rows {
+        let (key, raw) = row.map_err(|e| format!("Cannot read Codex project setting: {e}"))?;
+        let value = serde_json::from_str(&raw).map_err(|e| format!("Invalid Codex project setting {key}: {e}"))?;
+        state.insert(key, value);
+    }
+    Ok(state)
+}
+
+const API_SIDEBAR_SCOPE: &str = "electron-owner-atoms:signed-out";
+const SIDEBAR_ORDER: &str = "unified-sidebar-project-order-v1";
+
+// Only project references already shared by this home belong in the API sidebar.
+// Never copy account-specific thread lists, remote permissions or connection settings.
+fn sync_api_sidebar(conn: &Connection, state: &Map<String, Value>, dry_run: bool) -> Result<usize, String> {
+    let Some(shared) = state.get("project-order").and_then(Value::as_array) else { return Ok(0) };
+    let local = state.get("local-projects").and_then(Value::as_object);
+    let remote: HashSet<_> = state.get("remote-projects").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(|r| r.get("id")?.as_str()).collect();
+    let pinned: HashSet<_> = state.get("pinned-project-ids").and_then(Value::as_array)
+        .into_iter().flatten().filter_map(Value::as_str).collect();
+    let raw: Option<String> = conn.query_row(
+        "SELECT value FROM settings WHERE scope=?1 AND key=?2",
+        [API_SIDEBAR_SCOPE, SIDEBAR_ORDER], |row| row.get(0),
+    ).optional().map_err(|e| format!("Cannot read API sidebar order: {e}"))?;
+    let mut order: Vec<String> = serde_json::from_str(raw.as_deref().unwrap_or("[]"))
+        .map_err(|e| format!("Invalid API sidebar order: {e}"))?;
+    // Insert before the next shared neighbour without reordering existing entries.
+    let mut before = order.len();
+    let mut missing = Vec::new();
+    for id in shared.iter().rev().filter_map(Value::as_str) {
+        if id.is_empty() || pinned.contains(id)
+            || !(local.is_some_and(|m| m.contains_key(id)) || remote.contains(id)) {
+            continue;
+        }
+        let entry = format!("codex:project:{id}");
+        if let Some(index) = order.iter().position(|item| item == &entry) {
+            before = index;
+        } else {
+            order.insert(before, entry);
+            missing.push(id);
+        }
+    }
+    if missing.is_empty() || dry_run { return Ok(usize::from(!missing.is_empty())); }
+    let mut changed = conn.execute(
+        "INSERT INTO settings(scope,key,value) VALUES (?1,?2,?3)
+         ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
+        (API_SIDEBAR_SCOPE, SIDEBAR_ORDER, json!(order).to_string()),
+    ).map_err(|e| format!("Cannot update API sidebar order: {e}"))?;
+    let assigned: HashSet<_> = state.get("thread-project-assignments").and_then(Value::as_object)
+        .into_iter().flat_map(|m| m.values()).filter_map(|a| a.get("projectId")?.as_str()).collect();
+    for id in missing.into_iter().filter(|id| assigned.contains(id)) {
+        changed += conn.execute(
+            "INSERT INTO settings(scope,key,value) VALUES (?1,?2,'true') ON CONFLICT(scope,key) DO NOTHING",
+            (API_SIDEBAR_SCOPE, format!("sidebar-project-expanded-v1-codex:{id}")),
+        ).map_err(|e| format!("Cannot initialize API project expansion: {e}"))?;
+    }
+    Ok(changed)
+}
+
 fn read_global_state_tolerant(codex_home: &Path) -> (Option<Map<String, Value>>, Vec<String>) {
     let path = codex_home.join(GLOBAL_STATE_FILE);
     if !path.is_file() {
@@ -2758,15 +2830,39 @@ pub(crate) fn sync_history_from_home(
         }
     }
 
-    let (global_state_obj, gs_warnings) = read_global_state_tolerant(codex_home);
-    warnings.extend(gs_warnings);
+    let settings_path = codex_home.join(".codex-global-state.sqlite");
+    let mut sidebar_needed = false;
+    let (global_state_obj, global_state_plan) = if settings_path.is_file() {
+        // A deleted assignment must not be resurrected from the legacy file.
+        let state = match open_db(&settings_path, false).and_then(|conn| {
+            let state = read_sqlite_project_state(&conn)?;
+            if target_provider == "cpa-gui" {
+                match sync_api_sidebar(&conn, &state, true) {
+                    Ok(n) => sidebar_needed = n > 0,
+                    Err(e) if strict => return Err(e),
+                    Err(e) => warnings.push(e),
+                }
+            }
+            Ok(state)
+        }) {
+            Ok(state) => Some(state),
+            Err(e) if strict => return Err(e),
+            Err(e) => {
+                warnings.push(e);
+                None
+            }
+        };
+        (state, None)
+    } else {
+        let (state, gs_warnings) = read_global_state_tolerant(codex_home);
+        warnings.extend(gs_warnings);
+        let plan = state.as_ref().and_then(plan_global_state_normalization);
+        (state, plan)
+    };
     let projectless = global_state_obj
         .as_ref()
         .map(extract_projectless_thread_ids)
         .unwrap_or_default();
-    let global_state_plan = global_state_obj
-        .as_ref()
-        .and_then(plan_global_state_normalization);
 
     let (database_paths, db_warnings) = discover_database_paths(codex_home, false);
     if strict && !db_warnings.is_empty() { return Err(db_warnings.join("\n")); }
@@ -2813,6 +2909,7 @@ pub(crate) fn sync_history_from_home(
     affected_history_ids.extend(remap_history_ids.iter().cloned());
 
     let needs_work = !changed_repairs.is_empty()
+        || sidebar_needed
         || sqlite_updates_needed > 0
         || sqlite_scan_incomplete
         || global_state_plan.is_some()
@@ -2822,9 +2919,13 @@ pub(crate) fn sync_history_from_home(
         None
     } else {
         emit("backingUp", 45, 0, changed_repairs.len());
+        let mut backup_paths = database_paths.clone();
+        if sidebar_needed && !backup_paths.contains(&settings_path) {
+            backup_paths.push(settings_path.clone());
+        }
         let summary = create_repair_backup(
             codex_home,
-            &database_paths,
+            &backup_paths,
             &changed_repairs,
             &history_dbs,
             &remap_history_ids,
@@ -2985,7 +3086,7 @@ pub(crate) fn sync_history_from_home(
         .as_ref()
         .map(|s| s.skipped_dbs.clone())
         .unwrap_or_default();
-    let sqlite_rows_updated = match run_sqlite_repairs(
+    let mut sqlite_rows_updated = match run_sqlite_repairs(
         &database_paths,
         &skipped_dbs,
         &repairs,
@@ -3009,7 +3110,10 @@ pub(crate) fn sync_history_from_home(
             rollback_written(&written);
             if let Some(summary) = backup_summary.as_ref() {
                 restore_thread_history_backup_rows(&summary.dir);
-                restore_sqlite_databases(&summary.backed_up_dbs);
+                // The sidebar transaction has not started; leave live preferences alone.
+                let session_dbs: Vec<_> = summary.backed_up_dbs.iter()
+                    .filter(|(path, _)| path != &settings_path).cloned().collect();
+                restore_sqlite_databases(&session_dbs);
             }
             return Err(format!(
                 "Failed to update session database; rollback attempted and backup retained: {e}"
@@ -3017,6 +3121,19 @@ pub(crate) fn sync_history_from_home(
         }
     };
 
+    if sidebar_needed && backup_summary.as_ref().is_some_and(|s| {
+        s.backed_up_dbs.iter().any(|(path, _)| path == &settings_path)
+    }) {
+        // Re-read inside the transaction so an intervening sidebar edit is preserved.
+        match in_tx(&settings_path, "API sidebar synchronization", |tx| {
+            let state = read_sqlite_project_state(tx)?;
+            sync_api_sidebar(tx, &state, false)
+        }) {
+            Ok(n) => sqlite_rows_updated += n,
+            Err(e) if strict => return Err(format!("Session metadata updated but API sidebar sync failed: {e}")),
+            Err(e) => warnings.push(format!("Skipped API sidebar synchronization: {e}")),
+        }
+    }
     drop(coordination);
     // Normalize workspace paths in `.codex-global-state.json` if needed and backed up safely.
     if let Some(next_state) = global_state_plan {
