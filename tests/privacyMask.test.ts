@@ -39,6 +39,26 @@ test('masks known identities inside credential file names, including sanitized f
   expect(maskSensitiveText('codex-alice@example.com.json')).not.toContain('alice');
 });
 
+test('masks longer overlapping identities before shorter prefixes', () => {
+  expect(
+    maskSensitiveText('antigravity-alice_example_com.json', ['alice', 'alice@example.com']),
+  ).toBe('antigravity-al***@e***.com.json');
+  expect(
+    maskSensitiveText('codex-alice@example.com.json', ['alice', 'alice@example.com']),
+  ).toBe('codex-al***@e***.com.json');
+});
+
+test('masks identities whose lowercase form expands into multiple characters', () => {
+  expect(maskSensitiveText('İstanbulProject', ['İstanbulProject'])).toBe('İs***ct');
+});
+
+test('does not interpret $ replacement sequences inside masked identities', () => {
+  expect(maskSensitiveText('Account: $&dev@example.com', ['$&dev@example.com']))
+    .toBe('Account: $&***@e***.com');
+  expect(maskSensitiveText('id=$$project-9999', ['$$project-9999']))
+    .toBe('id=$$***99');
+});
+
 test('collects the account identifiers of a credential record', () => {
   expect(authFileIdentities({ name: 'x.json', email: ' alice@example.com ', project_id: 'proj-1', label: 'Work' }))
     .toEqual(['alice@example.com', 'proj-1']);
