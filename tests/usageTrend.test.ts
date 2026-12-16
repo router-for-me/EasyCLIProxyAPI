@@ -325,4 +325,30 @@ describe('usage trend helpers', () => {
     expect(rangeLabel).toMatch(/15:00|3:00/);
     expect(formatTrendRangeLabel({ ...hourPoint, end: new Date(2026, 8, 15, 0, 0, 0) }, 'en', 'day')).toMatch(/9\/14|14\/9/);
   });
+
+  test('handles DST fall-back ranges without crashing or skipping the repeated hour', () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const series = buildUsageTrendSeries(
+        [point('2025-11-02-01-30', 2, 200)],
+        { start: '2025-11-02T07:00:00Z', end: '2025-11-02T09:15:00Z' },
+      );
+      expect(series.bucket).toBe('30m');
+      expect(series.points).toHaveLength(5);
+      expect(series.totals.tokens).toBe(200);
+      expect(series.points.reduce((sum, item) => sum + item.tokens, 0)).toBe(200);
+      expect(series.points.at(-1)?.end.toISOString()).toBe('2025-11-02T09:15:00.000Z');
+
+      const fallBackDay = buildUsageTrendSeries([], {
+        start: '2025-11-02T07:00:00Z',
+        end: '2025-11-03T08:00:00Z',
+      });
+      expect(fallBackDay.bucket).toBe('hour');
+      expect(fallBackDay.points).toHaveLength(25);
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+  });
 });
