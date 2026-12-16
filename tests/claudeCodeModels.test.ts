@@ -5,6 +5,11 @@ const routes = { fable: 'model-f', fable1m: false, opus: 'model-a', sonnet: 'mod
 test('role selections follow changed mappings and role context flags', () => {
   expect(claudeCodeModelPreview('opus', routes).model).toBe('model-a[1m]');
   expect(claudeCodeModelPreview('sonnet', { ...routes, sonnet: 'model-d', sonnet1m: true }).model).toBe('model-d[1m]');
+  expect(claudeCodeModelPreview('sonnet', { ...routes, sonnet: 'model-b[1m]', sonnet1m: false })).toEqual({
+    role: 'sonnet',
+    model: 'model-b[1m]',
+    context1m: true,
+  });
 });
 test('direct model stays pinned and has its own context flag', () => {
   expect(claudeCodeModelPreview('model-a', routes)).toEqual({ role: null, model: 'model-a', context1m: false });
