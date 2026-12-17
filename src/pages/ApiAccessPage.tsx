@@ -35,7 +35,7 @@ import { DEEPSEEK_BASE_URL, fetchModels, mergeModelOptions, modelSearchText, mod
 import { modelMatchesRule } from '../services/oauthModels';
 import { appendProviderEntry, locateProviderEntry, providerEntries, removeProviderEntry, reorderProviderEntries, updateProviderEntry, type ProviderEntrySource } from '../services/providerEntries';
 import { cleanProviderGroup, deepEqual, effectiveProviderKey, providerGroupIdentity, providerGroupKeys, providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey, validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft } from '../services/providerGroups';
-import { cancelHealthProbes, checkProviderModelHealth, checkProviderModelsHealth, createHealthProbeGroup, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
+import { cancelHealthProbes, checkProviderModelHealth, checkProviderModelsHealth, createHealthProbeGroup, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, raceWithAbortAndTimeout, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
 import { normalizeProviderModels } from '../services/providerModels';
 import { normalizeProviderProxyUrl } from '../services/providerProxy';
 import { isZaiCodingPlanRecord, ZAI_CODING_PLAN_BASE_URL } from '../services/zaiQuota';
@@ -982,6 +982,7 @@ export function ApiAccessPage() {
 
 type ProviderModelHealthState = { status: 'checking' } | ProviderModelHealthResult;
 
+// Handle health actions before bubbling clicks can be intercepted on the way to the dialog portal.
 const ProviderHealthModelRow = memo(function ProviderHealthModelRow({ model, state, enabled, busy, onCheck, onModelToggle }: {
   model: ModelOption;
   state?: ProviderModelHealthState;
@@ -1013,7 +1014,7 @@ const ProviderHealthModelRow = memo(function ProviderHealthModelRow({ model, sta
       <span className={`state-pill provider-health-pill provider-health-model-pill ${state?.status === 'checking' ? 'checking' : checked?.status === 'healthy' ? 'success' : checked?.status === 'failed' ? 'error' : checked?.status === 'budget-exhausted' ? 'warning' : ''}`} title={checked?.status === 'budget-exhausted' ? t('apiAccess.health.budgetExhaustedDetail') : latencyTitle}>
         {statusLabel(state)}{latencyInline ? ` · ${latencyInline}` : ''}
       </span>
-      <button type="button" className="secondary-button compact-button provider-health-single-button" onClick={() => void onCheck(model)} disabled={busy || state?.status === 'checking'}>
+      <button type="button" className="secondary-button compact-button provider-health-single-button" onClickCapture={() => void onCheck(model)} disabled={busy || state?.status === 'checking'}>
         {t(checked ? 'apiAccess.health.retryOne' : 'apiAccess.health.checkOne')}
       </button>
     </div>
@@ -1035,11 +1036,8 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
     () => row.models.map((m) => `${m.name}\u0000${m.alias ?? ''}\u0000${m.displayName ?? ''}`).join('\u0001'),
     [row.models],
   );
-  const configuredModelsRef = useRef<ModelOption[]>([]);
   const configuredModels = useMemo(() => {
-    const merged = mergeProviderHealthModels([], row.models);
-    configuredModelsRef.current = merged;
-    return merged;
+    return mergeProviderHealthModels([], row.models);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configuredModelsKey]);
   const [models, setModels] = useState<ModelOption[]>(configuredModels);
@@ -1065,22 +1063,28 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
   }), [healthProvider, row.baseUrl, healthApiKeysKey, row.authIndex, healthHeadersKey, healthProxyUrl]);
 
   useEffect(() => {
-    setModels(configuredModelsRef.current); setResults({}); setCheckingAll(false); setModelEnabled({});
-  }, [configuredModelsKey, healthOptions, selectedKeyIdx]);
-
-  useEffect(() => {
     const controller = new AbortController();
     const probeGroup = createHealthProbeGroup();
     controllerRef.current = controller;
     probeGroupRef.current = probeGroup;
-    let disposed = false;
+    setModels(configuredModels); setResults({}); setCheckingAll(false); setModelEnabled({});
+    // Discovery only enriches configured models. Probes can start before it finishes.
     setModelLoading(true); setModelError('');
-    void fetchModels(healthOptions.provider, healthOptions.baseUrl, healthOptions.apiKeys.find((k) => k.trim()) ?? '', healthOptions.authIndex, healthOptions.customHeaders, healthOptions.timeoutMs, healthOptions.proxyUrl)
-      .then((discovered) => { if (!disposed) setModels(mergeProviderHealthModels(discovered, configuredModelsRef.current)); })
-      .catch((err) => { if (!disposed) setModelError(String(err).replace(/^Error:\s*/i, '')); })
-      .finally(() => { if (!disposed) setModelLoading(false); });
-    return () => { disposed = true; controller.abort(); cancelHealthProbes(probeGroup); };
-  }, [configuredModelsKey, healthOptions, selectedKeyIdx]);
+    const discoveryController = new AbortController();
+    const discovery = fetchModels(
+      healthOptions.provider, healthOptions.baseUrl, healthOptions.apiKeys.find((k) => k.trim()) ?? '',
+      healthOptions.authIndex, healthOptions.customHeaders, healthOptions.timeoutMs, healthOptions.proxyUrl,
+      discoveryController.signal,
+    );
+    void raceWithAbortAndTimeout(discovery, PROVIDER_HEALTH_TIMEOUT_MS, controller.signal)
+      .then((discovered) => { if (!controller.signal.aborted) setModels(mergeProviderHealthModels(discovered, configuredModels)); })
+      .catch((err) => { if (!controller.signal.aborted) setModelError(String(err).replace(/^Error:\s*/i, '')); })
+      .finally(() => {
+        discoveryController.abort();
+        if (!controller.signal.aborted) setModelLoading(false);
+      });
+    return () => { controller.abort(); discoveryController.abort(); cancelHealthProbes(probeGroup); };
+  }, [configuredModels, healthOptions, selectedKeyIdx]);
 
   const visibleModels = useMemo(() => { const q = search.trim().toLowerCase(); return q ? models.filter((m) => modelSearchText(m).includes(q)) : models; }, [models, search]);
   const summary = useMemo(() => {
@@ -1156,7 +1160,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
     <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">
         <div><h2 id="provider-health-title">{t('apiAccess.health.title')}</h2><span>{t('apiAccess.health.description', { provider: row.remark || row.name })}</span></div>
-        <button type="button" className="icon-button quiet" onClick={onClose} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
+        <button type="button" className="icon-button quiet" onClickCapture={onClose} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
       </div>
       {groupKeys.length ? (
         <label className="provider-health-key-selector">
@@ -1187,14 +1191,14 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
           const key = model.name.toLowerCase();
           return (
             <ProviderHealthModelRow key={model.name} model={model} state={results[key]}
-              enabled={modelEnabled[key] ?? !excludedModels.has(model.name)} busy={checkingAll || modelLoading}
+              enabled={modelEnabled[key] ?? !excludedModels.has(model.name)} busy={checkingAll}
               onCheck={checkOneModel} onModelToggle={onModelToggle ? toggleModel : undefined} />
           );
         })}
       </div>
       <div className="model-discovery-actions provider-health-actions">
-        <button type="button" className="secondary-button compact-button" onClick={onClose}>{t('common.close')}</button>
-        <button type="button" className="primary-button compact-button" onClick={() => void checkAllModels()} disabled={modelLoading || !models.length || summary.checking}>
+        <button type="button" className="secondary-button compact-button" onClickCapture={onClose}>{t('common.close')}</button>
+        <button type="button" className="primary-button compact-button" onClickCapture={() => void checkAllModels()} disabled={checkingAll || !models.length || summary.checking}>
           {checkingAll ? t('apiAccess.health.checkingProgress', { checked: summary.checked, total: models.length }) : t('apiAccess.health.checkAll')}
         </button>
       </div>

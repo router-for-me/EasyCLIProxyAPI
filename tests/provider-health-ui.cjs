@@ -119,8 +119,76 @@ const path = require('node:path');
       await health.waitFor({ state: 'detached' });
       assert.equal(await page.getByText(/Management API error .*502/).count(), 0);
     }
+    // Four configured models, grouped keys, and a discovery endpoint that never replies.
+    await page.evaluate(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const group = {
+        name: 'cpa', 'base-url': 'https://compatible.example.test/v1',
+        keys: [{ 'api-key': 'mock-a' }, { 'api-key': 'mock-b' }],
+        models: ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'].map(name => ({ name })),
+      };
+      window.probes = [];
+      window.discovery = [];
+      window.__TAURI_INTERNALS__.invoke = async (command, args, options) => {
+        if (command === 'management_request' && args.request.path === '/config/api-keys/openai-compatibility') return [group];
+        if (command === 'management_request' && args.request.path === '/requests/api-call') {
+          return new Promise(resolve => window.discovery.push(resolve));
+        }
+        if (command === 'provider_health_probe') {
+          window.probes.push(args.request);
+          return new Promise(() => {});
+        }
+        return invoke(command, args, options);
+      };
+    });
+    await page.locator('.provider-category-panel button').filter({ hasText: 'OpenAI' }).click();
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await page.locator('.provider-health-button').click();
+    await rows.nth(3).waitFor();
+    await page.waitForFunction(() => window.discovery.length === 1);
+    assert.equal(await all.isEnabled(), true, 'Configured models must be usable during discovery');
+    await all.click();
+    await page.waitForFunction(() => window.probes.length === 4);
+    assert.equal(await health.locator('.provider-health-pill.checking').count(), 4);
+    await health.locator('select').selectOption('1');
+    await page.waitForFunction(() => window.discovery.length === 2 && window.cancelledGroup === window.probes[0].probeGroup);
+    await page.evaluate(() => window.discovery[0]({ status_code: 401, body: 'stale discovery' }));
+    assert.equal(await page.evaluate(() => window.discovery.length), 2, 'A stale key must not start another discovery request');
+    assert.equal(await health.locator('.provider-health-pill.checking').count(), 0);
+    await rows.first().locator('button').click();
+    await page.waitForFunction(() => window.probes.length === 5);
+    assert.equal(await page.evaluate(() => window.probes[4].header.Authorization), 'Bearer mock-b');
+    await health.locator('.provider-health-actions .secondary-button').click();
+    await health.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => window.cancelledGroup === window.probes[4].probeGroup);
+
+    // Simulate a native listener consuming bubbling clicks before the portal receives them.
+    for (const close of ['header', 'footer']) {
+      const previous = await page.evaluate(() => window.discovery.length);
+      await page.locator('.provider-health-button').click();
+      await rows.nth(3).waitFor();
+      await page.waitForFunction(count => window.discovery.length > count, previous);
+      await page.evaluate(() => window.discovery.at(-1)({ status_code: 200, body: { data: [] } }));
+      await health.locator('.provider-health-overview small').waitFor({ state: 'detached' });
+      await health.evaluate(dialog => dialog.addEventListener('click', event => event.stopPropagation()));
+      await all.click();
+      assert.equal(await health.locator('.provider-health-pill.checking').count(), 4);
+      await health.locator(close === 'footer' ? '.provider-health-actions .secondary-button' : '.model-discovery-header button').click();
+      await health.waitFor({ state: 'detached' });
+    }
+    await page.locator('.provider-health-button').click();
+    await health.locator('.provider-health-overview small').waitFor();
+    await page.clock.fastForward(21000);
+    await health.getByText(/Could not refresh the model list: .*timed out/).waitFor();
+    await rows.first().locator('button').press('Enter');
+    await rows.first().locator('.provider-health-pill.checking').waitFor();
+    await page.clock.fastForward(21000);
+    await rows.first().locator('.provider-health-pill.error').waitFor();
+    assert.equal(await all.isEnabled(), true, 'A timeout must allow another check');
+    await page.keyboard.press('Escape');
+    await health.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
-    console.log('PASS: #780 Gemini batch search, retry, close and cancellation.');
+    console.log('PASS: Gemini batch, OpenAI key changes, slow discovery, timeouts, retry, close and cancellation.');
   } finally {
     if (browser) await browser.close();
     await server.close();

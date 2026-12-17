@@ -193,6 +193,7 @@ export async function fetchModels(
   customHeaders: Record<string, string> = {},
   timeoutMs?: number,
   proxyUrl?: string,
+  signal?: AbortSignal,
 ): Promise<ModelOption[]> {
   const normalized = baseUrl.trim() ? normalizeBaseUrl(baseUrl) : '';
   const candidates = modelEndpointCandidates(provider, normalized);
@@ -225,6 +226,7 @@ export async function fetchModels(
     const seen = new Set<string>();
     let pageToken = '';
     for (let page = 0; page < (paginated ? 20 : 1); page += 1) {
+      signal?.throwIfAborted();
       const pageUrl = new URL(url);
       if (pageToken) pageUrl.searchParams.set('pageToken', pageToken);
       const response = await managementApi.post<Record<string, unknown>>('/requests/api-call', {
@@ -234,6 +236,7 @@ export async function fetchModels(
         url: pageUrl.toString(),
         header: authenticated && Object.keys(headers).length ? headers : undefined,
       }, { timeoutMs });
+      signal?.throwIfAborted();
       const status = Number(response.status_code ?? response.statusCode ?? 0);
       if (!(status >= 200 && status < 300)) throw new Error(apiCallErrorMessage(response));
 
@@ -267,6 +270,7 @@ export async function fetchModels(
     try {
       return await listModels(url, true);
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
       if (provider === 'openai' && Object.keys(headers).length > 0) {
         try {
