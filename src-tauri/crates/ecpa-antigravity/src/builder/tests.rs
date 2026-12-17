@@ -13,11 +13,13 @@ fn isolated_windows_copy_builds_end_to_end_with_synthetic_fixtures() {
 
     // 1. Build synthetic Antigravity source tree (NEVER touching real local Antigravity!)
     let app_src = root.join("app-src");
-    js_patch::tests::write_synthetic_app_tree(&app_src, "2.40.1");
+    js_patch::tests::write_synthetic_app_tree(&app_src, "2.41.1");
     fs::create_dir_all(source.join("resources/bin")).unwrap();
     fs::create_dir_all(source.join("resources/app.asar.unpacked")).unwrap();
     asar::pack_asar(&app_src, &source.join("resources/app.asar"), None).unwrap();
     fs::write(source.join("resources/bin/language_server.exe"), b"MOCK_LS").unwrap();
+
+    fs::write(source.join("resources/bin/agy-desktop-helper.exe"), b"HELPER").unwrap();
 
     #[cfg(not(target_os = "macos"))]
     {
@@ -62,9 +64,11 @@ fn isolated_windows_copy_builds_end_to_end_with_synthetic_fixtures() {
     })
     .unwrap();
 
-    assert_eq!(meta.version, "2.40.1");
+    assert_eq!(meta.version, "2.41.1");
     assert!(output.join("Antigravity CPA.exe").is_file());
     assert!(output.join("resources/app.asar").is_file());
+    assert_eq!(fs::read(output.join("resources/bin/agy-desktop-helper.exe")).unwrap(), b"HELPER");
+    assert!(!output.join("resources/bin/agy-desktop-rtc.exe").exists());
     assert!(output.join(BUILD_METADATA_FILE).is_file());
 
     // Verify embedded bridge runtime and bridge-target.json are packed into output app.asar
@@ -485,6 +489,8 @@ fn version_floor_allows_unlisted_releases_and_keeps_architecture_minimums() {
     assert!(candidate_layout("2.35.9", intel).is_err());
     assert_eq!(candidate_layout("2.36.0", intel).unwrap(), "2.36.0");
     assert_eq!(candidate_layout("2.36.5", intel).unwrap(), "2.36.0");
+    assert_eq!(candidate_layout("2.41.1", standard).unwrap(), "2.41.1");
+    assert_eq!(candidate_layout("2.41.1", intel).unwrap(), "2.39.0");
     for version in ["2.40.1", "2.100.0", "3.0.0"] {
         assert!(candidate_layout(version, standard).is_ok());
         assert!(candidate_layout(version, intel).is_ok());
@@ -501,7 +507,18 @@ fn windows_unlisted_release_still_checks_source_files() {
     fs::write(resources.join("bin/language_server.exe"), b"mock").unwrap();
     assert!(!verify_windows_source(&root, "2.40.1").unwrap());
     assert!(verify_windows_source(&root, "2.39.0").is_err());
-    fs::write(resources.join("bin/extra.exe"), b"mock").unwrap();
-    assert!(verify_windows_source(&root, "2.40.1").is_err());
+    fs::write(resources.join("bin/agy-desktop-helper.exe"), b"mock").unwrap();
+    fs::write(resources.join("bin/agy-desktop-rtc.exe"), b"mock").unwrap();
+    assert!(!verify_windows_source(&root, "2.41.1").unwrap());
+    assert!(verify_windows_source(&root, "2.39.1").is_err());
+    for name in ["extra.exe", "agy-desktop-helper.ps1", "agy-desktop-other.exe"] {
+        let path = resources.join("bin").join(name);
+        fs::write(&path, b"mock").unwrap();
+        let error = verify_windows_source(&root, "2.41.1").unwrap_err();
+        assert!(error.contains(name) && !error.contains("language_server.exe"));
+        fs::remove_file(path).unwrap();
+    }
+    fs::remove_file(resources.join("bin/language_server.exe")).unwrap();
+    assert!(verify_windows_source(&root, "2.41.1").is_err());
     fs::remove_dir_all(root).unwrap();
 }

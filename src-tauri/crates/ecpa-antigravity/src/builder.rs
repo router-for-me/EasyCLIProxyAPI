@@ -278,6 +278,14 @@ pub(crate) fn inspect_source(source: &Path) -> SourceInspection {
     result
 }
 
+fn windows_optional_bins(version: &str) -> &'static [&'static str] {
+    if semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(2, 40, 0)) {
+        &["agy-desktop-helper.exe", "agy-desktop-rtc.exe"]
+    } else {
+        &[]
+    }
+}
+
 // Unknown releases have no pinned digest. Keep the directory checks for every release.
 fn verify_windows_source(source: &Path, version: &str) -> Result<bool, String> {
     let resources = source.join("resources");
@@ -297,8 +305,13 @@ fn verify_windows_source(source: &Path, version: &str) -> Result<bool, String> {
             .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat" | "ps1" | "js")))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    key_bins.sort();
-    if key_bins != ["language_server.exe"] {
+    if !key_bins.iter().any(|name| name == "language_server.exe") {
+        return Err("Missing resources\\bin\\language_server.exe".into());
+    }
+    let optional = windows_optional_bins(version);
+    key_bins.retain(|name| name != "language_server.exe" && !optional.contains(&name.as_str()));
+    if !key_bins.is_empty() {
+        key_bins.sort();
         return Err(format!("resources\\bin contains unexpected executable files: {key_bins:?}"));
     }
     let unpacked = resources.join("app.asar.unpacked");
@@ -673,6 +686,12 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
             fs::create_dir_all(resources.join("bin")).ctx("Failed to create staged resources/bin")?;
             let srv = resources.join("bin/language_server.exe");
             fs::copy(&original_server, &srv).ctx("Failed to copy language_server.exe to staging")?;
+            for name in windows_optional_bins(&source_version) {
+                let helper = original_resources.join("bin").join(name);
+                if helper.is_file() {
+                    fs::copy(&helper, resources.join("bin").join(name)).path_ctx("copy desktop helper", &helper)?;
+                }
+            }
             (staged.clone(), resources, staged, srv, Vec::new(), false, None)
         } else {
             let unpacked_app = staged.join("Electron.app");

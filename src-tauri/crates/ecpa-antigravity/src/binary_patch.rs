@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
-pub(crate) const SUPPORTED_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0"];
+pub(crate) const SUPPORTED_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1"];
 pub(crate) const SUPPORTED_MACOS_X64_VERSIONS: &[&str] = &["2.36.0", "2.37.0", "2.38.0", "2.39.0"];
 
 const IMAGE_BASE: u64 = 0x10000_0000;
@@ -376,6 +376,34 @@ const WINDOWS_X64_2_39: X64Layout = X64Layout {
     ],
 };
 
+const WINDOWS_X64_2_41_1: X64Layout = X64Layout {
+    cave_rva: 0x400, lit_count: 5, originals: [0x48ab586, 0x484ab09, 0x4959a0f, 0x4920610, 0x4958cc6],
+    cap_seq_rva: 0x1a7377e, cap_rva: 0x1a7378d,
+    loads: &[
+        X64Lea(0x243972c, hex(b"488d05531e4702"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x2439756, hex(b"488d05291e4702"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x243979a, hex(b"488d0de51d4702"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x2439938, hex(b"488d1587f35102"), Lit::Uni, "authclient.NewAuthClient"),
+        X64Lea(0x1025b46, hex(b"488d15395a8803"), Lit::Acc, "authstore.pluginFallbackPath"),
+        X64Lea(0x1026046, hex(b"488d1539558803"), Lit::Acc, "authstore.geminiAPIKeyFallbackPath"),
+        X64Lea(0x1027711, hex(b"488d156e3e8803"), Lit::Acc, "authstore.scopeFilePath"),
+        X64Lea(0x12fa911, hex(b"488d156e0c5b03"), Lit::Acc, "sandboxproxy.defaultNeedsAuthCachePath"),
+        X64Lea(0x23a267a, hex(b"488d1588844a02"), Lit::Fb, "codeassistclient.DefaultKeyringMarkerPath"),
+        X64Lea(0x23ef0a5, hex(b"488d155dba4502"), Lit::Fb, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+        X64Lea(0x23f8fc7, hex(b"488d153b1b4502"), Lit::Fb, "codeassistclient.DefaultTokenFilePath"),
+        X64Lea(0x1025799, hex(b"488d1d6f429303"), Lit::Pl, "authstore.keychainAvailable"),
+    ],
+    length_loads: &[
+        X64Len(0x23a266e, &LEN_12_B0, 8, "codeassistclient.DefaultKeyringMarkerPath"),
+        X64Len(0x23ef099, &LEN_12_80, 8, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+        X64Len(0x23f8fbe, &LEN_9_40, 5, "codeassistclient.DefaultTokenFilePath"),
+    ],
+    pointers: &[
+        X64Ptr(0x52a0f30, Lit::Pl, "authstore.newUnscopedPluginAuthStore"),
+        X64Ptr(0x52a0f40, Lit::Byok, "authstore.NewGeminiAPIKeyStore"),
+    ],
+};
+
 const MACOS_X64_2_36: X64Layout = X64Layout {
     cave_rva: 0x9DDEE00, lit_count: 3, originals: [0x3CC4A59, 0x3C650CC, 0x3D6D704, 0, 0],
     cap_seq_rva: 0x179C87E, cap_rva: 0x179C88D,
@@ -643,6 +671,28 @@ const MACOS_2_39: MacLayout = MacLayout {
     ],
 };
 
+const MACOS_2_41_1: MacLayout = MacLayout {
+    cave_offset: 0xa583100, lit_count: 5, natives: [0x3c10300, 0x3bafb71, 0x3cbcaaa, 0x3c8469a, 0x3cbbd87], cap_offset: 0x15e2dd4,
+    loads: &[
+        MacLoad(0x1e23078, hex(b"60ef00b000000c91610180d2"), 0, Lit::Acc, None),
+        MacLoad(0x1e23094, hex(b"60ef00b000000c91610180d2"), 0, Lit::Acc, None),
+        MacLoad(0x1e230c4, hex(b"62ef00b042000c91630180d2"), 2, Lit::Acc, None),
+        MacLoad(0x1e231dc, hex(b"c8f40090081d3691690280d2"), 8, Lit::Uni, None),
+        MacLoad(0x1d9fb94, hex(b"85f00090a5c42d91e60b40b2"), 5, Lit::Fb, Some(6)),
+        MacLoad(0x1dde66c, hex(b"85ee00b0a5c42d91e60b40b2"), 5, Lit::Fb, Some(6)),
+        MacLoad(0x1de71b8, hex(b"43ee009063c42d91e40b40b2"), 3, Lit::Fb, Some(4)),
+        MacLoad(0xd71e94, hex(b"e37401f063000c91640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xd72374, hex(b"e37401d063000c91640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xd737e8, hex(b"e37401b063000c91640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xff4ff8, hex(b"e360019063000c91640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xd71ae4, hex(b"417a01f021a82a91620280d2"), 1, Lit::Pl, None),
+    ],
+    pointers: &[
+        MacPtr(0x8895160, Lit::Pl),
+        MacPtr(0x8895170, Lit::Byok),
+    ],
+};
+
 fn encode_arm64_adrp_add(ins_off: usize, target_off: usize, reg: u32) -> Result<[u8; 8], String> {
     let target_addr = IMAGE_BASE + target_off as u64;
     let delta = ((target_addr >> 12) as i64) - (((IMAGE_BASE + ins_off as u64) >> 12) as i64);
@@ -665,6 +715,7 @@ fn patch_macos_arm64_bytes(bytes: &mut [u8], version: &str) -> Result<(), String
         "2.37.0" => &MACOS_2_37,
         "2.38.0" => &MACOS_2_38,
         "2.39.0" => &MACOS_2_39,
+        "2.41.1" => &MACOS_2_41_1,
         other => return Err(format!("Unsupported macOS ARM64 language server version: {other}")),
     };
     let block_len = LITERAL_END_OFFSETS[layout.lit_count - 1];
@@ -850,6 +901,7 @@ pub(crate) fn patch_language_server(binary_path: &Path, version: &str, is_window
             "2.37.0" => &WINDOWS_X64_2_37,
             "2.38.0" => &WINDOWS_X64_2_38,
             "2.39.0" => &WINDOWS_X64_2_39,
+            "2.41.1" => &WINDOWS_X64_2_41_1,
             other => return Err(format!("Unsupported Windows x64 language server version: {other}")),
         };
         let mut pe = Pe64Image::parse(bytes)?;

@@ -83,15 +83,24 @@ function CopyBadge({ copy, t }: { copy: AntigravityBridgeStatus['copy']; t: TFn 
   return <Badge tone={tone} dot>{label}</Badge>;
 }
 
+function sourceFailure(source: AntigravityBridgeStatus['source'], t: TFn) {
+  if (!source.exists) return t('setupNeedSourceDesc', { versions: source.minimumVersion });
+  if (!source.version) return source.message || t('sourceStatusUnreadable');
+  if (!source.supportedVersion) {
+    return t('setupSourceIncompatibleDesc', { version: source.version, versions: source.minimumVersion });
+  }
+  return [t('setupSourceCheckFailed'), source.message].filter(Boolean).join(' ');
+}
+
 function SourceBadge({ source, compact, t }: {
   source: AntigravityBridgeStatus['source']; compact?: boolean; t: TFn;
 }) {
   const label = source.version
     ? t('sourceStatusDetected', { version: source.version })
     : source.exists
-      ? source.message || t('sourceStatusUnreadable')
+      ? t('sourceStatusUnreadable')
       : t('sourceStatusMissing', { versions: source.minimumVersion });
-  return <Badge size={compact ? 'sm' : undefined} tone={source.version ? 'neutral' : 'warning'}>{label}</Badge>;
+  return <Badge size={compact ? 'sm' : undefined} tone={source.canBuild ? 'neutral' : 'warning'}>{label}</Badge>;
 }
 
 function SectionCard({ title, extra, children }: { title: ReactNode; extra?: ReactNode; children: ReactNode }) {
@@ -133,11 +142,10 @@ const SetupReadinessStrip = memo(function SetupReadinessStrip({
   const { t, buildCopy, browsePath } = ctx;
   const { source, electron } = status;
   const { canBuild } = source;
-  const versions = source.minimumVersion;
   const titleKey: MsgKey = canBuild ? 'setupReadyTitle' : source.exists ? 'setupSourceIncompatibleTitle' : 'setupNeedSourceTitle';
   const desc = canBuild
     ? t('setupReadyDesc', { version: electron.expectedVersion })
-    : source.exists ? t('setupSourceIncompatibleDesc', { version: source.version ?? '?', versions }) : t('setupNeedSourceDesc', { versions });
+    : sourceFailure(source, t);
 
   return (
     <section className="agy-setup-strip surface-card">
@@ -333,6 +341,7 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
       </SectionCard>
 
       <SectionCard title={<h2>{t('stepSourceTitle')}</h2>} extra={<SourceBadge source={source} t={t} />}>
+        {!source.canBuild && source.exists && <Notice tone="warn" live={false}>{sourceFailure(source, t)}</Notice>}
         <Field label={t('sourcePathLabel')}>
           <div className="agy-path-row">
             <input
