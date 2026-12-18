@@ -163,6 +163,10 @@ fn macos_networksetup_and_unix_env_style_proxies() {
         ("2", "", "", "", Some("")),
         ("4", "http://127.0.0.1:7890", "", "", None),
         ("1", "http://localhost:0", "socks://127.0.0.1:1080", "", Some("socks5://127.0.0.1:1080")),
+        ("1", "", "", "127.0.0.1:1080", Some("socks5://127.0.0.1:1080")),
+        ("1", "", "", "[::1]:1080", Some("socks5://[::1]:1080")),
+        ("1", "", "", "socks5h://127.0.0.1:1080", Some("socks5h://127.0.0.1:1080")),
+        ("1", "", "127.0.0.1:7890", "127.0.0.1:1080", Some("http://127.0.0.1:7890")),
     ] {
         assert_eq!(parse_kde_proxy(t, https, http, socks).unwrap().as_deref(), expected);
     }
