@@ -2,7 +2,8 @@
   "antigravity": {
     "wordReplacements": {
       "codex": "Antigratity Assistant",
-      "deepseek harness": "antigravity cli"
+      "deepseek harness": "antigravity cli",
+      "Follow Microsoft content policies.": "Follow content policies."
     },
     "wordsToObfuscate": [
       "Claude",

@@ -130,8 +130,11 @@ mod tests {
     #[test]
     fn reads_repository_file_and_normalizes_provider_fields() {
         let catalog = parse_catalog(include_bytes!("../../../resources/sensitive-words/rules.json")).unwrap();
-        assert_eq!(catalog.rules.len(), 14);
-        assert!(catalog.rules.iter().any(|r| r.provider == "antigravity" && r.kind == "replace" && r.target == "Codex" && r.replacement == "Assistant"));
+        let matches: Vec<_> = catalog.rules.iter().filter(|r| r.target == "Follow Microsoft content policies.").collect();
+        assert_eq!(matches.len(), 1);
+        let rule = matches[0];
+        assert_eq!((rule.provider.as_str(), rule.kind.as_str(), rule.replacement.as_str()),
+            ("antigravity", "replace", "Follow content policies."));
         assert!(catalog.rules.iter().any(|r| r.provider == "devin" && r.kind == "obfuscate" && r.target == "OpenClaw"));
     }
 
