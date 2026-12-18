@@ -537,6 +537,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .real-auth-file-row .primary-button, .real-auth-file-row .secondary-button { min-width: 52px; }
 .app-confirm-backdrop { z-index: var(--z-confirm, 160); padding: 20px; }
 .config-dialog.app-confirm-dialog { height: auto; grid-template-rows: none; gap: 18px; max-height: calc(100vh - 40px); overflow: auto; }
+.app-confirm-dialog .config-dialog-heading h2 { white-space: normal; overflow-wrap: anywhere; }
+.app-confirm-dialog .config-dialog-heading > button { flex: none; }
 .app-confirm-dialog > p { margin: 0; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .app-confirm-details { display: grid; gap: 10px; margin: 0; padding: 12px; border-radius: var(--radius-md); background: var(--color-surface-hover); }
 .app-confirm-details > div { display: flex; justify-content: space-between; gap: 16px; }
