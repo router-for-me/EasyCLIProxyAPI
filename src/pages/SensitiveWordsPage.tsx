@@ -1,4 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { invalidSensitiveRule, type SensitivePattern } from '../services/sensitivePatterns';
+import { PatternReplacementEditor } from './configManagement/SensitiveReplacementEditor';
+import { useTranslation } from './configManagement/translation';
 import { Check, Download, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
 import { Dialog } from '../components/Dialog';
 import { SettingsHelp } from '../components/SettingsHelp';
@@ -22,8 +25,12 @@ const toEntries = (settings: SensitiveWordsSettings): WordEntry[] =>
     ...Object.entries(settings[`${provider}SensitiveWordsReplace`]).map(([target, replacement]) => ({ id: createWordEntryId(), provider, kind: 'replace' as const, target, replacement })),
   ]).filter((row) => row.target.trim());
 
-const toSettings = (rows: WordEntry[]): SensitiveWordsSettings => {
-  const settings: SensitiveWordsSettings = { antigravitySensitiveWords: [], devinSensitiveWords: [], antigravitySensitiveWordsReplace: {}, devinSensitiveWordsReplace: {} };
+type Patterns = Record<typeof PROVIDERS[number], SensitivePattern[]>;
+const toSettings = (rows: WordEntry[], patterns: Patterns): SensitiveWordsSettings => {
+  const settings: SensitiveWordsSettings = {
+    antigravitySensitivePatternsReplace: patterns.antigravity, devinSensitivePatternsReplace: patterns.devin,
+    antigravitySensitiveWords: [], devinSensitiveWords: [], antigravitySensitiveWordsReplace: {}, devinSensitiveWordsReplace: {},
+  };
   for (const row of rows) {
     const target = row.target.trim();
     if (!target) continue;
@@ -40,6 +47,8 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
   const st = (key: keyof typeof sensitiveWordsMessages) => templateText(sensitiveWordsMessages[key], locale);
   const { askConfirmation, confirmationDialog } = useConfirmation();
   const [saved, setSaved] = useState<SensitiveWordsSettings | null>(null);
+  const { t: configText } = useTranslation();
+  const [patterns, setPatterns] = useState<Patterns>({ antigravity: [], devin: [] });
   const [rows, setRows] = useState<WordEntry[]>([]);
   const [busy, setBusy] = useState<'load' | 'save' | 'cloud' | null>('load');
   const [error, setError] = useState('');
@@ -50,13 +59,15 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
   const invalid = useMemo(() => validateWordEntries(rows), [rows]);
   const duplicates = useMemo(() => duplicateWordGroups(rows), [rows]);
   const duplicateIds = useMemo(() => new Set(duplicates.flatMap((g) => g.entries.map((e) => e.id))), [duplicates]);
-  const settings = useMemo(() => toSettings(rows), [rows]);
+  const invalidPattern = useMemo(() => PROVIDERS.some(provider => invalidSensitiveRule(patterns[provider]) !== null), [patterns]);
+  const settings = useMemo(() => toSettings(rows, patterns), [rows, patterns]);
   const dirty = useMemo(() => saved !== null && !deepEqual(settings, saved), [saved, settings]);
 
   const grouped = useMemo(() => {
     const bucket = () => ({ count: 0, replace: [] as WordEntry[], obfuscate: [] as WordEntry[], dupes: { replace: [] as typeof duplicates, obfuscate: [] as typeof duplicates } });
     const map = { antigravity: bucket(), devin: bucket() };
-    let total = 0;
+    for (const provider of PROVIDERS) map[provider].count = patterns[provider].length;
+    let total = map.antigravity.count + map.devin.count;
     for (const row of rows) {
       map[row.provider][row.kind].push(row);
       if (row.target.trim()) { map[row.provider].count += 1; total += 1; }
@@ -66,14 +77,16 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
       if (first) map[first.provider].dupes[first.kind].push(item);
     }
     return { map, total };
-  }, [rows, duplicates]);
+  }, [rows, duplicates, patterns]);
 
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => { if (!active) setRows((current) => current.filter((row) => row.target.trim())); }, [active]);
 
   const applySaved = (result: SensitiveWordsSettings, notice: boolean) => {
     const entries = toEntries(result);
-    setSaved(notice ? result : toSettings(entries));
+    const next = { antigravity: result.antigravitySensitivePatternsReplace ?? [], devin: result.devinSensitivePatternsReplace ?? [] };
+    setPatterns(next);
+    setSaved(toSettings(entries, next));
     setRows(entries);
     setUndo(null);
     setSavedNotice(notice);
@@ -119,13 +132,13 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
 
   const save = useCallback(async (): Promise<boolean> => {
     if (!dirty) return true;
-    if (invalid || busy !== null) return false;
+    if (invalidPattern || invalid || busy !== null) return false;
     return runBusy('save', async (token) => {
       const result = await saveCoreSensitiveWordsSettings({ expected: saved, settings });
       if (token === session.current) applySaved(result, true);
       return true;
     }, false);
-  }, [busy, dirty, invalid, runBusy, saved, settings]);
+  }, [busy, dirty, invalid, invalidPattern, runBusy, saved, settings]);
 
   useImperativeHandle(ref, () => ({ save, discardImmediate: load }), [load, save]);
 
@@ -136,8 +149,8 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
       if (token !== session.current) return;
       const merged = addCloudRules(rows, catalog.rules);
       setRows(merged);
-      if (validateWordEntries(merged)) { setError(st('cloudNotSaved')); return; }
-      const result = await saveCoreSensitiveWordsSettings({ expected: saved, settings: toSettings(merged) });
+      if (invalidPattern || validateWordEntries(merged)) { setError(st('cloudNotSaved')); return; }
+      const result = await saveCoreSensitiveWordsSettings({ expected: saved, settings: toSettings(merged, patterns) });
       if (token === session.current) applySaved(result, true);
     }, undefined, { clearNotice: true });
   };
@@ -170,7 +183,7 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
             <RefreshCw size={15} />{t('common.refresh')}
           </button>
           {dirty ? (
-            <button type="button" className="primary-button compact-button sw-save" disabled={busy !== null || invalid !== null} onClick={() => void save()}>
+            <button type="button" className="primary-button compact-button sw-save" disabled={busy !== null || invalid !== null || invalidPattern} onClick={() => void save()}>
               <Check size={15} aria-hidden="true" />{busy === 'save' ? t('common.saving') : t('common.save')}
             </button>
           ) : null}
@@ -248,6 +261,15 @@ export const SensitiveWordsPage = forwardRef<SensitiveWordsPageHandle, { active?
                       </section>
                     );
                   })}
+                  <section className="sw-field-group" aria-label={providerLabel + ' ' + configText('sensitive_replacements.pattern_title')}>
+                    <div className="sw-field-heading">
+                      <h3>{configText('sensitive_replacements.pattern_title')}</h3>
+                      <SettingsHelp label={providerLabel + ' RE2'}>{configText('sensitive_replacements.pattern_hint')}</SettingsHelp>
+                    </div>
+                    <PatternReplacementEditor value={patterns[provider]} disabled={busy !== null}
+                      inputClassName="config-network-input" addButtonClassName="secondary-button compact-button sw-add" addButtonIcon
+                      onChange={rules => { setPatterns(current => ({ ...current, [provider]: rules })); changed(); }} />
+                  </section>
                 </div>
               </details>
             );

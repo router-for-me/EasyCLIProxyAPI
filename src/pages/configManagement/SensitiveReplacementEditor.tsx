@@ -1,10 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '../../i18n';
+import { validSensitivePattern, type SensitivePattern as Pattern } from '../../services/sensitivePatterns';
 import { useTranslation } from './translation';
 import { IconChevronDown, IconChevronUp, IconPlus, IconTrash2 } from './icons';
 import { prefersReducedMotion } from './utilities';
 import styles from './SensitiveReplacementEditor.module.scss';
 
-type Pattern = { pattern: string; replacement: string };
 type LiteralRow = { id: string; key: string; value: string; fresh?: boolean };
 type PatternRow = Pattern & { id: string; fresh?: boolean };
 type Kind = 'literal' | 'pattern';
@@ -78,6 +79,7 @@ function RuleList({
   onAdd(): string; onRemove(id: string): void; onMove?(index: number, direction: Direction): void;
 }) {
   const { t } = useTranslation();
+  const { t: appText } = useI18n();
   const uid = useId();
   const root = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<string[] | null>(null);
@@ -206,7 +208,7 @@ function RuleList({
                     <IconTrash2 size={16} />
                   </button>
                 </div>
-                {invalid ? <p id={ids.error(row.id)} className={cx(styles.cellError, styles.error)} role="status">{text('duplicate_key')}</p> : null}
+                {invalid ? <p id={ids.error(row.id)} className={cx(styles.cellError, styles.error)} role="status">{kind === 'pattern' ? appText('config.sensitiveWords.invalidPattern', { row: pos }) : text('duplicate_key')}</p> : null}
               </div>
             );
           })}
@@ -260,6 +262,8 @@ export function PatternReplacementEditor({ value, onChange, ...host }: PatternRe
   const [draft, setDraft] = useState(() => ({ source: value, rows: toPatternRows(value) }));
   if (!arePatternsEqual(draft.source, value)) setDraft({ source: value, rows: toPatternRows(value) });
 
+  const invalidIds = useMemo(() => new Set(draft.rows.filter(row => !validSensitivePattern(row.pattern)).map(row => row.id)), [draft.rows]);
+
   const update = (rows: PatternRow[]) => {
     const next = rows.map(({ pattern, replacement }) => ({ pattern, replacement }));
     setDraft({ source: next, rows });
@@ -270,6 +274,7 @@ export function PatternReplacementEditor({ value, onChange, ...host }: PatternRe
     <RuleList
       {...host}
       kind="pattern"
+      invalidIds={invalidIds}
       rows={draft.rows.map(({ id, pattern, replacement, fresh }) => ({ id, match: pattern, replacement, fresh }))}
       onEdit={(id, field, text) => update(draft.rows.map((r) => (r.id === id ? { ...r, [field === 'match' ? 'pattern' : 'replacement']: text } : r)))}
       onAdd={() => { const id = `new-p${seq.current++}`; update([...draft.rows, { id, pattern: '', replacement: '', fresh: true }]); return id; }}

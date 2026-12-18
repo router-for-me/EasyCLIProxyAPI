@@ -167,7 +167,7 @@ ecpa_core::runtime::rpc_routes! {
         ecpa_core::plugins => [resolve_plugin_entry_path, get_plugin_latest_releases],
         ecpa_core::plugins::local_install => [install_local_plugin],
         ecpa_provider_health::provider_health => [provider_health_probe],
-        ecpa_core::management_api => [open_auth_files_directory, open_core_logs_directory],
+        ecpa_core::management_api => [open_auth_files_directory, open_core_logs_directory, open_core_config_directory],
         ecpa_updater::app_update => [
             set_download_source, add_custom_download_mirror, remove_custom_download_mirror,
             set_prefer_gitcode_downloads, start_app_update, cancel_app_update,

@@ -190,6 +190,7 @@ describe('template configuration drafts', () => {
     expect(templateFieldValidation(patterns, rules)).toBeNull();
     expect(templateFieldValidation(patterns, [{ pattern: '', replacement: '' }])).not.toBeNull();
     expect(templateFieldValidation(patterns, [{ pattern: 'ok', replacement: 'bad\u0007' }])).not.toBeNull();
+    expect(templateFieldValidation(patterns, [{ pattern: '(?=test)', replacement: '' }])).not.toBeNull();
     expect(templateFieldValidation(patterns, 'not-a-list')).not.toBeNull();
     const saved = templateFieldSaveValue(patterns, rules);
     expect(saved).toEqual(rules);

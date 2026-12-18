@@ -1017,6 +1017,17 @@ pub struct CoreSensitiveWordsSettings {
     pub antigravity_sensitive_words_replace: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub devin_sensitive_words_replace: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub antigravity_sensitive_patterns_replace: Vec<SensitivePatternRule>,
+    #[serde(default)]
+    pub devin_sensitive_patterns_replace: Vec<SensitivePatternRule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SensitivePatternRule {
+    pub pattern: String,
+    #[serde(default)]
+    pub replacement: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1740,7 +1751,9 @@ pub fn start_local_background_services(app: &AppHandle, switch_start: bool, port
             match start_res {
                 Err(e) => {
                     eprintln!("Failed to automatically start CPA kernel: {e}");
-                    if switch_start { proc_state.recovery.halt(e.clone()); }
+                    if switch_start || core_install_dir().is_ok_and(|dir| find_core_binary(&dir).is_some()) {
+                        proc_state.recovery.halt(e.clone());
+                    }
                     if abort_for_update(&e) { return; }
                 }
                 Ok(_) => if let Err(e) = gui_state.set_run_on_startup(true) {

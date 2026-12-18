@@ -184,7 +184,15 @@ async fn run_and_emit_core_command(
     operation: fn(&CoreProcessState, &GuiConfigState) -> Result<CoreStatus, String>,
 ) -> Result<CoreStatus, String> {
     let status = if restore_proxy {
-        run_core_command(app.clone(), operation).await?
+        match run_core_command(app.clone(), operation).await {
+            Ok(status) => status,
+            Err(error) => {
+                if let Ok(config) = app.state::<GuiConfigState>().snapshot() {
+                    emit_current_core_status(&app, app.state::<CoreProcessState>().inner(), config.port);
+                }
+                return Err(error);
+            }
+        }
     } else {
         run_core_command_without_proxy(app.clone(), operation).await?
     };
@@ -553,7 +561,10 @@ fn start_or_restart_core_process(process_state: &CoreProcessState, gui_config_st
     if stop_if_running && current_core_status(Some(process_state), None)?.running {
         stop_core_process_inner(process_state)?;
     }
-    start_and_persist_core(process_state, gui_config_state, &config)?;
+    if let Err(error) = start_and_persist_core(process_state, gui_config_state, &config) {
+        if process_state.managed_pid().is_none() { process_state.recovery.halt(error.clone()); }
+        return Err(error);
+    }
     current_core_status(Some(process_state), Some(config.port))
 }
 
@@ -1106,10 +1117,41 @@ struct CoreStartAttemptFailure {
     log_error: Option<String>,
 }
 
+// Read only configuration diagnostics from the latest attempt, never the full startup log.
+fn startup_config_diagnostic(log_path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(log_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(32768))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(32768).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let (_, attempt) = text.rsplit_once("===== CPA kernel startup ")?;
+    let mut lines = attempt.lines();
+    let error = lines.find_map(|line| {
+        let start = line.find("failed to load config:").or_else(|| line.find("failed to parse config:"))?;
+        Some(&line[start..])
+    })?;
+    let mut detail = error.trim().to_string();
+    for line in lines.take(4).map(str::trim).take_while(|line| line.starts_with("line ")) {
+        detail.push('\n');
+        detail.push_str(line);
+    }
+    // YAML type errors can echo credential values between backticks.
+    let quoted = regex::Regex::new(r"`[^`\n]*(?:`|$)").ok()?;
+    let detail = quoted.replace_all(&detail, "[…]");
+    Some(format!("{CORE_CONFIG_FILE}: {}", detail.chars().take(1200).collect::<String>()))
+}
+
 impl CoreStartAttemptFailure {
     #[cfg(target_os = "macos")]
     fn was_killed_by_sigkill(&self) -> bool { self.failure.was_killed_by_sigkill() }
-    fn message(&self, log_path: &Path) -> String { self.message_with_detail(log_path, None) }
+    fn message(&self, log_path: &Path) -> String {
+        let detail = if self.log_error.is_none() && self.failure.child_has_exited() {
+            startup_config_diagnostic(log_path)
+        } else { None };
+        self.message_with_detail(log_path, detail.as_deref())
+    }
     fn message_with_detail(&self, log_path: &Path, detail: Option<&str>) -> String {
         let error = match detail { Some(d) => format!("{}；{d}", self.failure), None => self.failure.to_string() };
         match self.log_error.as_deref() {
@@ -1217,6 +1259,19 @@ pub(crate) fn wait_for_core_management_port(child: &mut Child, address: SocketAd
 #[cfg(test)]
 mod core_startup_tests {
     use super::*;
+
+    #[test]
+    fn startup_diagnostic_ignores_earlier_attempts_and_unrelated_log_lines() {
+        let path = std::env::temp_dir().join(format!("ecpa-start-test-{}.log", std::process::id()));
+        let old = "===== CPA kernel startup 1 =====\nfailed to load config: old failure\n===== CPA kernel startup 2 =====\n";
+        fs::write(&path, old).unwrap();
+        assert_eq!(startup_config_diagnostic(&path), None);
+        fs::write(&path, format!("{old}failed to load config: yaml: unmarshal errors:\n  line 18: expected integer\nunrelated output")).unwrap();
+        assert_eq!(startup_config_diagnostic(&path).as_deref(), Some("config.yaml: failed to load config: yaml: unmarshal errors:\nline 18: expected integer"));
+        fs::write(&path, format!("{old}[error] [main.go:598] failed to load config: yaml: unmarshal errors:\n  line 4: cannot unmarshal !!str `private-value` into int")).unwrap();
+        assert_eq!(startup_config_diagnostic(&path).as_deref(), Some("config.yaml: failed to load config: yaml: unmarshal errors:\nline 4: cannot unmarshal !!str […] into int"));
+        fs::remove_file(path).unwrap();
+    }
 
     const SLOW_STARTUP_DELAY: Duration = Duration::from_secs(14);
 

@@ -1534,3 +1534,32 @@ fn fresh_template_enables_allow_remote_by_default_and_preserves_explicit_false()
     let merged_false = parse_yaml(&merge_core_config_yaml(v8_tpl, Some(existing_false), &cfg).unwrap());
     assert_eq!(merged_false["management"]["allow-remote"], Yaml::from(false));
 }
+
+#[test]
+fn sensitive_words_patterns_round_trip_in_order_and_clear_independently() {
+    let yaml = "config-version: 8\noauth:\n  providers:\n    antigravity:\n      sensitive-patterns-replace: [{pattern: first}, {pattern: second, replacement: new}]\n    devin:\n      sensitive-patterns-replace: [{pattern: other, replacement: kept}]\n";
+    let mut settings = core_sensitive_words_settings_from_value(&parse_yaml(yaml)).unwrap();
+    assert_eq!(settings.antigravity_sensitive_patterns_replace[0].replacement, "");
+    settings.antigravity_sensitive_patterns_replace.reverse();
+    let updated = patch_core_sensitive_words_yaml(yaml, &settings).unwrap().unwrap();
+    assert_eq!(core_sensitive_words_settings_from_value(&parse_yaml(&updated)).unwrap(), settings);
+    settings.antigravity_sensitive_patterns_replace.clear();
+    let cleared = patch_core_sensitive_words_yaml(&updated, &settings).unwrap().unwrap();
+    assert_eq!(core_sensitive_words_settings_from_value(&parse_yaml(&cleared)).unwrap(), settings);
+}
+
+#[test]
+fn sensitive_words_unchanged_pattern_metadata_survives_other_edits() {
+    let yaml = "config-version: 8\noauth:\n  providers:\n    antigravity:\n      sensitive-patterns-replace:\n        - pattern: '^prefix' # keep this comment\n";
+    let mut settings = core_sensitive_words_settings_from_value(&parse_yaml(yaml)).unwrap();
+    settings.devin_sensitive_words.push("new".into());
+    let updated = patch_core_sensitive_words_yaml(yaml, &settings).unwrap().unwrap();
+    assert!(updated.contains("# keep this comment") && !updated.contains("replacement:"), "{updated}");
+}
+
+#[test]
+fn acp_prompt_rules_do_not_depend_on_devin_rules() {
+    let yaml = "config-version: 8\noauth:\n  providers:\n    antigravity:\n      sensitive-patterns-replace: [{pattern: first}]\n    devin:\n      sensitive-patterns-replace: bad\n";
+    let rules = core_antigravity_prompt_rules_from_value(&parse_yaml(yaml)).unwrap();
+    assert_eq!(rules.patterns, vec![("first".into(), "".into())]);
+}

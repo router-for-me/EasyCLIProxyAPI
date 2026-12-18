@@ -738,7 +738,7 @@ const parseSensitivePatternsReplace = (raw: unknown): SensitivePatternReplacemen
   Array.isArray(raw)
     ? raw.flatMap((item) => {
         const r = asRecord(item);
-        return typeof r?.pattern === 'string' && typeof r.replacement === 'string' ? [{ pattern: r.pattern, replacement: r.replacement }] : [];
+        return typeof r?.pattern === 'string' && (r.replacement === undefined || typeof r.replacement === 'string') ? [{ pattern: r.pattern, replacement: r.replacement ?? '' }] : [];
       })
     : [];
 

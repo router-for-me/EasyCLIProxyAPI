@@ -226,6 +226,11 @@ pub(crate) fn open_auth_files_directory(app: crate::runtime::AppHandle, gui_conf
 }
 
 #[ecpa_macros::ecpa_command]
+pub(crate) fn open_core_config_directory(app: crate::runtime::AppHandle) -> Result<(), String> {
+    app.host().open_path(&core_install_dir()?)
+}
+
+#[ecpa_macros::ecpa_command]
 pub(crate) fn open_core_logs_directory(app: crate::runtime::AppHandle, gui_config_state: crate::runtime::State<'_, GuiConfigState>) -> Result<(), String> {
     open_core_managed_directory(&app, gui_config_state.inner(), "log directory", core_logs_dir_path)
 }

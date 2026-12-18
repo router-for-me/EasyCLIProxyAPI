@@ -953,3 +953,15 @@ fn macos_core_child_has_private_process_group() {
     drop(child);
     assert!(group == pid && group != parent_group && !is_process_alive(pid as u32));
 }
+
+#[test]
+fn startup_invalid_yaml_reports_file_and_line_without_rewriting_it() {
+    let root = TempDir::new("startup-invalid-yaml");
+    let dir = root.dir("core");
+    root.write(&format!("core/{CORE_EXAMPLE_CONFIG_FILE}"), "config-version: 8\nserver: {port: 8317}\n");
+    let broken = "config-version: 8\nserver:\n  port: 8317\n bad: indentation\n";
+    let path = root.write(&format!("core/{CORE_CONFIG_FILE}"), broken);
+    let error = merge_core_config_for_start(&dir, &GuiConfigFile::default()).unwrap_err();
+    assert!(error.contains("config.yaml") && error.contains("line 4"), "{error}");
+    assert_eq!(fs::read_to_string(path).unwrap(), broken);
+}

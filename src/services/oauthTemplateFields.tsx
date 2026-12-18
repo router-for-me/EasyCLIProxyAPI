@@ -1,3 +1,4 @@
+import { validSensitivePattern } from './sensitivePatterns';
 import type { TemplateConfigField, TemplateConfigGroup, TemplateText } from './templateConfig';
 import { structuredField } from './payloadTemplateFields';
 import { boolShape, configRecord, errorRulesShape, nonemptyText, stringsShape, textShape, type ConfigShape } from './structuredConfig';
@@ -43,8 +44,8 @@ export const iceServersShape: ConfigShape = { type: 'array', item: { type: 'obje
 const controlChars = /[\u0000-\u001f\u007f-\u009f]/;
 export const sensitivePatternsShape: ConfigShape = { type: 'array', item: { type: 'object', fields: {
   pattern: { ...nonemptyText, label: T('正则表达式 (RE2)', 'Regular expression (RE2)', '正規表現 (RE2)', 'Expressão regular (RE2)'),
-    validate: value => typeof value === 'string' && Boolean(value.trim()) && !controlChars.test(value) ? null
-      : T('请输入不含控制字符的非空表达式', 'Enter a non-empty pattern without control characters', '制御文字を含まない、空でない式を入力してください', 'Informe uma expressão não vazia, sem caracteres de controle') },
+    validate: value => typeof value === 'string' && validSensitivePattern(value) && !controlChars.test(value) ? null
+      : T('请输入有效且不含控制字符的 RE2 表达式', 'Enter a valid RE2 pattern without control characters', '制御文字を含まない有効な RE2 式を入力してください', 'Informe uma expressão RE2 válida sem caracteres de controle') },
   replacement: { ...textShape(T('替换文本', 'Replacement', '置換テキスト', 'Substituição')),
     validate: value => typeof value === 'string' && !controlChars.test(value) ? null
       : T('替换文本不能包含控制字符', 'Replacement must not contain control characters', '置換テキストに制御文字は使用できません', 'O texto de substituição não pode conter caracteres de controle'),

@@ -15,6 +15,7 @@ import { restartCoreProcess, startCoreProcess } from '../../services/coreLifecyc
 import { selectedTargetRevision } from '../../services/remoteCpa';
 import { takeConfigManagementField } from '../../services/configManagementNavigation';
 import { addCloudRules, fetchLatestSensitiveWordRules, type WordEntry } from '../../services/sensitiveWords';
+import { invalidSensitiveRule } from '../../services/sensitivePatterns';
 import { sensitiveWordsMessages } from '../../i18n/sensitiveWords';
 import { templateText } from '../../i18n/templateConfig';
 import { ConfigSearch } from './components/ConfigSearch';
@@ -78,6 +79,11 @@ function reviewConfigChanges(baseline: string, draft: string) {
     const value = readPath(values, path);
     return value === undefined ? readPath(values, legacy) : value;
   };
+  for (const provider of ['antigravity', 'devin']) {
+    const key = provider + '.sensitive-patterns-replace';
+    const row = invalidSensitiveRule(readField(afterValues, 'oauth.providers.' + key, key));
+    if (row !== null) return { invalidPattern: { provider, row } };
+  }
   const fields = connectionFields
     .filter(([path, legacy]) => !Object.is(readField(beforeValues, path, legacy), readField(afterValues, path, legacy)))
     .map(([path]) => path);
@@ -130,7 +136,7 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
   const [section, setSection] = useState<ConfigTabId>('common');
   const [jump, setJump] = useState<{ fieldId: string } | null>(null);
   const [requestedField, setRequestedField] = useState<string>();
-  const [pending, setPending] = useState<({ yaml: string } & ReturnType<typeof reviewConfigChanges>) | null>(null);
+  const [pending, setPending] = useState<{ yaml: string; fields: string[]; removesAllKeys: boolean } | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [requestError, setRequestError] = useState<keyof typeof messages | null>(null);
@@ -425,8 +431,19 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
     if (readOnly || verify || visualParseError || !validate()) return;
     const yaml = materialize();
     if (yaml === null || (yaml === saved && !remarkDraft.size)) return;
-    try { setPending({ yaml, ...reviewConfigChanges(saved, yaml) }); }
-    catch { setError(messages.rejected); }
+    try {
+      const review = reviewConfigChanges(saved, yaml);
+      if (review.invalidPattern) {
+        const { provider, row } = review.invalidPattern;
+        setError(`${provider} · ${appText('config.sensitiveWords.invalidPattern', { row })}`);
+        if (mode === 'visual') {
+          setSection('advanced');
+          setJump({ fieldId: provider + 'SensitivePatternsReplace' });
+        }
+        return;
+      }
+      setPending({ yaml, ...review });
+    } catch { setError(messages.rejected); }
   };
 
   const confirmSave = async () => {

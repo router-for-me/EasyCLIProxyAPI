@@ -186,6 +186,7 @@ function KernelHomeView() {
   const coreRunning = Boolean(coreStatus?.running);
   const coreReady = Boolean(coreStatus?.ready);
   const recovery = coreStatus?.recovery;
+  const startupFailed = recovery?.phase === 'failed' && recovery.attempt === 0;
   const recovering = recovery?.phase === 'waiting' || recovery?.phase === 'restarting';
   const canStop = coreRunning || recovering;
   const coreProcessBusy = processBusy || Boolean(coreStatus?.starting) || recovery?.phase === 'restarting';
@@ -194,6 +195,7 @@ function KernelHomeView() {
   const statusLabel = statusError ? t('common.detectionFailed')
     : !coreStatus ? t('common.detecting')
     : recovering ? t('kernel.recovery.recovering')
+    : startupFailed ? t('kernel.startup.failed')
     : recovery?.phase === 'failed' ? t('kernel.recovery.failed')
     : coreProcessBusy ? t('common.processing')
     : coreRunning ? t('kernel.status.running')
@@ -276,8 +278,8 @@ function KernelHomeView() {
           {!statusError && coreStatus && !coreInstalled && <Notice tone="info" variant="text" className="home-runtime-message">{t('home.runtime.installHint')}</Notice>}
           {recovery && (
             <Notice tone={recovery.phase === 'failed' ? 'error' : 'warn'} variant="text" action={recovery.phase === 'failed' ? viewLogsAction : undefined}>
-              <p>{t(recovery.phase === 'failed' ? 'kernel.recovery.failedHint' : recovery.phase === 'waiting' ? 'kernel.recovery.waitingHint' : 'kernel.recovery.restartingHint', { attempt: recovery.attempt, seconds: recovery.delaySeconds })}</p>
-              {recovery.detail && <details><summary>{t('kernel.recovery.details')}</summary><p>{recovery.detail}</p></details>}
+              {startupFailed ? <p>{recovery.detail}</p> : <p>{t(recovery.phase === 'failed' ? 'kernel.recovery.failedHint' : recovery.phase === 'waiting' ? 'kernel.recovery.waitingHint' : 'kernel.recovery.restartingHint', { attempt: recovery.attempt, seconds: recovery.delaySeconds })}</p>}
+              {!startupFailed && recovery.detail && <details><summary>{t('kernel.recovery.details')}</summary><p>{recovery.detail}</p></details>}
             </Notice>
           )}
           <div className="button-row panel-action-row control-action-row">

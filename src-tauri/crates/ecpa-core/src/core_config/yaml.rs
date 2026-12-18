@@ -25,7 +25,8 @@ pub fn merge_core_config_for_start(install_dir: &Path, gui_config: &GuiConfigFil
     }
     let template = read_text(&example_path, "kernel configuration template")?;
     let current = config_path.is_file().then(|| read_text(&config_path, "existing kernel configuration")).transpose()?;
-    let merged = merge_core_config_yaml(&template, current.as_deref(), gui_config)?;
+    let merged = merge_core_config_yaml(&template, current.as_deref(), gui_config)
+        .map_err(|error| format!("{CORE_CONFIG_FILE}: {error}"))?;
     let merged = patch_core_yaml_document(&merged, |doc| {
         crate::reverse_proxy::prepare_core_start(doc, gui_config.reverse_proxy.as_ref())
     })?
@@ -376,36 +377,65 @@ pub fn normalize_core_sensitive_words_settings(settings: CoreSensitiveWordsSetti
         devin_sensitive_words: normalize(settings.devin_sensitive_words),
         antigravity_sensitive_words_replace: normalize_map(settings.antigravity_sensitive_words_replace),
         devin_sensitive_words_replace: normalize_map(settings.devin_sensitive_words_replace),
+        ..settings
     }
 }
 
-pub fn core_sensitive_words_settings_from_value(document: &Value) -> Result<CoreSensitiveWordsSettings, String> {
+struct ProviderPromptRules {
+    words: Vec<String>,
+    replacements: std::collections::BTreeMap<String, String>,
+    patterns: Vec<SensitivePatternRule>,
+}
+
+fn provider_prompt_rules(document: &Value, provider: &str) -> Result<ProviderPromptRules, String> {
     let root = root_mapping(document, ROOT_MAPPING_ERR)?;
-    let provider_field = |provider: &str, key: &str| {
-        nested_yaml_value(root, &["oauth", "providers", provider, key]).or_else(|| nested_yaml_value(root, &[provider, key]))
+    let current = nested_yaml_value(root, &["oauth", "providers", provider]);
+    let legacy = yaml_mapping_value(root, provider);
+    for section in [current, legacy].into_iter().flatten() {
+        if !section.is_null() && !section.is_mapping() { return Err(format!("{provider} must be a YAML mapping")); }
+    }
+    let field = |key: &str| {
+        nested_yaml_value(root, &["oauth", "providers", provider, key])
+            .or_else(|| nested_yaml_value(root, &[provider, key])).filter(|v| !v.is_null())
     };
-    let read_words = |provider: &str| -> Result<Vec<String>, String> {
-        for section in [nested_yaml_value(root, &["oauth", "providers", provider]), yaml_mapping_value(root, provider)].into_iter().flatten() {
-            if !section.is_null() && !section.is_mapping() {
-                return Err(format!("{provider} must be a YAML mapping"));
-            }
-        }
-        let Some(value) = provider_field(provider, "sensitive-words").filter(|v| !v.is_null()) else { return Ok(Vec::new()); };
+    let mut words = Vec::new();
+    if let Some(value) = field("sensitive-words") {
         let invalid = || format!("{provider}.sensitive-words must be a list of strings");
-        value.as_sequence().ok_or_else(invalid)?.iter().map(|e| e.as_str().map(str::to_string).ok_or_else(invalid)).collect()
-    };
-    let read_replacements = |provider: &str| -> Result<std::collections::BTreeMap<String, String>, String> {
-        let Some(value) = provider_field(provider, "sensitive-words-replace").filter(|v| !v.is_null()) else { return Ok(Default::default()); };
+        for word in value.as_sequence().ok_or_else(invalid)? {
+            words.push(word.as_str().ok_or_else(invalid)?.to_string());
+        }
+    }
+    let mut replacements = std::collections::BTreeMap::new();
+    if let Some(value) = field("sensitive-words-replace") {
         let invalid = || format!("{provider}.sensitive-words-replace must be a mapping of strings to strings");
-        value.as_mapping().ok_or_else(invalid)?.iter().map(|(k, v)| {
-            Ok((k.as_str().ok_or_else(invalid)?.to_string(), v.as_str().ok_or_else(invalid)?.to_string()))
-        }).collect()
-    };
+        for (key, replacement) in value.as_mapping().ok_or_else(invalid)? {
+            replacements.insert(key.as_str().ok_or_else(invalid)?.into(), replacement.as_str().ok_or_else(invalid)?.into());
+        }
+    }
+    let mut patterns = Vec::new();
+    if let Some(value) = field("sensitive-patterns-replace") {
+        let rules = value.as_sequence().ok_or_else(|| format!("{provider}.sensitive-patterns-replace must be a list"))?;
+        for (i, rule) in rules.iter().enumerate() {
+            let invalid = || format!("{provider}.sensitive-patterns-replace rule {} requires pattern and replacement strings", i + 1);
+            let map = rule.as_mapping().ok_or_else(invalid)?;
+            let pattern = yaml_mapping_value(map, "pattern").and_then(Value::as_str).ok_or_else(invalid)?;
+            let replacement = yaml_mapping_value(map, "replacement").map(|v| v.as_str().ok_or_else(invalid)).transpose()?.unwrap_or("");
+            patterns.push(SensitivePatternRule { pattern: pattern.into(), replacement: replacement.into() });
+        }
+    }
+    Ok(ProviderPromptRules { words, replacements, patterns })
+}
+
+pub fn core_sensitive_words_settings_from_value(document: &Value) -> Result<CoreSensitiveWordsSettings, String> {
+    let antigravity = provider_prompt_rules(document, "antigravity")?;
+    let devin = provider_prompt_rules(document, "devin")?;
     Ok(CoreSensitiveWordsSettings {
-        antigravity_sensitive_words: read_words("antigravity")?,
-        devin_sensitive_words: read_words("devin")?,
-        antigravity_sensitive_words_replace: read_replacements("antigravity")?,
-        devin_sensitive_words_replace: read_replacements("devin")?,
+        antigravity_sensitive_words: antigravity.words,
+        devin_sensitive_words: devin.words,
+        antigravity_sensitive_words_replace: antigravity.replacements,
+        devin_sensitive_words_replace: devin.replacements,
+        antigravity_sensitive_patterns_replace: antigravity.patterns,
+        devin_sensitive_patterns_replace: devin.patterns,
     })
 }
 
@@ -427,28 +457,15 @@ pub fn read_core_antigravity_prompt_rules() -> Result<CoreAntigravityPromptRules
 }
 
 pub fn core_antigravity_prompt_rules_from_value(document: &Value) -> Result<CoreAntigravityPromptRules, String> {
-    let settings = core_sensitive_words_settings_from_value(document)?;
-    let root = root_mapping(document, ROOT_MAPPING_ERR)?;
-    let value = nested_yaml_value(root, &["oauth", "providers", "antigravity", "sensitive-patterns-replace"])
-        .or_else(|| nested_yaml_value(root, &["antigravity", "sensitive-patterns-replace"]));
+    let settings = provider_prompt_rules(document, "antigravity")?;
     let mut patterns = Vec::new();
-    if let Some(value) = value.filter(|v| !v.is_null()) {
-        for rule in value.as_sequence().ok_or("antigravity.sensitive-patterns-replace must be a list of rules")? {
-            let mapping = rule.as_mapping().ok_or("Each antigravity sensitive pattern rule must be a mapping")?;
-            let pattern = yaml_mapping_value(mapping, "pattern")
-                .and_then(Value::as_str)
-                .filter(|p| !p.trim().is_empty())
-                .ok_or("Each antigravity sensitive pattern rule needs a pattern")?;
-            let replacement = match yaml_mapping_value(mapping, "replacement") {
-                Some(v) => v.as_str().ok_or("Antigravity sensitive pattern replacement must be a string")?,
-                None => "",
-            };
-            patterns.push((pattern.to_string(), replacement.to_string()));
-        }
+    for rule in settings.patterns {
+        if rule.pattern.trim().is_empty() { return Err("Each antigravity sensitive pattern rule needs a pattern".into()); }
+        patterns.push((rule.pattern, rule.replacement));
     }
     Ok(CoreAntigravityPromptRules {
-        sensitive_words: settings.antigravity_sensitive_words,
-        replacements: settings.antigravity_sensitive_words_replace,
+        sensitive_words: settings.words,
+        replacements: settings.replacements,
         patterns,
     })
 }
@@ -489,17 +506,51 @@ pub fn patch_core_sensitive_words_yaml(content: &str, settings: &CoreSensitiveWo
             let val = serde_norway::to_value(reps).map_err(|e| format!("Failed to serialize sensitive-word replacements: {e}"))?;
             apply(provider, "sensitive-words-replace", reps.is_empty(), val)?;
         }
+        for (provider, rules) in [("antigravity", &settings.antigravity_sensitive_patterns_replace), ("devin", &settings.devin_sensitive_patterns_replace)] {
+            // Preserve comments, omitted replacements and extra fields in untouched rules.
+            if provider_prompt_rules(&original, provider)?.patterns == *rules { continue; }
+            if rules.iter().any(|rule| rule.pattern.trim().is_empty()) {
+                return Err(format!("{provider}.sensitive-patterns-replace requires a non-empty pattern"));
+            }
+            let val = serde_norway::to_value(rules).map_err(|e| format!("Failed to serialize sensitive patterns: {e}"))?;
+            apply(provider, "sensitive-patterns-replace", rules.is_empty(), val)?;
+        }
         Ok(changed)
     })?
     .unwrap_or(prepared);
     Ok((updated != content).then_some(updated))
 }
 
-pub fn patch_core_sensitive_words_settings(settings: &CoreSensitiveWordsSettings) -> Result<(), String> {
+fn merge_sensitive_settings(
+    draft: &mut CoreSensitiveWordsSettings, expected: &CoreSensitiveWordsSettings, live: CoreSensitiveWordsSettings,
+) -> Result<(), String> {
+    fn merge<T: PartialEq>(draft: &mut T, original: &T, current: T) -> Result<(), String> {
+        if draft == original { *draft = current; }
+        else if original != &current && draft != &current { return Err("Sensitive settings changed. Refresh before saving.".into()); }
+        Ok(())
+    }
+    merge(&mut draft.antigravity_sensitive_words, &expected.antigravity_sensitive_words, live.antigravity_sensitive_words)?;
+    merge(&mut draft.devin_sensitive_words, &expected.devin_sensitive_words, live.devin_sensitive_words)?;
+    merge(&mut draft.antigravity_sensitive_words_replace, &expected.antigravity_sensitive_words_replace, live.antigravity_sensitive_words_replace)?;
+    merge(&mut draft.devin_sensitive_words_replace, &expected.devin_sensitive_words_replace, live.devin_sensitive_words_replace)?;
+    merge(&mut draft.antigravity_sensitive_patterns_replace, &expected.antigravity_sensitive_patterns_replace, live.antigravity_sensitive_patterns_replace)?;
+    merge(&mut draft.devin_sensitive_patterns_replace, &expected.devin_sensitive_patterns_replace, live.devin_sensitive_patterns_replace)
+}
+
+pub fn patch_core_sensitive_words_settings(
+    mut settings: CoreSensitiveWordsSettings, expected: Option<&CoreSensitiveWordsSettings>,
+) -> Result<CoreSensitiveWordsSettings, String> {
     patch_installed_core_config_text(
         Some("Kernel configuration has not been generated. Start the CPA kernel first"),
-        |c| patch_core_sensitive_words_yaml(c, settings),
-    )
+        |content| {
+            if let Some(expected) = expected {
+                let live = core_sensitive_words_settings_from_value(&parse_yaml(content, "Failed to parse kernel configuration")?)?;
+                merge_sensitive_settings(&mut settings, expected, live)?;
+            }
+            patch_core_sensitive_words_yaml(content, &settings)
+        },
+    )?;
+    Ok(settings)
 }
 
 pub fn patch_core_api_keys(api_keys: &[String]) -> Result<(), String> {
@@ -1513,6 +1564,19 @@ pub fn yaml_key(key: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitive_words_merge_keeps_external_changes_and_rejects_conflicts() {
+        let original = CoreSensitiveWordsSettings::default();
+        let mut draft = original.clone();
+        draft.antigravity_sensitive_patterns_replace.push(SensitivePatternRule { pattern: "^one".into(), replacement: "".into() });
+        let mut live = original.clone();
+        live.devin_sensitive_words.push("new".into());
+        merge_sensitive_settings(&mut draft, &original, live.clone()).unwrap();
+        assert_eq!(draft.devin_sensitive_words, live.devin_sensitive_words);
+        live.antigravity_sensitive_patterns_replace.push(SensitivePatternRule { pattern: "^two".into(), replacement: "".into() });
+        assert!(merge_sensitive_settings(&mut draft, &original, live).is_err());
+    }
 
     #[test]
     fn render_yaml_value_changes_preserves_root_sections_after_plain_scalar_apostrophe() {

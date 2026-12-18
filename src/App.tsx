@@ -51,7 +51,7 @@ import {
 } from 'lucide-react';
 import appLogo from './assets/logo.jpg';
 import { CoreRuntimeProvider, useCoreRuntime } from './coreRuntime';
-import { restartCoreProcess, startCoreProcess, stopCoreProcess } from './services/coreLifecycle';
+import { openCoreConfigDirectory, restartCoreProcess, startCoreProcess, stopCoreProcess } from './services/coreLifecycle';
 import type { SettingsCategory } from './services/settingsNavigation';
 import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
 import { KernelPage } from './pages/Kernel';
@@ -497,6 +497,10 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const languageButtonRef = useRef<HTMLButtonElement>(null);
   const { status, publishStatus } = useCoreRuntime();
   const coreReady = remote || Boolean(status?.ready);
+  const startupFailure = !remote && status?.installed && !status.running && !status.starting && status.recovery?.phase === 'failed'
+    && status.recovery.attempt === 0 ? status.recovery.detail : '';
+  const [dismissedFailure, setDismissedFailure] = useState('');
+  useEffect(() => { if (!startupFailure) setDismissedFailure(''); }, [startupFailure]);
 
   const runCorePaletteAction = useCallback(async (action: 'start' | 'restart' | 'stop') => {
     if (coreActionBusy || remote) return;
@@ -1592,6 +1596,21 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         </Suspense>
       ) : null}
       <GlobalNoticeViewport />
+      {startupFailure && startupFailure !== dismissedFailure && (
+        <Dialog alert title={t('kernel.startup.failed')} onClose={() => setDismissedFailure(startupFailure)}
+          tone="danger" scrollable actions={<>
+            {!isWebUi() && hasBackend() && <button type="button" className="secondary-button"
+              onClick={() => void openCoreConfigDirectory().catch(error => publishGlobalNotice(String(error), 'error'))}>
+              {t('kernel.startup.folder')}
+            </button>}
+            <button type="button" className="primary-button" onClick={() => {
+              setDismissedFailure(startupFailure);
+              select('config-management');
+            }}>{t('app.nav.configManagement')}</button>
+          </>}>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{startupFailure}</p>
+        </Dialog>
+      )}
       <AppUpdateDialog />
       {isWebUi() ? (
         <Suspense fallback={null}>

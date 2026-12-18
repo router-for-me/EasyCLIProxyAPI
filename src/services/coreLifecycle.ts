@@ -19,3 +19,5 @@ export const getCoreStatus = (): Promise<CoreStatus> =>
 export const restartCoreProcess = () => invoke<CoreStatus>('restart_core_process');
 export const startCoreProcess = () => invoke<CoreStatus>('start_core_process');
 export const stopCoreProcess = () => invoke<CoreStatus>('stop_core_process');
+
+export const openCoreConfigDirectory = () => invoke<void>('open_core_config_directory');

@@ -1,3 +1,4 @@
+import { invalidSensitiveRule, validSensitivePattern } from '../src/services/sensitivePatterns';
 import { expect, test } from 'bun:test';
 import {
   addCloudRules,
@@ -75,4 +76,16 @@ test('allows identical replacements to merge but never discards conflicting repl
   const group = duplicateWordGroups(conflicting)[0];
   expect(group.canMerge).toBe(false);
   expect(mergeDuplicateWords(conflicting, group)).toBe(conflicting);
+});
+
+
+test('sensitive patterns use RE2 syntax and allow empty replacements', () => {
+  for (const pattern of ['(?m)^test.*$', '(?i)foo', '(?P<tag>a)|(?P<tag>b)', '(?<tag>a)|(?<tag>b)', String.raw`\p{ASCII}`, String.raw`[\P{ASCII}]`, '(?P<name>test)', String.raw`\Qliteral[\E`]) {
+    expect(validSensitivePattern(pattern)).toBe(true);
+  }
+  for (const pattern of [' ', '[', '(?P<bad-name>a)', '(?P<tag>a)|(?P<tag>b)(?=test)', '(?=test)', '(?<!test)', String.raw`(a)\1`, 'a{1001}']) {
+    expect(validSensitivePattern(pattern)).toBe(false);
+  }
+  expect(invalidSensitiveRule([{ pattern: '^ok', replacement: '' }])).toBeNull();
+  expect(invalidSensitiveRule([{ pattern: 'ok' }, new Map([['pattern', '(?=fail)']])])).toBe(2);
 });

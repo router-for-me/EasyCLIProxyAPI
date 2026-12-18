@@ -1,3 +1,4 @@
+import type { SensitivePattern } from './sensitivePatterns';
 import { invoke as nativeInvoke } from './platform';
 import { remoteTargetRevision } from './remoteCpa';
 
@@ -8,6 +9,8 @@ export function invokeCoreSetting<Result>(operation: string, args: Record<string
 }
 
 export type SensitiveWordsSettings = {
+  antigravitySensitivePatternsReplace: SensitivePattern[];
+  devinSensitivePatternsReplace: SensitivePattern[];
   antigravitySensitiveWords: string[];
   devinSensitiveWords: string[];
   antigravitySensitiveWordsReplace: Record<string, string>;

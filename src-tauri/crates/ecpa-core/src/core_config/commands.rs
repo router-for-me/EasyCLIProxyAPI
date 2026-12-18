@@ -92,11 +92,10 @@ pub(crate) fn get_core_sensitive_words_settings() -> Result<CoreSensitiveWordsSe
 
 #[ecpa_macros::ecpa_command]
 pub(crate) fn save_core_sensitive_words_settings(
-    settings: CoreSensitiveWordsSettings,
+    settings: CoreSensitiveWordsSettings, expected: Option<CoreSensitiveWordsSettings>,
 ) -> Result<CoreSensitiveWordsSettings, String> {
     let normalized = normalize_core_sensitive_words_settings(settings);
-    patch_core_sensitive_words_settings(&normalized)?;
-    Ok(normalized)
+    patch_core_sensitive_words_settings(normalized, expected.as_ref())
 }
 
 pub(crate) fn detect_lan_ipv4() -> Option<Ipv4Addr> {

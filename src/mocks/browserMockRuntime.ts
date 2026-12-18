@@ -277,6 +277,7 @@ function createState(scenario: BrowserMockScenario) {
     },
     tlsSettings: { enabled: false, cert: '', key: '' },
     sensitiveWords: {
+      antigravitySensitivePatternsReplace: [], devinSensitivePatternsReplace: [],
       antigravitySensitiveWords: ['internal-only', 'mock-secret'], devinSensitiveWords: ['private-repository'],
       antigravitySensitiveWordsReplace: { Codex: 'Assistant' } as Record<string, string>, devinSensitiveWordsReplace: {} as Record<string, string>,
     },

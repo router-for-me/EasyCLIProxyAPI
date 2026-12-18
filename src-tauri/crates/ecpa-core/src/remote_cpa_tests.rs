@@ -403,8 +403,14 @@ async fn pinned_cpa_accepts_reads_and_conditional_updates_only_on_selected_insta
     assert_eq!(op(0, "save_retry_settings", json!({"settings":retry})).await.unwrap()["requestRetry"], 4);
     let tls = json!({"enabled":false,"cert":"server.crt","key":"server.key"});
     assert_eq!(op(0, "save_core_tls_settings", json!({"settings":tls})).await.unwrap(), tls);
-    let words = json!({"antigravitySensitiveWords":["fixture-word"],"devinSensitiveWords":[],"antigravitySensitiveWordsReplace":{},"devinSensitiveWordsReplace":{}});
+    let words = json!({"antigravitySensitiveWords":["fixture-word"],"devinSensitiveWords":[],"antigravitySensitiveWordsReplace":{},"devinSensitiveWordsReplace":{},"antigravitySensitivePatternsReplace":[{"pattern":"^demo","replacement":""},{"pattern":"(?P<tag>a)|(?P<tag>b)","replacement":"$tag"},{"pattern":"\\p{ASCII}","replacement":""}],"devinSensitivePatternsReplace":[]});
     assert_eq!(op(0, "save_core_sensitive_words_settings", json!({"settings":words})).await.unwrap(), words);
+    let loaded = op(0, "get_core_sensitive_words_settings", json!({})).await.unwrap();
+    assert_eq!(loaded, words);
+    let mut cleared = words.clone();
+    cleared["antigravitySensitivePatternsReplace"] = json!([]);
+    assert_eq!(op(0, "save_core_sensitive_words_settings", json!({"settings":cleared,"expected":loaded})).await.unwrap(), cleared);
+    assert_eq!(op(0, "get_core_sensitive_words_settings", json!({})).await.unwrap(), cleared);
     assert_eq!(op(0, "save_network_endpoint_settings", json!({"settings":{"host":"127.0.0.1","port":port,"proxyUrl":"direct","proxyOverride":true}})).await.unwrap()["proxyUrl"], "direct");
     let extended = op(0, "get_extended_core_config", json!({})).await.unwrap();
     let orig = extended.pointer("/observability/logs/request-log");

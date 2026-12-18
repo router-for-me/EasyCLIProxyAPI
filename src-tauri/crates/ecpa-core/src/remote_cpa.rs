@@ -431,6 +431,8 @@ fn setting_fields(operation: &str) -> Option<&'static [(&'static str, &'static s
             ("devinSensitiveWords", "oauth/providers/devin/sensitive-words"),
             ("antigravitySensitiveWordsReplace", "oauth/providers/antigravity/sensitive-words-replace"),
             ("devinSensitiveWordsReplace", "oauth/providers/devin/sensitive-words-replace"),
+            ("antigravitySensitivePatternsReplace", "oauth/providers/antigravity/sensitive-patterns-replace"),
+            ("devinSensitivePatternsReplace", "oauth/providers/devin/sensitive-patterns-replace"),
         ],
         _ => return None,
     })
@@ -587,7 +589,8 @@ async fn handle_credential_change(
 async fn try_fetch_field_settings(target: &Target, operation: &str) -> Result<Option<serde_json::Value>, String> {
     let paths: &[&str] = if operation == "get_core_tls_settings" { &["server/tls"] } else {
         &["oauth/providers/antigravity/sensitive-words", "oauth/providers/antigravity/sensitive-words-replace",
-          "oauth/providers/devin/sensitive-words", "oauth/providers/devin/sensitive-words-replace"]
+          "oauth/providers/devin/sensitive-words", "oauth/providers/devin/sensitive-words-replace",
+          "oauth/providers/antigravity/sensitive-patterns-replace", "oauth/providers/devin/sensitive-patterns-replace"]
     };
     let responses = futures_util::future::try_join_all(
         paths.iter().map(|&path| async move { Ok::<_, String>((path, config_resource(target, &format!("config/{path}")).await?)) }),
