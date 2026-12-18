@@ -78,7 +78,7 @@
 .auth-files-tools-wrap > .secondary-button.ghost:hover:not(:disabled) {
   border-color: var(--border-color); background: var(--bg-hover); color: var(--text-primary);
 }
-.auth-files-page .auth-files-panel { display: grid; gap: 10px; padding: 0; min-height: 0; }
+.auth-files-page .auth-files-panel { display: grid; grid-template-rows: none; gap: 10px; padding: 0; min-height: 0; }
 .auth-files-page .auth-files-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 34px; margin-bottom: 0; padding: 0; }
 .auth-files-search {
   display: flex; align-items: center; gap: 8px; flex: 1 1 220px; min-width: 0; max-width: 340px; color: var(--auth-text);
