@@ -14,7 +14,7 @@ fn loc_full(name: &str, base_url: &str, api_keys: &[&str], identity: &str) -> Ap
 }
 
 fn resolve_in(config: &GuiConfigFile, section: &str, locator: ApiAccessRemarkLocator) -> String {
-    resolve_api_access_remark(config, &ApiAccessRemarkQuery { provider_section: section.into(), locator }).unwrap()
+    resolve_api_access_remark(config, &ApiAccessRemarkQuery { provider_section: section.into(), locator }).unwrap().unwrap_or_default()
 }
 
 fn resolve_codex(config: &GuiConfigFile, locator: ApiAccessRemarkLocator) -> String {
@@ -31,7 +31,7 @@ fn apply_in(
 ) {
     apply_api_access_remark_update(
         config,
-        ApiAccessRemarkUpdate { provider_section: section.into(), previous_records, records, all_records, remark: remark.into() },
+        RemarkChange::Edit(ApiAccessRemarkUpdate { provider_section: section.into(), previous_records, records, all_records, remark: remark.into() }),
     )
     .unwrap();
 }
@@ -202,10 +202,49 @@ fn remark_command_payloads_accept_record_locators() {
         "providerSection": "openai-compatibility", "providerName": "first",
         "baseUrl": "https://api.example/v1", "apiKeys": ["shared-key"],
     })).unwrap();
-    let update: ApiAccessRemarkUpdate = serde_json::from_value(serde_json::json!({
+    let RemarkChange::Edit(update) = serde_json::from_value(serde_json::json!({
         "providerSection": "openai-compatibility",
         "previousRecords": [rec("first")], "records": [rec("second")], "allRecords": [rec("second")], "remark": "second",
+    })).unwrap() else { panic!("expected edit") };
+    let change: RemarkChange = serde_json::from_value(serde_json::json!({
+        "providerSection": "codex-api-key", "moves": [[rec("first"), rec("second")]],
     })).unwrap();
+    assert!(matches!(change, RemarkChange::Move { moves, .. } if moves.len() == 1));
     assert_eq!((&query.locator.provider_name, &update.previous_records[0].provider_name, &update.records[0].provider_name, &update.all_records[0].provider_name),
         (&"first".into(), &"first".into(), &"second".into(), &"second".into()));
+}
+
+#[test]
+fn shared_key_does_not_supply_a_note_for_another_record() {
+    let mut config = GuiConfigFile::default();
+    let section = "codex-api-key";
+    let query = |url| ApiAccessRemarkQuery {
+        provider_section: section.into(), locator: loc_full("", url, &["shared"], "{}"),
+    };
+    let a = query("https://a.example/v1");
+    let b = query("https://b.example/v1");
+    store_record_remark(&mut config, section, &a.locator, "A");
+    assert_eq!(resolve_api_access_remark(&config, &b).unwrap(), None);
+    store_record_remark(&mut config, section, &b.locator, "");
+    assert_eq!(resolve_api_access_remark(&config, &b).unwrap(), Some(String::new()));
+    assert_eq!(resolve_api_access_remark(&config, &a).unwrap().as_deref(), Some("A"));
+    push_legacy_remark(&mut config, "shared", "legacy");
+    assert_eq!(resolve_in(&config, "claude-api-key", a.locator), "");
+    assert_eq!(resolve_api_access_remark(&config, &b).unwrap(), Some(String::new()));
+}
+
+#[test]
+fn routing_changes_move_record_notes_including_explicit_blanks_in_one_pass() {
+    let mut config = GuiConfigFile::default();
+    let section = "codex-api-key";
+    let a = loc_full("", "https://api.example/v1", &["shared"], r#"{"priority":1}"#);
+    let b = loc_full("", "https://api.example/v1", &["shared"], r#"{"priority":2}"#);
+    store_record_remark(&mut config, section, &a, "A");
+    store_record_remark(&mut config, section, &b, "");
+    apply_api_access_remark_update(&mut config, RemarkChange::Move {
+        section: section.into(), moves: vec![(a.clone(), b.clone()), (b.clone(), a.clone())],
+    }).unwrap();
+    assert_eq!(resolve_codex(&config, b), "A");
+    assert_eq!(resolve_codex(&config, a), "");
+    assert_eq!(config.api_access_remarks.len(), 2);
 }

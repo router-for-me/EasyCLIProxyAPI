@@ -61,14 +61,25 @@ pub(crate) fn get_gui_settings(gui_config_state: crate::runtime::State<'_, GuiCo
 #[ecpa_macros::ecpa_command]
 pub(crate) fn resolve_api_access_remarks(
     queries: Vec<ApiAccessRemarkQuery>, gui_config_state: crate::runtime::State<'_, GuiConfigState>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<Option<String>>, String> {
     let config = gui_config_state.snapshot()?;
     queries.into_iter().map(|q| resolve_api_access_remark(&config, &q)).collect()
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RemarkChange {
+    Edit(ApiAccessRemarkUpdate),
+    Move {
+        #[serde(rename = "providerSection")]
+        section: String,
+        moves: Vec<(ApiAccessRemarkLocator, ApiAccessRemarkLocator)>,
+    },
+}
+
 #[ecpa_macros::ecpa_command]
 pub(crate) fn save_api_access_remark(
-    update: ApiAccessRemarkUpdate, gui_config_state: crate::runtime::State<'_, GuiConfigState>,
+    update: RemarkChange, gui_config_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<(), String> {
     gui_config_state.update(|config| apply_api_access_remark_update(config, update))?;
     Ok(())
@@ -102,7 +113,7 @@ fn find_api_access_record_remark(config: &GuiConfigFile, section: &str, locator:
     exact
 }
 
-pub fn resolve_api_access_remark(config: &GuiConfigFile, query: &ApiAccessRemarkQuery) -> Result<String, String> {
+pub fn resolve_api_access_remark(config: &GuiConfigFile, query: &ApiAccessRemarkQuery) -> Result<Option<String>, String> {
     validate_api_access_provider_section(&query.provider_section)?;
     let mut locators = vec![query.locator.clone()];
     if matches!(query.provider_section.as_str(), "gemini-api-key" | "codex-api-key" | "claude-api-key") && !query.locator.provider_name.trim().is_empty() {
@@ -111,26 +122,47 @@ pub fn resolve_api_access_remark(config: &GuiConfigFile, query: &ApiAccessRemark
         locators.push(unnamed);
     }
     for mut locator in locators {
-        if let Some(r) = find_api_access_record_remark(config, &query.provider_section, &locator) { return Ok(r); }
+        if let Some(r) = find_api_access_record_remark(config, &query.provider_section, &locator) { return Ok(Some(r)); }
         if !locator.config_identity.is_empty() {
             locator.config_identity.clear();
-            if let Some(r) = find_api_access_record_remark(config, &query.provider_section, &locator) { return Ok(r); }
+            if let Some(r) = find_api_access_record_remark(config, &query.provider_section, &locator) { return Ok(Some(r)); }
         }
     }
+    // Only legacy entries without a record hash were scoped to a key alone.
     let hashes: Vec<_> = query.locator.api_keys.iter().filter_map(|k| api_access_key_hash(k)).collect();
-    for section_filter in [Some(query.provider_section.as_str()), None] {
-        if let Some(remark) = hashes.iter().find_map(|h| {
-            config.api_access_remarks.iter()
-                .find(|e| section_filter.is_none_or(|s| e.provider_section == s) && e.api_key_hash == *h && !e.remark.trim().is_empty())
-                .map(|e| e.remark.clone())
-        }) {
-            return Ok(remark);
-        }
-    }
-    Ok(String::new())
+    let mut legacy = config.api_access_remarks.iter().filter(|e| {
+        e.provider_section == query.provider_section && e.record_hash.is_empty() && hashes.contains(&e.api_key_hash)
+    });
+    let Some(first) = legacy.next() else { return Ok(None); };
+    Ok(legacy.all(|e| e.remark == first.remark).then(|| first.remark.clone()))
 }
 
-pub(crate) fn apply_api_access_remark_update(config: &mut GuiConfigFile, update: ApiAccessRemarkUpdate) -> Result<(), String> {
+pub(crate) fn apply_api_access_remark_update(config: &mut GuiConfigFile, update: RemarkChange) -> Result<(), String> {
+    let update = match update {
+        RemarkChange::Edit(update) => update,
+        RemarkChange::Move { section, moves } => {
+            validate_api_access_provider_section(&section)?;
+            // Resolve all source hashes before modifying any of them, including priority swaps.
+            let mut replacements = std::collections::HashMap::new();
+            let mut destinations = HashSet::new();
+            for (before, after) in moves {
+                let Some((from, keys)) = api_access_locator_identity(&section, &before) else { continue };
+                let Some((to, next_keys)) = api_access_locator_identity(&section, &after) else { continue };
+                if keys != next_keys || !destinations.insert(to.clone()) || replacements.insert(from, to).is_some() {
+                    return Err("Ambiguous remark migration".into());
+                }
+            }
+            config.api_access_remarks.retain_mut(|entry| {
+                if entry.provider_section != section { return true; }
+                if let Some(to) = replacements.get(&entry.record_hash) {
+                    entry.record_hash.clone_from(to);
+                    return true;
+                }
+                !destinations.contains(&entry.record_hash)
+            });
+            return Ok(());
+        }
+    };
     let section = update.provider_section;
     validate_api_access_provider_section(&section)?;
     let remark = update.remark.trim().to_string();
@@ -141,7 +173,7 @@ pub(crate) fn apply_api_access_remark_update(config: &mut GuiConfigFile, update:
     let replace: HashSet<_> = prev.iter().chain(next.iter()).map(|(h, _)| h.clone()).collect();
     let migrations: Vec<_> = update.all_records.iter().filter_map(|locator| {
         let (h, keys) = api_access_locator_identity(&section, locator)?;
-        let r = resolve_api_access_remark(config, &ApiAccessRemarkQuery { provider_section: section.clone(), locator: locator.clone() }).ok()?;
+        let r = resolve_api_access_remark(config, &ApiAccessRemarkQuery { provider_section: section.clone(), locator: locator.clone() }).ok()?.unwrap_or_default();
         Some((h, keys, r))
     }).collect();
 

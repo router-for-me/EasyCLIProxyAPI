@@ -81,7 +81,7 @@ const resolveRemark = (section: ProviderSection, locator: ApiAccessRemarkLocator
       if (remarks.has(identity)) return remarks.get(identity)!;
     }
   }
-  return '';
+  return null;
 };
 mockIPC((cmd, args: any) => {
   if (cmd === 'set_app_locale') return null;
@@ -99,7 +99,7 @@ mockIPC((cmd, args: any) => {
       if (JSON.parse(stored)[0] === update.providerSection && (!allRecords.has(stored) || replacing.has(stored))) remarks.delete(stored);
     }
     update.records.forEach(record => remarks.set(identity(record), update.remark.trim()));
-    migrations.forEach(([stored, remark]) => { if (!remarks.has(stored)) remarks.set(stored, remark); });
+    migrations.forEach(([stored, remark]) => { if (!remarks.has(stored)) remarks.set(stored, remark ?? ''); });
     persistRemarkScenario();
     return null;
   }

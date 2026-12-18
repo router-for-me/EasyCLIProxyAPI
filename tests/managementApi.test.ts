@@ -1,6 +1,8 @@
 import { flattenV8ProviderGroups, groupLegacyProviderRecords } from './fixtures/legacyProviderRecords';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
+import { applyRoutingPlan, readRoutingBoard } from '../src/services/routing';
+import { providerRemarkIdentity, type ApiAccessRemarkLocator } from '../src/services/apiAccessRemarks';
 import {
   apiCallErrorMessage,
   providerGroupsApi,
@@ -24,6 +26,48 @@ describe('v8 Management API requests', () => {
     clearMocks();
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
     else Reflect.deleteProperty(globalThis, 'window');
+  });
+
+  it('keeps shared-key notes attached through a routing save and reload', async () => {
+    const section = 'codex-api-key';
+    let groups = ['a', 'b'].map(name => ({
+      name, 'base-url': `https://${name}.example/v1`, keys: [{ 'api-key': 'shared' }],
+    }));
+    const id = (record: ApiAccessRemarkLocator) => providerRemarkIdentity(section, record);
+    const notes = new Map(groups.map(group => [
+      id(apiAccessRemarkLocatorFromRecord(section, { 'base-url': group['base-url'], ...group.keys[0] })),
+      group.name === 'a' ? '线路 A' : '线路 B',
+    ]));
+    mockIPC((command, args) => {
+      if (command === 'resolve_api_access_remarks') {
+        return (args?.queries as ApiAccessRemarkLocator[]).map(query => notes.get(id(query)) ?? null);
+      }
+      if (command === 'save_api_access_remark') {
+        const { moves } = args?.update as { moves: [ApiAccessRemarkLocator, ApiAccessRemarkLocator][] };
+        for (const [from, to] of moves) {
+          notes.set(id(to), notes.get(id(from))!);
+          notes.delete(id(from));
+        }
+        return null;
+      }
+      throw new Error(command);
+    });
+    const api = {
+      get: async <T,>(path: string) => (path === '/credentials' ? { files: [] }
+        : path === '/config/routing' ? {} : path === '/config/api-keys/codex' ? groups : []) as T,
+      put: async (_path: string, body: unknown) => { groups = body as typeof groups; return {}; },
+      patch: async () => ({}),
+    };
+    const board = await readRoutingBoard(api);
+    expect(board.members.map(member => member.remark)).toEqual(['线路 A', '线路 B']);
+    board.members[1].priority = 10;
+    board.members[1].weights = [4];
+    const originalNotes = new Map(notes);
+    await expect(applyRoutingPlan(board, { ...api, put: async () => { throw new Error('PUT failed'); } })).rejects.toThrow('PUT failed');
+    expect(notes).toEqual(originalNotes);
+    const saved = await applyRoutingPlan(board, api);
+    expect(saved.members[1]).toMatchObject({ priority: 10, weights: [4], remark: '线路 B' });
+    expect(saved.members[0].remark).toBe('线路 A');
   });
 
   it('returns the native config tree without flattening groups or replacing access keys', async () => {

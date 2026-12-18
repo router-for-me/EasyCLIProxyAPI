@@ -1,7 +1,7 @@
 import { isRecord, managementApi, readString, type ManagementJson } from './managementApi';
 import { providerEntries } from './providerEntries';
 import { cleanProviderGroup } from './providerGroups';
-import { resolveApiAccessRemarks, type ApiAccessRemarkQuery, type ProviderSection } from './apiAccessRemarks';
+import { apiAccessRemarkLocatorFromRecord, providerRemarkIdentity, resolveEntryRemarks, saveApiAccessRemark, type ApiAccessRemarkLocator, type RemarkResolver, type ProviderSection } from './apiAccessRemarks';
 import { getCurrentLocale, translate } from '../i18n';
 
 export const routingFamilies = ['codex', 'claude', 'gemini', 'interactions', 'vertex', 'xai', 'meta', 'openai-compatibility'] as const;
@@ -36,7 +36,9 @@ const canonical = (value: unknown): string => JSON.stringify(value, (_key, item)
   isRecord(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 const message = (key: 'conflict' | 'invalid' | 'partial' | 'writeFailed') => translate(getCurrentLocale(), `routing.${key}`);
 
-export type RemarkResolver = (queries: ApiAccessRemarkQuery[]) => Promise<string[]>;
+export type { RemarkResolver } from './apiAccessRemarks';
+const providerSection = (family: string): ProviderSection =>
+  (family === 'openai-compatibility' ? family : `${family}-api-key`) as ProviderSection;
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -131,7 +133,7 @@ async function digestSha256Hex(input: string): Promise<string> {
 
 export async function readRoutingBoard(
   api: RoutingApi = managementApi,
-  remarkResolver: RemarkResolver = queries => resolveApiAccessRemarks({ queries }),
+  remarkResolver?: RemarkResolver,
 ): Promise<RoutingBoard> {
   const partial: string[] = [];
   const groups: RoutingBoard['groups'] = {};
@@ -140,10 +142,11 @@ export async function readRoutingBoard(
       const payload = await api.get<unknown>(`/config/api-keys/${family}`);
       if (!Array.isArray(payload) || !payload.every(isRecord)) throw new Error('Invalid configuration');
       groups[family] = payload;
-      return providerEntries(family === 'openai-compatibility' ? family : `${family}-api-key`, payload).map(({ record, source }): RoutingMember => {
+      const section = providerSection(family);
+      return providerEntries(section, payload).map(({ record, source }) => {
         const weights = source.keyIndex === undefined && Array.isArray(record.keys)
           ? record.keys.filter(isRecord).map(key => weight(key.weight)) : [weight(record.weight)];
-        return {
+        const member: RoutingMember = {
           key: `provider:${family}:${source.groupIndex}:${source.keyIndex ?? 'group'}`,
           name: readString(source.group, 'name') || family, family,
           priority: number(record.priority),
@@ -153,45 +156,24 @@ export async function readRoutingBoard(
             || (Array.isArray(record['excluded-models']) && record['excluded-models'].includes('*')),
           unavailable: false, runtimeOnly: false, groupIndex: source.groupIndex, keyIndex: source.keyIndex,
         };
+        return { member, section, record, source };
       });
     } catch (error) {
       if (String(error).includes('Management API error (404): not_found')) { groups[family] = []; return []; }
       partial.push(family); return [];
     }
   }));
-  const flatProviders = sources.flat();
-  if (flatProviders.length > 0) {
-    const remarkQueries: ApiAccessRemarkQuery[] = [];
-    for (const member of flatProviders) {
-      const family = member.family;
-      const section = (family === 'openai-compatibility' ? family : `${family}-api-key`) as ProviderSection;
-      const group = groups[family]?.[member.groupIndex!];
-      const keys = group && Array.isArray(group.keys) ? group.keys.filter(isRecord) : [];
-      const record = member.keyIndex === undefined ? group : keys[member.keyIndex];
-      const singleKey = record ? readString(record, 'api-key', 'apiKey') : '';
-      const groupKeys = keys.map(k => readString(k, 'api-key', 'apiKey')).filter(Boolean);
-      const apiKeys = singleKey ? [singleKey] : groupKeys;
-      const baseUrl = (record ? readString(record, 'base-url', 'baseUrl') : '') || (group ? readString(group, 'base-url', 'baseUrl') : '');
-      const groupBaseUrl = group ? readString(group, 'base-url', 'baseUrl') : '';
-      const providerName = group ? readString(group, 'name') : '';
-
-      remarkQueries.push(
-        { providerSection: section, providerName, baseUrl, apiKeys },
-        { providerSection: section, providerName: '', baseUrl, apiKeys },
-        { providerSection: section, providerName, baseUrl: groupBaseUrl, apiKeys: groupKeys },
-        { providerSection: section, providerName: '', baseUrl: groupBaseUrl, apiKeys: groupKeys },
-      );
-    }
-
+  const entries = sources.flat();
+  const flatProviders = entries.map(entry => entry.member);
+  if (entries.length) {
     try {
-      const resolvedRemarks = await remarkResolver(remarkQueries);
+      const remarks = await resolveEntryRemarks(entries, remarkResolver);
       flatProviders.forEach((member, index) => {
-        const memberQueries = resolvedRemarks.slice(index * 4, index * 4 + 4);
-        const remark = (memberQueries.find(r => r && r.trim()) || '').trim();
-        if (remark) member.remark = remark;
+        const remark = remarks[index]?.trim();
+        if (remark !== undefined) member.remark = remark;
       });
     } catch {
-      // Graceful fallback for non-Tauri or test environments
+      // Keep channel names when local settings are unavailable.
     }
   }
 
@@ -250,6 +232,30 @@ export function validateRoutingPlan(board: RoutingBoard, plan: RoutingPlan) {
   }
 }
 
+// Routing edits only change priorities and weights, preserving group and key positions.
+export function routingRemarkMoves(section: ProviderSection, before: RoutingBoard['groups'][string], after: RoutingBoard['groups'][string]) {
+  const locators = (groups: typeof before) => providerEntries(section, groups)
+    .map(({ record }) => apiAccessRemarkLocatorFromRecord(section, record));
+  const previous = locators(before);
+  const next = locators(after);
+  const unique = (records: ApiAccessRemarkLocator[]) => {
+    const ids = records.map(record => providerRemarkIdentity(section, record));
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const id of ids) {
+      if (seen.has(id)) duplicates.add(id);
+      seen.add(id);
+    }
+    return ids.map(id => duplicates.has(id) ? null : id);
+  };
+  const from = unique(previous), to = unique(next);
+  const moves: [ApiAccessRemarkLocator, ApiAccessRemarkLocator][] = [];
+  previous.forEach((record, i) => {
+    if (from[i] && to[i] && from[i] !== to[i]) moves.push([record, next[i]]);
+  });
+  return moves;
+}
+
 export async function applyRoutingPlan(plan: RoutingPlan, api: RoutingApi = managementApi): Promise<RoutingBoard> {
   const current = await readRoutingBoard(api);
   validateRoutingPlan(current, plan);
@@ -277,7 +283,15 @@ export async function applyRoutingPlan(plan: RoutingPlan, api: RoutingApi = mana
       changedFamilies.add(original.family);
     }
   }
-  for (const family of changedFamilies) writes.push(() => api.put(`/config/api-keys/${family}`, groups[family].map(cleanProviderGroup) as ManagementJson));
+  for (const family of changedFamilies) {
+    const section = providerSection(family);
+    const hasNotes = current.members.some(member => member.kind === 'provider' && member.family === family && member.remark !== undefined);
+    const moves = hasNotes ? routingRemarkMoves(section, current.groups[family], groups[family]) : [];
+    writes.push(async () => {
+      await api.put(`/config/api-keys/${family}`, groups[family].map(cleanProviderGroup) as ManagementJson);
+      if (moves.length) await saveApiAccessRemark({ update: { providerSection: section, moves } });
+    });
+  }
   for (const key of Object.keys(routingSettingPaths) as (keyof RoutingSettings)[]) {
     if (plan.settings[key] !== current.settings[key]) writes.push(() => api.put(`/config/routing/${routingSettingPaths[key]}`, plan.settings[key]));
   }

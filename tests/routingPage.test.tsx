@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { I18nProvider, supportedLocales, translate } from '../src/i18n';
-import { readRoutingBoard, validateRoutingPlan, type RoutingBoard, type RoutingMember } from '../src/services/routing';
+import { readRoutingBoard, routingRemarkMoves, validateRoutingPlan, type RoutingBoard, type RoutingMember } from '../src/services/routing';
 import { RoutingPage } from '../src/pages/routing/RoutingPage';
 import { Dialog } from '../src/components/Dialog';
 import { PolicyStrip } from '../src/pages/routing/PolicyStrip';
@@ -292,8 +292,10 @@ it('resolves provider remarks and displays them on routing cards', async () => {
   };
   const board = await readRoutingBoard(api, async queries => {
     expect(queries[0].providerSection).toBe('codex-api-key');
-    expect(queries[0].providerName).toBe('codex-4');
-    return ['清汤面', ''];
+    expect(queries[0].providerName).toBe('');
+    expect(queries[0].configIdentity).toBe('{"prefix":"group"}');
+    expect(queries[1].providerName).toBe('codex-4');
+    return [null, '清汤面'];
   });
   const member = board.members.find(item => item.name === 'codex-4');
   expect(member?.remark).toBe('清汤面');
@@ -323,4 +325,35 @@ it('computes identical SHA-256 revision when crypto.subtle is unavailable (non-H
   } finally {
     Object.defineProperty(globalThis, 'crypto', { configurable: true, value: originalCrypto });
   }
+});
+
+it('keeps shared Codex keys scoped to the effective record and honors cleared notes', async () => {
+  const groups = ['a', 'b', 'c', 'd'].map(name => ({
+    name: `channel-${name}`, 'base-url': `https://${name}.example/v1`, priority: 3,
+    keys: [{ 'api-key': 'shared', priority: name === 'b' ? 5 : null }],
+  }));
+  const api = {
+    get: async <T,>(path: string) => (path === '/credentials' ? { files: [] }
+      : path === '/config/routing' ? {} : path === '/config/api-keys/codex' ? groups : []) as T,
+    put: async () => ({}), patch: async () => ({}),
+  };
+  const board = await readRoutingBoard(api, async queries => queries.map(q => {
+    if (q.providerName) return q.providerName === 'channel-c' ? '旧组备注' : null;
+    if (q.apiKeys[0] !== 'shared') return null;
+    if (q.baseUrl === 'https://a.example/v1' && q.configIdentity === '{"priority":3}') return '线路 A';
+    if (q.baseUrl === 'https://b.example/v1' && q.configIdentity === '{"priority":5}') return '线路 B';
+    return q.baseUrl === 'https://c.example/v1' ? '' : null;
+  }));
+  expect(board.members.map(m => m.remark || m.name)).toEqual(['线路 A', '线路 B', 'channel-c', 'channel-d']);
+  expect(ladder(board)).not.toContain('旧组备注');
+});
+
+it('moves only changed remark identities when routing priority and weight change', () => {
+  const before = [{ name: 'a', 'base-url': 'https://a.example/v1', keys: [{ 'api-key': 'shared' }, { 'api-key': 'other' }] }];
+  const after = structuredClone(before);
+  Object.assign(after[0].keys[0], { priority: 8, weight: 2 });
+  const moves = routingRemarkMoves('codex-api-key', before, after);
+  expect(moves).toHaveLength(1);
+  expect(moves[0][0].configIdentity).toBe('{}');
+  expect(moves[0][1]).toEqual({ ...moves[0][0], configIdentity: '{"priority":8,"weight":2}' });
 });

@@ -29,14 +29,13 @@ import { ProviderSponsorSection } from '../components/api-access/ProviderSponsor
 import { getCurrentLocale, translate, useI18n } from '../i18n';
 import { providerText } from '../i18n/providerTemplate';
 import type { MessageKey } from '../i18n/resources';
-import { resolveApiAccessRemarks, saveApiAccessRemark, type ApiAccessRemarkLocator, type ProviderSection } from '../services/apiAccessRemarks';
+import { apiAccessRemarkLocatorFromRow, entryRemarkQueries, providerConfigIdentity, providerRemarkIdentity, resolveEntryRemarks, saveApiAccessRemark, stripResponseFields, type ApiAccessRemarkLocator, type ProviderSection } from '../services/apiAccessRemarks';
 import { isRecord, maskSecret, providerGroupsApi, readBoolean, readNumber, readString } from '../services/managementApi';
 import { DEEPSEEK_BASE_URL, fetchModels, mergeModelOptions, modelSearchText, modelsFromRecord, normalizeBaseUrl, reconcileModelSelection, usableModelAlias, type ModelOption, type ModelProvider } from '../services/modelService';
 import { modelMatchesRule } from '../services/oauthModels';
 import { appendProviderEntry, locateProviderEntry, providerEntries, removeProviderEntry, reorderProviderEntries, updateProviderEntry, type ProviderEntrySource } from '../services/providerEntries';
-import { cleanProviderGroup, deepEqual, effectiveProviderKey, providerGroupIdentity, providerGroupKeys, providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey, validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft } from '../services/providerGroups';
+import { deepEqual, effectiveProviderKey, providerGroupKeys, providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey, validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft } from '../services/providerGroups';
 import { cancelHealthProbes, checkProviderModelHealth, checkProviderModelsHealth, createHealthProbeGroup, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, raceWithAbortAndTimeout, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
-import { normalizeProviderModels } from '../services/providerModels';
 import { normalizeProviderProxyUrl } from '../services/providerProxy';
 import { isZaiCodingPlanRecord, ZAI_CODING_PLAN_BASE_URL } from '../services/zaiQuota';
 import '../styles/api-access-page.css';
@@ -154,54 +153,8 @@ export const providerRowsFromGroups = (section: ProviderSection, groups: Record<
     return { ...row, source, category: deepSeek ? 'deepseek' : zai ? 'zai' : section, name: deepSeek ? 'DeepSeek' : row.name, disabled: isRecord(key) ? providerKeyIsDisabled(source.group, key) : row.disabled };
   });
 
-export const providerRemarkIdentity = (section: ProviderSection, locator: ApiAccessRemarkLocator) =>
-  JSON.stringify([section, locator.providerName, locator.baseUrl, locator.apiKeys, locator.configIdentity ?? '']);
+export { apiAccessRemarkLocatorFromRecord, providerRemarkIdentity, stripResponseFields } from '../services/apiAccessRemarks';
 
-const normalizeProviderIdentity = (value: unknown): unknown => {
-  if (value == null || value === '') return undefined;
-  if (Array.isArray(value)) return value.length ? value.map(normalizeProviderIdentity) : undefined;
-  if (isRecord(value)) {
-    const entries = Object.keys(value).sort().flatMap((k) => { const n = normalizeProviderIdentity(value[k]); return n === undefined ? [] : [[k, n]]; });
-    return entries.length ? Object.fromEntries(entries) : undefined;
-  }
-  return value;
-};
-
-export const stripResponseFields = (record: Record<string, unknown>) => {
-  if (Array.isArray(record.keys)) return cleanProviderGroup(record);
-  const next = normalizeProviderModels(record);
-  for (const k of ['test-model', 'testModel', 'auth-index', 'authIndex', 'auth_index']) delete next[k];
-  if (Array.isArray(next['api-key-entries'])) {
-    next['api-key-entries'] = next['api-key-entries'].filter(isRecord).map((entry) => {
-      const clean = { ...entry }; delete clean['auth-index']; delete clean.authIndex; delete clean.auth_index; return clean;
-    });
-  }
-  return next;
-};
-
-const providerConfigIdentity = (record: Record<string, unknown>) => {
-  if (Array.isArray(record.keys)) return providerGroupIdentity(record);
-  const config = stripResponseFields(record);
-  if (config.priority === 0) delete config.priority;
-  if (config.websockets === false) delete config.websockets;
-  if (config.disabled === false) delete config.disabled;
-  return JSON.stringify(normalizeProviderIdentity(config) ?? {});
-};
-
-const providerRemarkConfigIdentity = (record: Record<string, unknown>) => {
-  const config = stripResponseFields(record);
-  for (const k of ['name', 'api-key', 'apiKey', 'api-key-entries', 'keys', 'base-url', 'baseUrl', 'disabled']) delete config[k];
-  if (Array.isArray(config['excluded-models'])) config['excluded-models'] = config['excluded-models'].filter((m) => String(m).trim() !== '*');
-  return providerConfigIdentity(config);
-};
-
-export const apiAccessRemarkLocatorFromRecord = (section: ProviderSection, record: Record<string, unknown>): ApiAccessRemarkLocator => {
-  const row = rowFromRecord(section, record, 0);
-  return { providerName: readString(record, 'name'), baseUrl: row.baseUrl, apiKeys: row.apiKeys, configIdentity: providerRemarkConfigIdentity(record) };
-};
-const apiAccessRemarkLocatorFromRow = (row: ProviderRow): ApiAccessRemarkLocator => ({
-  providerName: readString(row.record, 'name'), baseUrl: row.baseUrl, apiKeys: row.apiKeys, configIdentity: providerRemarkConfigIdentity(row.record),
-});
 const providerHealthIdentity = (row: ProviderRow) =>
   [row.section, row.index, row.name, row.baseUrl, row.authIndex, row.apiKeys.join('\u0000'), row.models.map((m) => m.name).join('\u0000')].join('\u0001');
 
@@ -698,12 +651,9 @@ export function ApiAccessPage() {
   useEffect(() => {
     if (baseRows.length === 0) { setApiAccessRemarks({}); return; }
     let disposed = false;
-    void resolveApiAccessRemarks({
-      queries: baseRows.flatMap((row) => [
-        { providerSection: row.section, ...apiAccessRemarkLocatorFromRow(row) },
-        { providerSection: row.section, ...apiAccessRemarkLocatorFromRecord(row.section, row.source?.group ?? row.record) },
-      ]),
-    }).then((remarks) => { if (!disposed) setApiAccessRemarks(Object.fromEntries(baseRows.map((row, i) => [row.remarkIdentity, remarks[i * 2] || remarks[i * 2 + 1] || '']))); })
+    void resolveEntryRemarks(baseRows).then((remarks) => {
+      if (!disposed) setApiAccessRemarks(Object.fromEntries(baseRows.map((row, i) => [row.remarkIdentity, remarks[i] ?? ''])));
+    })
       .catch(() => { if (!disposed) setApiAccessRemarks({}); });
     return () => { disposed = true; };
   }, [baseRows]);
@@ -735,9 +685,9 @@ export function ApiAccessPage() {
 
   const persistEntryRemarks = async (section: ProviderSection, previous: Record<string, unknown>[], next: Record<string, unknown>[], edited?: { row: ProviderRow; remark: string }) => {
     const prevRows = providerRowsFromGroups(section, previous);
-    const prevLocators = prevRows.flatMap((row) => [apiAccessRemarkLocatorFromRow(row), apiAccessRemarkLocatorFromRecord(section, row.source!.group)]);
-    const resolved = await resolveApiAccessRemarks({ queries: prevLocators.map((loc) => ({ providerSection: section, ...loc })) });
-    const prevRemarks = new Map(prevRows.map((row, i) => [providerRemarkIdentity(section, apiAccessRemarkLocatorFromRow(row)), resolved[i * 2] || resolved[i * 2 + 1] || '']));
+    const prevLocators = prevRows.flatMap(entryRemarkQueries);
+    const resolved = await resolveEntryRemarks(prevRows);
+    const prevRemarks = new Map(prevRows.map((row, i) => [providerRemarkIdentity(section, apiAccessRemarkLocatorFromRow(row)), resolved[i] ?? '']));
     const nextRows = providerRowsFromGroups(section, next);
     const allRecords = nextRows.map(apiAccessRemarkLocatorFromRow);
     const byRemark = new Map<string, ApiAccessRemarkLocator[]>();

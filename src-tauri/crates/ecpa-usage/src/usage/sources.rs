@@ -105,9 +105,9 @@ fn local_api_remark(config: &GuiConfigFile, kind: &str, group: &Value, key: &Val
     }
     let found = [&row, group].into_iter().find_map(|rec| {
         let q = crate::ApiAccessRemarkQuery { provider_section: section.into(), locator: api_remark_locator(rec) };
-        crate::app_settings::resolve_api_access_remark(config, &q).ok().filter(|r| !r.is_empty())
+        crate::app_settings::resolve_api_access_remark(config, &q).ok().flatten()
     });
-    found
+    found.filter(|r| !r.is_empty())
 }
 
 async fn fetch_json(config: &GuiConfigFile, path: &str) -> Option<Value> {
