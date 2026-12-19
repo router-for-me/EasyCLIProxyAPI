@@ -845,6 +845,68 @@ async fn test_full_reverse_proxy_flow() {
 }
 
 #[tokio::test]
+async fn test_failed_apply_preserves_running_runtime_and_allows_reapply() {
+    let temp_dir = TempDir::new("cpa_test_proxy_preserve");
+    let cert_file = temp_dir.0.join("test_cert.pem");
+    let key_file = temp_dir.0.join("test_key.pem");
+    std::fs::write(&cert_file, concat!(
+        "-----BEGIN CERTIFICATE-----\n",
+        "MIIBfjCCASOgAwIBAgIUeH2i9sol4tHt/nKfVZWquQTtj7IwCgYIKoZIzj0EAwIw\n",
+        "FDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTEwNDA2MzAwNFoXDTM2MTEwMTA2\n",
+        "MzAwNFowFDESMBAGA1UEAwwJMTI3LjAuMC4xMFkwEwYHKoZIzj0CAQYIKoZIzj0D\n",
+        "AQcDQgAEppwE/9ezPY/zBzKXW5eXhCnwUraONa2YKaOYxojm+DWWRLmamnafDWba\n",
+        "anN76LGQ96ClJe31yZg5SMAVxJGbRaNTMFEwHQYDVR0OBBYEFMFDe2nWoqboK0It\n",
+        "0DjJ1DfYqYNIMB8GA1UdIwQYMBaAFMFDe2nWoqboK0It0DjJ1DfYqYNIMA8GA1Ud\n",
+        "EwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAPv6KkgHo+YplWawXtbpAwde\n",
+        "7raXVCxwd4it/8Vh818hAiEAk9SeJ/Ozz8DunoT6hyO4X1XCARYRVwoJZTCWYkwI\n",
+        "wJ4=\n",
+        "-----END CERTIFICATE-----\n"
+    )).unwrap();
+    std::fs::write(&key_file, concat!(
+        "-----BEGIN PRIVATE KEY-----\n",
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9g2Sc0UuBLZYQ7pQ\n",
+        "nXgPnQEdnTr6ot4tkIYGgP5YjAKhRANCAASmnAT/17M9j/MHMpdbl5eEKfBSto41\n",
+        "rZgpo5jGiOb4NZZEuZqadp8NZtpqc3vosZD3oKUl7fXJmDlIwBXEkZtF\n",
+        "-----END PRIVATE KEY-----\n"
+    )).unwrap();
+
+    let proxy_port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let manager = ReverseProxyManagerState::new();
+    let valid_config = ReverseProxyConfig {
+        enabled: true,
+        listen_host: "127.0.0.1".into(),
+        listen_port: proxy_port,
+        target_port: 8317,
+        cert_path: cert_file.to_str().unwrap().into(),
+        key_path: key_file.to_str().unwrap().into(),
+    };
+
+    let started = manager.apply(valid_config.clone(), None).await.unwrap();
+    assert!(started.running && started.listening == Some(format!("127.0.0.1:{proxy_port}")));
+
+    // Applying an invalid config must fail while keeping the live server state intact.
+    let bad_config = ReverseProxyConfig {
+        cert_path: "/nonexistent/missing_cert.pem".into(),
+        ..valid_config.clone()
+    };
+    let err = manager.apply(bad_config, None).await.unwrap_err();
+    assert!(err.contains("Certificate file does not exist"));
+
+    let after_fail = manager.get_state().unwrap();
+    assert!(after_fail.running, "live proxy must remain marked running after failed apply");
+    assert_eq!(after_fail.listening, Some(format!("127.0.0.1:{proxy_port}")));
+    assert_eq!(after_fail.target, Some("127.0.0.1:8317".into()));
+    assert_eq!(after_fail.error, Some(err));
+
+    // Re-applying the valid config must reuse the live listener instead of failing with AddrInUse.
+    let reapplied = manager.apply(valid_config, None).await.unwrap();
+    assert!(reapplied.running && reapplied.error.is_none());
+
+    let stopped = manager.stop().await.unwrap();
+    assert!(!stopped.running && stopped.listening.is_none());
+}
+
+#[tokio::test]
 async fn test_manager_lifecycle() {
     let manager = ReverseProxyManagerState::new();
     let state = manager.get_state().unwrap();

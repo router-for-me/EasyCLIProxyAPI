@@ -649,7 +649,9 @@ impl ReverseProxyManagerState {
     fn fail_start(&self, error: String) -> Result<ReverseProxyState, String> {
         eprintln!("Reverse proxy failed: {error}");
         let mut guard = self.lock_inner()?;
-        guard.clear_runtime();
+        if !guard.running || guard.server_task.as_ref().is_none_or(|t| t.is_finished()) {
+            guard.clear_runtime();
+        }
         guard.error = Some(error.clone());
         Err(error)
     }
