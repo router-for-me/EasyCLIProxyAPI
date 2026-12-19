@@ -24,6 +24,7 @@ fn fixed_proxy(value: &str, default_scheme: &str) -> Result<String, String> {
     if value.contains("://") { normalize_proxy_url(value) } else { normalize_proxy_url(&format!("{default_scheme}://{value}")) }
 }
 
+#[cfg(test)]
 fn parse_detected_proxy(value: &str) -> Result<String, String> { fixed_proxy(value, "http") }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -196,7 +197,16 @@ fn parse_kde_proxy(proxy_type: &str, https: &str, http: &str, socks: &str) -> Re
     match desktop_scalar(proxy_type).as_str() {
         "0" | "" | "2" | "3" => Ok(Some(String::new())),
         "4" => Ok(None),
-        _ => Ok(Some([https, http, socks].into_iter().map(desktop_scalar).filter(|v| !v.is_empty()).find_map(|v| parse_detected_proxy(&v).ok()).unwrap_or_default())),
+        _ => Ok(Some(
+            [(https, "http"), (http, "http"), (socks, "socks5")]
+                .into_iter()
+                .filter_map(|(raw, scheme)| {
+                    let v = desktop_scalar(raw);
+                    (!v.is_empty()).then(|| fixed_proxy(&v, scheme).ok()).flatten()
+                })
+                .next()
+                .unwrap_or_default(),
+        )),
     }
 }
 
