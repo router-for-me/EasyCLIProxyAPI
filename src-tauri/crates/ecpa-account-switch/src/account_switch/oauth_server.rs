@@ -18,8 +18,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+
+const MAX_CALLBACK_CONNS: usize = 16;
+const CALLBACK_CONN_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct OAuthSessionEntry {
     view: OAuthSessionView,
@@ -102,53 +106,82 @@ async fn bind_loopback_callback(
     tokio::spawn(async move {
         let timeout = tokio::time::sleep(Duration::from_secs(300));
         tokio::pin!(timeout);
+        let done = Arc::new(Notify::new());
+        let mut connections = JoinSet::new();
         loop {
+            while connections.try_join_next().is_some() {}
             tokio::select! {
-                _ = cancel.cancelled() => { send_once(&shared_tx, Err("OAuth login cancelled".into())); break; }
-                _ = &mut timeout => { send_once(&shared_tx, Err("OAuth login timed out after 5 minutes".into())); break; }
+                _ = cancel.cancelled() => {
+                    send_once(&shared_tx, Err("OAuth login cancelled".into()));
+                    break;
+                }
+                _ = &mut timeout => {
+                    send_once(&shared_tx, Err("OAuth login timed out after 5 minutes".into()));
+                    break;
+                }
+                _ = done.notified() => {
+                    break;
+                }
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { break };
-                    let (tx_c, state_c) = (Arc::clone(&shared_tx), expected_state.clone());
-                    let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-                        let (tx_i, state_e) = (Arc::clone(&tx_c), state_c.clone());
-                        async move {
-                            let uri = req.uri();
-                            if uri.path() != expected_path {
-                                return Ok::<_, Infallible>(Response::builder().status(StatusCode::NOT_FOUND).body(Full::new(Bytes::from("Not found"))).unwrap());
-                            }
-                            let (mut code, mut state, mut oauth_error) = (None, None, None);
-                            if let Ok(u) = url::Url::parse(&format!("http://127.0.0.1{uri}")) {
-                                for (k, v) in u.query_pairs() {
-                                    match k.as_ref() {
-                                        "code" => code = Some(v.into_owned()),
-                                        "state" => state = Some(v.into_owned()),
-                                        "error" => oauth_error = Some(v.into_owned()),
-                                        _ => {}
+                    while connections.try_join_next().is_some() {}
+                    if connections.len() >= MAX_CALLBACK_CONNS {
+                        drop(stream);
+                        continue;
+                    }
+                    let (tx_c, state_c, done_c) = (Arc::clone(&shared_tx), expected_state.clone(), Arc::clone(&done));
+                    connections.spawn(async move {
+                        let tx_svc = Arc::clone(&tx_c);
+                        let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let (tx_i, state_e) = (Arc::clone(&tx_svc), state_c.clone());
+                            async move {
+                                let uri = req.uri();
+                                if uri.path() != expected_path {
+                                    return Ok::<_, Infallible>(Response::builder().status(StatusCode::NOT_FOUND).body(Full::new(Bytes::from("Not found"))).unwrap());
+                                }
+                                let (mut code, mut state, mut oauth_error) = (None, None, None);
+                                if let Ok(u) = url::Url::parse(&format!("http://127.0.0.1{uri}")) {
+                                    for (k, v) in u.query_pairs() {
+                                        match k.as_ref() {
+                                            "code" => code = Some(v.into_owned()),
+                                            "state" => state = Some(v.into_owned()),
+                                            "error" => oauth_error = Some(v.into_owned()),
+                                            _ => {}
+                                        }
                                     }
                                 }
-                            }
-                            const OK_HTML: &str = "<!doctype html><html><body style='font-family:system-ui;padding:32px;text-align:center'><h2>Authorization Completed</h2><p>You can close this browser tab and return to EasyCLIProxyAPI.</p></body></html>";
-                            const ERR_HTML: &str = "<!doctype html><html><body style='font-family:system-ui;padding:32px;text-align:center'><h2>Authorization Failed</h2><p>Please return to EasyCLIProxyAPI and try again.</p></body></html>";
-                            let (outcome, html) = if let Some(err) = oauth_error {
-                                (Some(Err(format!("Provider returned OAuth error: {err}"))), ERR_HTML)
-                            } else if let Some(c) = code {
-                                if !state_e.is_empty() && state.as_deref() != Some(state_e.as_str()) {
-                                    (Some(Err("OAuth state mismatch (possible CSRF)".into())), ERR_HTML)
-                                } else {
-                                    (Some(Ok(CallbackResult { code: c, state })), OK_HTML)
+                                const OK_HTML: &str = "<!doctype html><html><body style='font-family:system-ui;padding:32px;text-align:center'><h2>Authorization Completed</h2><p>You can close this browser tab and return to EasyCLIProxyAPI.</p></body></html>";
+                                const ERR_HTML: &str = "<!doctype html><html><body style='font-family:system-ui;padding:32px;text-align:center'><h2>Authorization Failed</h2><p>Please return to EasyCLIProxyAPI and try again.</p></body></html>";
+                                let (outcome, html) = if let Some(err) = oauth_error {
+                                    (Some(Err(format!("Provider returned OAuth error: {err}"))), ERR_HTML)
+                                } else if let Some(c) = code {
+                                    if !state_e.is_empty() && state.as_deref() != Some(state_e.as_str()) {
+                                        (Some(Err("OAuth state mismatch (possible CSRF)".into())), ERR_HTML)
+                                    } else {
+                                        (Some(Ok(CallbackResult { code: c, state })), OK_HTML)
+                                    }
+                                } else { (None, ERR_HTML) };
+                                if let Some(res) = outcome {
+                                    if let Some(s) = tx_i.lock().ok().and_then(|mut g| g.take()) { let _ = s.send(res); }
                                 }
-                            } else { (None, ERR_HTML) };
-                            if let Some(res) = outcome {
-                                if let Some(s) = tx_i.lock().ok().and_then(|mut g| g.take()) { let _ = s.send(res); }
+                                Ok::<_, Infallible>(Response::builder().status(StatusCode::OK).header("Content-Type", "text/html; charset=utf-8").body(Full::new(Bytes::from(html))).unwrap())
                             }
-                            Ok::<_, Infallible>(Response::builder().status(StatusCode::OK).header("Content-Type", "text/html; charset=utf-8").body(Full::new(Bytes::from(html))).unwrap())
+                        });
+                        let _ = tokio::time::timeout(
+                            CALLBACK_CONN_TIMEOUT,
+                            hyper::server::conn::http1::Builder::new()
+                                .keep_alive(false)
+                                .serve_connection(TokioIo::new(stream), service),
+                        )
+                        .await;
+                        if tx_c.lock().ok().is_some_and(|g| g.is_none()) {
+                            done_c.notify_one();
                         }
                     });
-                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
-                    if shared_tx.lock().ok().is_some_and(|g| g.is_none()) { break; }
                 }
             }
         }
+        connections.abort_all();
     });
     Ok((port, rx))
 }
@@ -309,4 +342,77 @@ where
         }
     });
     Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn callback_succeeds_while_idle_and_keepalive_sockets_are_open() {
+        let cancel = CancellationToken::new();
+        let (port, rx) = bind_loopback_callback(0, "/callback", "expected-state".into(), cancel)
+            .await
+            .unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+
+        // 1. Open a speculative idle preconnect TCP socket and hold it open.
+        let _idle = TcpStream::connect(addr).await.unwrap();
+
+        // 2. Open an HTTP/1.1 keep-alive connection requesting /favicon.ico (404).
+        let mut favicon = TcpStream::connect(addr).await.unwrap();
+        favicon
+            .write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n")
+            .await
+            .unwrap();
+        let mut fav_resp = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), favicon.read_to_end(&mut fav_resp))
+            .await
+            .expect("favicon connection should close promptly with keep_alive(false)")
+            .unwrap();
+        assert!(String::from_utf8_lossy(&fav_resp).contains("404"));
+
+        // 3. Deliver the real OAuth callback on a third connection while _idle is still open.
+        let mut cb = TcpStream::connect(addr).await.unwrap();
+        cb.write_all(b"GET /callback?code=auth-code-123&state=expected-state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut cb_resp = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), cb.read_to_end(&mut cb_resp))
+            .await
+            .expect("callback HTTP response should finish promptly")
+            .unwrap();
+        assert!(String::from_utf8_lossy(&cb_resp).contains("Authorization Completed"));
+
+        let res = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("callback receiver should resolve promptly")
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.code, "auth-code-123");
+        assert_eq!(res.state.as_deref(), Some("expected-state"));
+    }
+
+    #[tokio::test]
+    async fn cancel_aborts_even_when_idle_connection_is_held_open() {
+        let cancel = CancellationToken::new();
+        let (port, rx) = bind_loopback_callback(0, "/callback", "expected-state".into(), cancel.clone())
+            .await
+            .unwrap();
+        let _idle = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port)))
+            .await
+            .unwrap();
+
+        cancel.cancel();
+
+        let err = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("cancellation should not block on idle connections")
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(err, "OAuth login cancelled");
+    }
 }
