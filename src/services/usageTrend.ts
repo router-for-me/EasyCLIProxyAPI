@@ -55,11 +55,16 @@ export const formatLocalHourKey = (date: Date): string =>
   `${String(date.getFullYear()).padStart(4, '0')}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}-${pad2(date.getHours())}-${pad2(date.getMinutes())}`;
 
 export function startOfBucket(date: Date, bucket: TrendBucket): Date {
+  if (bucket === '30m') {
+    const elapsedMs = (date.getMinutes() % 30) * 60_000 + date.getSeconds() * 1_000 + date.getMilliseconds();
+    return new Date(date.getTime() - elapsedMs);
+  }
+  if (bucket === 'hour') {
+    const elapsedMs = date.getMinutes() * 60_000 + date.getSeconds() * 1_000 + date.getMilliseconds();
+    return new Date(date.getTime() - elapsedMs);
+  }
   const next = cloneDate(date);
-  next.setSeconds(0, 0);
-  if (bucket === '30m') { next.setMinutes(next.getMinutes() < 30 ? 0 : 30, 0, 0); return next; }
   next.setMinutes(0, 0, 0);
-  if (bucket === 'hour') return next;
   if (bucket === '3h') { next.setHours(Math.floor(next.getHours() / 3) * 3); return next; }
   next.setHours(0, 0, 0, 0);
   if (bucket === 'day') return next;
@@ -71,10 +76,10 @@ export function startOfBucket(date: Date, bucket: TrendBucket): Date {
 }
 
 export function addBucket(date: Date, bucket: TrendBucket): Date {
+  if (bucket === '30m') return new Date(date.getTime() + 30 * 60_000);
+  if (bucket === 'hour') return new Date(date.getTime() + HOUR_MS);
   const next = cloneDate(date);
-  if (bucket === '30m') next.setMinutes(next.getMinutes() + 30);
-  else if (bucket === 'hour') next.setHours(next.getHours() + 1);
-  else if (bucket === '3h') next.setHours(next.getHours() + 3);
+  if (bucket === '3h') next.setHours(next.getHours() + 3);
   else if (bucket === 'day') next.setDate(next.getDate() + 1);
   else if (bucket === 'week') next.setDate(next.getDate() + 7);
   else if (bucket === 'month') next.setMonth(next.getMonth() + 1);
