@@ -49,6 +49,9 @@ pub fn is_hop_by_hop_header(name: &str) -> bool {
 }
 
 pub async fn proxy_to_local_core(core_app: &CoreAppHandle, req: Request<Body>, mode: CoreProxyMode) -> Response<Body> {
+    if let Err(reason) = validate_proxy_path_for_mode(req.uri().path(), mode) {
+        return (StatusCode::BAD_REQUEST, reason).into_response();
+    }
     let (origin, auth_header, _tls) = match ecpa_core::local_core_proxy_target(core_app) {
         Ok(target) => target,
         Err(e) => return (StatusCode::BAD_GATEWAY, format!("Local CPA core is unavailable: {e}")).into_response(),
@@ -197,10 +200,48 @@ fn rewrite_location_header(location: &str, core_origin: &str) -> Option<String> 
     let rest = location.strip_prefix(core_origin.trim_end_matches('/'))?;
     if rest.is_empty() {
         Some("/".to_string())
+    } else if rest.starts_with("//") || rest.starts_with("/\\") {
+        None
     } else if rest.starts_with(['/', '?', '#']) {
         Some(rest.to_string())
     } else {
         None
+    }
+}
+
+pub fn validate_proxy_path_for_mode(path: &str, mode: CoreProxyMode) -> Result<(), &'static str> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err("Invalid proxy request path");
+    }
+    if path.bytes().any(|b| b == b'\\' || b < 0x20 || b == 0x7f) {
+        return Err("Proxy request path contains disallowed characters");
+    }
+    let mut segments = Vec::new();
+    for raw_seg in path.split('/') {
+        if raw_seg.is_empty() {
+            continue;
+        }
+        let decoded = percent_decode_path(raw_seg);
+        if decoded.bytes().any(|b| b == b'/' || b == b'\\' || b < 0x20 || b == 0x7f)
+            || matches!(decoded.as_str(), "." | "..")
+        {
+            return Err("Proxy request path contains disallowed traversal or separator segment");
+        }
+        segments.push(decoded.to_ascii_lowercase());
+    }
+    let normalized = format!("/{}", segments.join("/"));
+    let allowed_prefixes: &[&str] = match mode {
+        CoreProxyMode::ManagementApi => &["/v0/management", "/v8/management"],
+        CoreProxyMode::PluginResource => &["/v0/resource/plugins"],
+        CoreProxyMode::CoreApi => &["/v1", "/v1beta", "/openai/v1", "/backend-api/codex", "/healthz"],
+    };
+    if allowed_prefixes
+        .iter()
+        .any(|p| normalized.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+    {
+        Ok(())
+    } else {
+        Err("Proxy request path escapes allowed route prefix")
     }
 }
 
@@ -287,8 +328,42 @@ mod tests {
             ("http://127.0.0.1:8317?foo=1", Some("?foo=1")),
             ("http://127.0.0.1:83170/other", None),
             ("https://example.com/other", None),
+            ("http://127.0.0.1:8317//evil.example/path", None),
+            ("http://127.0.0.1:8317/\\evil.example/path", None),
         ] {
             assert_eq!(rewrite_location_header(input, "http://127.0.0.1:8317").as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn rejects_cross_route_traversal_and_encoded_separators_in_proxy_paths() {
+        for (mode, path) in [
+            (CoreProxyMode::ManagementApi, "/v8/management/../../v0/resource/plugins/demo/index.html"),
+            (CoreProxyMode::ManagementApi, "/v8/management/%2e%2e/%2e%2e/v1/models"),
+            (CoreProxyMode::ManagementApi, "/v8/management/..%2f..%2fv1/models"),
+            (CoreProxyMode::ManagementApi, "/v0/management/./config"),
+            (CoreProxyMode::ManagementApi, "/v0/management\\..\\v1/models"),
+            (CoreProxyMode::CoreApi, "/v1/../v8/management/requests/api-call"),
+            (CoreProxyMode::CoreApi, "/v1/%2e%2e/v8/management/requests/api-call"),
+            (CoreProxyMode::PluginResource, "/v0/resource/plugins/demo/../../../v8/management/requests/api-call"),
+            (CoreProxyMode::CoreApi, "/v8/management/config"),
+        ] {
+            assert!(
+                validate_proxy_path_for_mode(path, mode).is_err(),
+                "expected {mode:?} to reject {path}"
+            );
+        }
+        for (mode, path) in [
+            (CoreProxyMode::ManagementApi, "/v0/management/config"),
+            (CoreProxyMode::ManagementApi, "/v8/management/requests"),
+            (CoreProxyMode::PluginResource, "/v0/resource/plugins/com%2Eexample%2Eplugin/index.html"),
+            (CoreProxyMode::CoreApi, "/v1/chat/completions"),
+            (CoreProxyMode::CoreApi, "/healthz"),
+        ] {
+            assert!(
+                validate_proxy_path_for_mode(path, mode).is_ok(),
+                "expected {mode:?} to allow {path}"
+            );
         }
     }
 
