@@ -9,9 +9,12 @@ import {
   readFileSync,
   rmSync,
   utimesSync,
+  writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { setCargoPackageVersion } from './version.mjs';
 
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -404,6 +407,59 @@ export function restoreWorkspaceArtifacts({
   return { restoredFingerprints, restoredDeps };
 }
 
+function defaultManifestStatePath() {
+  return join(process.env.RUNNER_TEMP || tmpdir(), 'ecpa-rust-cache-manifest.json');
+}
+
+/**
+ * Temporarily normalizes `[workspace.package]` / `[package]` version in
+ * `src-tauri/Cargo.toml` to `"0.0.0"` before `Swatinem/rust-cache@v2` computes
+ * its lockfile/manifest hash so release version bumps keep an exact cache hit
+ * and skip re-uploading unchanged third-party dependencies.
+ */
+export function maskWorkspaceVersionForRustCache({
+  rootDir = defaultRoot,
+  statePath = defaultManifestStatePath(),
+} = {}) {
+  const manifestPath = join(rootDir, 'src-tauri', 'Cargo.toml');
+  const stat = lstatSync(manifestPath);
+  const contents = readFileSync(manifestPath, 'utf8');
+  const masked = setCargoPackageVersion(contents, '0.0.0', manifestPath);
+  if (masked === contents) {
+    return { masked: false, manifestPath, statePath };
+  }
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(
+    statePath,
+    JSON.stringify({
+      manifestPath,
+      contents,
+      atimeMs: stat.atimeMs,
+      mtimeMs: stat.mtimeMs,
+    }),
+    'utf8',
+  );
+  writeFileSync(manifestPath, masked, 'utf8');
+  return { masked: true, manifestPath, statePath };
+}
+
+/**
+ * Restores the exact original `src-tauri/Cargo.toml` contents and timestamps
+ * saved by `maskWorkspaceVersionForRustCache`.
+ */
+export function unmaskWorkspaceVersionAfterRustCache({
+  statePath = defaultManifestStatePath(),
+} = {}) {
+  if (!existsSync(statePath)) {
+    return { restored: false, manifestPath: null };
+  }
+  const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+  writeFileSync(saved.manifestPath, saved.contents, 'utf8');
+  utimesSync(saved.manifestPath, new Date(saved.atimeMs), new Date(saved.mtimeMs));
+  rmSync(statePath, { force: true });
+  return { restored: true, manifestPath: saved.manifestPath };
+}
+
 const entryPoint = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : '';
 if (import.meta.url === entryPoint) {
   const command = process.argv[2];
@@ -413,7 +469,11 @@ if (import.meta.url === entryPoint) {
     stageWorkspaceArtifacts();
   } else if (command === 'restore') {
     restoreWorkspaceArtifacts();
+  } else if (command === 'mask-version') {
+    maskWorkspaceVersionForRustCache();
+  } else if (command === 'unmask-version') {
+    unmaskWorkspaceVersionAfterRustCache();
   } else {
-    throw new Error('Usage: node scripts/workspace-cache.mjs <key|stage|restore>');
+    throw new Error('Usage: node scripts/workspace-cache.mjs <key|stage|restore|mask-version|unmask-version>');
   }
 }

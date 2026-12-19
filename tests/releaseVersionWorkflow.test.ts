@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readAppVersion } from '../scripts/version.mjs';
 import { fullReleaseMatrix, resolveBuildMatrix } from '../scripts/release-matrix.mjs';
+import {
+  maskWorkspaceVersionForRustCache,
+  unmaskWorkspaceVersionAfterRustCache,
+} from '../scripts/workspace-cache.mjs';
 
 const releaseWorkflow = Bun.YAML.parse(readFileSync('.github/workflows/release.yml', 'utf8')) as any;
 const sourceVersion = await readAppVersion();
@@ -140,18 +144,27 @@ describe('CI Rust cache sharing and quota safeguards', () => {
     expect(checkoutStep.with['fetch-depth']).toBe(0);
 
     const mtimeIdx = steps.findIndex((step) => step.name === 'Restore Git file timestamps');
+    const maskVerIdx = steps.findIndex((step) => step.name === 'Normalize workspace version for Rust cache key');
     const releaseCacheIdx = steps.findIndex((step) => step.uses === 'Swatinem/rust-cache@v2');
+    const unmaskVerIdx = steps.findIndex((step) => step.name === 'Restore workspace version after Rust cache key');
     const wsRestoreIdx = steps.findIndex((step) => step.id === 'ws-cache');
     const wsHydrateIdx = steps.findIndex((step) => step.name === 'Hydrate cached workspace crates');
     const buildIdx = steps.findIndex((step) => step.name === 'Build release binaries');
     const wsStageIdx = steps.findIndex((step) => step.name === 'Stage workspace crate build cache');
 
     expect(mtimeIdx).toBeGreaterThan(-1);
-    expect(releaseCacheIdx).toBeGreaterThan(mtimeIdx);
-    expect(wsRestoreIdx).toBeGreaterThan(releaseCacheIdx);
+    expect(maskVerIdx).toBeGreaterThan(mtimeIdx);
+    expect(releaseCacheIdx).toBe(maskVerIdx + 1);
+    expect(unmaskVerIdx).toBe(releaseCacheIdx + 1);
+    expect(steps[unmaskVerIdx].if).toBe('always()');
+    expect(wsRestoreIdx).toBeGreaterThan(unmaskVerIdx);
     expect(wsHydrateIdx).toBeGreaterThan(wsRestoreIdx);
     expect(buildIdx).toBeGreaterThan(wsHydrateIdx);
     expect(wsStageIdx).toBeGreaterThan(buildIdx);
+
+    // macOS build jobs only invoke bunx for @tauri-apps/cli during DMG bundling and must not carry stale Bun package cache steps.
+    expect(steps.some((step) => step.id === 'bun-cache' || step.name === 'Restore Bun packages' || step.name === 'Save Bun packages')).toBe(false);
+    expect(steps.some((step) => step.uses === 'oven-sh/setup-bun@v2')).toBe(true);
 
     const releaseCacheStep = steps[releaseCacheIdx];
     expect(releaseCacheStep.with['shared-key']).toBe('${{ matrix.runner }}-${{ matrix.arch }}');
@@ -310,5 +323,44 @@ describe('CI Rust cache sharing and quota safeguards', () => {
     const nonDarwinRunners = overridden.matrix.include.filter((item) => item.os !== 'darwin').map((item) => item.runner);
     expect(darwinRunners).toEqual(['macos-15-intel', 'macos-15-intel']);
     expect(nonDarwinRunners).toEqual(['ubuntu-22.04', 'ubuntu-22.04-arm', 'windows-2025', 'windows-11-arm']);
+  });
+
+  it('masks and restores workspace.package.version with original mtime for stable rust-cache keys', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'ws-mask-ver-'));
+    try {
+      const tauriDir = join(tempDir, 'src-tauri');
+      const manifestPath = join(tauriDir, 'Cargo.toml');
+      const statePath = join(tempDir, 'state.json');
+      mkdirSync(tauriDir, { recursive: true });
+      const original = [
+        '[workspace]',
+        'members = []',
+        '',
+        '[workspace.package]',
+        'version = "0.3.155"',
+        'edition = "2021"',
+        '',
+        '[package]',
+        'name = "cpa-gui"',
+        'version.workspace = true',
+        '',
+      ].join('\n');
+      writeFileSync(manifestPath, original, 'utf8');
+      const fixedTime = new Date('2026-01-02T03:04:05.000Z');
+      utimesSync(manifestPath, fixedTime, fixedTime);
+
+      const maskResult = maskWorkspaceVersionForRustCache({ rootDir: tempDir, statePath });
+      expect(maskResult.masked).toBe(true);
+      const maskedText = readFileSync(manifestPath, 'utf8');
+      expect(maskedText).toContain('version = "0.0.0"');
+      expect(maskedText).not.toContain('0.3.155');
+
+      const unmaskResult = unmaskWorkspaceVersionAfterRustCache({ statePath });
+      expect(unmaskResult.restored).toBe(true);
+      expect(readFileSync(manifestPath, 'utf8')).toBe(original);
+      expect(Math.trunc(statSync(manifestPath).mtimeMs)).toBe(fixedTime.getTime());
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

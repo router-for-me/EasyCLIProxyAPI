@@ -227,15 +227,8 @@ jobs:
             Remove-Item -Force $probeSrc, $probeExe -ErrorAction SilentlyContinue
           }
           Write-Host "lld-link.exe smoke-link unavailable; falling back to default MSVC link.exe"
-      - name: Restore Bun packages
-        if: matrix.os == 'darwin'
-        id: bun-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ matrix.runner }}-${{ matrix.arch }}-1.3.14-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ matrix.runner }}-${{ matrix.arch }}-1.3.14-
+      - name: Normalize workspace version for Rust cache key
+        run: node scripts/workspace-cache.mjs mask-version
       - name: Cache Rust third-party dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -243,6 +236,9 @@ jobs:
           workspaces: src-tauri -> target
           cache-workspace-crates: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Restore workspace version after Rust cache key
+        if: always()
+        run: node scripts/workspace-cache.mjs unmask-version
       - name: Compute workspace crate cache key
         id: ws-cache-key
         shell: bash
@@ -360,12 +356,6 @@ jobs:
           --arch "${{ matrix.arch }}"
           --download true
         shell: bash
-      - name: Save Bun packages
-        if: ${{ matrix.os == 'darwin' && github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
       - name: Save bundled core archive
         if: ${{ github.ref == 'refs/heads/main' && steps.core-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
