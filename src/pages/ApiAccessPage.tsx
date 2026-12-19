@@ -923,7 +923,7 @@ export function ApiAccessPage() {
 
       {dialogOpen ? <ApiProviderDialog activeCategory={editingRow?.category ?? dialogCategory} editingRow={editingRow} initialDraft={dialogDraft} busy={busy} onClose={() => setDialogOpen(false)} onSave={saveProvider} /> : null}
       {healthDialogRow ? (
-        <ProviderHealthDialog key={healthDialogSession} row={healthDialogRow} onClose={() => setHealthDialogRow(null)}
+        <ProviderHealthDialog key={`provider-health-${healthDialogSession}`} row={healthDialogRow} onClose={() => setHealthDialogRow(null)}
           onModelToggle={providerSupportsModelExclusions(healthDialogRow.section) ? (m, en) => toggleProviderModel(healthDialogRow, m, en) : undefined} />
       ) : null}
       <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />

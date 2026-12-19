@@ -2,6 +2,77 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
+async function checkGeminiDialogs(page) {
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    let groups = [];
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, options) => {
+      const req = args?.request;
+      if (cmd === 'management_request' && req.path === '/config/api-keys/gemini') {
+        if (req.method === 'GET') return structuredClone(groups);
+        if (req.method === 'PUT') {
+          groups = structuredClone(req.body);
+          return { status: 'ok' };
+        }
+      }
+      if (cmd === 'management_request' && req.path === '/requests/api-call') {
+        return { status_code: 200, body: { models: [{ name: 'models/gemini-3.5-flash-lite' }] } };
+      }
+      if (cmd === 'provider_health_probe') return { firstTokenLatencyMs: 100 };
+      if (cmd === 'cancel_health_probes') return;
+      return invoke(cmd, args, options);
+    };
+  });
+  await page.locator('.provider-category-panel button').filter({ hasText: 'Gemini' }).first().click();
+  const form = page.locator('.api-provider-dialog');
+  const row = name => page.locator('.real-provider-row').filter({ hasText: name });
+  const names = ['Main account', 'Second account'];
+  for (const name of names) {
+    await page.locator('.api-access-heading-tools').getByRole('button', { name: 'Add API Key', exact: true }).click();
+    await form.getByLabel('API Key', { exact: true }).fill('mock-' + name.replace(' ', '-'));
+    await form.getByLabel('Remark', { exact: true }).fill(name);
+    await form.locator('.model-config-heading button').click();
+    await page.locator('.model-transfer-panel').last().getByText('gemini-3.5-flash-lite', { exact: true }).waitFor();
+    await page.locator('.model-transfer-actions .primary-button').click();
+    await form.getByRole('button', { name: 'Save', exact: true }).click();
+    await form.waitFor({ state: 'detached' });
+    await row(name).waitFor();
+  }
+
+  // The second opening of each dialog coincides with the second save notice.
+  const closed = async () => {
+    await page.locator('.config-dialog-backdrop').waitFor({ state: 'detached', timeout: 2000 });
+    await page.waitForFunction(() => !document.body.style.overflow && !document.querySelector('.workspace').style.overflowY);
+  };
+  const health = page.locator('.provider-health-dialog');
+  for (const name of names) {
+    await row(name).locator('.provider-health-button').click();
+    await health.getByText(name, { exact: true }).waitFor();
+    await health.locator('.provider-health-actions .primary-button').click();
+    await health.locator('.provider-health-pill.success').waitFor();
+    await health.locator('.provider-health-actions .secondary-button').click();
+    await closed();
+  }
+  const remove = row(names[1]).getByRole('button', { name: 'Delete', exact: true });
+  const confirmation = page.getByRole('alertdialog');
+  for (const action of ['Cancel', 'Delete']) {
+    await remove.click();
+    await confirmation.getByRole('button', { name: action, exact: true }).click();
+    await closed();
+  }
+  await row(names[1]).waitFor({ state: 'detached' });
+  await row(names[0]).waitFor();
+  assert.equal(await page.locator('.real-provider-row').count(), 1);
+  for (const action of ['Close', 'Escape']) {
+    await row(names[0]).getByRole('button', { name: 'Delete', exact: true }).click();
+    await confirmation.waitFor();
+    if (action === 'Escape') await page.keyboard.press('Escape');
+    else await confirmation.getByRole('button', { name: action, exact: true }).click();
+    await closed();
+  }
+}
+
 (async () => {
   const { createServer } = await import('vite');
   const react = (await import('@vitejs/plugin-react')).default;
@@ -20,6 +91,7 @@ const path = require('node:path');
     page.on('pageerror', (error) => errors.push(String(error)));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
     await page.route('**/*', (route) => route.request().url().startsWith(`${base}/`) ? route.continue() : route.abort());
+    await page.route('**/api/v1/sponsors', route => route.fulfill({ json: { enabled: false, items: [] } }));
     await page.goto(`${base}/tests/fixtures/provider-duplicates.html`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.locator('.provider-category-panel button').filter({ hasText: 'Claude' }).click();
     const rows = page.locator('.real-provider-row');
@@ -78,8 +150,9 @@ const path = require('node:path');
     saved = await records();
     assert.equal(saved[0].models[0].alias, 'claude-a', 'Deleting the second route preserves the first');
     assert.ok((await page.evaluate(() => window.providerFixture.writes)).every((write) => write.method === 'PUT'));
+    await checkGeminiDialogs(page);
     assert.deepEqual(errors, []);
-    console.log('PASS: #276 create, edit after external reorder, disable, drag, and delete preserve shared-credential sibling routes.');
+    console.log('PASS: #276 shared-credential sibling routes and Gemini health and delete dialogs after consecutive saves.');
   } finally {
     await browser?.close();
     await server.close();

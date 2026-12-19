@@ -101,7 +101,7 @@ export function useConfirmation() {
   }, []);
   return {
     askConfirmation,
-    confirmationDialog: pending ? <ConfirmationDialog key={pending.id} {...pending.options} onDecision={decide} /> : null,
+    confirmationDialog: pending ? <ConfirmationDialog key={`confirmation-${pending.id}`} {...pending.options} onDecision={decide} /> : null,
   };
 }
 
