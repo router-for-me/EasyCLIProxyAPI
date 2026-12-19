@@ -972,24 +972,50 @@ fn resolve_upstream_core_target(app: Option<&crate::runtime::AppHandle>) -> Resu
 }
 
 fn prepare_proxy_request_headers(
-    original: &hyper::HeaderMap, target_port: u16, body_rewritten: bool, new_len: Option<usize>,
+    original: &hyper::HeaderMap,
+    target_port: u16,
+    body_rewritten: bool,
+    buffered_len: Option<usize>,
 ) -> hyper::HeaderMap {
+    let conn_tokens: Vec<String> = original
+        .get_all(hyper::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect();
     let mut out = hyper::HeaderMap::with_capacity(original.len() + 2);
     for (name, value) in original.iter() {
         let s = name.as_str();
-        if matches!(s, "host" | "connection" | "keep-alive" | "expect" | "proxy-authenticate"
-            | "proxy-authorization" | "te" | "trailer" | "upgrade")
-            || (body_rewritten && matches!(s, "content-length" | "transfer-encoding" | "content-encoding"))
+        if matches!(
+            s,
+            "host"
+                | "connection"
+                | "keep-alive"
+                | "expect"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+        ) || s.starts_with("proxy-")
+            || conn_tokens.iter().any(|t| t == s)
+            || (buffered_len.is_some() && s == "content-length")
+            || (body_rewritten && s == "content-encoding")
         {
             continue;
         }
         out.append(name.clone(), value.clone());
     }
-    if let Ok(v) = hyper::header::HeaderValue::from_str(&format!("127.0.0.1:{target_port}")) { out.insert(HOST, v); }
-    if body_rewritten {
-        if let Some(v) = new_len.and_then(|l| hyper::header::HeaderValue::from_str(&l.to_string()).ok()) {
-            out.insert(CONTENT_LENGTH, v);
-        }
+    if let Ok(v) = hyper::header::HeaderValue::from_str(&format!("127.0.0.1:{target_port}")) {
+        out.insert(HOST, v);
+    }
+    if let Some(v) =
+        buffered_len.and_then(|l| hyper::header::HeaderValue::from_str(&l.to_string()).ok())
+    {
+        out.insert(CONTENT_LENGTH, v);
     }
     out
 }
@@ -1001,7 +1027,7 @@ fn prepare_response_headers(headers: &hyper::HeaderMap) -> hyper::HeaderMap {
     let mut out = hyper::HeaderMap::with_capacity(headers.len());
     for (name, value) in headers.iter() {
         let s = name.as_str();
-        if matches!(s, "connection" | "keep-alive" | "transfer-encoding" | "upgrade")
+        if matches!(s, "connection" | "keep-alive" | "te" | "trailer" | "transfer-encoding" | "upgrade")
             || s.starts_with("proxy-") || conn_tokens.iter().any(|t| t == s) { continue; }
         out.append(name.clone(), value.clone());
     }
@@ -1054,7 +1080,7 @@ async fn forward_prompt_proxy_request(
             Some((kind, cfg))
         }).flatten();
 
-    let (outbound_body, rewritten_len) = if let Some((kind, cfg)) = active_rewrite {
+    let (outbound_body, body_rewritten, buffered_len) = if let Some((kind, cfg)) = active_rewrite {
         let Ok(collected) = Limited::new(incoming_body, MAX_REWRITE_BODY_BYTES).collect().await else {
             return Ok(plain_error_response(StatusCode::PAYLOAD_TOO_LARGE, "Request payload exceeds 32 MiB prompt proxy limit"));
         };
@@ -1068,16 +1094,22 @@ async fn forward_prompt_proxy_request(
             })
         });
         match rewritten {
-            Some(bytes) => { let len = bytes.len(); (Full::new(Bytes::from(bytes)).map_err(|e| match e {}).boxed(), Some(len)) }
-            None => (Full::new(raw).map_err(|e| match e {}).boxed(), None),
+            Some(bytes) => {
+                let len = bytes.len();
+                (Full::new(Bytes::from(bytes)).map_err(|e| match e {}).boxed(), true, Some(len))
+            }
+            None => {
+                let len = raw.len();
+                (Full::new(raw).map_err(|e| match e {}).boxed(), false, Some(len))
+            }
         }
     } else {
-        (incoming_body.boxed(), None)
+        (incoming_body.boxed(), false, None)
     };
 
     let mut builder = Request::builder().method(parts.method).uri(target_uri);
     if let Some(h) = builder.headers_mut() {
-        *h = prepare_proxy_request_headers(&parts.headers, target_port, rewritten_len.is_some(), rewritten_len);
+        *h = prepare_proxy_request_headers(&parts.headers, target_port, body_rewritten, buffered_len);
     }
     let Ok(forwarded_req) = builder.body(outbound_body) else {
         return Ok(plain_error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to construct forwarded request"));
