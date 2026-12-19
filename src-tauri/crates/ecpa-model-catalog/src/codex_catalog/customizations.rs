@@ -285,7 +285,12 @@ fn customizations_from_request(snapshot: &CatalogEditorSnapshot, request: Catalo
         }
         if !changes.is_empty() { models.insert(key, changes); }
     }
-    let model_order = if requested_order != snapshot.default_order { requested_order } else { Vec::new() };
+    let is_default_order = requested_order.len() == snapshot.default_order.len()
+        && requested_order
+            .iter()
+            .zip(&snapshot.default_order)
+            .all(|(req, def)| req == &normalize_id(def));
+    let model_order = if is_default_order { Vec::new() } else { requested_order };
     Ok(ModelCustomizations { default_auto_review_model, models, model_order })
 }
 
