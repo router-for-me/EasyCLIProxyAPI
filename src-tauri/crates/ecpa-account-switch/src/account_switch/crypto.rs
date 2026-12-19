@@ -125,7 +125,7 @@ pub(crate) fn aes256_gcm_encrypt(key: &[u8; KEY_LEN], plaintext: &[u8], aad: Opt
 }
 
 pub(crate) fn aes256_gcm_decrypt(key: &[u8; KEY_LEN], blob: &[u8], aad: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    if blob.len() <= NONCE_LEN + 16 { return Err("Corrupted encrypted payload: truncated ciphertext".into()); }
+    if blob.len() < NONCE_LEN + 16 { return Err("Corrupted encrypted payload: truncated ciphertext".into()); }
     let (nonce_bytes, ct) = blob.split_at(NONCE_LEN);
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("AES-256-GCM init failed: {e}"))?;
     let nonce = Nonce::from_slice(nonce_bytes);
@@ -204,12 +204,20 @@ pub(crate) mod os_crypt {
     }
 
     #[cfg(not(target_os = "windows"))]
-    fn decrypt_cbc_prefixed(key: &[u8; 16], payload: &[u8]) -> Result<Vec<u8>, String> {
+    fn decrypt_cbc_prefixed(expected_prefix: &[u8], key: &[u8; 16], payload: &[u8]) -> Result<Vec<u8>, String> {
         use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-        if payload.len() < 19 { return Err("Truncated AES-128-CBC payload".into()); }
+        let rest = payload.strip_prefix(expected_prefix).ok_or_else(|| {
+            format!(
+                "Unexpected os_crypt payload prefix (expected {})",
+                String::from_utf8_lossy(expected_prefix)
+            )
+        })?;
+        if rest.len() < 16 || rest.len() % 16 != 0 {
+            return Err("Truncated or unaligned AES-128-CBC payload".into());
+        }
         let cipher = cbc::Decryptor::<aes::Aes128>::new_from_slices(key, &CBC_IV)
             .map_err(|e| format!("AES-128-CBC init failed: {e}"))?;
-        let mut buf = payload[3..].to_vec();
+        let mut buf = rest.to_vec();
         cipher.decrypt_padded_mut::<Pkcs7>(&mut buf)
             .map(|p| p.to_vec())
             .map_err(|e| format!("AES-128-CBC decrypt failed: {e}"))
@@ -288,27 +296,104 @@ pub(crate) mod os_crypt {
         #[cfg(target_os = "macos")]
         {
             let _ = data_root;
-            decrypt_cbc_prefixed(&macos_safe_storage_key(macos_candidates)?, payload)
+            if !payload.starts_with(V10_PREFIX) {
+                return Err("Invalid macOS v10 encrypted secret buffer".into());
+            }
+            decrypt_cbc_prefixed(V10_PREFIX, &macos_safe_storage_key(macos_candidates)?, payload)
         }
         #[cfg(target_os = "linux")]
         {
             let _ = data_root;
-            let key = if payload.starts_with(V11_PREFIX) {
-                linux_v11_key(linux_apps).ok_or("Linux Secret Service key unavailable")?
+            let (prefix, key) = if payload.starts_with(V11_PREFIX) {
+                (V11_PREFIX, linux_v11_key(linux_apps).ok_or("Linux Secret Service key unavailable")?)
+            } else if payload.starts_with(V10_PREFIX) {
+                (V10_PREFIX, linux_v10_key())
             } else {
-                linux_v10_key()
+                return Err("Invalid Linux v10/v11 encrypted secret buffer".into());
             };
-            decrypt_cbc_prefixed(&key, payload)
+            decrypt_cbc_prefixed(prefix, &key, payload)
         }
     }
 
     pub(crate) fn decode_buffer_json(raw: &str) -> Option<Vec<u8>> {
-        serde_json::from_str::<Value>(raw).ok()?.get("data")?.as_array()?
-            .iter().map(|v| v.as_u64().map(|n| n as u8)).collect()
+        serde_json::from_str::<Value>(raw)
+            .ok()?
+            .get("data")?
+            .as_array()?
+            .iter()
+            .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect()
     }
 
     pub(crate) fn encode_buffer_json(bytes: &[u8]) -> Result<String, String> {
         serde_json::to_string(&serde_json::json!({ "type": "Buffer", "data": bytes }))
             .map_err(|e| format!("Failed to serialize Electron secret Buffer JSON: {e}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn decode_buffer_json_rejects_out_of_range_bytes() {
+            assert_eq!(
+                decode_buffer_json(r#"{"type":"Buffer","data":[0,118,255]}"#),
+                Some(vec![0, 118, 255])
+            );
+            assert_eq!(decode_buffer_json(r#"{"type":"Buffer","data":[256]}"#), None);
+            assert_eq!(decode_buffer_json(r#"{"type":"Buffer","data":[-1]}"#), None);
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        #[test]
+        fn cbc_prefixed_validates_prefix_and_block_alignment() {
+            let key = pbkdf2_sha1_16("test-secret", 1);
+            let encrypted = encrypt_cbc_prefixed(V10_PREFIX, &key, b"hello").unwrap();
+            assert_eq!(
+                decrypt_cbc_prefixed(V10_PREFIX, &key, &encrypted).unwrap(),
+                b"hello"
+            );
+
+            let mut wrong_prefix = encrypted.clone();
+            wrong_prefix[..3].copy_from_slice(b"v99");
+            assert!(decrypt_cbc_prefixed(V10_PREFIX, &key, &wrong_prefix).is_err());
+
+            let mut unaligned = encrypted.clone();
+            unaligned.push(0);
+            assert!(decrypt_cbc_prefixed(V10_PREFIX, &key, &unaligned).is_err());
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn macos_decrypt_rejects_non_v10_before_keychain_lookup() {
+            let err = decrypt_electron_secret(
+                Path::new("."),
+                b"bad0123456789abcdef",
+                &[],
+                &[],
+            )
+            .unwrap_err();
+            assert!(err.contains("v10"), "{err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aes256_gcm_round_trips_empty_plaintext_and_rejects_truncated_blob() {
+        let key = [0x42u8; KEY_LEN];
+        let aad = Some(b"codex:empty".as_slice());
+
+        let blob = aes256_gcm_encrypt(&key, b"", aad).unwrap();
+        assert_eq!(blob.len(), NONCE_LEN + 16);
+        assert_eq!(aes256_gcm_decrypt(&key, &blob, aad).unwrap(), b"");
+
+        let envelope = encrypt_envelope(&key, b"", aad).unwrap();
+        assert_eq!(decrypt_envelope(&key, &envelope, aad).unwrap(), (Vec::new(), true));
+
+        assert!(aes256_gcm_decrypt(&key, &blob[..NONCE_LEN + 15], aad).is_err());
     }
 }
