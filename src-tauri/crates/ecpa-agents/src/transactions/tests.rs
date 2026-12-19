@@ -76,22 +76,48 @@ fn mid_transaction_external_edit_is_preserved_while_earlier_writes_are_rolled_ba
 #[test]
 fn relocated_configuration_root_accepts_writes_but_nested_links_do_not() {
     let (home, outside) = (TempDir::new("cpa-link-home"), TempDir::new("cpa-link-outside"));
+    let codex_target = outside.mkdir("codex-data");
     let link = home.0.join(".codex");
-    link_path(&outside.mkdir("codex-data"), &link);
+    link_path(&codex_target, &link);
+    let claude_dir = home.mkdir(".claude");
     let env_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let previous = env::var_os(env_key);
     env::set_var(env_key, &home.0);
     let allowed = validate_config_path(&link.join("config.toml"));
+    let canonical_home_allowed = fs::canonicalize(&home.0)
+        .ok()
+        .map(|canon| validate_config_path(&canon.join(".codex/config.toml")));
     let nested = link.join("nested");
     fs::create_dir_all(&nested).unwrap();
     link_path(&outside.mkdir("secret"), &nested.join("escape"));
     let rejected = validate_config_path(&nested.join("escape/config.toml"));
+    link_path(&codex_target, &nested.join("self-target"));
+    let rejected_self_target = validate_config_path(&nested.join("self-target/config.toml"));
+    link_path(&link, &claude_dir.join("to-codex"));
+    let rejected_cross_root = validate_config_path(&claude_dir.join("to-codex/config.toml"));
+    link_path(&claude_dir, &nested.join("to-claude"));
+    let rejected_other_root = validate_config_path(&nested.join("to-claude/settings.json"));
     let config_link = home.0.join(".config");
     link_path(&std::env::temp_dir(), &config_link);
     let rejected_temp = validate_config_path(&config_link.join("opencode/config.toml"));
     match previous { Some(v) => env::set_var(env_key, v), None => env::remove_var(env_key) }
     assert!(allowed.is_ok(), "{allowed:?}");
+    if let Some(res) = canonical_home_allowed {
+        assert!(res.is_ok(), "{res:?}");
+    }
     assert!(rejected.is_err(), "a link inside the configuration root must stay rejected");
+    assert!(
+        rejected_self_target.is_err(),
+        "a nested link targeting the relocated root's canonical directory must stay rejected"
+    );
+    assert!(
+        rejected_cross_root.is_err(),
+        "a nested link inside one agent root targeting another agent root must stay rejected"
+    );
+    assert!(
+        rejected_other_root.is_err(),
+        "a nested link targeting a sibling configuration root must stay rejected"
+    );
     assert!(rejected_temp.is_err(), "a nested configuration link targeting the temp root must stay rejected");
 }
 

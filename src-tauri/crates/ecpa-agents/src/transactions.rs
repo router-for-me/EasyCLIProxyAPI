@@ -154,20 +154,40 @@ fn path_has_reparse_point(meta: &fs::Metadata) -> bool {
     false
 }
 
+fn canonical_link_location(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    let parent = path.parent()?;
+    Some(fs::canonicalize(parent).ok()?.join(name))
+}
+
 /// A configuration root may itself be relocated with a symlink or junction.
 /// Deeper links are still rejected so a file inside that root cannot escape it.
 fn relocated_configuration_root_allowed(path: &Path) -> bool {
-    let Ok(canonical) = fs::canonicalize(path) else { return false };
-    if std::env::temp_dir().ancestors().any(|a| a == path) { return true; }
+    if fs::canonicalize(path).is_err() {
+        return false;
+    }
+    if std::env::temp_dir().ancestors().any(|a| a == path) {
+        return true;
+    }
     #[cfg(windows)]
     let home_var = "USERPROFILE";
     #[cfg(not(windows))]
     let home_var = "HOME";
-    let Some(home) = env::var_os(home_var).map(PathBuf::from).filter(|p| p.is_absolute()) else { return false };
-    if home.ancestors().any(|a| a == path) { return true; }
+    let Some(home) = env::var_os(home_var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    else {
+        return false;
+    };
+    if home.ancestors().any(|a| a == path) {
+        return true;
+    }
+    let path_location = canonical_link_location(path);
     configuration_root_candidates(&home).into_iter().any(|root| {
-        root == path || root == canonical
-            || fs::canonicalize(&root).is_ok_and(|c| c == canonical)
+        root == path
+            || path_location
+                .as_ref()
+                .is_some_and(|loc| canonical_link_location(&root).as_ref() == Some(loc))
     })
 }
 
