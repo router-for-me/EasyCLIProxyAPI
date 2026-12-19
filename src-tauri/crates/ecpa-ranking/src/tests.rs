@@ -20,7 +20,7 @@ use super::{
         RANKING_STATE_DISABLED, RANKING_STATE_NOT_JOINED, RANKING_STATE_PAUSED,
         RANKING_STATE_PENDING_OAUTH, RANKING_STATE_WITHDRAWN,
     },
-    url::{validate_and_normalize_service_url, validate_authorize_url},
+    url::{filter_allowed_https_addrs, validate_and_normalize_service_url, validate_authorize_url},
 };
 use chrono::{TimeZone, Utc};
 use flate2::read::GzDecoder;
@@ -89,6 +89,32 @@ fn url_validation_enforces_https_and_ssrf_guards() {
         "https://evil.example.com/oauth/github"
     )
     .is_err());
+    assert!(validate_authorize_url(
+        "https://ranking.router-for.ai",
+        "https://evil.example@ranking.router-for.ai/oauth/github"
+    )
+    .is_err());
+    assert!(validate_authorize_url(
+        "https://ranking.router-for.ai",
+        "https://user:pass@ranking.router-for.ai/oauth/github"
+    )
+    .is_err());
+    assert!(validate_authorize_url(
+        "https://ranking.router-for.ai",
+        "https://ranking.router-for.ai/oauth\x7f"
+    )
+    .is_err());
+
+    let blocked_v4: std::net::SocketAddr = "169.254.169.254:443".parse().unwrap();
+    let blocked_mapped: std::net::SocketAddr = "[::ffff:169.254.169.254]:443".parse().unwrap();
+    let blocked_v6: std::net::SocketAddr = "[fe80::1]:443".parse().unwrap();
+    let public_v4: std::net::SocketAddr = "93.184.216.34:443".parse().unwrap();
+    assert!(filter_allowed_https_addrs([blocked_v4, blocked_mapped, blocked_v6]).is_err());
+    assert!(filter_allowed_https_addrs(std::iter::empty()).is_err());
+    assert_eq!(
+        filter_allowed_https_addrs([blocked_v4, public_v4, blocked_v6]).unwrap(),
+        vec![public_v4]
+    );
 }
 
 #[test]
