@@ -38,6 +38,9 @@ export type QuotaDisplayProvider = QuotaProvider | 'plugin';
 export type QuotaStatus = 'idle' | 'loading' | 'success' | 'error';
 export type QuotaRow = {
   kind?: 'cloud-credits';
+  durationSeconds?: number;
+  // Some upstream meters cannot be attributed from per-request usage records.
+  excludeLocalUsage?: boolean;
   label: string;
   remainingPercent: number | null;
   quotaAvailable?: boolean;
@@ -309,6 +312,8 @@ const codexWindowRows = (value: Record<string, unknown>): QuotaRow[] => {
     const resetAtMs = quotaResetFor(raw, ['reset_at', 'resetAt'], ['reset_after_seconds', 'resetAfterSeconds']);
     return [{
       label: codexWindowLabel(duration, prefix, kind),
+      ...(duration && duration > 0 ? { durationSeconds: duration } : {}),
+      ...(prefix ? { excludeLocalUsage: true } : {}),
       remainingPercent: remainingFromUsed(raw.used_percent ?? raw.usedPercent) ?? (reached && resetAtMs !== undefined ? 0 : null),
       reset: codexResetLabel(raw),
       resetAtMs,
@@ -401,6 +406,7 @@ export const codexResetCreditDetailsFor = (payload: unknown, nowMs = Date.now())
 
 const copilotQuotaRows = (quota: CopilotQuotaData): QuotaRow[] => [{
   label: quotaText('quota.service.copilot.premium'),
+  excludeLocalUsage: true,
   remainingPercent: Number(quota.percentRemaining.toFixed(1)),
   ...(quota.remaining !== null && quota.entitlement !== null && quota.entitlement > 0
     ? { detail: `${quota.remaining} / ${quota.entitlement}`, preserveDetail: true } : {}),
@@ -414,6 +420,7 @@ const metaQuotaRows = (quota: MetaQuotaData): QuotaRow[] => quota.windows.map((w
       : quotaText('quota.service.meta.windowMinutes', { minutes: w.durationMinutes }),
   remainingPercent: w.usedPercent === null ? null : 100 - w.usedPercent,
   resetAtMs: quotaResetInstant(w.resetAt),
+  ...(w.id !== 'weekly' && w.durationMinutes ? { durationSeconds: w.durationMinutes * 60 } : {}),
 }));
 
 const CLAUDE_WINDOW_KEYS = [
@@ -445,6 +452,7 @@ function parseClaudeRows(value: Record<string, unknown>): QuotaRow[] {
     if (!isRecord(raw) || !('utilization' in raw)) return [];
     return [{
       label: quotaText(labelKey),
+      ...(key === 'seven_day_cowork' ? { excludeLocalUsage: true } : {}),
       remainingPercent: remainingFromUsed(raw.utilization),
       reset: absoluteResetLabel(raw.resets_at ?? raw.resetsAt),
       resetAtMs: quotaResetFor(raw, ['resets_at', 'resetsAt']),
@@ -490,7 +498,7 @@ function parseClaudeRows(value: Record<string, unknown>): QuotaRow[] {
     const usedLabel = formatUsdFromCents(usedCredits);
     const limitLabel = formatUsdFromCents(monthlyLimit);
     rows.push({
-      label: quotaText('quota.service.extraUsage'),
+      label: quotaText('quota.service.extraUsage'), excludeLocalUsage: true,
       remainingPercent: remainingFromUsed(extra.utilization) ?? clampPercent(computed),
       detail: usedLabel && limitLabel ? quotaText('quota.service.usedOf', { used: usedLabel, limit: limitLabel }) : undefined,
     });
@@ -513,6 +521,8 @@ function parseKimiRows(value: Record<string, unknown>): QuotaRow[] {
     const duration = numberValue(win?.duration ?? raw.duration ?? detail.duration);
     const unit = (readString(win, 'timeUnit', 'time_unit') || readString(raw, 'timeUnit', 'time_unit') || readString(detail, 'timeUnit', 'time_unit'))
       .toLowerCase().replace(/^time_unit_/, '');
+    const unitSeconds = unit.startsWith('week') ? 604800 : unit.startsWith('day') ? 86400
+      : unit.startsWith('hour') ? 3600 : unit.startsWith('second') ? 1 : 60;
     const durText = duration !== null && duration > 0
       ? unit.startsWith('week') ? quotaText('quota.service.duration.days', { count: duration * 7 })
       : unit.startsWith('day') ? quotaText('quota.service.duration.days', { count: duration })
@@ -521,6 +531,7 @@ function parseKimiRows(value: Record<string, unknown>): QuotaRow[] {
       : duration % 60 === 0 ? quotaText('quota.service.duration.hours', { count: duration / 60 })
       : quotaText('quota.service.duration.minutes', { count: duration }) : '';
     return [{
+      ...(duration && duration > 0 ? { durationSeconds: duration * unitSeconds } : {}),
       label: readString(raw, 'label', 'name', 'title', 'scope') || readString(detail, 'name', 'title', 'scope')
         || (durText ? quotaText('quota.service.window.duration', { duration: durText }) : '')
         || quotaText('quota.service.limit.numbered', { index: index + 1 }),
@@ -537,12 +548,19 @@ function parseKimiRows(value: Record<string, unknown>): QuotaRow[] {
     if (usedRatio === null || !isRecord(monthly)) continue;
     rows.push({
       label: quotaText(labelKey),
+      ...(key === 'limit_month_code' ? { excludeLocalUsage: true } : {}),
       remainingPercent: remainingFromUsed(usedRatio * 100),
       reset: absoluteResetLabel(monthly.reset_time),
       resetAtMs: quotaResetFor(monthly, ['reset_time']),
     });
   }
   return rows;
+}
+
+function billingDuration(start?: string, end?: string) {
+  const from = quotaResetInstant(start);
+  const to = quotaResetInstant(end);
+  return from && to && to > from ? { durationSeconds: (to - from) / 1000 } : {};
 }
 
 function parseXaiRows(value: Record<string, unknown>): QuotaRow[] {
@@ -559,7 +577,7 @@ function parseXaiRows(value: Record<string, unknown>): QuotaRow[] {
   const rows: QuotaRow[] = [];
   const hasWeekly = billing.periodType === 'weekly';
   if (hasWeekly) {
-    rows.push({ label: quotaText('quota.service.weekly'), remainingPercent: remainingFromUsed(billing.usagePercent), reset: absoluteResetLabel(billing.periodEnd), resetAtMs: billing.resetAtMs ?? undefined });
+    rows.push({ label: quotaText('quota.service.weekly'), ...(billing.periodHours ? { durationSeconds: billing.periodHours * 3600 } : {}), remainingPercent: remainingFromUsed(billing.usagePercent), reset: absoluteResetLabel(billing.periodEnd), resetAtMs: billing.resetAtMs ?? undefined });
   }
   billing.productUsage.forEach((item) => rows.push({ label: item.product, remainingPercent: remainingFromUsed(item.usagePercent) }));
   const amount = (cap: number | null, used: number | null) => {
@@ -572,6 +590,7 @@ function parseXaiRows(value: Record<string, unknown>): QuotaRow[] {
   if ((billing.monthlyLimitCents !== null || billing.usedCents !== null || billing.billingPeriodEnd) && !(hasWeekly && billing.monthlyLimitCents === 0 && billing.usedCents === 0)) {
     rows.push({
       label: quotaText('quota.service.monthlyIncluded'),
+      ...billingDuration(billing.billingPeriodStart, billing.billingPeriodEnd),
       remainingPercent: remainingFromUsed(billing.usedPercent),
       detail: amount(billing.monthlyLimitCents, billing.includedUsedCents),
       reset: absoluteResetLabel(billing.billingPeriodEnd),

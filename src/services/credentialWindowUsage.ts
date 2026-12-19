@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { translate, type AppLocale } from '../i18n';
 import { getDateTimeFormat } from './intlCache';
+import { useQuotaClock } from './quotaTime';
+import { selectedTargetRevision } from './remoteCpa';
 import { normalizeAuthIndex } from './managementApi';
 import { quotaKey, quotaProviderForFile, type AuthFile, type QuotaDisplayProvider, type QuotaRow, type QuotaState } from './quotaService';
 import { getUsageOverview, getUsagePricing, type UsageOverview } from './usage';
@@ -68,7 +70,6 @@ export const WEEK_SECONDS = 604_800;
 export const MONTH_SECONDS = 30 * 86_400;
 
 const ALL_LOCALES: readonly AppLocale[] = ['zh-CN', 'en', 'ja', 'ru', 'zh-TW', 'pt-BR'];
-const QUERY_BUCKET_MS = 30_000;
 const CACHE_TTL_MS = 30_000;
 const MAX_CONCURRENT_QUERIES = 4;
 
@@ -128,18 +129,23 @@ function inferDurationAndKind(text: string): { kind: QuotaWindowKind; durationSe
 
 const MODEL_FAMILY_KEYWORDS: Record<string, readonly string[]> = {
   gemini: ['gemini'],
-  claude: ['claude', 'sonnet', 'opus', 'haiku'],
+  claude: ['claude', 'sonnet', 'opus', 'haiku', 'fable'],
   gpt: ['gpt', 'codex', 'o1', 'o3', 'o4'],
   opus: ['opus'],
   sonnet: ['sonnet'],
   haiku: ['haiku'],
-  fable: ['fable', 'opus'],
+  fable: ['fable'],
+  argon: ['argon'],
 };
 
 function inferModelScope(row: QuotaRow, provider: QuotaDisplayProvider | null): QuotaWindowModelScope {
   const groupText = (row.groupLabel ?? '').trim();
   if (groupText) {
-    const family = /gemini/i.test(groupText) ? 'gemini' : /claude/i.test(groupText) ? 'claude' : /gpt|openai|codex/i.test(groupText) ? 'gpt' : groupText.toLowerCase();
+    const family = /argon/i.test(groupText) ? 'argon'
+      : /gemini/i.test(groupText) ? 'gemini'
+      : /claude/i.test(groupText) && /gpt|openai|codex/i.test(groupText) ? 'claude-gpt'
+      : /claude/i.test(groupText) ? 'claude'
+      : /gpt|openai|codex/i.test(groupText) ? 'gpt' : groupText.toLowerCase();
     return { kind: 'family', family, label: groupText };
   }
   if (provider === 'claude') {
@@ -153,8 +159,10 @@ function inferModelScope(row: QuotaRow, provider: QuotaDisplayProvider | null): 
 
 export function matchesModelScope(modelName: string, scope: QuotaWindowModelScope): boolean {
   if (scope.kind === 'all') return true;
-  const s = modelName.trim().toLowerCase();
+  const s = modelName.trim().toLowerCase().split('/').pop() ?? '';
   if (!s) return false;
+  if (scope.family === 'claude-gpt') return MODEL_FAMILY_KEYWORDS.claude.some(k => s.includes(k)) || MODEL_FAMILY_KEYWORDS.gpt.some(k => s.includes(k));
+  if (scope.family === 'gemini-without-argon') return s.includes('gemini') && !s.includes('argon');
   const keys = MODEL_FAMILY_KEYWORDS[scope.family];
   return keys ? keys.some((k) => s.includes(k)) : s.includes(scope.family);
 }
@@ -167,20 +175,27 @@ export function inferQuotaWindowDefinition(row: QuotaRow, rowIndex: number, prov
     groupLabel: row.groupLabel, groupDescription: row.groupDescription, detail: row.detail,
     resetAtMs: row.resetAtMs, resetText: row.reset, remainingPercent, usedPercent, quotaAvailable: row.quotaAvailable,
   };
-  if (row.kind === 'cloud-credits') {
+  if (row.kind === 'cloud-credits' || row.excludeLocalUsage) {
     return { ...base, kind: 'other', semanticGroup: 'other', windowMode: 'non_window', durationSeconds: null, cycleStartMs: null, cycleEndMs: null, modelScope: { kind: 'all' } };
   }
-  const { kind, durationSeconds } = inferDurationAndKind(row.windowLabel ? `${row.windowLabel} ${row.label}` : row.label);
+  const inferred = inferDurationAndKind(row.windowLabel || row.label);
+  const durationSeconds = row.durationSeconds && Number.isFinite(row.durationSeconds) && row.durationSeconds > 0
+    ? row.durationSeconds : inferred.durationSeconds;
+  const kind = durationSeconds === FIVE_HOUR_SECONDS ? 'five_hour' : durationSeconds === DAY_SECONDS ? 'daily'
+    : durationSeconds === WEEK_SECONDS ? 'weekly'
+    : durationSeconds && durationSeconds >= 28 * DAY_SECONDS && durationSeconds <= 31 * DAY_SECONDS ? 'monthly' : 'other';
   const modelScope = inferModelScope(row, provider);
   if (durationSeconds === null || durationSeconds <= 0) {
     return { ...base, kind: 'other', semanticGroup: 'other', windowMode: 'non_window', durationSeconds: null, cycleStartMs: null, cycleEndMs: null, modelScope };
   }
   const durationMs = durationSeconds * 1000;
   const resetAtMs = typeof row.resetAtMs === 'number' && Number.isFinite(row.resetAtMs) ? row.resetAtMs : undefined;
-  const fixed = resetAtMs !== undefined && resetAtMs > nowMs - 60_000 && resetAtMs - nowMs <= durationMs * 1.5;
-  const cycleEndMs = fixed && resetAtMs !== undefined ? resetAtMs : nowMs;
+  // A stale quota snapshot must not bring pre-reset usage into the new cycle.
+  const expired = resetAtMs !== undefined && resetAtMs <= nowMs;
+  const fixed = resetAtMs !== undefined && resetAtMs > nowMs - durationMs && resetAtMs <= nowMs + durationMs;
+  const cycleEndMs = fixed && resetAtMs !== undefined ? resetAtMs + (expired ? durationMs : 0) : nowMs;
   return {
-    ...base, kind, durationSeconds, resetAtMs, modelScope,
+    ...base, kind, durationSeconds, resetAtMs, modelScope, usedPercent: expired ? null : usedPercent,
     semanticGroup: modelScope.kind === 'family' ? 'model' : 'standard',
     windowMode: fixed ? 'fixed' : 'rolling',
     cycleStartMs: cycleEndMs - durationMs,
@@ -205,7 +220,7 @@ export function buildQuotaWindowRanges(definition: QuotaWindowDefinition, nowMs 
   if (definition.cycleStartMs === null || definition.cycleEndMs === null) return { current: null, previous: null };
   const currentEndMs = Math.min(nowMs, definition.cycleEndMs);
   return {
-    current: { fromMs: definition.cycleStartMs, toMs: definition.cycleStartMs < currentEndMs ? currentEndMs : definition.cycleStartMs + 1_000 },
+    current: definition.cycleStartMs < currentEndMs ? { fromMs: definition.cycleStartMs, toMs: currentEndMs } : null,
     previous: { period: 'previous', fromMs: definition.cycleStartMs - durMs, toMs: definition.cycleStartMs },
   };
 }
@@ -273,19 +288,20 @@ export function buildWindowUsageDisplay(
   const current = hasUsage(entry.current) ? entry.current : null;
   const forecast = entry.forecast && (entry.forecast.requests > 0 || entry.forecast.tokens > 0 || entry.forecast.cost > 0) ? entry.forecast : null;
   if (!current && !forecast) return null;
-  const priced = Boolean((current && (current.pricedRequests > 0 || current.estimatedCost > 0)) || (forecast && forecast.cost > 0));
+  const priced = Boolean(current && (current.pricedRequests > 0 || current.estimatedCost > 0));
+  const forecastPriced = Boolean(forecast && (forecast.cost > 0 || (forecast.basis === 'previous' ? entry.previous?.pricedRequests : priced)));
   const actualLabel = current ? formatInlineWindowUsage({ cost: current.estimatedCost, tokens: current.totalTokens, requests: current.totalRequests, priced }) : null;
   const actualTooltip = current ? t('ui.credQuota.usedInlineTip', {
     range: formatWindowTimeRange(current.fromMs, current.toMs, locale),
     requests: formatNumber(current.totalRequests),
     tokens: formatCompactUsageCount(current.totalTokens),
-    cost: formatWindowUsd(current.estimatedCost),
+    cost: priced ? formatWindowUsd(current.estimatedCost) : '—',
   }) : undefined;
-  const forecastLabel = forecast ? formatInlineWindowUsage({ cost: forecast.cost, tokens: forecast.tokens, requests: forecast.requests, priced }) : null;
+  const forecastLabel = forecast ? formatInlineWindowUsage({ cost: forecast.cost, tokens: forecast.tokens, requests: forecast.requests, priced: forecastPriced }) : null;
   const forecastTooltip = forecast ? t('ui.credQuota.forecastInlineTip', {
     requests: formatNumber(forecast.requests),
     tokens: formatCompactUsageCount(forecast.tokens),
-    cost: formatWindowUsd(forecast.cost),
+    cost: forecastPriced ? formatWindowUsd(forecast.cost) : '—',
   }) : undefined;
   const combinedTooltip = [actualTooltip, forecastLabel ? t('ui.credQuota.estCompact', { value: forecastLabel }) : undefined, forecastTooltip].filter(Boolean).join(' · ') || undefined;
   return { actualLabel, forecastLabel, forecastTooltip, combinedTooltip };
@@ -325,10 +341,14 @@ export function loadCredentialHistoryUsage(file: AuthFile, force = false): Promi
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
   if (!authIndex) return Promise.resolve(null);
   const now = Date.now();
-  const cached = historyCache.get(authIndex);
+  const revision = selectedTargetRevision();
+  const key = JSON.stringify([revision, authIndex]);
+  for (const [id, entry] of historyCache) if (entry.expiresAt <= now) historyCache.delete(id);
+  const cached = historyCache.get(key);
   if (!force && cached && cached.expiresAt > now) return cached.promise;
   const promise = runLimited(async (): Promise<CredentialHistoryUsageSummary | null> => {
     try {
+      if (selectedTargetRevision() !== revision) return null;
       const ov = await getUsageOverview({ query: { upstream: `auth:${authIndex}` } });
       if (!ov || typeof ov.totalRequests !== 'number') return null;
       const bounds = parseTimelineBounds(ov.timeline);
@@ -339,18 +359,20 @@ export function loadCredentialHistoryUsage(file: AuthFile, force = false): Promi
       };
     } catch { return null; }
   });
-  historyCache.set(authIndex, { expiresAt: now + CACHE_TTL_MS, promise });
+  historyCache.set(key, { expiresAt: now + CACHE_TTL_MS, promise });
   return promise;
 }
 
-function queryWindowRangeUsage(authIndex: string, fromMs: number, toMs: number, scope: QuotaWindowModelScope, force = false): Promise<WindowUsageMetrics | null> {
-  const key = `${authIndex}::${Math.floor(fromMs / QUERY_BUCKET_MS) * QUERY_BUCKET_MS}::${Math.ceil(toMs / QUERY_BUCKET_MS) * QUERY_BUCKET_MS}::${scope.kind === 'all' ? 'all' : `family:${scope.family}`}`;
+function queryWindowRangeUsage(authIndex: string, fromMs: number, toMs: number, scope: QuotaWindowModelScope, byCompletion: boolean, force = false): Promise<WindowUsageMetrics | null> {
+  const revision = selectedTargetRevision();
+  const key = JSON.stringify([revision, authIndex, fromMs, toMs, byCompletion, scope.kind === 'all' ? null : scope.family]);
   const now = Date.now();
   const cached = rangeCache.get(key);
   if (!force && cached && cached.expiresAt > now) return cached.promise;
   const promise = runLimited(async (): Promise<WindowUsageMetrics | null> => {
     try {
-      const query = { upstream: `auth:${authIndex}`, start: new Date(fromMs).toISOString(), end: new Date(toMs).toISOString() };
+      if (selectedTargetRevision() !== revision) return null;
+      const query = { quota_completion_window: byCompletion || undefined, upstream: `auth:${authIndex}`, start: new Date(fromMs).toISOString(), end: new Date(toMs).toISOString() };
       if (scope.kind === 'family') {
         const pricing = await getUsagePricing({ query });
         if (!pricing || !Array.isArray(pricing.rows)) return null;
@@ -360,12 +382,12 @@ function queryWindowRangeUsage(authIndex: string, fromMs: number, toMs: number, 
           totalRequests += row.requests;
           totalTokens += row.totalTokens;
           estimatedCost += row.estimatedCost;
-          if (row.price) pricedRequests += row.requests;
+          pricedRequests += row.pricedRequests ?? (row.price ? row.requests : 0);
         }
         return {
           fromMs, toMs, matched: totalRequests > 0 || totalTokens > 0 || estimatedCost > 0,
-          totalRequests, successCount: totalRequests, failureCount: 0, totalTokens, estimatedCost, pricedRequests,
-          successRate: totalRequests > 0 ? 100 : null,
+          totalRequests, successCount: 0, failureCount: 0, totalTokens, estimatedCost, pricedRequests,
+          successRate: null,
         };
       }
       const ov = await getUsageOverview({ query });
@@ -378,6 +400,7 @@ function queryWindowRangeUsage(authIndex: string, fromMs: number, toMs: number, 
       };
     } catch { return null; }
   });
+  for (const [id, entry] of rangeCache) if (entry.expiresAt <= now) rangeCache.delete(id);
   rangeCache.set(key, { expiresAt: now + CACHE_TTL_MS, promise });
   return promise;
 }
@@ -395,16 +418,23 @@ export async function loadCredentialQuotaWindowUsage(
   const includePrevious = options.includePrevious ?? false;
   const force = options.force ?? false;
 
+  const separateArgon = quota.rows.some(row => /argon/i.test(row.groupLabel ?? ''));
   const entries = await Promise.all(quota.rows.map(async (row, index): Promise<[number, QuotaWindowUsageEntry]> => {
     const definition = inferQuotaWindowDefinition(row, index, provider, nowMs);
+    if (separateArgon && definition.modelScope.kind === 'family' && definition.modelScope.family === 'gemini') {
+      definition.modelScope = { ...definition.modelScope, family: 'gemini-without-argon' };
+    }
     if (!authIndex || definition.windowMode === 'non_window') {
       return [index, { definition, current: null, previous: null, previousPeriod: null, forecast: null }];
     }
     const ranges = buildQuotaWindowRanges(definition, nowMs);
+    const byCompletion = provider === 'codex' && definition.windowMode === 'fixed';
     const needPrevious = includePrevious || (definition.usedPercent ?? 0) <= 0;
+    // Standard usage queries include the final millisecond. Completion queries already exclude it.
+    const previousEnd = ranges.previous ? ranges.previous.toMs - (byCompletion ? 0 : 1) : null;
     const [current, previous] = await Promise.all([
-      ranges.current ? queryWindowRangeUsage(authIndex, ranges.current.fromMs, ranges.current.toMs, definition.modelScope, force) : Promise.resolve(null),
-      needPrevious && ranges.previous ? queryWindowRangeUsage(authIndex, ranges.previous.fromMs, ranges.previous.toMs, definition.modelScope, force) : Promise.resolve(null),
+      ranges.current ? queryWindowRangeUsage(authIndex, ranges.current.fromMs, ranges.current.toMs, definition.modelScope, byCompletion, force) : Promise.resolve(null),
+      needPrevious && ranges.previous && previousEnd !== null ? queryWindowRangeUsage(authIndex, ranges.previous.fromMs, previousEnd, definition.modelScope, byCompletion, force) : Promise.resolve(null),
     ]);
     return [index, {
       definition, current, previous, previousPeriod: ranges.previous?.period ?? null,
@@ -421,89 +451,61 @@ export function useCredentialQuotaUsage(
   options: { includeHistory?: boolean } = {},
 ) {
   const includeHistory = options.includeHistory ?? true;
-  const [historyByKey, setHistoryByKey] = useState<Record<string, CredentialHistoryUsageSummary | null>>({});
-  const [windowsByKey, setWindowsByKey] = useState<Record<string, Map<number, QuotaWindowUsageEntry>>>({});
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const mountedRef = useRef(true);
-  const loadedHistoryKeysRef = useRef(new Set<string>());
-  const loadedWindowSigsRef = useRef(new Map<string, string>());
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
   const refreshUsage = useCallback(() => {
     clearCredentialWindowUsageCache();
-    loadedHistoryKeysRef.current.clear();
-    loadedWindowSigsRef.current.clear();
     setRefreshNonce((c) => c + 1);
   }, []);
-
-  const latestInputsRef = useRef({ files, quotas });
-  latestInputsRef.current = { files, quotas };
-
-  const fileSignature = useMemo(() => files.map((file) => {
+  type Snapshot = {
+    signature: string;
+    history: CredentialHistoryUsageSummary | null;
+    windows?: Map<number, QuotaWindowUsageEntry>;
+  };
+  const [snapshots, setSnapshots] = useState<Record<string, Snapshot>>({});
+  const revision = selectedTargetRevision();
+  const clock = useQuotaClock();
+  const inputs = useMemo(() => files.map(file => {
     const key = quotaKey(file);
     const q = quotas[key];
-    return `${key}:${q?.status ?? 'idle'}:${q?.fetchedAt ?? 0}:${q?.rows.length ?? 0}`;
-  }).join('|'), [files, quotas]);
+    const signature = JSON.stringify([revision, includeHistory, refreshNonce, quotaProviderForFile(file),
+      file.success ?? file.successCount, file.failed ?? file.failureCount,
+      q?.status, q?.fetchedAt, q?.serverTimeOffsetMs, q?.rows,
+      q?.rows.map(row => row.resetAtMs !== undefined && row.resetAtMs <= clock + (q.serverTimeOffsetMs ?? 0))]);
+    return { key, file, q, signature };
+  }), [files, quotas, revision, includeHistory, refreshNonce, clock]);
 
+  // Track each credential independently so refreshing one row cannot cancel its neighbours.
+  const pending = useRef(new Map<string, { signature: string }>());
   useEffect(() => {
-    let cancelled = false;
-    const force = refreshNonce > 0;
-    const { files: currentFiles, quotas: currentQuotas } = latestInputsRef.current;
-
-    void (async () => {
-      if (includeHistory && currentFiles.length) {
-        const toFetch = force ? currentFiles : currentFiles.filter((f) => !loadedHistoryKeysRef.current.has(quotaKey(f)));
-        if (toFetch.length) {
-          const histories = await Promise.all(toFetch.map(async (f) => [quotaKey(f), await loadCredentialHistoryUsage(f, force)] as const));
-          if (!cancelled && mountedRef.current) {
-            histories.forEach(([key]) => loadedHistoryKeysRef.current.add(key));
-            setHistoryByKey((current) => {
-              let changed = false;
-              const next = { ...current };
-              for (const [key, summary] of histories) {
-                const prev = current[key];
-                if (summary && (!prev || prev.totalRequests !== summary.totalRequests || prev.totalTokens !== summary.totalTokens || prev.estimatedCost !== summary.estimatedCost)) {
-                  next[key] = summary;
-                  changed = true;
-                }
-              }
-              return changed ? next : current;
-            });
-          }
-        }
+    const visible = new Set(inputs.map(input => input.key));
+    for (const key of pending.current.keys()) if (!visible.has(key)) pending.current.delete(key);
+    for (const { key, file, q, signature } of inputs) {
+      if (snapshots[key]?.signature === signature) {
+        pending.current.delete(key);
+        continue;
       }
-
-      const activeQuotaFiles = currentFiles.filter((file) => {
-        const key = quotaKey(file);
-        const q = currentQuotas[key];
-        if (q?.status !== 'success' || !q.rows.length) return false;
-        const sig = `${q.fetchedAt ?? 0}:${q.rows.length}`;
-        return force || loadedWindowSigsRef.current.get(key) !== sig;
+      if (pending.current.get(key)?.signature === signature) continue;
+      const request = { signature };
+      pending.current.set(key, request);
+      const force = Boolean(snapshots[key]) || refreshNonce > 0;
+      void Promise.all([
+        includeHistory ? loadCredentialHistoryUsage(file, force) : null,
+        q?.status === 'success' ? loadCredentialQuotaWindowUsage(file, q, { force }) : undefined,
+      ]).then(([history, windows]) => {
+        if (pending.current.get(key) !== request || selectedTargetRevision() !== revision) return;
+        setSnapshots(current => ({ ...current, [key]: { signature, history, windows } }));
       });
-      if (activeQuotaFiles.length) {
-        const windowMaps = await Promise.all(activeQuotaFiles.map(async (file) => {
-          const key = quotaKey(file);
-          const q = currentQuotas[key];
-          return [key, `${q.fetchedAt ?? 0}:${q.rows.length}`, await loadCredentialQuotaWindowUsage(file, q, { includePrevious: false, force })] as const;
-        }));
-        if (!cancelled && mountedRef.current) {
-          setWindowsByKey((current) => {
-            const next = { ...current };
-            for (const [key, sig, map] of windowMaps) {
-              loadedWindowSigsRef.current.set(key, sig);
-              next[key] = map;
-            }
-            return next;
-          });
-        }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [fileSignature, includeHistory, refreshNonce]);
+    }
+  }, [inputs, snapshots, revision, includeHistory, refreshNonce]);
+  useEffect(() => () => pending.current.clear(), []);
 
+  const historyByKey: Record<string, CredentialHistoryUsageSummary | null> = {};
+  const windowsByKey: Record<string, Map<number, QuotaWindowUsageEntry>> = {};
+  for (const { key, signature } of inputs) {
+    const snapshot = snapshots[key];
+    if (snapshot?.signature !== signature) continue;
+    historyByKey[key] = snapshot.history;
+    if (snapshot.windows) windowsByKey[key] = snapshot.windows;
+  }
   return { historyByKey, windowsByKey, refreshUsage };
 }

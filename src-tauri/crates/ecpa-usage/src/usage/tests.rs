@@ -1221,7 +1221,7 @@ async fn price_catalog_retries_after_truncated_body_and_decodes_gzip() {
 #[test]
 fn pricing_uses_original_model_then_manual_fallback_without_prefix_guessing() {
     let mut db = TestUsageDb::mem();
-    for m in ["gpt-6-sol", "my-alias", "claude-sonnet-5-5"] {
+    for m in ["gpt-6-sol", "my-alias", "test-manual-only-model"] {
         upsert_model_price(db.conn(), &manual_price(m, 99.0, 99.0, None)).unwrap();
     }
     let prices = load_model_prices(db.conn()).unwrap();
@@ -1229,8 +1229,8 @@ fn pricing_uses_original_model_then_manual_fallback_without_prefix_guessing() {
     assert_eq!((orig.source.as_str(), orig.prompt), ("builtin", 2.0));
     let (_, man) = resolve_model_price("unknown-model", "my-alias", &prices).unwrap();
     assert_eq!((man.source.as_str(), man.model.as_str()), ("manual", "my-alias"));
-    let (_, man_orig) = resolve_model_price("claude-sonnet-5-5", "my-alias", &prices).unwrap();
-    assert_eq!(man_orig.model, "claude-sonnet-5-5");
+    let (_, man_orig) = resolve_model_price("test-manual-only-model", "my-alias", &prices).unwrap();
+    assert_eq!(man_orig.model, "test-manual-only-model");
     assert_eq!(man_orig.prompt, 99.0);
     assert!(resolve_model_price("unknown-model", "gpt-6-astra", &prices).is_none());
     assert!(resolve_model_price("claude-sonnet-5-unknown", "", &prices).is_none());
@@ -1248,6 +1248,8 @@ fn pricing_uses_original_model_then_manual_fallback_without_prefix_guessing() {
     let total: f64 = page.items.iter().filter_map(|r| r.cost.as_ref().map(|c| c.total)).sum();
     let (ov, pr) = (load_usage_overview(db.conn(), &q).unwrap(), load_usage_pricing(db.conn(), &q).unwrap());
     assert_eq!((ov.priced_requests, pr.priced_requests), (2, 2));
+    let mixed = pr.rows.iter().find(|r| r.model == "unknown-model").unwrap();
+    assert_eq!((mixed.requests, mixed.priced_requests), (2, 1));
     assert!((ov.estimated_cost - total).abs() < 1e-9 && (pr.total_cost - total).abs() < 1e-9);
 }
 
@@ -1334,4 +1336,51 @@ fn session_id_and_parent_session_id_persistence_and_migration() {
     v8.insert(&[v9r]);
     let p2 = load_usage_events(v8.conn(), &UsageQuery::default(), &GuiConfigFile::default()).unwrap();
     assert_eq!((p2.total, p2.items[0].session_id.as_str(), p2.items[0].parent_session_id.as_str(), p2.items[1].session_id.is_empty()), (2, "sess-after-mig", "sess-parent", true));
+}
+
+#[test]
+fn quota_completion_window_counts_the_opening_request_once() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    initialize_usage_schema(&conn).unwrap();
+    upsert_model_price(&conn, &manual_price("quota-test-model", 8.0, 40.0, None)).unwrap();
+    let mut first = sample_record("first", "2026-12-19T18:30:23+08:00", "quota-test-model");
+    first.latency_ms = 13_600;
+    first.tokens.input_tokens = 152_630;
+    first.tokens.output_tokens = 470;
+    first.tokens.cache_read_tokens = 0;
+    first.tokens.total_tokens = 153_100;
+    let mut second = sample_record("second", "2026-12-19T18:30:42+08:00", "quota-test-model");
+    second.latency_ms = 11_900;
+    second.tokens.input_tokens = 153_844;
+    second.tokens.output_tokens = 456;
+    second.tokens.cache_read_tokens = 152_600;
+    second.tokens.total_tokens = 154_300;
+    let prior = sample_record("prior", "2026-12-19T18:30:22+08:00", "quota-test-model");
+    let mut other = first.clone();
+    other.id = "other".into();
+    other.request_id = "other".into();
+    other.auth_index = "other-credential".into();
+    insert_usage_records(&mut conn, &[prior, first, second, other]).unwrap();
+
+    let mut q = UsageQuery {
+        upstream: Some("auth:auth".into()),
+        start: Some("2026-12-19T18:30:30+08:00".into()),
+        end: Some("2026-12-19T18:31:00+08:00".into()),
+        ..Default::default()
+    };
+    let original = load_usage_overview(&conn, &q).unwrap();
+    assert_eq!(original.total_tokens, 154_300);
+    q.quota_completion_window = true;
+    let current = load_usage_overview(&conn, &q).unwrap();
+    assert_eq!((current.total_requests, current.total_tokens), (2, 307_400));
+    assert!((current.estimated_cost - original.estimated_cost - 1.23984).abs() < 1e-6);
+    let pricing = load_usage_pricing(&conn, &q).unwrap();
+    assert_eq!(pricing.total_requests, 2);
+    let page = load_usage_events(&conn, &q, &GuiConfigFile::default()).unwrap();
+    let detail_cost: f64 = page.items.iter().map(|r| r.cost.as_ref().unwrap().total).sum();
+    assert!((current.estimated_cost - detail_cost).abs() < 1e-9);
+    assert!((pricing.total_cost - detail_cost).abs() < 1e-9);
+    q.end = Some("2026-12-19T18:30:36.600+08:00".into());
+    q.start = None;
+    assert_eq!(load_usage_overview(&conn, &q).unwrap().total_requests, 1);
 }

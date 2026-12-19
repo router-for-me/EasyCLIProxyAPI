@@ -91,6 +91,7 @@ pub(crate) struct UsagePricing {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct UsagePriceRow {
+    pub(super) priced_requests: u64,
     pub(super) model: String, pub(super) requests: u64, pub(super) input_tokens: u64, pub(super) output_tokens: u64,
     pub(super) cache_read_tokens: u64, pub(super) cache_creation_tokens: u64, pub(super) total_tokens: u64,
     pub(super) estimated_cost: f64, pub(super) price: Option<ModelPrice>,
@@ -356,6 +357,7 @@ pub(super) fn load_usage_pricing(connection: &Connection, query: &UsageQuery) ->
         e.total_tokens = e.total_tokens.saturating_add(g.total_tokens);
         if let Some((model, price)) = index.resolve(&g.model, &g.alias) {
             let cost = cost_for_price(model, select_service_tier(&g.executor_type, &g.provider, &g.auth_type, &g.service_tier, &g.response_service_tier), &g.tokens, price);
+            e.priced_requests = e.priced_requests.saturating_add(g.requests);
             e.estimated_cost += cost; e.price = Some(enriched_model_price(model, price));
             total_cost += cost; priced_requests = priced_requests.saturating_add(g.requests);
         }

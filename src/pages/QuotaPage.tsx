@@ -321,7 +321,7 @@ export function QuotaPage() {
         </>
       )}
       {detailKey && detailFile ? (
-        <AuthFileDetailDrawer id={`quota-detail-${encodeURIComponent(detailKey)}`} file={detailFile}
+        <AuthFileDetailDrawer key={detailKey} id={`quota-detail-${encodeURIComponent(detailKey)}`} file={detailFile}
           providerLabel={detailProvider && detailProvider !== 'plugin' ? providerMeta[detailProvider].label : detailProviderId || t('quota.pluginCategory')}
           iconNode={renderProviderIcon(detailProvider, detailProviderId, detailFile, plugins, 'provider-logo', 34)}
           quota={detailQuota} initialTab="quota" initialWindows={windowsByKey[detailKey]} receivedAtMs={filesLoadedAtMs}

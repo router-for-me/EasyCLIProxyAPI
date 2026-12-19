@@ -6,9 +6,11 @@ describe('browser mock usage consistency', () => {
   test('overview, categories, pricing and paginated events share upstream and date filters', async () => {
     const runtime = createBrowserMockRuntime('running');
     const analysis = await runtime.invoke('get_usage_analysis') as UsageAnalysis;
-    expect(analysis.upstreams).toHaveLength(3);
+    const all = await runtime.invoke('get_usage_events', { query: { page_size: 10000 } }) as UsageEventPage;
+    expect(all.items.length).toBe(all.total);
+    expect(analysis.upstreams!.map(u => u.key).sort()).toEqual([...new Set(all.items.map(r => `auth:${r.auth_index}`))].sort());
     for (const upstream of analysis.upstreams!) {
-      const query = { upstream: upstream.key };
+      const query = { upstream: upstream.key, page_size: upstream.requests };
       const page = await runtime.invoke('get_usage_events', { query }) as UsageEventPage;
       const overview = await runtime.invoke('get_usage_overview', { query }) as UsageOverview;
       const pricing = await runtime.invoke('get_usage_pricing', { query }) as UsagePricing;
@@ -29,6 +31,7 @@ describe('browser mock usage consistency', () => {
     const runtime = createBrowserMockRuntime('running');
     const query = { model: 'gemini-3-pro' };
     const pricing = () => runtime.invoke('get_usage_pricing', { query }) as Promise<UsagePricing>;
+    await runtime.invoke('delete_usage_model_price', { model: query.model });
     const before = await pricing();
     expect(before.rows[0].price).toBeNull();
     expect(before.pricedRequests).toBe(0);

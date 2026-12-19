@@ -48,6 +48,7 @@ export function parsePluginCredentialQuota(payload: unknown): QuotaState {
       const reset = readString(b, 'resetTime', 'reset_time');
       const resetAtMs = Date.parse(reset);
       rows.push({
+        ...(/gemini|claude|gpt|argon/i.test(label) ? { groupLabel: label, windowLabel: readString(b, 'window') } : {}),
         label: [label, readString(b, 'window')].filter(Boolean).join(' · ') || 'Quota',
         remainingPercent: typeof frac === 'number' && Number.isFinite(frac) ? Math.min(100, Math.max(0, frac * 100)) : null,
         ...(reset ? { reset } : {}), ...(Number.isFinite(resetAtMs) ? { resetAtMs } : {}),
@@ -61,7 +62,7 @@ export function parsePluginCredentialQuota(payload: unknown): QuotaState {
     if (m.format === 'currency' && typeof m.currency === 'string') {
       try { detail = formatCachedNumber(undefined, m.value, { style: 'currency', currency: m.currency }); } catch { /* retain numeric */ }
     } else if (typeof m.unit === 'string') detail += ` ${m.unit}`;
-    rows.push({ label: readString(m, 'label', 'key'), remainingPercent: null, detail });
+    rows.push({ excludeLocalUsage: true, label: readString(m, 'label', 'key'), remainingPercent: null, detail });
   }
   const offset = payload.serverTimeOffsetMs ?? payload.server_time_offset_ms;
   return {

@@ -5,8 +5,9 @@ export function filterMockUsage(events: UsageRecord[], query: UsageQuery): Usage
     for (const k of ['model', 'provider', 'source', 'api_key_hash'] as const) if (query[k] && e[k] !== query[k]) return false;
     for (const k of ['failed', 'canceled'] as const) if (typeof query[k] === 'boolean' && e[k] !== query[k]) return false;
     if (query.upstream && query.upstream !== `auth:${e.auth_index}`) return false;
-    const ts = Date.parse(e.timestamp);
-    return (!query.start || ts >= Date.parse(query.start)) && (!query.end || ts <= Date.parse(query.end));
+    const completion = query.quota_completion_window && query.upstream?.startsWith('auth:');
+    const ts = Date.parse(e.timestamp) + (completion ? e.latency_ms : 0);
+    return (!query.start || ts >= Date.parse(query.start)) && (!query.end || (completion ? ts < Date.parse(query.end) : ts <= Date.parse(query.end)));
   });
 }
 

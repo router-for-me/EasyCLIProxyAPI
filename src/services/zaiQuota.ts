@@ -4,7 +4,7 @@ import { providerKeyIsDisabled } from './providerGroups';
 import { getCurrentLocale, translate, type AppLocale } from '../i18n';
 
 type AuthFile = Record<string, unknown>;
-type QuotaRow = { label: string; remainingPercent: number | null; resetAtMs?: number; detail?: string };
+type QuotaRow = { durationSeconds?: number; label: string; remainingPercent: number | null; resetAtMs?: number; detail?: string };
 
 const ZAI_HOSTS = new Set(['api.z.ai', 'open.bigmodel.cn', 'dev.bigmodel.cn']);
 export const ZAI_CODING_PLAN_BASE_URL = 'https://api.z.ai/api/coding/paas/v4';
@@ -94,7 +94,7 @@ export function zaiQuotaRows(payload: unknown, locale: AppLocale = getCurrentLoc
       : seconds % 604_800 === 0 ? text('quota.service.duration.days', { count: seconds / 86_400 })
       : seconds % 3_600 === 0 ? text('quota.service.duration.hours', { count: seconds / 3_600 }) : '';
     const label = type === 'TIME_LIMIT' ? text('quota.service.zai.mcp')
-      : unit === 3 ? text('quota.service.limit.fiveHours')
+      : seconds === 18000 ? text('quota.service.limit.fiveHours')
       : unit === 6 ? text('quota.service.weekly')
       : duration ? text('quota.service.limit.duration', { duration })
       : text('quota.service.limit.numbered', { index: index + 1 });
@@ -109,7 +109,7 @@ export function zaiQuotaRows(payload: unknown, locale: AppLocale = getCurrentLoc
       }).slice(0, 6).join(', ')
       : '';
     const detail = [counts, tools].filter(Boolean).join(' · ') || undefined;
-    return [{ label, remainingPercent, ...(resetAtMs !== null && resetAtMs > 0 ? { resetAtMs } : {}), ...(detail ? { detail } : {}) }];
+    return [{ label, remainingPercent, ...(seconds && type !== 'TIME_LIMIT' ? { durationSeconds: seconds } : {}), ...(resetAtMs !== null && resetAtMs > 0 ? { resetAtMs } : {}), ...(detail ? { detail } : {}) }];
   });
 }
 

@@ -639,7 +639,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
         const targetQuotaProvider = quotaProviderForFile(detailFile);
         const targetCooldownIndex = authFileCooldownResetIndex(detailFile);
         return (
-          <AuthFileDetailDrawer id={`auth-file-details-${encodeURIComponent(targetKey)}`} file={detailFile} providerLabel={providerName(detailFile)}
+          <AuthFileDetailDrawer key={targetKey} id={`auth-file-details-${encodeURIComponent(targetKey)}`} file={detailFile} providerLabel={providerName(detailFile)}
             iconNode={renderCredentialIcon(detailFile, plugins, 36)} quota={targetQuota} initialTab={detailTarget.tab}
             initialHistory={historyByKey[targetKey]} initialWindows={windowsByKey[targetKey]} receivedAtMs={receivedAtMs} observedAt={observedAt}
             busy={busy} copied={copied === targetName} needsSignIn={signInRequiredKeys.has(targetKey)} signingIn={reauth.pending === targetName}

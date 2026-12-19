@@ -26,10 +26,11 @@ export const AuthFileUsageSummary = memo(function AuthFileUsageSummary({ file, h
   const effectiveRateText = rate !== null ? rateText
     : history?.successRate !== null && history?.successRate !== undefined ? formatNumber(history.successRate / 100, PCT_OPTS) : rateText;
 
+  const cost = history && (history.pricedRequests || history.estimatedCost) ? formatWindowUsd(history.estimatedCost) : '—';
   const metrics = hasRichHistory && history ? [
     { key: 'total', Icon: Send, value: countText(effectiveRequests), caption: t('ui.credQuota.metricRequests'), label: `${t('usage.stat.requests')}: ${exactCount(effectiveRequests)}` },
     { key: 'tokens', Icon: Coins, value: formatCompactUsageCount(history.totalTokens), caption: t('ui.credQuota.metricTokens'), label: `${t('ui.credQuota.metricTokens')}: ${formatNumber(history.totalTokens)}` },
-    { key: 'cost', Icon: DollarSign, value: formatWindowUsd(history.estimatedCost), caption: t('ui.credQuota.metricCost'), label: `${t('ui.credQuota.metricCost')}: ${formatWindowUsd(history.estimatedCost)}` },
+    { key: 'cost', Icon: DollarSign, value: cost, caption: t('ui.credQuota.metricCost'), label: `${t('ui.credQuota.metricCost')}: ${cost}` },
     { key: 'rate', Icon: Check, value: effectiveRateText, caption: t('ui.credQuota.metricSuccessRate'), label: t('authFiles.requests.rate', { rate: effectiveRateText }) },
   ] : [
     { key: 'total', Icon: Send, value: countText(total), caption: t('ui.credQuota.metricRequests'), label: `${t('usage.stat.requests')}: ${exactCount(total)}` },

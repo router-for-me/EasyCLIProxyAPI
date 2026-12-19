@@ -46,12 +46,12 @@ describe('Muse quota', () => {
       { label: 'Weekly limit', remainingPercent: null, resetAtMs: undefined },
     ]);
     expect(quotaRowsFor('meta', payload)).toEqual([
-      { label: '5-hour limit', remainingPercent: 75, resetAtMs: 1800000000000 },
+      { label: '5-hour limit', durationSeconds: 18000, remainingPercent: 75, resetAtMs: 1800000000000 },
       { label: 'Weekly limit', remainingPercent: 40, resetAtMs: 1800600000000 },
     ]);
     for (const [used, expected] of [[-5, 100], [150, 0], ['', null], [true, null], [Infinity, null], [{ val: 1 }, null]] as const) {
       const rows = quotaRowsFor('meta', { subs_usage: { window: { used_percent: used, resets_at: -1, window_duration_mins: 90 } } });
-      expect(rows[0]).toEqual({ label: '90-minute limit', remainingPercent: expected, resetAtMs: undefined });
+      expect(rows[0]).toEqual({ label: '90-minute limit', durationSeconds: 5400, remainingPercent: expected, resetAtMs: undefined });
     }
   });
 

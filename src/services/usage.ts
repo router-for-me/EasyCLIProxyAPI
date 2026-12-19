@@ -18,6 +18,7 @@ export type UsageRecord = {
   tokens: { input_tokens: number; output_tokens: number; reasoning_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; total_tokens: number };
 };
 export type UsageQuery = {
+  quota_completion_window?: boolean;
   start?: string; end?: string; model?: string; provider?: string; source?: string; upstream?: string;
   api_key_hash?: string; failed?: boolean; canceled?: boolean; page?: number; page_size?: number;
 };
@@ -38,6 +39,7 @@ export type ModelPrice = {
   source: string; sourceModelId: string; updatedAtMs: number;
 };
 export type UsagePriceRow = {
+  pricedRequests?: number;
   model: string; requests: number; inputTokens: number; outputTokens: number; cacheReadTokens: number;
   cacheCreationTokens: number; totalTokens: number; estimatedCost: number; price: ModelPrice | null;
 };

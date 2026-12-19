@@ -17,7 +17,7 @@ import {
 } from '../services/credentialWindowUsage';
 import { formatDate, readBoolean, readNumber, readString } from '../services/managementApi';
 import { canResetQuota, hasPendingClaudeReset } from '../services/quotaActions';
-import { formatQuotaTimestamp, quotaProviderForFile, type AuthFile, type QuotaState } from '../services/quotaService';
+import { formatQuotaTimestamp, quotaKey, quotaProviderForFile, type AuthFile, type QuotaState } from '../services/quotaService';
 import { formatQuotaReset, quotaResetInstant, useQuotaClock } from '../services/quotaTime';
 import { AuthFileHealthStatus } from './AuthFileHealthStatus';
 import { AuthFileRequestStatus } from './AuthFileRequestStatus';
@@ -94,7 +94,7 @@ function WindowUsageColumn({ title, subtitle, metrics, emptyLabel }: {
         <MetricRows rows={[
           { color: 'blue', Icon: Activity, label: t('ui.credQuota.metricRequests'), value: formatCompactUsageCount(metrics.totalRequests), title: formatNumber(metrics.totalRequests) },
           { color: 'teal', Icon: Coins, label: t('ui.credQuota.metricTokens'), value: formatCompactUsageCount(metrics.totalTokens), title: formatNumber(metrics.totalTokens) },
-          { color: 'amber', Icon: DollarSign, label: t('ui.credQuota.metricCost'), value: formatWindowUsd(metrics.estimatedCost) },
+          { color: 'amber', Icon: DollarSign, label: t('ui.credQuota.metricCost'), value: metrics.pricedRequests || metrics.estimatedCost ? formatWindowUsd(metrics.estimatedCost) : '—' },
           { color: 'green', Icon: Check, label: t('ui.credQuota.metricSuccessRate'), value: metrics.successRate !== null && metrics.successRate !== undefined ? `${metrics.successRate.toFixed(1)}%` : '—' },
         ]} />
       ) : <div className="cred-quota-col-empty">{emptyLabel}</div>}
@@ -156,7 +156,7 @@ function QuotaWindowUsageCard({ entry, locale, nowMs }: { entry: QuotaWindowUsag
                 rows={[
                   { color: 'blue', Icon: Activity, label: t('ui.credQuota.forecastRequests'), value: formatCompactUsageCount(forecast.requests), title: formatNumber(forecast.requests) },
                   { color: 'teal', Icon: Coins, label: t('ui.credQuota.forecastTokens'), value: formatCompactUsageCount(forecast.tokens), title: formatNumber(forecast.tokens) },
-                  { color: 'amber', Icon: DollarSign, label: t('ui.credQuota.forecastCost'), value: formatWindowUsd(forecast.cost) },
+                  { color: 'amber', Icon: DollarSign, label: t('ui.credQuota.forecastCost'), value: forecast.cost || (forecast.basis === 'previous' ? previous : current)?.pricedRequests ? formatWindowUsd(forecast.cost) : '—' },
                 ]}
                 footer={<div className="cred-quota-forecast-note">{t('ui.credQuota.forecastNoRate')}</div>}
               />
@@ -228,24 +228,30 @@ export function AuthFileDetailDrawer({
     quota.status === 'success' ? loadCredentialQuotaWindowUsage(file, quota, { includePrevious: true, force }) : Promise.resolve(new Map<number, QuotaWindowUsageEntry>()),
   ]);
 
+  const usageRequest = useRef(0);
+  const credentialKey = quotaKey(file);
+  const usageSignature = JSON.stringify([credentialKey, quota.status, quota.fetchedAt, quota.serverTimeOffsetMs,
+    quota.rows, quota.rows.map(row => row.resetAtMs !== undefined && row.resetAtMs <= now),
+    file.success ?? file.successCount, file.failed ?? file.failureCount]);
   const loadDetailedUsage = async (force = false) => {
+    const request = ++usageRequest.current;
     setUsageRefreshing(true);
     try {
       const [nextHistory, nextWindows] = await fetchUsage(force);
-      if (nextHistory) setHistory(nextHistory);
+      if (request !== usageRequest.current) return;
+      setHistory(nextHistory);
       setWindowEntries(nextWindows);
-    } finally { setUsageRefreshing(false); }
+    } finally {
+      if (request === usageRequest.current) setUsageRefreshing(false);
+    }
   };
 
   useEffect(() => {
-    let active = true;
-    void fetchUsage(false).then(([nextHistory, nextWindows]) => {
-      if (!active) return;
-      if (nextHistory) setHistory(nextHistory);
-      setWindowEntries(nextWindows);
-    });
-    return () => { active = false; };
-  }, [quota.fetchedAt, quota.status, rawName]);
+    setHistory(initialHistory ?? null);
+    setWindowEntries(new Map(initialWindows ?? []));
+    void loadDetailedUsage(true);
+    return () => { usageRequest.current++; };
+  }, [usageSignature]);
 
   const resolvedEntries = useMemo(() => (quota.status !== 'success' ? [] : quota.rows.map((row, index) => (
     windowEntries.get(index) ?? initialWindows?.get(index) ?? {
@@ -271,7 +277,7 @@ export function AuthFileDetailDrawer({
   const summaryCards = [
     { Icon: Activity, label: t('ui.credQuota.metricRequests'), value: history ? formatCompactUsageCount(history.totalRequests) : '—', title: history ? formatNumber(history.totalRequests) : undefined },
     { Icon: Coins, label: t('ui.credQuota.metricTokens'), value: history ? formatCompactUsageCount(history.totalTokens) : '—', title: history ? formatNumber(history.totalTokens) : undefined },
-    { Icon: DollarSign, label: t('ui.credQuota.metricCost'), value: history ? formatWindowUsd(history.estimatedCost) : '—' },
+    { Icon: DollarSign, label: t('ui.credQuota.metricCost'), value: history?.pricedRequests || history?.estimatedCost ? formatWindowUsd(history.estimatedCost) : '—' },
     { Icon: Check, label: t('ui.credQuota.metricSuccessRate'), value: history?.successRate !== null && history?.successRate !== undefined ? `${history.successRate.toFixed(2)}%` : '—' },
   ];
 

@@ -240,6 +240,7 @@ struct LegacyUsageRecordsFile { schema_version: u8, records: Vec<UsageRecord> }
 
 #[derive(Clone, Default, Deserialize)]
 pub(crate) struct UsageQuery {
+    #[serde(default)] quota_completion_window: bool,
     #[serde(default)] speed_mode: Option<String>, #[serde(default)] start: Option<String>, #[serde(default)] end: Option<String>,
     #[serde(default)] model: Option<String>, #[serde(default)] provider: Option<String>, #[serde(default)] source: Option<String>,
     #[serde(default)] upstream: Option<String>, #[serde(default)] api_key_hash: Option<String>,
@@ -1392,8 +1393,17 @@ fn default_usage_generate() -> bool { true }
 
 fn build_usage_filter(query: &UsageQuery) -> UsageSqlFilter {
     let (mut clauses, mut params) = (Vec::<String>::new(), Vec::<SqlValue>::new());
-    if let Some(s) = query.start.as_deref().and_then(parse_timestamp_millis) { clauses.push("timestamp_ms >= ?".into()); params.push(SqlValue::Integer(s)); }
-    if let Some(e) = query.end.as_deref().and_then(parse_timestamp_millis) { clauses.push("timestamp_ms <= ?".into()); params.push(SqlValue::Integer(e)); }
+    // The request that opens a quota cycle may already be in flight at its start.
+    // Attribute it once by completion time, using adjacent half-open intervals.
+    let by_completion = query.quota_completion_window && query.upstream.as_deref().is_some_and(|v| v.starts_with("auth:"));
+    if let Some(s) = query.start.as_deref().and_then(parse_timestamp_millis) {
+        clauses.push(if by_completion { "timestamp_ms + latency_ms >= ?" } else { "timestamp_ms >= ?" }.into());
+        params.push(SqlValue::Integer(s));
+    }
+    if let Some(e) = query.end.as_deref().and_then(parse_timestamp_millis) {
+        clauses.push(if by_completion { "timestamp_ms + latency_ms < ?" } else { "timestamp_ms <= ?" }.into());
+        params.push(SqlValue::Integer(e));
+    }
     for (col, val) in [(USAGE_DISPLAY_MODEL_SQL, query.model.as_deref()), ("provider", query.provider.as_deref()), ("source", query.source.as_deref()), ("api_key_hash", query.api_key_hash.as_deref())] {
         if let Some(v) = val.map(str::trim).filter(|v| !v.is_empty()) { clauses.push(format!("{col} = ? COLLATE NOCASE")); params.push(SqlValue::Text(v.into())); }
     }
