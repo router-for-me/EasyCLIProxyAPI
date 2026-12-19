@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, env, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    collections::HashSet,
+    env,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 /// Persisted automatic-update configuration stored inside `config.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,11 +69,24 @@ pub fn is_semver_newer(current: &str, candidate: &str) -> bool {
 
 pub const IN_PLACE_UPDATE_FINALIZE_ENV: &str = "ECPA_PORTABLE_UPDATE_FINALIZE";
 
+fn is_valid_update_temp_file_in(path: &Path, filename: &str, temp_dir: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(temp_dir) else {
+        return false;
+    };
+    let mut components = rel.components();
+    let (Some(Component::Normal(dir)), Some(Component::Normal(file)), None) =
+        (components.next(), components.next(), components.next())
+    else {
+        return false;
+    };
+    file.to_str() == Some(filename)
+        && dir
+            .to_str()
+            .is_some_and(|v| v.starts_with("EasyCLIProxyAPI-update-"))
+}
+
 fn is_valid_update_temp_file(path: &Path, filename: &str) -> bool {
-    let Some(parent) = path.parent() else { return false };
-    path.file_name().and_then(|v| v.to_str()) == Some(filename)
-        && parent.starts_with(env::temp_dir())
-        && parent.file_name().and_then(|v| v.to_str()).is_some_and(|v| v.starts_with("EasyCLIProxyAPI-update-"))
+    is_valid_update_temp_file_in(path, filename, &env::temp_dir())
 }
 
 pub fn is_valid_in_place_update_descriptor_path(path: &Path) -> bool {
@@ -117,14 +135,48 @@ pub fn gitcode_release_attachment_url(repository: &str, tag: &str, filename: &st
     format!("https://api.gitcode.com/api/v5/repos/{repository}/releases/{tag}/attach_files/{filename}/download")
 }
 
-fn https_host_redirect_policy(allowed: &'static [&'static str], custom: HashSet<String>) -> reqwest::redirect::Policy {
+const MAX_HTTPS_REDIRECTS: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RedirectDecision {
+    Follow,
+    Stop,
+    TooManyRedirects,
+}
+
+fn evaluate_https_redirect(
+    url: &reqwest::Url,
+    previous_count: usize,
+    allowed: &[&str],
+    custom: &HashSet<String>,
+) -> RedirectDecision {
+    if previous_count >= MAX_HTTPS_REDIRECTS {
+        return RedirectDecision::TooManyRedirects;
+    }
+    let trusted = url
+        .host_str()
+        .is_some_and(|h| allowed.contains(&h) || custom.contains(h));
+    if url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && trusted
+    {
+        RedirectDecision::Follow
+    } else {
+        RedirectDecision::Stop
+    }
+}
+
+fn https_host_redirect_policy(
+    allowed: &'static [&'static str],
+    custom: HashSet<String>,
+) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
-        let u = attempt.url();
-        let trusted = u.host_str().is_some_and(|h| allowed.contains(&h) || custom.contains(h));
-        if u.scheme() == "https" && u.port().is_none() && u.username().is_empty() && u.password().is_none() && trusted {
-            attempt.follow()
-        } else {
-            attempt.stop()
+        match evaluate_https_redirect(attempt.url(), attempt.previous().len(), allowed, &custom) {
+            RedirectDecision::Follow => attempt.follow(),
+            RedirectDecision::Stop => attempt.stop(),
+            RedirectDecision::TooManyRedirects => attempt.error("too many redirects"),
         }
     })
 }
@@ -151,12 +203,81 @@ mod tests {
     fn in_place_update_descriptor_path_validation_enforces_temp_bounds() {
         let tmp = env::temp_dir();
         for (path, expected) in [
-            (tmp.join("EasyCLIProxyAPI-update-1.2.3-42").join("update-descriptor.json"), true),
-            (tmp.join("EasyCLIProxyAPI-update-1.2.3-42").join("other.json"), false),
-            (tmp.join("other-update-dir").join("update-descriptor.json"), false),
-            (PathBuf::from("/opt/ecpa/EasyCLIProxyAPI-update-1.2.3/update-descriptor.json"), false),
+            (
+                tmp.join("EasyCLIProxyAPI-update-1.2.3-42")
+                    .join("update-descriptor.json"),
+                true,
+            ),
+            (
+                tmp.join("EasyCLIProxyAPI-update-1.2.3-42")
+                    .join("other.json"),
+                false,
+            ),
+            (
+                tmp.join("other-update-dir").join("update-descriptor.json"),
+                false,
+            ),
+            (
+                PathBuf::from("/opt/ecpa/EasyCLIProxyAPI-update-1.2.3/update-descriptor.json"),
+                false,
+            ),
+            (
+                tmp.join("..")
+                    .join("etc")
+                    .join("EasyCLIProxyAPI-update-1.2.3")
+                    .join("update-descriptor.json"),
+                false,
+            ),
+            (
+                tmp.join("nested")
+                    .join("EasyCLIProxyAPI-update-1.2.3")
+                    .join("update-descriptor.json"),
+                false,
+            ),
+            (
+                tmp.join("EasyCLIProxyAPI-update-1.2.3")
+                    .join("sub")
+                    .join("..")
+                    .join("update-descriptor.json"),
+                false,
+            ),
         ] {
-            assert_eq!(is_valid_in_place_update_descriptor_path(&path), expected, "{path:?}");
+            assert_eq!(
+                is_valid_in_place_update_descriptor_path(&path),
+                expected,
+                "{path:?}"
+            );
         }
+    }
+
+    #[test]
+    fn https_redirect_policy_bounds_hops_and_checks_hosts() {
+        let allowed = &["github.com", "objects.githubusercontent.com"];
+        let custom = HashSet::from(["mirror.example.com".to_string()]);
+        let allowed_url = reqwest::Url::parse("https://github.com/org/repo/releases").unwrap();
+        let custom_url = reqwest::Url::parse("https://mirror.example.com/archive.zip").unwrap();
+        let http_url = reqwest::Url::parse("http://github.com/org/repo").unwrap();
+        let untrusted_url = reqwest::Url::parse("https://evil.example.com/payload").unwrap();
+
+        assert_eq!(
+            evaluate_https_redirect(&allowed_url, 0, allowed, &custom),
+            RedirectDecision::Follow
+        );
+        assert_eq!(
+            evaluate_https_redirect(&custom_url, MAX_HTTPS_REDIRECTS - 1, allowed, &custom),
+            RedirectDecision::Follow
+        );
+        assert_eq!(
+            evaluate_https_redirect(&allowed_url, MAX_HTTPS_REDIRECTS, allowed, &custom),
+            RedirectDecision::TooManyRedirects
+        );
+        assert_eq!(
+            evaluate_https_redirect(&http_url, 0, allowed, &custom),
+            RedirectDecision::Stop
+        );
+        assert_eq!(
+            evaluate_https_redirect(&untrusted_url, 0, allowed, &custom),
+            RedirectDecision::Stop
+        );
     }
 }
