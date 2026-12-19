@@ -123,6 +123,54 @@ fn trusted_proxy_cidr_resolves_rightmost_untrusted_client_ip() {
 }
 
 #[test]
+fn trusted_proxy_scans_all_xff_headers_right_to_left() {
+    let tmp = TempDir::new("ecpa-web-multi-xff-test");
+    let mut cfg = test_config(&tmp.0, Some("strong-webui-password-123"));
+    cfg.trust_proxy = true;
+    cfg.trusted_proxy_cidrs = parse_cidr_list("127.0.0.1/32,10.0.0.0/8").unwrap();
+    let bootstrap = AuthManager::initialize(&cfg).unwrap();
+
+    // Client spoofs an earlier X-Forwarded-For header while the trusted proxy
+    // appends its own header instead of folding into the first one.
+    let mut headers = HeaderMap::new();
+    headers.append("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+    headers.append(
+        "x-forwarded-for",
+        HeaderValue::from_static("203.0.113.5, 10.0.0.5"),
+    );
+    assert_eq!(
+        bootstrap
+            .auth
+            .client_key(IpAddr::V4(Ipv4Addr::LOCALHOST), &headers),
+        "203.0.113.5"
+    );
+
+    // When the appended header only carries a trusted proxy hop, scanning
+    // continues into the preceding header to find the client IP.
+    let mut hop_headers = HeaderMap::new();
+    hop_headers.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+    hop_headers.append("x-forwarded-for", HeaderValue::from_static("10.0.0.8"));
+    assert_eq!(
+        bootstrap
+            .auth
+            .client_key(IpAddr::V4(Ipv4Addr::LOCALHOST), &hop_headers),
+        "203.0.113.9"
+    );
+
+    // Multiple X-Real-IP headers also prefer the rightmost valid proxy-added value
+    // and accept bracketed IPv6 literals.
+    let mut real_ip_headers = HeaderMap::new();
+    real_ip_headers.append("x-real-ip", HeaderValue::from_static("198.51.100.2"));
+    real_ip_headers.append("x-real-ip", HeaderValue::from_static("[2001:db8::42]"));
+    assert_eq!(
+        bootstrap
+            .auth
+            .client_key(IpAddr::V4(Ipv4Addr::LOCALHOST), &real_ip_headers),
+        "2001:db8::42"
+    );
+}
+
+#[test]
 fn progressive_rate_limit_locks_after_five_failures() {
     let tmp = TempDir::new("ecpa-web-ratelimit-test");
     let bootstrap =

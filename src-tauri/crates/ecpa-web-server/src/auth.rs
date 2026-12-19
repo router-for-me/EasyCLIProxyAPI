@@ -262,23 +262,30 @@ impl AuthManager {
         if !self.is_trusted_proxy(normalized_peer) {
             return normalized_peer.to_string();
         }
-        if let Some(raw_xff) = header_trimmed(headers, "x-forwarded-for") {
-            let mut last_valid = None;
+        let mut last_valid = None;
+        for value in headers.get_all("x-forwarded-for").iter().rev() {
+            let Ok(raw_xff) = value.to_str() else {
+                continue;
+            };
             for part in raw_xff.rsplit(',') {
-                let Ok(parsed) = part.trim().trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>() else { continue; };
-                let ip = normalize_ip(parsed);
+                let Some(ip) = parse_forwarded_ip(part) else {
+                    continue;
+                };
                 last_valid = Some(ip);
                 if !self.is_trusted_proxy(ip) {
                     return ip.to_string();
                 }
             }
-            if let Some(ip) = last_valid {
-                return ip.to_string();
-            }
         }
-        header_trimmed(headers, "x-real-ip")
-            .and_then(|s| s.parse::<IpAddr>().ok())
-            .map(normalize_ip)
+        if let Some(ip) = last_valid {
+            return ip.to_string();
+        }
+        headers
+            .get_all("x-real-ip")
+            .iter()
+            .rev()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(parse_forwarded_ip)
             .unwrap_or(normalized_peer)
             .to_string()
     }
@@ -568,6 +575,14 @@ fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32]
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | (x ^ y)) == 0
+}
+
+fn parse_forwarded_ip(raw: &str) -> Option<IpAddr> {
+    raw.trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<IpAddr>()
+        .ok()
+        .map(normalize_ip)
 }
 
 #[cfg(test)]
