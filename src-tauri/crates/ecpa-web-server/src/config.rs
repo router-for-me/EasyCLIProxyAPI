@@ -59,16 +59,29 @@ impl IpCidr {
             }
             IpAddr::V6(v6) => {
                 let prefix = parse_cidr_prefix(prefix_opt, 128, "IPv6", trimmed)?;
+                if let (Some(v4), Some(v4_prefix)) = (v6.to_ipv4_mapped(), prefix.checked_sub(96)) {
+                    return Ok(Self::V4 {
+                        network: u32::from(v4) & (cidr_mask(v4_prefix, 32) as u32),
+                        prefix: v4_prefix,
+                    });
+                }
                 Ok(Self::V6 { network: u128::from(v6) & cidr_mask(prefix, 128), prefix })
             }
         }
     }
 
     pub fn contains(self, ip: IpAddr) -> bool {
-        match (self, normalize_ip(ip)) {
-            (Self::V4 { network, prefix }, IpAddr::V4(v4)) => (u32::from(v4) & (cidr_mask(prefix, 32) as u32)) == network,
-            (Self::V6 { network, prefix }, IpAddr::V6(v6)) => (u128::from(v6) & cidr_mask(prefix, 128)) == network,
-            _ => false,
+        match (self, ip) {
+            (Self::V4 { network, prefix }, IpAddr::V4(v4)) => {
+                (u32::from(v4) & (cidr_mask(prefix, 32) as u32)) == network
+            }
+            (Self::V4 { network, prefix }, IpAddr::V6(v6)) => v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| (u32::from(v4) & (cidr_mask(prefix, 32) as u32)) == network),
+            (Self::V6 { network, prefix }, IpAddr::V6(v6)) => {
+                (u128::from(v6) & cidr_mask(prefix, 128)) == network
+            }
+            (Self::V6 { .. }, IpAddr::V4(_)) => false,
         }
     }
 }
@@ -367,6 +380,24 @@ mod tests {
             assert_eq!(cidrs.iter().any(|c| c.contains(ip.parse().unwrap())), expected, "ip={ip}");
         }
         assert!(parse_cidr_list("127.0.0.1/33").is_err() && parse_cidr_list("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn parses_and_matches_ipv4_mapped_ipv6_cidrs() {
+        let host = IpCidr::parse("::ffff:127.0.0.1").unwrap();
+        assert!(host.contains("127.0.0.1".parse().unwrap()));
+        assert!(host.contains("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!host.contains("127.0.0.2".parse().unwrap()));
+
+        let subnet = IpCidr::parse("::ffff:10.0.0.0/104").unwrap();
+        assert!(subnet.contains("10.1.2.3".parse().unwrap()));
+        assert!(subnet.contains("::ffff:10.1.2.3".parse().unwrap()));
+        assert!(!subnet.contains("11.0.0.1".parse().unwrap()));
+
+        let all_v6 = IpCidr::parse("::/0").unwrap();
+        assert!(all_v6.contains("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(all_v6.contains("2001:db8::1".parse().unwrap()));
+        assert!(!all_v6.contains("127.0.0.1".parse().unwrap()));
     }
 
     #[test]
