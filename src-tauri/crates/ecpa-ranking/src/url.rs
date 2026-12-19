@@ -92,13 +92,37 @@ pub(crate) fn origin_of(raw: &str) -> Result<String, RankingError> {
 
 pub(crate) fn validate_authorize_url(service_url: &str, authorize_url: &str) -> Result<(), RankingError> {
     let base = validate_and_normalize_service_url(service_url)?;
-    if authorize_url.chars().any(|c| c.is_whitespace() || c == '\\' || (c as u32) < 0x20) {
+    if authorize_url.chars().any(|c| c.is_whitespace() || c == '\\' || (c as u32) < 0x20 || (c as u32) == 0x7f) {
         return Err(RankingError::protocol("invalid authorize_url returned by ranking service"));
+    }
+    let parsed = Url::parse(authorize_url)
+        .map_err(|_| RankingError::protocol("invalid authorize_url returned by ranking service"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(RankingError::protocol("authorize_url must not contain userinfo"));
     }
     if origin_of(&base)? != origin_of(authorize_url)? {
         return Err(RankingError::protocol("authorize_url origin does not match configured ranking service"));
     }
     Ok(())
+}
+
+pub(crate) fn filter_allowed_https_addrs(addrs: impl IntoIterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, RankingError> {
+    let mut saw_any = false;
+    let mut allowed = Vec::new();
+    for addr in addrs {
+        saw_any = true;
+        if !is_blocked_ip(addr.ip()) {
+            allowed.push(addr);
+        }
+    }
+    if allowed.is_empty() {
+        return Err(if saw_any {
+            RankingError::invalid_service_url("target IP range is not allowed")
+        } else {
+            RankingError::invalid_service_url("HTTPS host did not resolve to an allowed address")
+        });
+    }
+    Ok(allowed)
 }
 
 pub(crate) fn join_endpoint(service_url: &str, suffix: &str) -> String {
@@ -180,10 +204,12 @@ pub(crate) async fn build_scoped_http_client(
     } else {
         builder = builder.no_proxy();
         if parse_host_ip(&host).is_none() {
-            if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port))).await {
-                let allowed: Vec<SocketAddr> = addrs.filter(|a| !is_blocked_ip(a.ip())).collect();
-                if !allowed.is_empty() { builder = builder.resolve_to_addrs(&host, &allowed); }
-            }
+            let addrs = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port)))
+                .await
+                .map_err(|_| RankingError::request_failed("HTTPS host resolution timed out"))?
+                .map_err(|e| RankingError::request_failed(redact_text(&format!("HTTPS host resolution failed: {e}"), &[])))?;
+            let allowed = filter_allowed_https_addrs(addrs)?;
+            builder = builder.resolve_to_addrs(&host, &allowed);
         }
     }
 
