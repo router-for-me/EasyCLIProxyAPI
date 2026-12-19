@@ -47,14 +47,30 @@ impl AccountVault {
     }
 
     pub(crate) fn root_dir(&self) -> &Path { &self.root }
-    pub(crate) fn snapshots_dir(&self, platform: SwitchPlatformId, id: &str) -> PathBuf {
-        self.root.join("snapshots").join(platform.as_str()).join(id)
+    fn validate_vault_id(id: &str) -> Result<&str, String> {
+        let valid = !id.is_empty()
+            && id.len() <= 128
+            && id != "."
+            && id != ".."
+            && !id.starts_with('.')
+            && !id.ends_with('.')
+            && !id.contains("..")
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !valid {
+            return Err(format!("Invalid account vault ID: {id:?}"));
+        }
+        Ok(id)
+    }
+    pub(crate) fn snapshots_dir(&self, platform: SwitchPlatformId, id: &str) -> Result<PathBuf, String> {
+        let id = Self::validate_vault_id(id)?;
+        Ok(self.root.join("snapshots").join(platform.as_str()).join(id))
     }
     fn account_dir(&self, platform: SwitchPlatformId) -> PathBuf {
         self.root.join("accounts").join(platform.as_str())
     }
-    fn account_file_path(&self, platform: SwitchPlatformId, id: &str) -> PathBuf {
-        self.account_dir(platform).join(format!("{id}.enc"))
+    fn account_file_path(&self, platform: SwitchPlatformId, id: &str) -> Result<PathBuf, String> {
+        let id = Self::validate_vault_id(id)?;
+        Ok(self.account_dir(platform).join(format!("{id}.enc")))
     }
     fn load_key(&self) -> Result<[u8; 32], String> {
         if let Some(&key) = self.key.get() { return Ok(key); }
@@ -118,7 +134,8 @@ impl AccountVault {
             .map_err(|e| format!("Failed to serialize account record: {e}"))?;
         let aad = format!("{}:{}", record.platform.as_str(), record.id);
         let envelope = encrypt_envelope(key, &json, Some(aad.as_bytes()))?;
-        write_atomic_secure_with_sync(&self.account_file_path(record.platform, &record.id), envelope.as_bytes(), sync)
+        let path = self.account_file_path(record.platform, &record.id)?;
+        write_atomic_secure_with_sync(&path, envelope.as_bytes(), sync)
     }
 
     fn read_record_file(&self, key: &[u8; 32], platform: SwitchPlatformId, path: &Path) -> Result<AccountRecord, String> {
@@ -132,7 +149,7 @@ impl AccountVault {
     }
 
     pub(crate) fn load_record(&self, platform: SwitchPlatformId, account_id: &str) -> Result<Option<AccountRecord>, String> {
-        let path = self.account_file_path(platform, account_id);
+        let path = self.account_file_path(platform, account_id)?;
         if !path.is_file() { return Ok(None); }
         let key = self.load_key()?;
         self.read_record_file(&key, platform, &path).map(Some)
@@ -322,14 +339,16 @@ impl AccountVault {
 
     pub(crate) fn delete_accounts(&self, platform: SwitchPlatformId, account_ids: &[String]) -> Result<usize, String> {
         let _guard = VAULT_LOCK.lock().map_err(|_| "Account vault lock poisoned")?;
+        let targets: Vec<(PathBuf, PathBuf)> = account_ids
+            .iter()
+            .map(|id| Ok((self.account_file_path(platform, id)?, self.snapshots_dir(platform, id)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         let mut deleted = 0usize;
-        for id in account_ids {
-            let path = self.account_file_path(platform, id);
+        for (path, snap_dir) in targets {
             if path.is_file() {
                 fs::remove_file(&path).map_err(|e| format!("Failed to delete account file {}: {e}", path.display()))?;
                 deleted += 1;
             }
-            let snap_dir = self.snapshots_dir(platform, id);
             if snap_dir.is_dir() { let _ = fs::remove_dir_all(&snap_dir); }
         }
         let _ = self.clear_active_account_if_matches(platform, account_ids);

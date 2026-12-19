@@ -68,7 +68,7 @@ pub(crate) fn capture_local_snapshot(home: &Path, vault: &AccountVault) -> Resul
     }
     let mut record = read_local_preview(home)?.ok_or("No active Claude Desktop login session found to capture")?;
     let snapshot_id = record.id.clone();
-    let snap_dir = vault.snapshots_dir(SwitchPlatformId::ClaudeDesktop, &snapshot_id);
+    let snap_dir = vault.snapshots_dir(SwitchPlatformId::ClaudeDesktop, &snapshot_id)?;
     if snap_dir.exists() { let _ = fs::remove_dir_all(&snap_dir); }
     fs::create_dir_all(&snap_dir).map_err(|e| format!("Failed to create snapshot directory: {e}"))?;
     for item in SNAPSHOT_ITEMS {
@@ -120,5 +120,6 @@ pub(crate) fn apply_snapshot_to_dir(target_dir: &Path, snap_dir: &Path) -> Resul
 
 pub(crate) fn apply_account(home: &Path, vault: &AccountVault, record: &AccountRecord) -> Result<(), String> {
     let snap_id = record.credentials.snapshot_id.as_deref().unwrap_or(record.id.as_str());
-    apply_snapshot_to_dir(&claude_desktop_dir(home), &vault.snapshots_dir(SwitchPlatformId::ClaudeDesktop, snap_id))
+    let snap_dir = vault.snapshots_dir(SwitchPlatformId::ClaudeDesktop, snap_id)?;
+    apply_snapshot_to_dir(&claude_desktop_dir(home), &snap_dir)
 }
