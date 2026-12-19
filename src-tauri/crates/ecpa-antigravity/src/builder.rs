@@ -410,6 +410,8 @@ fn extract_zip_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), String
     let mut copy_buf = vec![0u8; asar::IO_BUF_SIZE];
     #[cfg(unix)]
     let mut pending_symlinks = Vec::new();
+    #[cfg(unix)]
+    let mut pending_symlink_map: HashMap<PathBuf, String> = HashMap::new();
 
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).ctx(&format!("Failed to read ZIP entry #{i}"))?;
@@ -420,11 +422,26 @@ fn extract_zip_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), String
         #[cfg(unix)]
         if entry.is_symlink() {
             let mut link_target = String::new();
-            entry.read_to_string(&mut link_target).path_ctx("read symlink target", &target)?;
-            if !symlink_target_stays_inside(enclosed.parent().unwrap_or(Path::new("")), &link_target) {
+            entry
+                .by_ref()
+                .take(MAX_SYMLINK_TARGET_BYTES + 1)
+                .read_to_string(&mut link_target)
+                .path_ctx("read symlink target", &target)?;
+            if link_target.len() as u64 > MAX_SYMLINK_TARGET_BYTES
+                || !symlink_target_stays_inside(enclosed.parent().unwrap_or(Path::new("")), &link_target)
+            {
                 return Err(format!("Electron archive contains a symlink escaping the extract directory: {:?}", entry.name()));
             }
-            pending_symlinks.push((target, link_target));
+            if pending_symlink_map
+                .insert(enclosed.clone(), link_target.clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "Electron archive contains a duplicate symlink entry: {:?}",
+                    entry.name()
+                ));
+            }
+            pending_symlinks.push((enclosed, target, link_target));
             continue;
         }
         let mut out = File::create(&target).path_ctx("create extracted file", &target)?;
@@ -436,14 +453,107 @@ fn extract_zip_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), String
         }
     }
     #[cfg(unix)]
-    for (target, link_target) in pending_symlinks {
-        symlink(&link_target, &target).path_ctx("create extracted symlink", &target)?;
+    {
+        for (enclosed, _, link_target) in &pending_symlinks {
+            if !symlink_chain_stays_inside(
+                enclosed.parent().unwrap_or(Path::new("")),
+                link_target,
+                &pending_symlink_map,
+                &canonical_dest,
+            ) {
+                return Err(format!(
+                    "Electron archive contains a symlink escaping the extract directory: {:?}",
+                    enclosed
+                ));
+            }
+        }
+        for (_, target, link_target) in pending_symlinks {
+            symlink(&link_target, &target).path_ctx("create extracted symlink", &target)?;
+        }
     }
     Ok(())
 }
 
 #[cfg(unix)]
+const MAX_SYMLINK_TARGET_BYTES: u64 = 4096;
+#[cfg(unix)]
+const MAX_SYMLINK_EXPANSIONS: usize = 40;
+
+#[cfg(unix)]
+fn push_relative_components(
+    queue: &mut std::collections::VecDeque<std::ffi::OsString>,
+    path: &Path,
+) -> bool {
+    let mut parts = Vec::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::Normal(part) => parts.push(part.to_os_string()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => parts.push(std::ffi::OsString::from("..")),
+            _ => return false,
+        }
+    }
+    for part in parts.into_iter().rev() {
+        queue.push_front(part);
+    }
+    true
+}
+
+#[cfg(unix)]
+fn symlink_chain_stays_inside(
+    link_dir: &Path,
+    link_target: &str,
+    pending_symlinks: &HashMap<PathBuf, String>,
+    canonical_dest: &Path,
+) -> bool {
+    if link_target.is_empty() || link_target.contains('\0') {
+        return false;
+    }
+    let mut queue = std::collections::VecDeque::new();
+    if !push_relative_components(&mut queue, Path::new(link_target))
+        || !push_relative_components(&mut queue, link_dir)
+    {
+        return false;
+    }
+    let mut stack: Vec<std::ffi::OsString> = Vec::new();
+    let mut expansions = 0usize;
+    while let Some(part) = queue.pop_front() {
+        if part == ".." {
+            if stack.pop().is_none() {
+                return false;
+            }
+            continue;
+        }
+        stack.push(part);
+        let rel: PathBuf = stack.iter().collect();
+        let next_target = if let Some(target) = pending_symlinks.get(&rel) {
+            Some(PathBuf::from(target))
+        } else {
+            let disk_path = canonical_dest.join(&rel);
+            fs::symlink_metadata(&disk_path)
+                .ok()
+                .filter(|m| m.file_type().is_symlink())
+                .and_then(|_| fs::read_link(&disk_path).ok())
+        };
+        if let Some(target) = next_target {
+            expansions += 1;
+            if expansions > MAX_SYMLINK_EXPANSIONS {
+                return false;
+            }
+            stack.pop();
+            if target.as_os_str().is_empty() || !push_relative_components(&mut queue, &target) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
 fn symlink_target_stays_inside(link_dir: &Path, link_target: &str) -> bool {
+    if link_target.is_empty() || link_target.contains('\0') {
+        return false;
+    }
     let mut depth = link_dir.components().filter(|c| matches!(c, std::path::Component::Normal(_))).count();
     for c in Path::new(link_target).components() {
         match c {

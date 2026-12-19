@@ -163,6 +163,85 @@ fn zip_extraction_restores_symlinks_and_rejects_escaping_targets() {
     assert!(extract_zip_safely(&chained, &root.join("chained")).is_err());
     assert!(!root.join("sibling/outside/escaped.txt").exists());
 
+    // Chained symlinks without any colliding file entry must also be rejected
+    // regardless of archive entry order, and must not leave escaping links on disk.
+    for (name, reverse_order) in [("chained-only-fwd", false), ("chained-only-rev", true)] {
+        let archive = root.join(format!("{name}.zip"));
+        {
+            let file = File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            if reverse_order {
+                zip.add_symlink(
+                    "Electron.app/Contents/dir/through",
+                    "up/../../sibling/outside",
+                    opts,
+                )
+                .unwrap();
+                zip.add_symlink("Electron.app/Contents/dir/up", "../..", opts)
+                    .unwrap();
+            } else {
+                zip.add_symlink("Electron.app/Contents/dir/up", "../..", opts)
+                    .unwrap();
+                zip.add_symlink(
+                    "Electron.app/Contents/dir/through",
+                    "up/../../sibling/outside",
+                    opts,
+                )
+                .unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let dest = root.join(name);
+        assert!(extract_zip_safely(&archive, &dest).is_err(), "{name}");
+        assert!(
+            fs::symlink_metadata(dest.join("Electron.app/Contents/dir/through")).is_err(),
+            "{name} should not materialize escaping symlink"
+        );
+    }
+
+    // Symlink loops must be rejected instead of looping forever.
+    let loop_archive = root.join("loop.zip");
+    {
+        let file = File::create(&loop_archive).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.add_symlink("Electron.app/Contents/dir/a", "b", opts)
+            .unwrap();
+        zip.add_symlink("Electron.app/Contents/dir/b", "a", opts)
+            .unwrap();
+        zip.finish().unwrap();
+    }
+    assert!(extract_zip_safely(&loop_archive, &root.join("loop")).is_err());
+
+    // Legitimate in-root chained framework symlinks (standard macOS Electron layout) remain allowed.
+    let valid_chained = root.join("valid-chained.zip");
+    {
+        let file = File::create(&valid_chained).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        zip.add_symlink(
+            "Electron.app/Contents/Frameworks/Dummy.framework/Versions/Current",
+            "A",
+            opts,
+        )
+        .unwrap();
+        zip.add_symlink(
+            "Electron.app/Contents/Frameworks/Dummy.framework/Dummy",
+            "Versions/Current/Dummy",
+            opts,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+    }
+    let valid_dest = root.join("valid-chained");
+    extract_zip_safely(&valid_chained, &valid_dest).unwrap();
+    assert_eq!(
+        fs::read_link(valid_dest.join("Electron.app/Contents/Frameworks/Dummy.framework/Dummy"))
+            .unwrap(),
+        Path::new("Versions/Current/Dummy")
+    );
+
     let _ = fs::remove_dir_all(&root);
 }
 
