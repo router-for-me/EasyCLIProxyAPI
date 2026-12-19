@@ -46,7 +46,7 @@ const pluginEntries: Record<string, unknown>[] = [
   },
   { id: 'dormant', path: '/plugins/dormant.dll', configured: true, registered: true,
     supports_oauth: true, oauth_provider: 'dormant-sso',
-    metadata: { name: 'Dormant provider', version: '1.0.0' }, menus: [], config_fields: [],
+    metadata: { name: params.get('dormantName') ?? 'Dormant provider', version: '1.0.0' }, menus: [], config_fields: [],
   },
   { id: 'kiro', path: '', configured: true, registered: false,
     supports_oauth: false, metadata: null, menus: [], config_fields: [],

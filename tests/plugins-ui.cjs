@@ -33,6 +33,29 @@ const fs = require('node:fs');
     const installs = () => page.evaluate(() => window.pluginsFixture.installs);
     const noOverflow = async () => assert.equal(await page.evaluate(() =>
       document.documentElement.scrollWidth <= innerWidth + 1), true, 'Plugin page must fit the viewport');
+    // Exercise the real uninstall confirmation with long display names, including an unbroken token.
+    for (const name of ['Accio (阿里) OAuth · 中国版/国际版', 'provider'.repeat(16)]) {
+      await open('dormantName=' + encodeURIComponent(name));
+      await card(name).getByRole('button', { name: 'Uninstall ' + name, exact: true }).click();
+      const confirmation = page.getByRole('alertdialog');
+      await confirmation.waitFor();
+      for (const width of [375, 1280]) {
+        await page.setViewportSize({ width, height: 800 });
+        const fits = await confirmation.evaluate(el => {
+          const title = el.querySelector('h2');
+          const close = el.querySelector('.config-dialog-heading button');
+          const bounds = el.getBoundingClientRect();
+          return el.scrollWidth <= el.clientWidth + 1 && title.scrollWidth <= title.clientWidth + 1 &&
+            title.scrollHeight <= title.clientHeight + 1 && bounds.left >= 0 && bounds.right <= innerWidth + 1 &&
+            title.getBoundingClientRect().right <= close.getBoundingClientRect().left + 1 &&
+            close.getBoundingClientRect().right <= bounds.right;
+        });
+        assert.ok(fits, 'Uninstall title and close button should fit at ' + width + 'px: ' + name);
+        assert.ok((await confirmation.getByRole('heading').innerText()).includes(name));
+      }
+      await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    }
+
     await open();
     await card('Sample provider').getByRole('button', { name: 'Configure', exact: true }).waitFor();
     assert.equal(await page.locator('.plugin-card').count(), 4);
