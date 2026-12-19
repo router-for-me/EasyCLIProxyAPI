@@ -441,8 +441,11 @@ async fn handle_static_asset(State(state): State<AppState>, req: Request) -> Res
 }
 
 async fn serve_from_disk(root: &Path, rel_path: &str) -> Response {
+    let Ok(canonical_root) = tokio::fs::canonicalize(root).await else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
     let safe_join = |candidate: &str| -> Option<PathBuf> {
-        let mut out = root.to_path_buf();
+        let mut out = canonical_root.clone();
         for component in Path::new(candidate).components() {
             match component {
                 std::path::Component::Normal(part) => out.push(part),
@@ -451,12 +454,25 @@ async fn serve_from_disk(root: &Path, rel_path: &str) -> Response {
         }
         Some(out)
     };
-    for candidate in [Some(rel_path), (!rel_path.contains('.')).then_some("index.html")].into_iter().flatten() {
-        if let Some(path) = safe_join(candidate) {
-            if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
-                if let Ok(bytes) = tokio::fs::read(&path).await {
-                    return build_asset_response(candidate, Body::from(bytes));
-                }
+    for candidate in [Some(rel_path), (!rel_path.contains('.')).then_some("index.html")]
+        .into_iter()
+        .flatten()
+    {
+        let Some(path) = safe_join(candidate) else {
+            continue;
+        };
+        let Ok(canonical_path) = tokio::fs::canonicalize(&path).await else {
+            continue;
+        };
+        if !canonical_path.starts_with(&canonical_root) {
+            return (StatusCode::NOT_FOUND, "Not found").into_response();
+        }
+        if tokio::fs::metadata(&canonical_path)
+            .await
+            .is_ok_and(|m| m.is_file())
+        {
+            if let Ok(bytes) = tokio::fs::read(&canonical_path).await {
+                return build_asset_response(candidate, Body::from(bytes));
             }
         }
     }

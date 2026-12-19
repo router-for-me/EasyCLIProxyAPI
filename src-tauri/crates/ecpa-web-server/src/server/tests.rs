@@ -711,6 +711,51 @@ async fn static_favicon_and_icon_assets_are_served_without_auth() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn static_dir_rejects_symlinks_escaping_root_while_serving_in_root_files() {
+    let static_root = TempDir::new("ecpa-web-static-root");
+    let outside_dir = TempDir::new("ecpa-web-static-outside");
+    let assets_dir = static_root.0.join("assets");
+    fs::create_dir_all(&assets_dir).unwrap();
+    fs::write(static_root.0.join("index.html"), "<html>ok</html>").unwrap();
+    fs::write(assets_dir.join("app.js"), "console.log('ok');").unwrap();
+    fs::write(outside_dir.0.join("secret.txt"), "top-secret").unwrap();
+
+    std::os::unix::fs::symlink(
+        outside_dir.0.join("secret.txt"),
+        static_root.0.join("escape.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        outside_dir.0.join("secret.txt"),
+        static_root.0.join("escape-no-ext"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside_dir.0, static_root.0.join("linked-dir")).unwrap();
+    std::os::unix::fs::symlink(assets_dir.join("app.js"), static_root.0.join("alias.js")).unwrap();
+
+    let (mut state, _dir) = test_state();
+    state.static_dir = Some(static_root.0.clone());
+    let router = build_router(state);
+
+    let ok_asset = send(&router, Method::GET, "/assets/app.js", &[], Body::empty()).await;
+    assert_eq!(ok_asset.status(), StatusCode::OK);
+    let ok_alias = send(&router, Method::GET, "/alias.js", &[], Body::empty()).await;
+    assert_eq!(ok_alias.status(), StatusCode::OK);
+    let ok_spa = send(&router, Method::GET, "/dashboard", &[], Body::empty()).await;
+    assert_eq!(ok_spa.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(ok_spa.into_body(), 1024).await.unwrap(),
+        Bytes::from_static(b"<html>ok</html>")
+    );
+
+    for escaping_uri in ["/escape.txt", "/escape-no-ext", "/linked-dir/secret.txt"] {
+        let resp = send(&router, Method::GET, escaping_uri, &[], Body::empty()).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={escaping_uri}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "microbenchmark for before/after auth p99 tail, PBKDF2, static asset, and proxy latency"]
 async fn bench_web_auth_and_proxy() {
