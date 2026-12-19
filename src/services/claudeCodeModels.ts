@@ -15,10 +15,12 @@ export function claudeCodeRole(value: string): ClaudeCodeRole | null {
   return claudeCodeRoles.find(role => role === base) ?? null;
 }
 
+const hasExtendedSuffix = (value: string | undefined) => Boolean(value) && /\[1m\]$/i.test(value!.trim());
+
 export function claudeCodeModelPreview(value: string, routes: ClaudeCodeRoutes) {
   const role = claudeCodeRole(value);
   const base = role ? claudeCodeModelBase(routes[role]) : claudeCodeModelBase(value);
-  const context1m = /\[1m\]$/i.test(value.trim()) || Boolean(role && routes[`${role}1m`]);
+  const context1m = hasExtendedSuffix(value) || Boolean(role && (routes[`${role}1m`] || hasExtendedSuffix(routes[role])));
   return { role, model: base ? base + (context1m ? '[1m]' : '') : '', context1m };
 }
 
@@ -34,8 +36,6 @@ type ClaudeCodeContextSource = Partial<ClaudeCodeRoutes> & {
   startupModel?: string;
   subagentModel?: string;
 };
-
-const hasExtendedSuffix = (value: string | undefined) => Boolean(value) && /\[1m\]$/i.test(value!.trim());
 
 export function claudeCodeUsesExtendedContext(routes: ClaudeCodeContextSource): boolean {
   return Boolean(routes.opus1m || routes.sonnet1m || routes.haiku1m || routes.fable1m)
