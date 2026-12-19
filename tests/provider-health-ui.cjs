@@ -152,6 +152,7 @@ const path = require('node:path');
     assert.equal(await health.locator('.provider-health-pill.checking').count(), 4);
     await health.locator('select').selectOption('1');
     await page.waitForFunction(() => window.discovery.length === 2 && window.cancelledGroup === window.probes[0].probeGroup);
+    await health.locator('.provider-health-pill.checking').first().waitFor({ state: 'detached' });
     await page.evaluate(() => window.discovery[0]({ status_code: 401, body: 'stale discovery' }));
     assert.equal(await page.evaluate(() => window.discovery.length), 2, 'A stale key must not start another discovery request');
     assert.equal(await health.locator('.provider-health-pill.checking').count(), 0);
@@ -187,6 +188,65 @@ const path = require('node:path');
     assert.equal(await all.isEnabled(), true, 'A timeout must allow another check');
     await page.keyboard.press('Escape');
     await health.waitFor({ state: 'detached' });
+    // A completed Gemini run must remain dismissible even if a host consumes delegated clicks.
+    await page.evaluate(() => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const models = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemma-4-26b-a4b-it', 'gemma-4-31b-it'];
+      window.__TAURI_INTERNALS__.invoke = async (command, args, options) => {
+        if (command === 'management_request' && args.request.path === '/config/api-keys/gemini') {
+          return [{ keys: [{ 'api-key': 'mock-key' }], models: models.map(name => ({ name })) }];
+        }
+        if (command === 'management_request' && args.request.path === '/requests/api-call') {
+          return { status_code: 200, body: { models: models.map(name => ({ name: 'models/' + name })) } };
+        }
+        if (command === 'provider_health_probe') {
+          if (args.request.model === models[3]) throw new Error('Upstream returned HTTP 503: unavailable');
+          if (args.request.model === models[4]) throw new Error('Request timed out');
+          return { firstTokenLatencyMs: 576, responseLatencyMs: 600 };
+        }
+        return invoke(command, args, options);
+      };
+    });
+    await page.locator('.provider-category-panel button').filter({ hasText: 'Gemini' }).first().click();
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    for (const close of ['footer', 'header', 'escape', 'backdrop', 'keyboard', 'blocked-footer', 'blocked-header']) {
+      const opener = page.locator('.provider-health-button');
+      // WebKit does not focus buttons on mouse click. Test focus restoration
+      // from a keyboard opening with an explicit focus target.
+      if (close === 'keyboard') await opener.press('Enter');
+      else await opener.click();
+      await health.locator('.provider-health-overview small').waitFor({ state: 'detached' });
+      await all.click();
+      await health.locator('.provider-health-pill.error').nth(1).waitFor();
+      assert.equal(await rows.count(), 5);
+      assert.equal(await health.locator('.provider-health-pill.success').count(), 3);
+      if (close === 'footer') {
+        await health.locator('.provider-health-actions .secondary-button').hover();
+        await page.mouse.down();
+        await search.hover();
+        await page.mouse.up();
+        assert.equal(await health.isVisible(), true, 'Dragging off the button must not close the dialog');
+      }
+      if (close.startsWith('blocked')) {
+        await page.evaluate(() => {
+          window.blockedClose = false;
+          document.addEventListener('click', e => {
+            window.blockedClose = true;
+            e.preventDefault();
+            e.stopPropagation();
+          }, { capture: true, once: true });
+        });
+      }
+      if (close === 'escape') await page.keyboard.press('Escape');
+      else if (close === 'keyboard') await health.locator('.provider-health-actions .secondary-button').press('Enter');
+      else if (close === 'backdrop') await page.mouse.click(4, 4);
+      else await health.locator(close.endsWith('footer') ? '.provider-health-actions .secondary-button' : '.model-discovery-header button').click();
+      await health.waitFor({ state: 'detached', timeout: 2000 });
+      if (close.startsWith('blocked')) assert.equal(await page.evaluate(() => window.blockedClose), true);
+      assert.equal(await page.locator('.model-discovery-backdrop').count(), 0);
+      await page.waitForFunction(() => document.body.style.overflow === '');
+      if (close === 'keyboard') assert.equal(await opener.evaluate(button => document.activeElement === button), true);
+    }
     assert.deepEqual(errors, []);
     console.log('PASS: Gemini batch, OpenAI key changes, slow discovery, timeouts, retry, close and cancellation.');
   } finally {

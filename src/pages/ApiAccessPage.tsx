@@ -1106,11 +1106,34 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
       }
     }
   };
+  // A WebView can consume click before it reaches the portal. Accept a completed
+  // primary press on the same button, keeping click for keyboard and assistive input.
+  const closePress = useRef<{ button: HTMLButtonElement; id: number } | null>(null);
+  const cancelClosePress = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (closePress.current?.id === event.pointerId) closePress.current = null;
+  };
+  const closeButtonEvents = {
+    onPointerDownCapture(event: React.PointerEvent<HTMLButtonElement>) {
+      if (event.isPrimary && event.button === 0) closePress.current = { button: event.currentTarget, id: event.pointerId };
+    },
+    onPointerCancelCapture: cancelClosePress,
+    onPointerLeave: cancelClosePress,
+    onPointerUpCapture(event: React.PointerEvent<HTMLButtonElement>) {
+      const press = closePress.current;
+      if (!press || press.id !== event.pointerId) return;
+      closePress.current = null;
+      if (event.button !== 0 || press.button !== event.currentTarget ||
+          !press.button.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+      // Let click run first so the release cannot activate the page underneath.
+      window.setTimeout(() => { if (press.button.isConnected) onClose(); }, 0);
+    },
+    onClickCapture: onClose,
+  };
   return (
     <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">
         <div><h2 id="provider-health-title">{t('apiAccess.health.title')}</h2><span>{t('apiAccess.health.description', { provider: row.remark || row.name })}</span></div>
-        <button type="button" className="icon-button quiet" onClickCapture={onClose} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
+        <button type="button" className="icon-button quiet" {...closeButtonEvents} title={t('common.close')} aria-label={t('common.close')}><X size={18} aria-hidden="true" /></button>
       </div>
       {groupKeys.length ? (
         <label className="provider-health-key-selector">
@@ -1147,7 +1170,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
         })}
       </div>
       <div className="model-discovery-actions provider-health-actions">
-        <button type="button" className="secondary-button compact-button" onClickCapture={onClose}>{t('common.close')}</button>
+        <button type="button" className="secondary-button compact-button" {...closeButtonEvents}>{t('common.close')}</button>
         <button type="button" className="primary-button compact-button" onClickCapture={() => void checkAllModels()} disabled={checkingAll || !models.length || summary.checking}>
           {checkingAll ? t('apiAccess.health.checkingProgress', { checked: summary.checked, total: models.length }) : t('apiAccess.health.checkAll')}
         </button>
