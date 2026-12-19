@@ -5,7 +5,7 @@
 use ecpa_core::{core_config::CoreAntigravityPromptRules, CoreConfigMeta};
 use regex::{Regex, RegexBuilder};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -67,9 +67,12 @@ impl CompiledPromptRules {
             .map(|(t, r)| (t.trim().to_owned(), r.clone()))
             .collect();
         rep_list.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()));
-        if rules.replacements.len() > MAX_LITERAL_RULES {
+        if rep_list.len() > MAX_LITERAL_RULES {
             eprintln!("ACP Antigravity prompt rules exceed the {MAX_LITERAL_RULES}-literal replacement limit; trailing rules are ignored");
         }
+        rep_list.truncate(MAX_LITERAL_RULES);
+        let active_replacement_keys: HashSet<String> =
+            rep_list.iter().map(|(t, _)| t.to_lowercase()).collect();
 
         let mut words: Vec<_> = rules
             .sensitive_words
@@ -77,14 +80,13 @@ impl CompiledPromptRules {
             .map(|w| w.trim().to_owned())
             .filter(|w| {
                 (2..=MAX_PATTERN_CHARS).contains(&w.chars().count())
-                    && !rep_list.iter().any(|(t, _)| t.eq_ignore_ascii_case(w))
+                    && !active_replacement_keys.contains(&w.to_lowercase())
             })
             .collect();
         if words.len() > MAX_LITERAL_RULES {
             eprintln!("ACP Antigravity prompt rules exceed the {MAX_LITERAL_RULES}-word limit; trailing words are ignored");
         }
         words.truncate(MAX_LITERAL_RULES);
-        rep_list.truncate(MAX_LITERAL_RULES);
 
         let mut targets: Vec<&str> = rep_list
             .iter()
@@ -98,7 +100,7 @@ impl CompiledPromptRules {
         }).flatten();
         let mut replacements = HashMap::with_capacity(rep_list.len());
         for (target, rep) in rep_list {
-            replacements.entry(target.to_ascii_lowercase()).or_insert(rep);
+            replacements.entry(target.to_lowercase()).or_insert(rep);
         }
         Self { configured, patterns, literal_regex, replacements }
     }
@@ -145,7 +147,7 @@ impl CompiledPromptRules {
                     hits += 1;
                     let text = m.get(0).map_or("", |v| v.as_str());
                     self.replacements
-                        .get(&text.to_ascii_lowercase())
+                        .get(&text.to_lowercase())
                         .map_or_else(|| Cow::Owned(obfuscate_phrase(text)), |r| Cow::Borrowed(r.as_str()))
                 });
                 if hits > 0 {
@@ -276,5 +278,41 @@ mod tests {
             CompiledPromptRules::compile(&rules).apply("word boundaries"),
             ("word boundaries".into(), 0)
         );
+    }
+
+    #[test]
+    fn unicode_case_insensitive_replacements_apply_instead_of_obfuscating() {
+        let rules = CoreAntigravityPromptRules {
+            sensitive_words: vec!["café".into()],
+            replacements: BTreeMap::from([
+                ("Café".into(), "Bistro".into()),
+                ("Über".into(), "Super".into()),
+                ("Привет".into(), "Hello".into()),
+            ]),
+            patterns: Vec::new(),
+        };
+        let (rewritten, matches) =
+            CompiledPromptRules::compile(&rules).apply("CAFÉ and über and ПРИВЕТ");
+        assert_eq!(rewritten, "Bistro and Super and Hello");
+        assert_eq!(matches, 3);
+    }
+
+    #[test]
+    fn sensitive_word_survives_when_matching_replacement_is_truncated() {
+        let mut replacements = BTreeMap::new();
+        for i in 0..MAX_LITERAL_RULES {
+            replacements.insert(format!("long-replacement-rule-{i:03}"), "replaced".into());
+        }
+        // Shorter than the 128 long rules above, so it is dropped when rep_list is truncated.
+        replacements.insert("secret".into(), "redacted".into());
+
+        let rules = CoreAntigravityPromptRules {
+            sensitive_words: vec!["secret".into()],
+            replacements,
+            patterns: Vec::new(),
+        };
+        let (rewritten, matches) = CompiledPromptRules::compile(&rules).apply("keep secret safe");
+        assert_eq!(rewritten, "keep s\u{034f}ecret safe");
+        assert_eq!(matches, 1);
     }
 }
