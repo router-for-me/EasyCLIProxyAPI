@@ -380,4 +380,23 @@ fn cloud_refresh_unavailable_models_stale_revision_context_and_ordering() {
     restore.models.reverse();
     save_for_state(&fx.path, &rt, restore, &mut fx.state).unwrap();
     assert!(fx.decode().model_order.is_empty());
+
+    // Mixed-case slugs matching default order should not persist a custom model_order.
+    let mut mixed_fx = EditorFixture::new();
+    let mixed_rt = vec![runtime_model("Alpha-Model"), runtime_model("Beta-Model")];
+    let mixed_snap = mixed_fx.snapshot(&mixed_rt);
+    let unchanged = req_from(&mixed_snap, None);
+    let saved_unchanged = save_for_state(&mixed_fx.path, &mixed_rt, unchanged, &mut mixed_fx.state).unwrap();
+    assert!(mixed_fx.decode().model_order.is_empty());
+    assert_eq!(saved_unchanged.default_order, mixed_snap.default_order);
+
+    let mut reordered = req_from(&saved_unchanged, None);
+    reordered.models.reverse();
+    let saved_reordered = save_for_state(&mixed_fx.path, &mixed_rt, reordered, &mut mixed_fx.state).unwrap();
+    assert!(!mixed_fx.decode().model_order.is_empty());
+
+    let mut restored_mixed = req_from(&saved_reordered, None);
+    restored_mixed.models.reverse();
+    save_for_state(&mixed_fx.path, &mixed_rt, restored_mixed, &mut mixed_fx.state).unwrap();
+    assert!(mixed_fx.decode().model_order.is_empty());
 }
