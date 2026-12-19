@@ -4,7 +4,8 @@ import { SortableContext, useSortable, sortableKeyboardCoordinates, rectSortingS
 import { CSS } from '@dnd-kit/utilities';
 import { pluginText } from '../i18n/plugins';
 import { readPluginNavOrder, writePluginNavOrder, orderPluginNavEntries, mergePluginNavOrder } from '../services/pluginNavigation';
-import { AppWindow, ChevronRight, Lock, GripVertical } from 'lucide-react';
+import { ChevronRight, Lock, GripVertical } from 'lucide-react';
+import { PluginNavIcon } from './PluginNavIcon';
 import { useI18n } from '../i18n';
 import type { PluginNavEntry } from '../services/pluginNavigation';
 
@@ -36,7 +37,7 @@ function SortablePluginEntry({ entry, active, locked, sortable, onSelect }: {
     <button type="button" className={['nav-plugin-entry', isActive ? 'active' : '', locked ? 'locked' : ''].filter(Boolean).join(' ')}
       aria-current={isActive ? 'page' : undefined} data-plugin-route={entry.route} disabled={locked}
       title={locked ? t('app.nav.lockedHint') : entry.description} onClick={() => onSelect(entry.route)}>
-      <AppWindow size={16} strokeWidth={1.75} aria-hidden="true" /><span>{entry.label}</span>
+      <PluginNavIcon logo={entry.pluginLogo} size={16} /><span>{entry.label}</span>
       {locked ? <Lock size={12} strokeWidth={1.75} className="nav-lock-icon" aria-hidden="true" /> : null}
     </button>
     {sortable && !locked && <button ref={setActivatorNodeRef} type="button" className="nav-plugin-drag" {...attributes} {...listeners}

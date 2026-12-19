@@ -1,7 +1,9 @@
 import { buildPluginResourceRoute, type PluginResourceEntry } from './pluginResources';
 import { readJsonStorage, writeJsonStorage } from './storage';
 
-export type PluginNavEntry = Pick<PluginResourceEntry, 'pluginID' | 'menuIndex' | 'label' | 'description' | 'route'>;
+/** `pluginLogo` is optional because entries cached by older versions do not have it. */
+export type PluginNavEntry = Pick<PluginResourceEntry, 'pluginID' | 'menuIndex' | 'label' | 'description' | 'route'>
+  & Partial<Pick<PluginResourceEntry, 'pluginLogo'>>;
 export type PluginNavLayout = 'expanded' | 'collapsed';
 export type PluginNavOverride = { layout: PluginNavLayout; auto: PluginNavLayout; count: number };
 
@@ -12,8 +14,8 @@ const ROUTE_PREFIX = '/plugin-pages/';
 export const isPluginRoute = (value: string): boolean => value.startsWith(ROUTE_PREFIX);
 export const findPluginNavEntry = (entries: PluginNavEntry[], route: string): PluginNavEntry | undefined =>
   entries.find(e => e.route === route);
-export const toPluginNavEntry = ({ pluginID, menuIndex, label, description, route }: PluginResourceEntry): PluginNavEntry =>
-  ({ pluginID, menuIndex, label, description, route });
+export const toPluginNavEntry = ({ pluginID, menuIndex, label, description, route, pluginLogo }: PluginResourceEntry): PluginNavEntry =>
+  ({ pluginID, menuIndex, label, description, route, pluginLogo });
 
 export function readPluginNavOrder(): string[] {
   const value = readJsonStorage<unknown>(ORDER_KEY, []);
@@ -49,6 +51,7 @@ const isNavEntry = (v: unknown): v is PluginNavEntry => {
   const e = v as Record<string, unknown>;
   return typeof e.pluginID === 'string' && Number.isInteger(e.menuIndex)
     && typeof e.label === 'string' && typeof e.description === 'string'
+    && (e.pluginLogo === undefined || typeof e.pluginLogo === 'string')
     && e.route === buildPluginResourceRoute(e.pluginID, e.menuIndex as number);
 };
 

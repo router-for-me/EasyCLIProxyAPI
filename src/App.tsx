@@ -10,10 +10,10 @@ import { closePluginWebview } from './services/pluginWebview';
 import { WindowFrame } from './components/WindowFrame';
 import { GlobalNoticeViewport, MessageNotice, publishGlobalNotice } from './appNotice';
 import { ThemeSelector } from './components/ThemeSelector';
+import { PluginNavIcon } from './components/PluginNavIcon';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SyntheticEvent } from 'react';
 import {
   Activity,
-  AppWindow,
   ArrowLeftRight,
   Bot,
   Cable,
@@ -1187,7 +1187,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                   title={entryLocked ? t('app.nav.lockedHint') : entry.description}
                   onClick={() => select(entry.route as AppPageId)}
                 >
-                  <AppWindow size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <PluginNavIcon logo={entry.pluginLogo} size={15} />
                   <span>{entry.label}</span>
                   {entryLocked ? <Lock size={12} strokeWidth={1.75} className="nav-lock-icon" aria-hidden="true" /> : null}
                 </button>
