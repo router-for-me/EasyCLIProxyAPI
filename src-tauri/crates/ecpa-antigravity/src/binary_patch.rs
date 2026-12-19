@@ -104,6 +104,7 @@ pub(crate) struct Pe64Image {
     bytes: Vec<u8>,
     image_base: u64,
     size_of_headers: u32,
+    headers_end: usize,
     checksum_offset: usize,
     cert_dir_offset: Option<usize>,
     sections: Vec<PeSection>,
@@ -113,43 +114,71 @@ impl Pe64Image {
     pub(crate) fn parse(bytes: Vec<u8>) -> Result<Self, String> {
         if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" { return Err("Expected a PE32+ x86-64 language server".into()); }
         let pe = u32_le(&bytes, 0x3c) as usize;
-        if pe + 24 > bytes.len() || &bytes[pe..pe + 4] != b"PE\0\0" { return Err("Expected a PE32+ x86-64 language server".into()); }
-        let coff = &bytes[pe + 4..pe + 24];
-        let (machine, sec_count, opt_size, opt_off) = (u16_le(coff, 0), u16_le(coff, 2) as usize, u16_le(coff, 16) as usize, pe + 24);
-        if opt_size < 112 || opt_off + opt_size > bytes.len() { return Err("Truncated PE32+ optional header".into()); }
-        let opt = &bytes[opt_off..opt_off + opt_size];
+        let opt_off = pe.checked_add(24).filter(|&end| end <= bytes.len())
+            .ok_or_else(|| "Expected a PE32+ x86-64 language server".to_string())?;
+        if &bytes[pe..pe + 4] != b"PE\0\0" { return Err("Expected a PE32+ x86-64 language server".into()); }
+        let coff = &bytes[pe + 4..opt_off];
+        let (machine, sec_count, opt_size) = (u16_le(coff, 0), u16_le(coff, 2) as usize, u16_le(coff, 16) as usize);
+        let sec_table = opt_off.checked_add(opt_size).filter(|&end| opt_size >= 112 && end <= bytes.len())
+            .ok_or_else(|| "Truncated PE32+ optional header".to_string())?;
+        let opt = &bytes[opt_off..sec_table];
         if machine != 0x8664 || u16_le(opt, 0) != 0x20B { return Err("Expected a PE32+ x86-64 language server".into()); }
-        let sec_table = opt_off + opt_size;
-        if sec_table + sec_count * 40 > bytes.len() { return Err("Truncated PE section table".into()); }
+        let headers_end = sec_count
+            .checked_mul(40)
+            .and_then(|sz| sec_table.checked_add(sz))
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| "Truncated PE section table".to_string())?;
         let sections = (0..sec_count).map(|i| {
             let r = &bytes[sec_table + i * 40..sec_table + (i + 1) * 40];
             PeSection { vsz: u32_le(r, 8), va: u32_le(r, 12), raw_sz: u32_le(r, 16), raw_off: u32_le(r, 20) }
         }).collect();
         Ok(Self {
             image_base: u64_le(opt, 24),
-            size_of_headers: u32_le(opt, 60), checksum_offset: opt_off + 64,
+            size_of_headers: u32_le(opt, 60),
+            headers_end,
+            checksum_offset: opt_off + 64,
             cert_dir_offset: (opt_size >= 152 && u32_le(opt, 108) > 4).then_some(opt_off + 144),
             sections, bytes,
         })
     }
 
     fn rva_range(&self, rva: u32, size: usize) -> Result<Range<usize>, String> {
-        let off = if rva < self.size_of_headers { rva as usize } else {
+        let off = if rva < self.size_of_headers {
+            rva as usize
+        } else {
             let s = self.sections.iter().find(|s| rva >= s.va && rva < s.va.saturating_add(s.vsz.max(s.raw_sz)))
                 .ok_or_else(|| format!("RVA {rva:#x} is not mapped by the PE section table"))?;
             let delta = rva - s.va;
-            if delta >= s.raw_sz { return Err(format!("RVA {rva:#x} is outside the file-backed part of its section")); }
-            (s.raw_off + delta) as usize
+            if delta >= s.raw_sz || (delta as usize).checked_add(size).is_none_or(|end| end > s.raw_sz as usize) {
+                return Err(format!("RVA {rva:#x} is outside the file-backed part of its section"));
+            }
+            s.raw_off
+                .checked_add(delta)
+                .ok_or_else(|| format!("RVA {rva:#x} overflows PE file offset"))? as usize
         };
-        if off + size > self.bytes.len() { return Err(format!("RVA {rva:#x} (+{size}) exceeds file bounds")); }
-        Ok(off..off + size)
+        let end = off
+            .checked_add(size)
+            .filter(|&end| end <= self.bytes.len())
+            .ok_or_else(|| format!("RVA {rva:#x} (+{size}) exceeds file bounds"))?;
+        Ok(off..end)
     }
 
     pub(crate) fn strip_pe_signature(&mut self) -> Result<(), String> {
         let Some(off) = self.cert_dir_offset else { return Ok(()); };
         let (cert_off, cert_sz) = (u32_le(&self.bytes, off) as usize, u32_le(&self.bytes, off + 4) as usize);
         if cert_sz == 0 { return Ok(()); }
-        if cert_off + cert_sz != self.bytes.len() || cert_off >= self.bytes.len() {
+        let mut min_cert_off = self
+            .headers_end
+            .max(self.size_of_headers as usize)
+            .max(self.checksum_offset + 4)
+            .max(off + 8);
+        for s in &self.sections {
+            if s.raw_sz > 0 {
+                let sec_end = (s.raw_off as usize).saturating_add(s.raw_sz as usize);
+                min_cert_off = min_cert_off.max(sec_end);
+            }
+        }
+        if cert_off < min_cert_off || cert_off.checked_add(cert_sz) != Some(self.bytes.len()) {
             return Err("PE certificate table does not describe a trailing signature block".into());
         }
         self.bytes[off..off + 8].fill(0);
@@ -1103,5 +1132,47 @@ mod tests {
         DeflateDecoder::new(&binary[data_start..data_start + comp_size]).read_to_string(&mut roundtrip).unwrap();
         assert_eq!(roundtrip, patched);
         assert_eq!(crc32_ieee(roundtrip.as_bytes()), crc);
+    }
+
+    #[test]
+    fn pe64_rva_range_rejects_raw_offset_overflow_and_section_overshoot() {
+        let mut buf = build_synthetic_pe64(0x2000, false);
+        let opt_off = 0x80 + 24;
+        let sec = opt_off + 240;
+        // Section has raw_off near u32::MAX so raw_off + delta wraps u32 if unchecked.
+        buf[sec + 8..sec + 12].copy_from_slice(&0x2000u32.to_le_bytes());
+        buf[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        buf[sec + 16..sec + 20].copy_from_slice(&0x2000u32.to_le_bytes());
+        buf[sec + 20..sec + 24].copy_from_slice(&0xffff_f800u32.to_le_bytes());
+
+        let pe = Pe64Image::parse(buf).unwrap();
+        assert!(pe.read_rva(0x1900, 4).is_err());
+
+        // Normal section, but read spans past section raw_sz or overflows usize.
+        let mut buf2 = build_synthetic_pe64(0x3000, false);
+        buf2[sec + 16..sec + 20].copy_from_slice(&0x100u32.to_le_bytes());
+        let pe2 = Pe64Image::parse(buf2).unwrap();
+        assert!(pe2.read_rva(0x10fc, 8).is_err());
+        assert!(pe2.read_rva(0x1000, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn pe64_strip_signature_rejects_overlapping_headers_or_sections_without_panicking() {
+        let opt_off = 0x80 + 24;
+        let cert_dir = opt_off + 144;
+
+        for bad_cert_off in [0usize, opt_off + 64, 0x1000, 0x1800] {
+            let mut buf = build_synthetic_pe64(0x2000, false);
+            let bad_cert_sz = (buf.len() - bad_cert_off) as u32;
+            buf[cert_dir..cert_dir + 4].copy_from_slice(&(bad_cert_off as u32).to_le_bytes());
+            buf[cert_dir + 4..cert_dir + 8].copy_from_slice(&bad_cert_sz.to_le_bytes());
+
+            let mut pe = Pe64Image::parse(buf).unwrap();
+            assert!(
+                pe.strip_pe_signature().is_err(),
+                "cert_off={bad_cert_off:#x} must be rejected"
+            );
+            assert_eq!(pe.into_bytes().len(), 0x2000);
+        }
     }
 }
