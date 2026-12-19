@@ -476,7 +476,7 @@ fn native_adapters_inject_and_preserve_critical_fields() {
     .unwrap();
     fs::write(cd_live.join("Cookies"), b"old-cookie-bytes").unwrap();
 
-    let snap_dir = vault.snapshots_dir(SwitchPlatformId::ClaudeDesktop, "snap-1");
+    let snap_dir = vault.snapshots_dir(SwitchPlatformId::ClaudeDesktop, "snap-1").unwrap();
     fs::create_dir_all(&snap_dir).unwrap();
     fs::write(snap_dir.join("Cookies"), b"new-cookie-bytes").unwrap();
     fs::write(
@@ -833,5 +833,61 @@ fn perf_batch_import_single_sysinfo_and_concurrent_quota() {
         scan_8x_ms / scan_1x_ms.max(0.01),
         serial_ms / concurrent_ms.max(0.01),
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn vault_rejects_path_traversal_ids() {
+    let root = unique_test_temp_path("ecpa-as-traversal");
+    let vault = AccountVault::for_root(root.clone()).unwrap();
+
+    // Seed a legitimate account and a sibling victim directory outside snapshots/codex.
+    let legit = sample_record(SwitchPlatformId::Codex, "legit@example.com", "tok_legit");
+    let (saved, _) = vault.upsert_record(legit).unwrap();
+    let victim_dir = root.join("victim-outside");
+    fs::create_dir_all(&victim_dir).unwrap();
+    fs::write(victim_dir.join("sentinel.txt"), b"keep").unwrap();
+
+    let bad_ids = [
+        "",
+        ".",
+        "..",
+        "../escape",
+        "../../accounts",
+        "nested/id",
+        r"nested\id",
+        ".hidden",
+        "trailing.",
+        "a..b",
+        victim_dir.to_str().unwrap(),
+    ];
+
+    for bad in bad_ids {
+        assert!(vault.snapshots_dir(SwitchPlatformId::Codex, bad).is_err(), "snapshots_dir must reject {bad:?}");
+        assert!(vault.load_record(SwitchPlatformId::Codex, bad).is_err(), "load_record must reject {bad:?}");
+        assert!(
+            vault.delete_accounts(SwitchPlatformId::Codex, &[bad.to_string()]).is_err(),
+            "delete_accounts must reject {bad:?}"
+        );
+    }
+
+    // Batch deletion with one valid ID and one traversal ID must fail atomically before deleting anything.
+    assert!(vault
+        .delete_accounts(SwitchPlatformId::Codex, &[saved.id.clone(), "../../accounts".to_string()])
+        .is_err());
+    assert!(vault.load_record(SwitchPlatformId::Codex, &saved.id).unwrap().is_some());
+    assert!(victim_dir.join("sentinel.txt").is_file(), "victim directory must remain untouched");
+
+    // Importing a record with a traversal ID must fail and never write outside accounts/codex.
+    let mut bad_record = sample_record(SwitchPlatformId::Codex, "evil@example.com", "tok_evil");
+    bad_record.id = "../../escaped".to_string();
+    assert!(vault.upsert_record(bad_record).is_err());
+    assert!(!root.join("escaped.enc").exists());
+
+    // Claude Desktop apply_account with traversal snapshot_id must be rejected.
+    let mut cd_rec = sample_record(SwitchPlatformId::ClaudeDesktop, "cd@example.com", "tok_cd");
+    cd_rec.credentials.snapshot_id = Some("../../victim-outside".to_string());
+    assert!(adapters::claude_desktop::apply_account(&root, &vault, &cd_rec).is_err());
+
     let _ = fs::remove_dir_all(&root);
 }
