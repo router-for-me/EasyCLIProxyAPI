@@ -2,6 +2,7 @@ import { useId, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useDialogButton } from './useDialogButton';
 import { useDialogFocusTrap } from './useDialogFocusTrap';
 import './Dialog.css';
 
@@ -54,8 +55,9 @@ export function Dialog({
   });
   const classes = ['app-dialog', className, size ? `config-dialog-${size}` : '', scrollable ? 'config-dialog-scrollable' : '']
     .filter(Boolean).join(' ');
+  const closeButtonEvents = useDialogButton(closeDisabled ? undefined : onClose);
   const closeButton = onClose ? (
-    <button type="button" className="icon-button quiet" onClick={onClose} disabled={closeDisabled} title={t('common.close')} aria-label={t('common.close')}>
+    <button type="button" className="icon-button quiet" {...closeButtonEvents} disabled={closeDisabled} title={t('common.close')} aria-label={t('common.close')}>
       <X size={18} aria-hidden="true" />
     </button>
   ) : null;

@@ -16,6 +16,7 @@ import { FloatingNotice, InlineNotice, MessageNotice, useAppNotice } from '../ap
 import { Button } from '../components/Button';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { Dialog } from '../components/Dialog';
+import { useDialogButton } from '../components/useDialogButton';
 import { EmptyState } from '../components/EmptyState';
 import { ModelSelectionPanel } from '../components/ModelSelectionPanel';
 import { ProviderGroupKeysEditor } from '../components/ProviderGroupKeysEditor';
@@ -1106,29 +1107,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
       }
     }
   };
-  // A WebView can consume click before it reaches the portal. Accept a completed
-  // primary press on the same button, keeping click for keyboard and assistive input.
-  const closePress = useRef<{ button: HTMLButtonElement; id: number } | null>(null);
-  const cancelClosePress = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (closePress.current?.id === event.pointerId) closePress.current = null;
-  };
-  const closeButtonEvents = {
-    onPointerDownCapture(event: React.PointerEvent<HTMLButtonElement>) {
-      if (event.isPrimary && event.button === 0) closePress.current = { button: event.currentTarget, id: event.pointerId };
-    },
-    onPointerCancelCapture: cancelClosePress,
-    onPointerLeave: cancelClosePress,
-    onPointerUpCapture(event: React.PointerEvent<HTMLButtonElement>) {
-      const press = closePress.current;
-      if (!press || press.id !== event.pointerId) return;
-      closePress.current = null;
-      if (event.button !== 0 || press.button !== event.currentTarget ||
-          !press.button.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
-      // Let click run first so the release cannot activate the page underneath.
-      window.setTimeout(() => { if (press.button.isConnected) onClose(); }, 0);
-    },
-    onClickCapture: onClose,
-  };
+  const closeButtonEvents = useDialogButton(onClose);
   return (
     <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">

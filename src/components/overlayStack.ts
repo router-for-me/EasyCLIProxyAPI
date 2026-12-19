@@ -177,7 +177,12 @@ function syncListener() {
 }
 
 export function registerOverlay(config: Omit<OverlayEntry, 'id'>): () => void {
-  const entry: OverlayEntry = { id: Symbol('overlay'), ...config };
+  // Dialogs can become busy or change their close handler while still on the stack.
+  const entry: OverlayEntry = {
+    id: Symbol('overlay'), kind: config.kind, element: config.element,
+    get onEscape() { return config.onEscape; },
+    get preventEscape() { return config.preventEscape; },
+  };
   stack.push(entry);
   syncListener();
   return () => {

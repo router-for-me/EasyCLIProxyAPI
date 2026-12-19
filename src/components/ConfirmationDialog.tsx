@@ -3,6 +3,7 @@ import { AlertTriangle, LoaderCircle } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
 import { Dialog } from './Dialog';
+import { useDialogButton } from './useDialogButton';
 import { Notice } from './Notice';
 
 export type ConfirmationOptions = {
@@ -46,6 +47,9 @@ export function ConfirmationDialog({
     finally { setSubmitting(false); }
   };
 
+  const cancelEvents = useDialogButton(cancel);
+  const confirmEvents = useDialogButton(confirm);
+
   return (
     <Dialog
       alert size="sm" className="config-dialog app-confirm-dialog" backdropClassName="app-confirm-backdrop"
@@ -54,8 +58,8 @@ export function ConfirmationDialog({
       onClose={cancel} dismissOnBackdrop={!isBusy} actionsClassName="two-actions"
       actions={(
         <>
-          <button ref={cancelRef} type="button" className="secondary-button" disabled={isBusy} onClick={cancel}>{cancelText ?? t('common.cancel')}</button>
-          <button type="button" className={variant === 'danger' ? 'danger-button' : 'primary-button'} disabled={isBusy} onClick={() => void confirm()}>
+          <button ref={cancelRef} type="button" className="secondary-button" disabled={isBusy} {...cancelEvents}>{cancelText ?? t('common.cancel')}</button>
+          <button type="button" className={variant === 'danger' ? 'danger-button' : 'primary-button'} disabled={isBusy} {...confirmEvents}>
             {isBusy ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : null}
             {isBusy ? (busyText ?? confirmText ?? t('common.confirm')) : (confirmText ?? t('common.confirm'))}
           </button>

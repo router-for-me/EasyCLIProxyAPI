@@ -210,11 +210,18 @@ const path = require('node:path');
       await page.getByTestId('confirm-fail').click();
       const failDialog = page.getByRole('alertdialog', { name: 'Async Confirm Fail' });
       await failDialog.waitFor();
-      await failDialog.getByRole('button', { name: 'Run' }).click();
+      const busyEscape = await failDialog.getByRole('button', { name: 'Run' }).evaluate(async button => {
+        button.click();
+        await Promise.resolve();
+        const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        button.dispatchEvent(escape);
+        return button.disabled && escape.defaultPrevented;
+      });
+      assert.equal(busyEscape, true, 'Escape is consumed while the confirmation is submitting');
       await failDialog.getByRole('alert').waitFor();
       assert.ok((await failDialog.getByRole('alert').textContent()).includes('Remote server rejected'));
       assert.equal(await failDialog.count(), 1, 'dialog stays open on async error');
-      await failDialog.getByRole('button', { name: 'Cancel' }).click();
+      await page.keyboard.press('Escape');
       assert.equal(await failDialog.count(), 0);
       assert.equal(await page.getByTestId('confirm-result').textContent(), 'cancelled');
 
