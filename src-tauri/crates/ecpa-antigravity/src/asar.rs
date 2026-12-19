@@ -28,6 +28,26 @@ fn validate_entry_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_symlink_target(link: &str) -> Result<PathBuf, String> {
+    if link.is_empty() || link.contains(['\\', '\0']) {
+        return Err(format!("ASAR contains unsafe symlink target: {link:?}"));
+    }
+    let mut clean = PathBuf::new();
+    for component in Path::new(link).components() {
+        match component {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) | Component::ParentDir => {
+                return Err(format!("ASAR contains unsafe symlink target: {link:?}"));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(format!("ASAR contains unsafe symlink target: {link:?}"));
+    }
+    Ok(clean)
+}
+
 fn unpacked_root_for(asar_path: &Path) -> PathBuf { PathBuf::from(format!("{}.unpacked", asar_path.display())) }
 
 fn ensure_parent(path: &Path) -> Result<(), String> {
@@ -72,18 +92,26 @@ fn entry_size_offset(entry: &Value, label: &str) -> Result<(u64, u64), String> {
 }
 
 pub(crate) fn read_asar_file(asar_path: &Path, relative_posix: &str) -> Result<Vec<u8>, String> {
+    if relative_posix.is_empty() || relative_posix.starts_with('/') || relative_posix.contains(['\\', '\0']) {
+        return Err(format!("Unsafe ASAR entry path: {relative_posix:?}"));
+    }
     let (mut file, header, data_offset) = open_asar_header(asar_path)?;
     let mut current = &header;
-    for seg in relative_posix.split('/').filter(|s| !s.is_empty()) {
+    let mut rel_path = PathBuf::new();
+    for seg in relative_posix.split('/') {
         validate_entry_name(seg)?;
+        rel_path.push(seg);
         current = current.get("files").and_then(Value::as_object).and_then(|f| f.get(seg))
             .ok_or_else(|| format!("Entry '{relative_posix}' not found in ASAR"))?;
     }
     if current.get("unpacked").and_then(Value::as_bool) == Some(true) {
-        return fs::read(unpacked_root_for(asar_path).join(relative_posix)).ctx(&format!("Failed to read unpacked ASAR entry '{relative_posix}'"));
+        return fs::read(unpacked_root_for(asar_path).join(&rel_path)).ctx(&format!("Failed to read unpacked ASAR entry '{relative_posix}'"));
     }
     let (size, offset) = entry_size_offset(current, relative_posix)?;
-    file.seek(SeekFrom::Start(data_offset + offset)).ctx(&format!("Failed to seek ASAR entry '{relative_posix}'"))?;
+    let seek_pos = data_offset
+        .checked_add(offset)
+        .ok_or_else(|| format!("ASAR entry '{relative_posix}' offset overflow"))?;
+    file.seek(SeekFrom::Start(seek_pos)).ctx(&format!("Failed to seek ASAR entry '{relative_posix}'"))?;
     let mut buf = vec![0u8; size as usize];
     file.read_exact(&mut buf).ctx(&format!("Failed to read ASAR entry '{relative_posix}'"))?;
     Ok(buf)
@@ -106,11 +134,9 @@ pub(crate) fn extract_asar(asar_path: &Path, dest_dir: &Path) -> Result<(), Stri
             }
             ensure_parent(&out_path)?;
             if let Some(link) = entry.get("link").and_then(Value::as_str) {
-                if Path::new(link).components().any(|c| matches!(c, Component::RootDir | Component::Prefix(_))) {
-                    return Err(format!("ASAR contains absolute symlink target: {link:?}"));
-                }
-                #[cfg(unix)] let _ = std::os::unix::fs::symlink(link, &out_path);
-                #[cfg(windows)] if cx.dest.join(link).is_file() { let _ = fs::copy(cx.dest.join(link), &out_path); }
+                let clean_link = validate_symlink_target(link)?;
+                #[cfg(unix)] let _ = std::os::unix::fs::symlink(&clean_link, &out_path);
+                #[cfg(windows)] if cx.dest.join(&clean_link).is_file() { let _ = fs::copy(cx.dest.join(&clean_link), &out_path); }
                 continue;
             }
             if entry.get("unpacked").and_then(Value::as_bool) == Some(true) {
@@ -120,7 +146,10 @@ pub(crate) fn extract_asar(asar_path: &Path, dest_dir: &Path) -> Result<(), Stri
             }
             let rel_label = rel_path.display().to_string();
             let (size, offset) = entry_size_offset(entry, &rel_label)?;
-            cx.archive.seek(SeekFrom::Start(cx.data_offset + offset)).ctx("Failed to seek ASAR file")?;
+            let seek_pos = cx.data_offset
+                .checked_add(offset)
+                .ok_or_else(|| format!("ASAR entry '{rel_label}' offset overflow"))?;
+            cx.archive.seek(SeekFrom::Start(seek_pos)).ctx("Failed to seek ASAR file")?;
             let mut out_file = File::create(&out_path).path_ctx("create extracted file", &out_path)?;
             let copied = copy_buffered(&mut Read::by_ref(cx.archive).take(size), &mut out_file, cx.buf)
                 .ctx(&format!("Failed to extract ASAR file '{rel_label}'"))?;
@@ -286,6 +315,61 @@ mod tests {
         corrupt.extend_from_slice(&u32::MAX.to_le_bytes());
         fs::write(&corrupt_asar, corrupt).unwrap();
         assert!(header_sha256(&corrupt_asar).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn write_raw_asar(path: &Path, header: &Value, payload: &[u8]) {
+        let header_json = serde_json::to_vec(header).unwrap();
+        let json_len = header_json.len() as u32;
+        let padding = (4 - (header_json.len() % 4)) % 4;
+        let payload_len = json_len + padding as u32 + 4;
+        let header_size = payload_len + 4;
+        ensure_parent(path).unwrap();
+        let mut out = File::create(path).unwrap();
+        for v in [PICKLE_SIZE_PREFIX, header_size, payload_len, json_len] {
+            out.write_all(&v.to_le_bytes()).unwrap();
+        }
+        out.write_all(&header_json).unwrap();
+        out.write_all(&[0u8; 4][..padding]).unwrap();
+        out.write_all(payload).unwrap();
+    }
+
+    #[test]
+    fn asar_rejects_symlink_traversal_absolute_unpacked_paths_and_offset_overflow() {
+        let root = ecpa_core::unique_test_temp_path("cpa-asar-security");
+        let extracted = root.join("extracted");
+
+        // 1. Symlink traversal with parent dir, absolute path, and backslash must fail.
+        for bad_link in ["../../secret.txt", "sub/../../secret.txt", "/etc/passwd", "a\\b", ""] {
+            let asar = root.join("symlink.asar");
+            write_raw_asar(&asar, &serde_json::json!({ "files": { "evil": { "link": bad_link } } }), b"");
+            assert!(
+                extract_asar(&asar, &extracted).is_err(),
+                "expected extract_asar to reject symlink target {bad_link:?}"
+            );
+        }
+
+        // 2. Leading slash in read_asar_file must not bypass unpacked root via Path::join.
+        let unpacked_asar = root.join("unpacked.asar");
+        write_raw_asar(
+            &unpacked_asar,
+            &serde_json::json!({ "files": { "etc": { "files": { "hosts": { "size": 1, "unpacked": true } } } } }),
+            b"",
+        );
+        assert!(read_asar_file(&unpacked_asar, "/etc/hosts").is_err());
+        assert!(read_asar_file(&unpacked_asar, "").is_err());
+        assert!(read_asar_file(&unpacked_asar, "/").is_err());
+
+        // 3. u64::MAX offset must return an error instead of overflowing/panicking.
+        let overflow_asar = root.join("overflow.asar");
+        write_raw_asar(
+            &overflow_asar,
+            &serde_json::json!({ "files": { "big.txt": { "size": 4, "offset": u64::MAX.to_string() } } }),
+            b"abcd",
+        );
+        assert!(read_asar_file(&overflow_asar, "big.txt").is_err());
+        assert!(extract_asar(&overflow_asar, &extracted).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }
