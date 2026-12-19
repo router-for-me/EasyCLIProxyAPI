@@ -673,3 +673,189 @@ fn stepcode_handles_crlf_line_endings_and_inline_tag_mentions() {
         "Custom Prompt\n\n<env>\ncwd=C:/repo\n</env>"
     );
 }
+
+#[test]
+fn prepare_proxy_request_headers_strips_hop_by_hop_and_sets_buffered_length() {
+    use hyper::header::{HeaderMap, HeaderName, HeaderValue};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(HOST, HeaderValue::from_static("client.local:9999"));
+    headers.insert(
+        hyper::header::CONNECTION,
+        HeaderValue::from_static("keep-alive, X-Hop-Secret"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-hop-secret"),
+        HeaderValue::from_static("drop-me"),
+    );
+    headers.insert(
+        HeaderName::from_static("proxy-connection"),
+        HeaderValue::from_static("keep-alive"),
+    );
+    headers.insert(
+        hyper::header::TRANSFER_ENCODING,
+        HeaderValue::from_static("chunked"),
+    );
+    headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    headers.insert(
+        HeaderName::from_static("x-keep"),
+        HeaderValue::from_static("ok"),
+    );
+
+    // Buffered but unrewritten: strip TE and Connection-nominated headers, preserve Content-Encoding, set exact Content-Length.
+    let unrewritten = prepare_proxy_request_headers(&headers, 8317, false, Some(42));
+    assert_eq!(unrewritten.get(HOST).unwrap(), "127.0.0.1:8317");
+    assert_eq!(unrewritten.get(CONTENT_LENGTH).unwrap(), "42");
+    assert_eq!(unrewritten.get(CONTENT_ENCODING).unwrap(), "gzip");
+    assert_eq!(unrewritten.get("x-keep").unwrap(), "ok");
+    assert!(unrewritten.get(hyper::header::TRANSFER_ENCODING).is_none());
+    assert!(unrewritten.get(hyper::header::CONNECTION).is_none());
+    assert!(unrewritten.get("x-hop-secret").is_none());
+    assert!(unrewritten.get("proxy-connection").is_none());
+
+    // Rewritten after gunzip: also strip Content-Encoding and replace Content-Length.
+    let rewritten = prepare_proxy_request_headers(&headers, 8317, true, Some(128));
+    assert_eq!(rewritten.get(CONTENT_LENGTH).unwrap(), "128");
+    assert!(rewritten.get(CONTENT_ENCODING).is_none());
+    assert!(rewritten.get(hyper::header::TRANSFER_ENCODING).is_none());
+    assert!(rewritten.get("x-hop-secret").is_none());
+
+    // Streaming pass-through: strip TE and Connection-nominated headers, do not synthesize Content-Length.
+    let streaming = prepare_proxy_request_headers(&headers, 8317, false, None);
+    assert!(streaming.get(CONTENT_LENGTH).is_none());
+    assert_eq!(streaming.get(CONTENT_ENCODING).unwrap(), "gzip");
+    assert!(streaming.get(hyper::header::TRANSFER_ENCODING).is_none());
+    assert!(streaming.get("x-hop-secret").is_none());
+}
+
+#[tokio::test]
+async fn chunked_unrewritten_request_forwards_exact_content_length_and_strips_hop_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let upstream_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let upstream_port = upstream_listener.local_addr().unwrap().port();
+    let upstream_task = tokio::spawn(async move {
+        let (stream, _) = upstream_listener.accept().await.unwrap();
+        let svc = hyper::service::service_fn(|req: Request<Incoming>| async move {
+            let has_te = req.headers().contains_key(hyper::header::TRANSFER_ENCODING);
+            let has_hop = req.headers().contains_key("x-hop-secret");
+            let keep = req
+                .headers()
+                .get("x-keep")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let content_len = req
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            let summary = serde_json::to_vec(&json!({
+                "has_te": has_te,
+                "has_hop": has_hop,
+                "keep": keep,
+                "content_length": content_len,
+                "body_len": body.len(),
+            }))
+            .unwrap();
+            Ok::<_, Infallible>(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Full::new(Bytes::from(summary)))
+                    .unwrap(),
+            )
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    });
+
+    let client_id = "test-chunked-unrewritten";
+    PROMPT_STATE.lock().unwrap().clients.insert(
+        client_id.into(),
+        Arc::new(sample_cfg(
+            Some(("Custom Prompt", PromptRewriteMode::Replace, true)),
+            &[],
+        )),
+    );
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tls_cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_tls_config(tls_cfg)
+        .https_or_http()
+        .enable_http1()
+        .build();
+    let target = Arc::new(UpstreamTarget {
+        client: Client::builder(TokioExecutor::new()).build(connector),
+        tls_enabled: false,
+        port: upstream_port,
+    });
+
+    let proxy_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let proxy_port = proxy_listener.local_addr().unwrap().port();
+    let proxy_target = Arc::clone(&target);
+    let proxy_task = tokio::spawn(async move {
+        let (stream, _) = proxy_listener.accept().await.unwrap();
+        let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+            let target = Arc::clone(&proxy_target);
+            async move { forward_prompt_proxy_request(client_id, req, None, &target).await }
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), svc)
+            .await;
+    });
+
+    // Helper prompt triggers active_rewrite buffering, while rewrite returns None (pass-through).
+    let payload = serde_json::to_vec(&json!({
+        "model": "gpt-5",
+        "messages": [
+            { "role": "system", "content": "Generate a concise title for this coding session." },
+            { "role": "user", "content": "hello" }
+        ]
+    }))
+    .unwrap();
+    let raw_req = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\n\
+         Host: 127.0.0.1:{proxy_port}\r\n\
+         Content-Type: application/json\r\n\
+         Transfer-Encoding: chunked\r\n\
+         Connection: close, X-Hop-Secret\r\n\
+         X-Hop-Secret: secret\r\n\
+         X-Keep: yes\r\n\
+         \r\n\
+         {:x}\r\n{}\r\n0\r\n\r\n",
+        payload.len(),
+        std::str::from_utf8(&payload).unwrap()
+    );
+
+    let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port))
+        .await
+        .unwrap();
+    conn.write_all(raw_req.as_bytes()).await.unwrap();
+    let mut raw_resp = String::new();
+    conn.read_to_string(&mut raw_resp).await.unwrap();
+
+    PROMPT_STATE.lock().unwrap().clients.remove(client_id);
+    proxy_task.abort();
+    upstream_task.abort();
+
+    let (_, resp_body) = raw_resp
+        .split_once("\r\n\r\n")
+        .expect("HTTP response should contain header/body separator");
+    assert!(raw_resp.starts_with("HTTP/1.1 200 OK"), "{raw_resp}");
+    let parsed: Value = serde_json::from_str(resp_body).unwrap();
+    assert_eq!(parsed["has_te"], false);
+    assert_eq!(parsed["has_hop"], false);
+    assert_eq!(parsed["keep"], "yes");
+    assert_eq!(parsed["content_length"], payload.len().to_string());
+    assert_eq!(parsed["body_len"], payload.len());
+}
