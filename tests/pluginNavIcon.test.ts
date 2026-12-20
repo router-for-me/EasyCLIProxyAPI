@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { PluginNavIcon } from '../src/components/PluginNavIcon';
 import { resetPluginLogoCacheForTest } from '../src/components/ProviderLogo';
 
-const render = (logo?: string, size = 16) => renderToStaticMarkup(createElement(PluginNavIcon, { logo, size }));
+const render = (logo?: string, size = 16) => renderToStaticMarkup(createElement(PluginNavIcon, { logo, size, locked: false }));
 
 describe('PluginNavIcon', () => {
   beforeEach(() => resetPluginLogoCacheForTest());
@@ -17,6 +17,17 @@ describe('PluginNavIcon', () => {
     expect(html).toContain('width="16"');
     expect(html).toContain('lucide-app-window');
     expect(html).not.toContain('lucide-puzzle');
+  });
+
+  it('does not request cached remote logos while plugin navigation is locked', () => {
+    for (const size of [15, 16]) {
+      const html = renderToStaticMarkup(createElement(PluginNavIcon, {
+        logo: 'https://example.org/logo.svg', size, locked: true,
+      }));
+      expect(html).not.toContain('<img');
+      expect(html).toContain('lucide-app-window');
+      expect(html).toContain(`width="${size}"`);
+    }
   });
 
   it('keeps the AppWindow icon, sized as before, when the plugin has no logo', () => {

@@ -1,8 +1,9 @@
 import { AppWindow } from 'lucide-react';
 import { PluginLogo } from './ProviderLogo';
 
-/** Sidebar icon for a plugin page: the plugin's own logo, or the generic window icon if it has none or it fails to load. */
-export function PluginNavIcon({ logo, size }: { logo?: string; size: number }) {
-  return <PluginLogo src={logo} size={size} className="nav-plugin-logo"
-    fallback={<AppWindow size={size} strokeWidth={1.75} aria-hidden="true" />} />;
+export function PluginNavIcon({ logo, size, locked }: { logo?: string; size: number; locked: boolean }) {
+  const fallback = <AppWindow size={size} strokeWidth={1.75} aria-hidden="true" />;
+  // Cached navigation entries may still contain remote URLs after the core stops.
+  if (locked) return fallback;
+  return <PluginLogo src={logo} size={size} className="nav-plugin-logo" fallback={fallback} />;
 }

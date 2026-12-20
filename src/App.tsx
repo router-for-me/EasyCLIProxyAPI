@@ -1187,7 +1187,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
                   title={entryLocked ? t('app.nav.lockedHint') : entry.description}
                   onClick={() => select(entry.route as AppPageId)}
                 >
-                  <PluginNavIcon logo={entry.pluginLogo} size={15} />
+                  <PluginNavIcon logo={entry.pluginLogo} locked={entryLocked} size={15} />
                   <span>{entry.label}</span>
                   {entryLocked ? <Lock size={12} strokeWidth={1.75} className="nav-lock-icon" aria-hidden="true" /> : null}
                 </button>
