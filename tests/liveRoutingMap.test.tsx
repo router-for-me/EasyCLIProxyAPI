@@ -24,8 +24,10 @@ import {
   routingActiveCooldown,
   routingClientId,
   routingCooldowns,
+  routingCredentials,
   routingModelId,
   routingTargetId,
+  topologyFromLiveView,
 } from '../src/services/usageRouting';
 import type { UsageRecord } from '../src/services/usage';
 
@@ -146,6 +148,42 @@ describe('live route map (client, model and credential topology)', () => {
     expect(coolingHtml).toContain('live-routing-node-resting');
     expect(coolingHtml).toContain('Quota exceeded, back in 45 s');
     expect(routingActiveCooldown(cooldowns[0], now)?.cause).toBe('quota');
+  });
+
+  it('releases the credential while a longer cooldown stays on just one model route', () => {
+    const payload = { files: [{
+      auth_index: 'main', name: 'Main', provider: 'openai',
+      cooldowns: [
+        { scope: 'credential', reason: 'quota', retry_at: new Date(now + 5_000).toISOString(), remaining_seconds: 5 },
+        { scope: 'model', model_key: 'model-a', reason: 'not_found', retry_at: new Date(now + 90_000).toISOString(), remaining_seconds: 90 },
+      ],
+    }] };
+    const records = [
+      request('a', { alias: 'fast' }),
+      request('again', { alias: 'fast' }),
+      request('backup', { alias: 'fast', auth_index: 'backup' }),
+      request('b', { model: 'model-b' }),
+    ];
+    const cooldowns = routingCooldowns(payload, now);
+    const viewAt = (time: number) => buildLiveRouting(records, cooldowns, time, routingCredentials(payload));
+    expect(render(viewAt(now))).toContain('Quota exceeded, back in 5 s');
+    const later = now + 5_000;
+    const released = viewAt(later);
+    expect(released.metrics).toMatchObject({ ready: 1, cooling: 0 });
+    expect(released.targets.every((target) => !target.cooldown)).toBe(true);
+    const html = renderToStaticMarkup(<I18nProvider><RoutingMap view={released} packets={[]} now={later} /></I18nProvider>);
+    expect(html).not.toContain('live-routing-node-resting');
+    expect(html.match(/1 cooling/g)).toHaveLength(1);
+    const topology = topologyFromLiveView(released, later);
+    expect(topology.models.find((node) => node.name === 'fast')?.coolingRoutes?.size).toBe(1);
+    expect(topology.models.find((node) => node.name === 'model-b')).toBeDefined();
+    expect(topology.models.find((node) => node.name === 'model-b')?.coolingRoutes).toBeUndefined();
+    const backupOnly = buildRoutingTopology([records[2]], cooldowns, later);
+    expect(backupOnly.models[0].coolingRoutes).toBeUndefined();
+    const expired = buildRoutingTopology([request('fresh', { timestamp: new Date(now + 89_000).toISOString() })], cooldowns, now + 90_000);
+    expect(expired.models[0].coolingRoutes).toBeUndefined();
+    expect(buildLiveRouting([], cooldowns, later, routingCredentials(payload)).targets).toHaveLength(0);
+    expect(buildRoutingTopology(records, cooldowns, later).targets.every((target) => !target.cooldown)).toBe(true);
   });
 
   it('keeps links intact when a model alias contains special characters like >', () => {

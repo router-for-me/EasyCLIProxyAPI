@@ -1,5 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { cooldownReasonKey } from '../../services/authFileHealth';
 import { formatCachedDate } from '../../services/intlCache';
 import { formatRoutingCooldownShort, routingActiveCooldown, type RoutingCooldown, type RoutingCooldownCause } from '../../services/usageRouting';
 
@@ -10,11 +11,20 @@ const COOLDOWN_TIME_OPTS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute
 const causeLabel = (t: Translator, cause: RoutingCooldownCause): string =>
   t(cause === 'quota' ? 'ui.liveRouting.quotaExceeded' : cause === 'rate_limit' ? 'ui.liveRouting.rateLimited' : 'ui.liveRouting.resting');
 
+function backAt(t: Translator, cause: string, untilAtMs: number) {
+  return t('ui.liveRouting.backAt', { cause, time: formatCachedDate('en-GB', untilAtMs, COOLDOWN_TIME_OPTS) });
+}
+
+export function modelCooldownUntilText(t: Translator, reason: string, untilAtMs: number): string {
+  const cause = reason === 'rate_limit' ? causeLabel(t, 'rate_limit') : t(cooldownReasonKey(reason));
+  return backAt(t, cause, untilAtMs);
+}
+
 /** Formats a cooldown's cause and recovery clock time (HH:MM) for static compact-card readouts. */
 export function cooldownUntilText(t: Translator, cooldown: RoutingCooldown, nowMs: number): string {
   const active = routingActiveCooldown(cooldown, nowMs);
   if (!active) return '';
-  return t('ui.liveRouting.backAt', { cause: causeLabel(t, active.cause), time: formatCachedDate('en-GB', active.untilAtMs, COOLDOWN_TIME_OPTS) });
+  return backAt(t, causeLabel(t, active.cause), active.untilAtMs);
 }
 
 function useCooldownNow(initialNowMs: number, cooldown: RoutingCooldown): number {
