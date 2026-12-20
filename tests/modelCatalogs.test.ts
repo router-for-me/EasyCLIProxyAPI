@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { setCurrentLocale } from '../src/i18n';
+import { localCpaConnection, useConnectionTarget } from '../src/services/remoteCpa';
 import { refreshModelCatalogs } from '../src/services/modelCatalogs';
 import { createBrowserMockRuntime } from '../src/mocks/browserMockRuntime';
 
@@ -34,6 +35,22 @@ describe('remote model catalog refresh', () => {
     });
     expect(await refreshModelCatalogs()).toEqual(response);
     expect(commands).toEqual(['management_request', 'refresh_managed_codex_model_catalog']);
+  });
+
+  it('keeps an external refresh scoped to its original target when switching back to the built-in core', async () => {
+    const response = { ok: true, status: 'ok', changed_providers: ['codex'] };
+    useConnectionTarget({ ...localCpaConnection, remoteActive: true, remoteSelected: true, endpoint: 'https://example.test', revision: 1 });
+    try {
+      mockIPC((command, args) => {
+        expect(command).toBe('management_request');
+        expect(args?.request).toMatchObject({ method: 'POST', path: '/models/refresh', targetRevision: 1 });
+        useConnectionTarget(localCpaConnection);
+        return response;
+      });
+      expect(await refreshModelCatalogs()).toEqual(response);
+    } finally {
+      useConnectionTarget(localCpaConnection);
+    }
   });
 
   it('accepts omitted or null change lists as successful refreshes', async () => {

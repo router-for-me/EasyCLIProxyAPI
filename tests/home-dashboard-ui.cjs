@@ -54,7 +54,7 @@ const base = process.env.HOME_DASHBOARD_TEST_BASE_URL || 'http://127.0.0.1:1421'
     const codexSyncs = () => page.evaluate(() => window.homeFixture.calls.filter(call => call.cmd === 'refresh_managed_codex_model_catalog').length);
     const modelReads = () => page.evaluate(() => window.homeFixture.calls.filter(call => call.cmd === 'get_core_models').length);
 
-    await open('', page, false);
+    await open('noCredentials', page, false);
     await page.locator('.home-overview[aria-busy="false"]').waitFor();
     assert.equal((await catalogCalls()).length, 0, 'Catalog synchronization must be explicitly requested');
     assert.equal(await codexSyncs(), 0, 'Codex synchronization must be explicitly requested');
@@ -97,6 +97,19 @@ const base = process.env.HOME_DASHBOARD_TEST_BASE_URL || 'http://127.0.0.1:1421'
       assert.equal(await value('models').textContent(), '1', 'Failed synchronization preserves the current model list');
       assert.equal(await codexSyncs(), 2, 'A failed core refresh cannot synchronize Codex');
     }
+    await open('noCredentials', page, false);
+    await page.locator('.home-overview[aria-busy="false"]').waitFor();
+    await page.evaluate(async () => {
+      const { localCpaConnection, useConnectionTarget } = await import('/src/services/remoteCpa.ts');
+      useConnectionTarget({ ...localCpaConnection, remoteActive: true, remoteSelected: true, endpoint: 'https://example.test', revision: 1 });
+      window.homeFixture.models = [{ name: 'external-model' }];
+    });
+    await catalogs().click();
+    await page.getByText('Model catalogs synchronized. Updated providers: codex, claude.', { exact: true }).waitFor();
+    assert.equal((await catalogCalls())[0].args.request.targetRevision, 1);
+    assert.equal(await codexSyncs(), 0, 'An external refresh must not synchronize the built-in Codex catalog');
+    await page.waitForFunction(() => document.querySelector('[data-stat="models"] .home-stat-value')?.textContent === '1');
+
     await open('offline', page, false);
     await page.locator('.home-overview[aria-busy="false"]').waitFor();
     assert.equal(await catalogs().isDisabled(), true);
