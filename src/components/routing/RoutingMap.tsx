@@ -10,7 +10,7 @@ import {
 import type { RoutingDisplay, RoutingGroup } from '../../services/usageRoutingView';
 import { BrandIcon } from '../BrandIcon';
 import { Tooltip } from '../Tooltip';
-import { CooldownLabel, cooldownUntilText } from './CooldownLabel';
+import { CooldownLabel, cooldownUntilText, modelCooldownUntilText } from './CooldownLabel';
 import { computeRoutingLayout, easingOf, laneBetween, routingMetrics, type RoutingLayout, type RoutingMetrics } from './routingLayout';
 import { MOTION_ROUTE_ENTER, MOTION_ROUTE_EXIT, MOTION_ROUTE_PRESENCE, prefersReducedMotion, usePrefersReducedMotion } from './routingMotion';
 import { createPacketPlayer, type PacketRoute } from './routingPackets';
@@ -341,22 +341,25 @@ const TopologyNode = memo(function TopologyNode({ node, phase, isCompact, now, i
   const shownMeta = node.meta ? privacy.text(node.meta) : '';
   const rate = t('ui.liveRouting.rate', { count: formatNumber(node.count) });
   const isResting = Boolean(node.stage === 'target' && node.cooldown && routingActiveCooldown(node.cooldown, now));
+  const coolingRoutes = node.coolingRoutes;
+  const hasTooltip = isCompact || Boolean(coolingRoutes);
   const isRefusing = node.stage === 'target' && node.failures > 0 && !isResting;
   const untilText = isCompact && isResting && node.cooldown ? cooldownUntilText(t, node.cooldown, now) : '';
   const failText = isRefusing ? t('ui.liveRouting.failedShort', { count: formatNumber(node.failures) }) : '';
 
   const card = (
     <div ref={setRef} role="listitem" className={`live-routing-node${isResting ? ' live-routing-node-resting' : ''}`}
-      data-testid={`routing-${node.stage}`} data-node={node.id} data-phase={phase} tabIndex={isCompact ? 0 : undefined}
+      data-testid={`routing-${node.stage}`} data-node={node.id} data-phase={phase} tabIndex={hasTooltip ? 0 : undefined}
       style={initialTransform ? { transform: initialTransform } : undefined}>
       <span ref={haloRef} className="live-routing-halo live-routing-card-halo" aria-hidden="true" />
       <span ref={washRef} className="live-routing-wash live-routing-card-wash" aria-hidden="true" />
       <span className="live-routing-tile live-routing-mark-well" aria-hidden="true">{nodeMark(node)}</span>
-      {isCompact && (isResting || isRefusing) ? <span className={`live-routing-corner-mark ${isResting ? 'live-routing-corner-resting' : 'live-routing-corner-refusing'}`} aria-hidden="true" /> : null}
+      {isCompact && (isResting || isRefusing || coolingRoutes) ? <span className={`live-routing-corner-mark ${isResting || coolingRoutes ? 'live-routing-corner-resting' : 'live-routing-corner-refusing'}`} aria-hidden="true" /> : null}
       <span className="live-routing-row-text">
-        <span className="live-routing-row-name" title={!isCompact ? shownName : undefined}>{shownName}</span>
+        <span className="live-routing-row-name" title={!hasTooltip ? shownName : undefined}>{shownName}</span>
         <span className="live-routing-row-meta">
-          <span title={!isCompact && shownMeta ? shownMeta : undefined}>{shownMeta || rate}</span>
+          <span title={!hasTooltip && shownMeta ? shownMeta : undefined}>{shownMeta || rate}</span>
+          {coolingRoutes ? <span className="live-routing-cooldown">{t('routing.coolingCount', { count: formatNumber(coolingRoutes.size) })}</span> : null}
           {isResting && node.cooldown ? <CooldownLabel cooldown={node.cooldown} nowMs={now} /> : null}
           {isRefusing ? <span className="live-routing-row-failures">{failText}</span> : null}
         </span>
@@ -364,11 +367,17 @@ const TopologyNode = memo(function TopologyNode({ node, phase, isCompact, now, i
     </div>
   );
 
-  if (!isCompact) return card;
+  if (!hasTooltip) return card;
   return (
     <Tooltip content={shownName} placement="top" delay={120} meta={
       <span className="live-routing-tip-rows">
         <span>{shownMeta || rate}</span>
+        {coolingRoutes && Array.from(coolingRoutes, ([id, route]) => (
+          <span key={id}>
+            {route.model !== node.name && route.model !== node.meta ? `${privacy.text(route.model)} · ` : ''}
+            {privacy.text(route.target)} · {modelCooldownUntilText(t, route.reason, route.untilAtMs)}
+          </span>
+        ))}
         {untilText ? <span className="live-routing-tip-warn">{untilText}</span> : null}
         {failText ? <span className="live-routing-tip-danger">{failText}</span> : null}
       </span>

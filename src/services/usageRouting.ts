@@ -18,8 +18,10 @@ export type RoutingEdge = { id: string; agentId: string; targetId: string; count
 export type RoutingStage = 'client' | 'model' | 'target';
 export interface RoutingFlowAttempt { record: UsageRecord; targetId: string; latencyMs: number; failed: boolean }
 export interface RoutingFlowRoute { key: string; requestId?: string; clientId: string; modelId: string; attempts: RoutingFlowAttempt[]; finishedAtMs: number; isFailed: boolean; isRerouted: boolean }
+type CoolingRoute = { model: string; target: string; reason: string; untilAtMs: number };
 export interface RoutingTopologyNode {
   id: string; stage: RoutingStage; name: string; meta: string; iconHint: string; clientId?: ClientAgent['id'];
+  coolingRoutes?: Map<string, CoolingRoute>;
   sortKey: string; count: number; failures: number; latencyMs: number; lastAtMs: number; cooldown?: RoutingCooldown;
 }
 export interface RoutingTopologyEdge { id: string; from: string; to: string; count: number }
@@ -57,8 +59,9 @@ export function routingCooldowns(payload: unknown, now: number): RoutingCooldown
   });
 }
 
-export const routingCooldownSeconds = (cooldown: RoutingCooldown, now: number) =>
-  Math.max(0, ...(cooldown.snapshot.records ?? []).map((r) => cooldownRemainingSeconds(r, cooldown.snapshot.receivedAtMs, now)));
+function coolingCredentials(cooldowns: readonly RoutingCooldown[], now: number) {
+  return new Map(cooldowns.filter((c) => routingActiveCooldown(c, now)).map((c) => [c.id, c]));
+}
 
 export function routingCredentials(payload: unknown): RoutingCredential[] {
   if (!isRecord(payload) || !Array.isArray(payload.files)) throw new Error('Invalid credential response');
@@ -78,7 +81,7 @@ export function buildLiveRouting(records: UsageRecord[], cooldowns: RoutingCoold
   const targets = new Map<string, RoutingTarget>();
   const routes = new Map<string, RoutingEdge>();
   const inventory = new Map(credentials.map((c) => [c.id, c]));
-  const cooling = new Map(cooldowns.filter((c) => routingCooldownSeconds(c, now) > 0).map((c) => [c.id, c]));
+  const cooling = coolingCredentials(cooldowns, now);
   const blank = (id: string, name: string): RoutingNode => ({ id, name, count: 0, failures: 0, latency: 0, latestAt: -Infinity, failed: false });
   const add = (node: RoutingNode, r: UsageRecord) => {
     node.latency = (node.latency * node.count + r.latency_ms) / (node.count + 1);
@@ -114,7 +117,7 @@ export function buildLiveRouting(records: UsageRecord[], cooldowns: RoutingCoold
     agents: [...agents.values()].sort((a, b) => a.id.localeCompare(b.id)),
     targets: [...targets.values()].sort((a, b) => (a.agentId || '').localeCompare(b.agentId || '') || a.id.localeCompare(b.id)),
     routes: [...routes.values()],
-    records: recent,
+    records: recent, cooldowns,
     metrics: {
       flows: routes.size, requests: recent.length,
       latency: recent.length ? recent.reduce((s, r) => s + r.latency_ms, 0) / recent.length : null,
@@ -129,6 +132,7 @@ export function routingActiveCooldown(cooldown: RoutingCooldown, now: number): A
   let bestSeconds = 0;
   let bestCause: RoutingCooldownCause = 'resting';
   for (const r of cooldown.snapshot.records ?? []) {
+    if (r.scope !== 'credential') continue;
     const remaining = cooldownRemainingSeconds(r, cooldown.snapshot.receivedAtMs, now);
     if (remaining > bestSeconds) {
       bestSeconds = remaining;
@@ -199,7 +203,18 @@ export function buildRoutingTopology(
   const recent = recentWindowRecords(records, now);
   const routes = groupRoutingRoutes(recent);
   const inventory = new Map(credentials.map((c) => [c.id, c]));
-  const cooling = new Map(cooldowns.filter((c) => routingCooldownSeconds(c, now) > 0).map((c) => [c.id, c]));
+  const cooling = coolingCredentials(cooldowns, now);
+  const modelCooldowns = new Map<string, { reason: string; untilAtMs: number }>();
+  for (const { id, snapshot } of cooldowns) {
+    for (const record of snapshot.records ?? []) {
+      if (record.scope !== 'model' || !record.model) continue;
+      const untilAtMs = snapshot.receivedAtMs + record.remainingSeconds * 1000;
+      if (untilAtMs <= now) continue;
+      const key = edgeIdOf(record.model, id);
+      const reason = record.httpStatus === 429 && record.reason === 'unknown' ? 'rate_limit' : record.reason;
+      if (untilAtMs > (modelCooldowns.get(key)?.untilAtMs ?? 0)) modelCooldowns.set(key, { reason, untilAtMs });
+    }
+  }
   type Tally = { node: RoutingTopologyNode; latencyTotal: number };
   const [clientMap, modelMap, targetMap, edgeMap] = [new Map<string, Tally>(), new Map<string, Tally>(), new Map<string, Tally>(), new Map<string, RoutingTopologyEdge>()];
 
@@ -259,6 +274,16 @@ export function buildRoutingTopology(
         if (isNewer) { node.name = title; if (targetMeta) node.meta = targetMeta; }
         node.cooldown = cooldown;
       });
+      if (modelCooldowns.size) {
+        const node = modelMap.get(route.modelId)!.node;
+        for (const model of [record.model?.trim(), record.alias?.trim()]) {
+          if (!model) continue;
+          const limit = modelCooldowns.get(edgeIdOf(model, targetId));
+          if (!limit || (node.coolingRoutes?.get(targetId)?.untilAtMs ?? 0) >= limit.untilAtMs) continue;
+          node.coolingRoutes ??= new Map();
+          node.coolingRoutes.set(targetId, { ...limit, model, target: credLabel || title });
+        }
+      }
       bumpEdge(route.modelId, targetId);
     }
   }
@@ -287,13 +312,11 @@ export function formatRoutingCooldownShort(seconds: number): { value: number; un
 }
 
 export function topologyFromLiveView(view: ReturnType<typeof buildLiveRouting>, now: number): RoutingTopology {
-  const cooldownMap = new Map<string, RoutingCooldown>();
   const credMap = new Map<string, RoutingCredential>();
   for (const t of view.targets) {
-    if (t.cooldown) cooldownMap.set(t.cooldown.id, t.cooldown);
     if (t.credentialId && !credMap.has(t.credentialId)) {
       credMap.set(t.credentialId, { id: t.credentialId, name: t.name, provider: t.provider || '', disabled: false, unavailable: false });
     }
   }
-  return buildRoutingTopology(view.records, [...cooldownMap.values()], now, [...credMap.values()]);
+  return buildRoutingTopology(view.records, view.cooldowns, now, [...credMap.values()]);
 }

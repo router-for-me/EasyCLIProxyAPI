@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { summarizeAuthFileCooldowns } from '../../services/authFileHealth';
 import { onUsageRecordsUpdated } from '../../services/events';
 import { managementApi } from '../../services/managementApi';
 import { createRefreshScheduler } from '../../services/refreshScheduler';
 import { selectedRemoteEndpoint } from '../../services/remoteCpa';
 import { getUsageCollectorStatus, getUsageEvents, type UsageRecord } from '../../services/usage';
 import {
-  buildLiveRouting, ROUTING_WINDOW_MS, routingCooldowns, routingCooldownSeconds, routingCredentials,
+  buildLiveRouting, ROUTING_WINDOW_MS, routingCooldowns, routingCredentials,
   routingFinishedAt, routingRecordId, type RoutingCooldown, type RoutingCredential,
 } from '../../services/usageRouting';
 import { pollWhileActive, windowActivity } from '../../services/windowActivity';
@@ -20,7 +21,7 @@ function nextWindowExpiryDelayMs(records: readonly UsageRecord[], cooldowns: rea
     if (exp > now && exp < earliest) earliest = exp;
   }
   for (const c of cooldowns) {
-    const rem = routingCooldownSeconds(c, now);
+    const rem = summarizeAuthFileCooldowns(c.snapshot, now).earliestSeconds;
     if (rem > 0) earliest = Math.min(earliest, now + rem * 1000);
   }
   return Number.isFinite(earliest) ? Math.max(250, Math.ceil(earliest - now) + 30) : null;
