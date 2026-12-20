@@ -363,7 +363,8 @@ export const selectCodexResetCreditId = (credits: readonly CodexResetCredit[] | 
     const grantedAtMs = credit.grantedAt ? (quotaResetInstant(credit.grantedAt) ?? Infinity) : Infinity;
     return [{ id: credit.id.trim(), expiresAtMs: expiresAtMs ?? Infinity, grantedAtMs }];
   }).sort(cmpCredits);
-  return usable[0]?.id || undefined;
+  const earliest = usable[0]?.expiresAtMs;
+  return usable.find((credit) => credit.expiresAtMs === earliest && credit.id)?.id;
 };
 
 export const codexResetCreditDetailsFor = (payload: unknown, nowMs = Date.now()): CodexResetCreditDetails => {
@@ -1048,14 +1049,14 @@ async function consumeCodexResetCreditSnapshot(file: AuthFile): Promise<QuotaSta
   const cachedQuota = getQuotaCacheSnapshot()[quotaKey(file)];
   const accountId = resolveCodexMetadata(file).accountId || cachedQuota?.codexAccountId || '';
   const header = { ...HEADERS.codex, ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}) };
-  let creditId: string | undefined;
-  let observedFresh = false;
-  try {
-    const latest = await callCodexResetCredits(file, accountId);
-    observedFresh = latest.creditsObserved === true;
-    creditId = selectCodexResetCreditId(latest.credits);
-  } catch {}
-  if (!creditId && !observedFresh) creditId = selectCodexResetCreditId(cachedQuota?.resetCreditItems);
+  const latest = await callCodexResetCredits(file, accountId).catch(() => undefined);
+  const credits = latest?.credits ?? cachedQuota?.resetCreditItems;
+  const creditId = selectCodexResetCreditId(credits);
+  const listed = credits?.length ?? 0;
+  const available = latest?.availableCount ?? cachedQuota?.resetCredits ?? 0;
+  if (Math.max(available, listed) > 1 && (!creditId || listed < available)) {
+    throw new Error(quotaText('quota.service.error.resetCreditAmbiguous'));
+  }
   await requestQuotaPayload(authIndex, CODEX_RESET_CREDITS_CONSUME_URL, header, 'POST', JSON.stringify({
     redeem_request_id: createRedeemRequestId(), ...(creditId ? { credit_id: creditId } : {}),
   }));

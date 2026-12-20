@@ -196,6 +196,10 @@ describe('quotaRowsFor', () => {
       { id: '', expiresAt: '2026-12-03T00:51:00Z' },
       { id: 'mid', expiresAt: '2026-12-13T06:46:00Z' },
     ], now)).toBeUndefined();
+    expect(selectCodexResetCreditId([
+      { id: '', expiresAt: '2026-12-03T00:51:00Z' },
+      { id: 'same-expiry', expiresAt: '2026-12-03T00:51:00Z' },
+    ], now)).toBe('same-expiry');
   });
 
   it('不会把数组、对象和布尔值当作百分比', () => {

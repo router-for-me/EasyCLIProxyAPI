@@ -408,6 +408,36 @@ describe('quota request synchronization', () => {
     });
   });
 
+  const later = { id: 'later', reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-12-26T14:24:00Z' };
+  const earlierWithoutId = { reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-12-03T00:51:00Z' };
+  it.each([
+    ['only a count', { available_count: 2 }],
+    ['a partial list', { available_count: 2, credits: [later] }],
+    ['a missing ID on the earliest credit', { credits: [later, earlierWithoutId] }],
+  ])('blocks ambiguous Codex redemption with %s', async (_, details) => {
+    handler = () => success(details);
+    await expect(consumeCodexResetCredit(codexFile)).rejects.toThrow('Could not identify the reset credit');
+    expect(calls.map((request) => request.method)).toEqual(['GET']);
+  });
+
+  it('also blocks ambiguous cached credits if the preflight request fails', async () => {
+    const cache = getQuotaCacheSnapshot();
+    updateQuotaCache({
+      ...cache,
+      [quotaKey(codexFile)]: {
+        status: 'success', rows: [], resetCredits: 2,
+        resetCreditItems: [{ id: '', expiresAt: earlierWithoutId.expires_at }, { id: later.id, expiresAt: later.expires_at }],
+      },
+    });
+    try {
+      handler = () => ({ status_code: 503, body: 'temporarily unavailable' });
+      await expect(consumeCodexResetCredit(codexFile)).rejects.toThrow('Could not identify the reset credit');
+      expect(calls.map((request) => request.method)).toEqual(['GET']);
+    } finally {
+      updateQuotaCache(cache);
+    }
+  });
+
   it('消费前拉取重置卡详情失败时回退使用缓存中最早过期的 credit_id', async () => {
     const originalCache = getQuotaCacheSnapshot();
     updateQuotaCache({
