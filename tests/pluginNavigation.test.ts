@@ -7,9 +7,17 @@ import {
   readCachedPluginNavEntries,
   resolvePluginNavLayout,
   writeCachedPluginNavEntries,
+  toPluginNavEntry,
   type PluginNavEntry,
 } from '../src/services/pluginNavigation';
-import { buildPluginResourceRoute } from '../src/services/pluginResources';
+import { buildPluginResourceRoute, collectPluginResourceEntries } from '../src/services/pluginResources';
+import type { PluginListEntry } from '../src/services/plugins';
+
+const listed = (id: string, overrides: Partial<PluginListEntry> = {}): PluginListEntry => ({
+  id, path: `${id}.so`, configured: true, registered: true, enabled: true, effectiveEnabled: true,
+  supportsOAuth: false, supportsQuota: false, logo: '', configFields: [],
+  menus: [{ path: '/', menu: id, description: '' }], metadata: null, ...overrides,
+});
 
 const base = { rowHeight: 34, gap: 2, padding: 4, staticCount: 9, compact: false };
 const needed = (rows: number) => rows * 34 + (rows - 1) * 2 + 4;
@@ -20,6 +28,25 @@ const entry = (pluginID: string, menuIndex: number): PluginNavEntry => ({
   label: `${pluginID}-${menuIndex}`,
   description: 'desc',
   route: buildPluginResourceRoute(pluginID, menuIndex),
+});
+
+describe('toPluginNavEntry', () => {
+  const navEntries = (plugins: PluginListEntry[]) => collectPluginResourceEntries(plugins).map(toPluginNavEntry);
+
+  test('carries the plugin logo into the nav entry', () => {
+    const [fromLogo, fromMetadata] = navEntries([
+      listed('fairshare', { logo: 'https://example.com/fairshare.svg' }),
+      listed('meta', { metadata: { name: 'Meta', version: '', author: '', githubRepository: '', logo: 'https://example.com/meta.svg', configFields: [] } }),
+    ]);
+    expect(fromLogo.pluginLogo).toBe('https://example.com/fairshare.svg');
+    expect(fromMetadata.pluginLogo).toBe('https://example.com/meta.svg');
+  });
+
+  test('leaves the logo empty for a plugin without one so the sidebar keeps the generic icon', () => {
+    const [bare] = navEntries([listed('bare')]);
+    expect(bare.pluginLogo).toBe('');
+    expect(bare.route).toBe(buildPluginResourceRoute('bare', 0));
+  });
 });
 
 describe('pluginNavLayout', () => {
@@ -100,6 +127,19 @@ describe('plugin entry cache', () => {
     expect(readCachedPluginNavEntries()).toEqual([entry('alpha', 0)]);
     store.set('cpa-gui-plugin-nav-entries', '{"a":1}');
     expect(readCachedPluginNavEntries()).toEqual([]);
+  });
+
+  test('round-trips the plugin logo', () => {
+    const entries = [{ ...entry('alpha', 0), pluginLogo: 'https://example.com/alpha.svg' }];
+    writeCachedPluginNavEntries(entries);
+    expect(readCachedPluginNavEntries()).toEqual(entries);
+  });
+
+  test('still reads entries cached before logos were stored, and drops a non-string logo', () => {
+    const legacy = entry('alpha', 0);
+    expect('pluginLogo' in legacy).toBe(false);
+    store.set('cpa-gui-plugin-nav-entries', JSON.stringify([legacy, { ...entry('beta', 0), pluginLogo: 7 }]));
+    expect(readCachedPluginNavEntries()).toEqual([legacy]);
   });
 
   test('tolerates unavailable storage', () => {

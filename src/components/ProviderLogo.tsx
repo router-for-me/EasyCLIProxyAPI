@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Puzzle } from 'lucide-react';
 import { pluginsApi, type PluginListEntry } from '../services/plugins';
 import { safePluginLogoUrl } from '../services/pluginLogos';
@@ -57,7 +57,7 @@ export function usePluginList(): PluginListEntry[] {
   return plugins;
 }
 
-type ProviderLogoProps = { src?: string; size: number; className?: string; reloadKey?: number };
+type ProviderLogoProps = { src?: string; size: number; className?: string; reloadKey?: number; fallback?: ReactNode };
 export type LogoLoadStatus = 'loading' | 'loaded' | 'failed';
 export type LogoLoadState = { src: string; reloadKey: number; status: LogoLoadStatus };
 
@@ -72,8 +72,8 @@ export function resolvePluginLogoStatus(
   return cachedLoaded.has(safeUrl) ? 'loaded' : 'loading';
 }
 
-/** Remote plugin logo with a generic icon while loading or when it is missing, unsafe or fails to load. */
-export function PluginLogo({ src, size, className = 'provider-logo', reloadKey = 0 }: ProviderLogoProps) {
+/** Remote plugin logo with a generic icon (the Puzzle icon unless `fallback` is given) while loading or when it is missing, unsafe or fails to load. */
+export function PluginLogo({ src, size, className = 'provider-logo', reloadKey = 0, fallback }: ProviderLogoProps) {
   const safe = safePluginLogoUrl(src);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [loadState, setLoadState] = useState<LogoLoadState>(() => ({
@@ -92,14 +92,13 @@ export function PluginLogo({ src, size, className = 'provider-logo', reloadKey =
     }
   }, [safe, reloadKey, currentStatus]);
 
-  if (!safe || currentStatus === 'failed') {
-    return <Puzzle className={className} size={size} aria-hidden="true" />;
-  }
+  const placeholder = fallback ?? <Puzzle className={className} size={size} aria-hidden="true" />;
+  if (!safe || currentStatus === 'failed') return <>{placeholder}</>;
   const loaded = currentStatus === 'loaded';
   const imgKey = `${safe}#${loadState.src === safe && loadState.status === 'loaded' ? loadState.reloadKey : reloadKey}`;
   return (
     <>
-      {!loaded ? <Puzzle className={className} size={size} aria-hidden="true" /> : null}
+      {!loaded ? placeholder : null}
       <img
         key={imgKey}
         ref={imgRef}

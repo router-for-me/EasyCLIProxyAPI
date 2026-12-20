@@ -134,6 +134,9 @@
 .nav-section button > svg:first-child, .sidebar-link > svg:first-child {
   flex: none; color: color-mix(in srgb, var(--sidebar-text-strong) 56%, transparent); transition: color 140ms ease;
 }
+/* Plugin logo images take the place of the first-child svg icon, so they need the same flex and dimming rules. */
+img.nav-plugin-logo { flex: none; object-fit: contain; border-radius: var(--radius-sm); }
+.nav-section button:disabled > img.nav-plugin-logo, .nav-rail-flyout-item:disabled > img.nav-plugin-logo { opacity: 0.5; }
 .nav-section button > span, .sidebar-link > span { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) {
   .nav-section button:not(:disabled, .active):hover {
