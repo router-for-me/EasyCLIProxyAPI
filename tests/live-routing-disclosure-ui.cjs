@@ -8,7 +8,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { I18nProvider } from '/src/i18n';
 import { RoutingSnapshot } from '/src/components/routing/RoutingSnapshot';
-import { buildLiveRouting } from '/src/services/usageRouting';
+import { buildLiveRouting, routingCooldowns } from '/src/services/usageRouting';
 import '/src/styles/layers.css';
 import '/src/styles/index.css';
 
@@ -34,6 +34,12 @@ const r1 = record('r1', 'codex', 'gpt-5.2-codex', 'openai-oauth', 'codex-main.js
 const r2 = record('r2', 'claude-code', 'claude-sonnet-4-6', 'claude-oauth', 'claude-pro.json', 900, { failed: true, failure_status: 429 });
 const fresh = record('r3', 'codex', 'gpt-5.2-codex', 'openai-oauth', 'codex-main.json', 200);
 
+const cooldowns = routingCooldowns({ files: [{
+  auth_index: 'codex-main.json',
+  cooldowns: [{ scope: 'model', model_key: 'gpt-5.2-codex', reason: 'not_found',
+    retry_at: new Date(now + 60000).toISOString(), remaining_seconds: 60 }],
+}] }, now);
+
 function Fixture() {
   const [records, setRecords] = useState([]);
   const [paused, setPaused] = useState(false);
@@ -43,7 +49,7 @@ function Fixture() {
       <button onClick={() => { setRecords([r1, r2]); setPackets([]); }}>Load routes</button>
       <button onClick={() => { setRecords([r1, r2, fresh]); setPackets([fresh]); }}>Send live arrival</button>
       <RoutingSnapshot
-        view={buildLiveRouting(records, [], now)}
+        view={buildLiveRouting(records, cooldowns, now)}
         packets={packets}
         now={now}
         paused={paused}
@@ -141,6 +147,20 @@ createRoot(document.getElementById('root')).render(<I18nProvider><Fixture /></I1
     });
     assert.equal(geometryValid, true, 'all S-curves dock cleanly between client, model, and credential cards');
 
+    const checkModelCooldown = async () => {
+      assert.equal(await page.locator('.live-routing-node-resting').count(), 0);
+      const model = page.locator('[data-node="model:gpt-5.2-codex"]');
+      await model.focus();
+      const tooltip = page.getByRole('tooltip');
+      await tooltip.waitFor();
+      const text = await tooltip.textContent();
+      assert.match(text, /gpt-5.2-codex/);
+      assert.match(text, /codex-main.json/);
+      assert.match(text, /Resource not found, back at [0-9]{2}:[0-9]{2}/);
+      await model.blur();
+    };
+    await checkModelCooldown();
+
     // 3. Travelling packet stroke replay on live arrival
     await page.getByRole('button', { name: 'Send live arrival', exact: true }).click();
     await page.locator('[data-testid="routing-packets"] .live-routing-packet').first().waitFor();
@@ -154,6 +174,7 @@ createRoot(document.getElementById('root')).render(<I18nProvider><Fixture /></I1
     await page.waitForTimeout(100);
     assert.equal(await page.locator('.live-routing-plane-compact').count(), 1);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await checkModelCooldown();
     assert.deepEqual(errors, []);
     console.log('PASS: fixed-height empty state, 3-column topology S-curve geometry, travelling light strokes, pause control, and compact layout.');
   } finally {
