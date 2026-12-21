@@ -891,15 +891,15 @@ export function createBrowserMockRuntime(
     const built = command === 'antigravity_bridge_build_copy' || command === 'antigravity_bridge_launch_copy';
     const exe = `${BRIDGE_ROOT}\\dist\\Antigravity CPA\\Antigravity CPA.exe`;
     const snapshot = {
-      platformSupported: true, supportedVersions: ['2.35.1', '2.35.2', '2.36.0'],
+      platformSupported: true, runningUnderRosetta: false, supportedVersions: ['2.35.1', '2.35.2', '2.36.0'],
       bridgeRootDir: BRIDGE_ROOT, bridgeConfigPath: `${BRIDGE_ROOT}\\bridge-config.json`,
       diagnosticsDir: `${BRIDGE_ROOT}\\diagnostics`, profileDir: `${BRIDGE_ROOT}\\profile`,
       shareGeminiConfig: true, syncConversationHistory: Boolean((payload.settings as { syncConversationHistory?: boolean } | undefined)?.syncConversationHistory),
       originalRunning: false, localHistory: { copyConversationCount: 0, mergeableCount: 0, alreadyInOriginalCount: 0, fromBackup: false },
       source: { path: 'C:\\Mock\\Programs\\antigravity', exists: true, version: '2.36.0', minimumVersion: '2.35.1', supportedVersion: true, canBuild: true, hashVerified: true, message: null },
-      electron: { expectedVersion: '44.9.1', archiveName: 'electron-v44.9.1-win32-x64.zip', archivePath: 'C:\\Mock\\cache\\electron-v44.9.1-win32-x64.zip', checksumsPath: 'C:\\Mock\\cache\\electron-44.9.1-SHASUMS256.txt', archiveExists: true, checksumsExists: true, verified: true, sizeBytes: 118489088, error: null },
+      electron: { expectedVersion: '44.9.1', archiveName: 'electron-v44.9.1-win32-x64.zip', archivePath: 'C:\\Mock\\cache\\electron-v44.9.1-win32-x64.zip', checksumsPath: 'C:\\Mock\\cache\\electron-44.9.1-SHASUMS256.txt', archiveExists: true, localOverride: false, checksumsExists: true, verified: true, sizeBytes: 118489088, error: null },
       copy: {
-        outputDir: `${BRIDGE_ROOT}\\dist\\Antigravity CPA`, built, executablePath: exe, running: command === 'antigravity_bridge_launch_copy',
+        outputDir: `${BRIDGE_ROOT}\\dist\\Antigravity CPA`, built, archMismatch: false, executablePath: exe, running: command === 'antigravity_bridge_launch_copy',
         metadata: built ? { version: '2.36.0', sourcePath: 'C:\\Mock\\Programs\\antigravity', builtAt: new Date().toISOString(), executablePath: exe, bridgeConfigPath: `${BRIDGE_ROOT}\\bridge-config.json`, loginIsolated: true, contextCapLifted: true, rendererPatched: true } : null,
       },
       cpa: { baseUrl: `http://127.0.0.1:${port}/v1`, port, selectedApiKey: apiKeys[0]?.apiKey || '123456', availableKeys: apiKeys.map((k) => ({ key: k.apiKey, masked: `${k.apiKey.slice(0, 3)}***`, remark: k.remark || 'Default' })) },

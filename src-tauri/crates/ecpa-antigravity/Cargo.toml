@@ -27,3 +27,6 @@ sysinfo.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 zip.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

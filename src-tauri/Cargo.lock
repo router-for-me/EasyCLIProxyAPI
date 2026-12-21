@@ -1464,6 +1464,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "plist",
  "regex",
  "reqwest 0.12.28",

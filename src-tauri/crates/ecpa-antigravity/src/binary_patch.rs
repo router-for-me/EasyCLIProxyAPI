@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 pub(crate) const SUPPORTED_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1"];
+pub(crate) const SUPPORTED_MACOS_ARM64_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1", "2.42.0"];
 pub(crate) const SUPPORTED_MACOS_X64_VERSIONS: &[&str] = &["2.36.0", "2.37.0", "2.38.0", "2.39.0"];
 
 const IMAGE_BASE: u64 = 0x10000_0000;
@@ -693,6 +694,28 @@ const MACOS_2_41_1: MacLayout = MacLayout {
     ],
 };
 
+const MACOS_2_42: MacLayout = MacLayout {
+    cave_offset: 0xad5a100, lit_count: 5, natives: [0x3fae087, 0x3f4d2f3, 0x405c04f, 0x402331d, 0x405b281], cap_offset: 0x1625320,
+    loads: &[
+        MacLoad(0x1ed07c4, hex(b"e00601d0001c0291610180d2"), 0, Lit::Acc, None),
+        MacLoad(0x1ed07e0, hex(b"e00601d0001c0291610180d2"), 0, Lit::Acc, None),
+        MacLoad(0x1ed0810, hex(b"e20601d0421c0291630180d2"), 2, Lit::Acc, None),
+        MacLoad(0x1ed0928, hex(b"480c01f008050a91690280d2"), 8, Lit::Uni, None),
+        MacLoad(0x1e43e84, hex(b"450801d0a5cc0b91e60b40b2"), 5, Lit::Fb, Some(6)),
+        MacLoad(0x1e87a3c, hex(b"250601d0a5cc0b91e60b40b2"), 5, Lit::Fb, Some(6)),
+        MacLoad(0x1e90628, hex(b"e30501b063cc0b91e40b40b2"), 3, Lit::Fb, Some(4)),
+        MacLoad(0xd8c504, hex(b"039101d0631c0291640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xd8c9e4, hex(b"039101d0631c0291640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xd8de58, hex(b"039101b0631c0291640180d2"), 3, Lit::Acc, None),
+        MacLoad(0x1011708, hex(b"e37c01b0631c0291640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xd8c154, hex(b"81960190213c0191620280d2"), 1, Lit::Pl, None),
+    ],
+    pointers: &[
+        MacPtr(0x8fadc10, Lit::Pl),
+        MacPtr(0x8fadc20, Lit::Byok),
+    ],
+};
+
 fn encode_arm64_adrp_add(ins_off: usize, target_off: usize, reg: u32) -> Result<[u8; 8], String> {
     let target_addr = IMAGE_BASE + target_off as u64;
     let delta = ((target_addr >> 12) as i64) - (((IMAGE_BASE + ins_off as u64) >> 12) as i64);
@@ -716,6 +739,7 @@ fn patch_macos_arm64_bytes(bytes: &mut [u8], version: &str) -> Result<(), String
         "2.38.0" => &MACOS_2_38,
         "2.39.0" => &MACOS_2_39,
         "2.41.1" => &MACOS_2_41_1,
+        "2.42.0" => &MACOS_2_42,
         other => return Err(format!("Unsupported macOS ARM64 language server version: {other}")),
     };
     let block_len = LITERAL_END_OFFSETS[layout.lit_count - 1];
@@ -883,12 +907,15 @@ pub(crate) struct BinaryPatchReport {
     pub pe_signature_stripped: bool,
 }
 
-pub(crate) fn detect_macos_arch(binary_path: &Path) -> Result<&'static str, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MacArch { Arm64, X64 }
+
+pub(crate) fn detect_macos_arch(binary_path: &Path) -> Result<MacArch, String> {
     let mut header = [0u8; 8];
-    let mut f = std::fs::File::open(binary_path).path_ctx("open language_server", binary_path)?;
+    let mut f = std::fs::File::open(binary_path).path_ctx("open Mach-O binary", binary_path)?;
     f.read_exact(&mut header).path_ctx("read Mach-O header", binary_path)?;
-    if header == ARM64_MACHO_MAGIC { Ok("arm64") }
-    else if header == X64_MACHO_MAGIC { Ok("x64") }
+    if header == ARM64_MACHO_MAGIC { Ok(MacArch::Arm64) }
+    else if header == X64_MACHO_MAGIC { Ok(MacArch::X64) }
     else { Err(format!("Unsupported Mach-O architecture in {}", binary_path.display())) }
 }
 
@@ -932,6 +959,16 @@ pub(crate) fn patch_language_server(binary_path: &Path, version: &str, is_window
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm64_2_42_loads_reference_the_expected_storage_names() {
+        let layout = &MACOS_2_42;
+        for &MacLoad(offset, original, register, literal, _) in layout.loads {
+            let target = layout.natives[literal as usize];
+            let encoded = encode_arm64_adrp_add(offset, target, register).unwrap();
+            assert_eq!(encoded, original[..8], "unexpected target at {offset:#x}");
+        }
+    }
 
     fn build_synthetic_pe64(total_size: usize, with_cert: bool) -> Vec<u8> {
         let mut buf = vec![0u8; total_size];

@@ -2,7 +2,7 @@
 //!
 //! Strictly NEVER modifies the original Antigravity installation or its user profile.
 
-use super::{asar, binary_patch, js_patch};
+use super::{asar, binary_patch::{self, detect_macos_arch, MacArch}, js_patch};
 use crate::StrErr;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -28,14 +28,65 @@ const MACOS_BUNDLE_IDENTIFIER: &str = "com.ecpa.antigravity";
 const MACOS_URL_SCHEME: &str = "ecpa-agy";
 const STOCK_ELECTRON_EXECUTABLE: &str = "Electron";
 
-#[cfg(target_os = "windows")]
-pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-win32-x64.zip";
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-darwin-arm64.zip";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-darwin-x64.zip";
-#[cfg(not(any(target_os = "windows", all(target_os = "macos", any(target_arch = "aarch64", target_arch = "x86_64")))))]
-pub(crate) const ELECTRON_ARCHIVE_NAME: &str = "electron-v44.9.1-linux-x64.zip";
+pub(crate) fn running_under_rosetta() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static TRANSLATED: LazyLock<bool> = LazyLock::new(|| {
+            let mut translated: libc::c_int = 0;
+            let mut size = std::mem::size_of_val(&translated);
+            // SAFETY: The output buffer is a writable integer of the supplied size.
+            let result = unsafe {
+                libc::sysctlbyname(
+                    c"sysctl.proc_translated".as_ptr(), (&mut translated as *mut libc::c_int).cast(),
+                    &mut size, std::ptr::null_mut(), 0,
+                )
+            };
+            result == 0 && translated == 1
+        });
+        *TRANSLATED
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+fn native_mac_arch() -> MacArch {
+    if cfg!(target_arch = "aarch64") || running_under_rosetta() { MacArch::Arm64 } else { MacArch::X64 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildTarget { Mac(MacArch), Windows, Linux }
+
+impl BuildTarget {
+    pub(crate) fn for_source(source: &Path) -> Result<Self, String> {
+        if cfg!(target_os = "macos") {
+            let server = source.join("Contents/Resources/bin/language_server");
+            // Allow pre-download before an installation is selected.
+            if server.is_file() { return detect_macos_arch(&server).map(Self::Mac); }
+            Ok(Self::Mac(native_mac_arch()))
+        } else if cfg!(target_os = "windows") {
+            Ok(Self::Windows)
+        } else {
+            Ok(Self::Linux)
+        }
+    }
+
+    pub(crate) fn archive_name(self) -> &'static str {
+        match self {
+            Self::Mac(MacArch::Arm64) => "electron-v44.9.1-darwin-arm64.zip",
+            Self::Mac(MacArch::X64) => "electron-v44.9.1-darwin-x64.zip",
+            Self::Windows => "electron-v44.9.1-win32-x64.zip",
+            Self::Linux => "electron-v44.9.1-linux-x64.zip",
+        }
+    }
+
+    pub(crate) fn layouts(self) -> &'static [&'static str] {
+        match self {
+            Self::Mac(MacArch::Arm64) => binary_patch::SUPPORTED_MACOS_ARM64_VERSIONS,
+            Self::Mac(MacArch::X64) => binary_patch::SUPPORTED_MACOS_X64_VERSIONS,
+            Self::Windows | Self::Linux => binary_patch::SUPPORTED_VERSIONS,
+        }
+    }
+}
 
 pub(crate) const ELECTRON_CHECKSUMS_FILE: &str = "electron-44.9.1-SHASUMS256.txt";
 const ELECTRON_RELEASE_BASE: &str = "https://github.com/electron/electron/releases/download/v44.9.1";
@@ -84,6 +135,7 @@ pub(crate) struct ElectronCacheStatus {
     pub archive_path: String,
     pub checksums_path: String,
     pub archive_exists: bool,
+    pub local_override: bool,
     pub checksums_exists: bool,
     pub verified: bool,
     pub size_bytes: Option<u64>,
@@ -108,6 +160,7 @@ pub(crate) struct BuildMetadata {
 pub(crate) struct BuiltCopyStatus {
     pub output_dir: String,
     pub built: bool,
+    pub arch_mismatch: bool,
     pub executable_path: String,
     pub running: bool,
     pub metadata: Option<BuildMetadata>,
@@ -236,12 +289,6 @@ fn read_package_version_from_asar(asar_path: &Path) -> Result<Option<String>, St
     })
 }
 
-fn source_layouts(is_win: bool, server: &Path) -> &'static [&'static str] {
-    let intel_mac = !is_win && binary_patch::detect_macos_arch(server)
-        .map_or(cfg!(target_arch = "x86_64"), |arch| arch == "x64");
-    if intel_mac { binary_patch::SUPPORTED_MACOS_X64_VERSIONS } else { binary_patch::SUPPORTED_VERSIONS }
-}
-
 // Select a candidate only. The staged server must still pass every layout check before writing.
 fn candidate_layout(version: &str, layouts: &'static [&'static str]) -> Result<&'static str, String> {
     let actual = semver::Version::parse(version).map_err(|_| format!("Invalid Antigravity version: {version:?}"))?;
@@ -250,20 +297,23 @@ fn candidate_layout(version: &str, layouts: &'static [&'static str]) -> Result<&
         .ok_or_else(|| format!("Antigravity {version} is below the minimum version {}.", layouts[0]))
 }
 
-pub(crate) fn inspect_source(source: &Path) -> SourceInspection {
+pub(crate) fn inspect_source(source: &Path) -> (SourceInspection, BuildTarget) {
     let path = source.to_string_lossy().into_owned();
     let resources = source.join(if cfg!(target_os = "macos") { "Contents/Resources" } else { "resources" });
     let app_asar = resources.join("app.asar");
     let ls_bin = resources.join(if cfg!(target_os = "macos") { "bin/language_server" } else { "bin/language_server.exe" });
-    let layouts = source_layouts(!cfg!(target_os = "macos"), &ls_bin);
+    let detected = BuildTarget::for_source(source);
+    let target = detected.as_ref().copied().unwrap_or_else(|_| BuildTarget::Mac(native_mac_arch()));
+    let layouts = target.layouts();
     let mut result = SourceInspection {
         path, exists: app_asar.is_file() && ls_bin.is_file(), version: None, minimum_version: layouts[0].into(),
         supported_version: false, can_build: false, hash_verified: false, message: None,
     };
-    let mut check = || -> Result<(), String> {
+    let check = || -> Result<(), String> {
         if !result.exists {
             return Err("Antigravity resources/app.asar or language_server not found at this path.".into());
         }
+        detected?;
         result.version = read_package_version_from_asar(&app_asar)?;
         let version = result.version.as_deref().ok_or("app.asar package.json is missing version")?;
         candidate_layout(version, layouts)?;
@@ -275,7 +325,7 @@ pub(crate) fn inspect_source(source: &Path) -> SourceInspection {
         Ok(())
     };
     result.message = check().err();
-    result
+    (result, target)
 }
 
 fn windows_optional_bins(version: &str) -> &'static [&'static str] {
@@ -346,17 +396,21 @@ pub(crate) fn verify_electron_archive(archive: &Path, checksums: &Path) -> Resul
     Ok(())
 }
 
-pub(crate) fn inspect_electron_cache(cache_dir: &Path, archive_override: Option<&Path>) -> ElectronCacheStatus {
-    let archive_path = archive_override.map(PathBuf::from).unwrap_or_else(|| cache_dir.join(ELECTRON_ARCHIVE_NAME));
+pub(crate) fn inspect_electron_cache(cache_dir: &Path, archive_name: &str, archive_override: Option<&Path>) -> ElectronCacheStatus {
+    let archive_path = archive_override.map(PathBuf::from).unwrap_or_else(|| cache_dir.join(archive_name));
     let checksums_path = archive_path.parent().unwrap_or(cache_dir).join(ELECTRON_CHECKSUMS_FILE);
     let (archive_exists, checksums_exists) = (archive_path.is_file(), checksums_path.is_file());
-    let (verified, error) = if archive_exists && checksums_exists {
+    let (verified, error) = if cfg!(target_os = "macos") && archive_override.is_some()
+        && archive_path.file_name() != Some(OsStr::new(archive_name))
+    {
+        (false, Some(format!("The selected Electron ZIP does not match the source. Select {archive_name} or use the automatic download.")))
+    } else if archive_exists && checksums_exists {
         match verify_electron_archive(&archive_path, &checksums_path) { Ok(()) => (true, None), Err(e) => (false, Some(e)) }
     } else { (false, None) };
     ElectronCacheStatus {
-        expected_version: EXPECTED_ELECTRON_VERSION.into(), archive_name: ELECTRON_ARCHIVE_NAME.into(),
+        expected_version: EXPECTED_ELECTRON_VERSION.into(), archive_name: archive_name.into(),
         archive_path: archive_path.to_string_lossy().into_owned(), checksums_path: checksums_path.to_string_lossy().into_owned(),
-        archive_exists, checksums_exists, verified, size_bytes: fs::metadata(&archive_path).ok().map(|m| m.len()), error,
+        archive_exists, local_override: archive_override.is_some(), checksums_exists, verified, size_bytes: fs::metadata(&archive_path).ok().map(|m| m.len()), error,
     }
 }
 
@@ -369,18 +423,18 @@ async fn fetch_release_asset(client: &reqwest::Client, url: String, label: &str)
     Ok(resp)
 }
 
-pub(crate) async fn download_electron_runtime(cache_dir: &Path, mirror_prefix: Option<&str>) -> Result<ElectronCacheStatus, String> {
+pub(crate) async fn download_electron_runtime(cache_dir: &Path, archive_name: &str, mirror_prefix: Option<&str>) -> Result<ElectronCacheStatus, String> {
     fs::create_dir_all(cache_dir).ctx("Failed to create Electron cache directory")?;
     let mirror = mirror_prefix.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("");
     let client = ecpa_core::shared_http_client("", false, true)?;
 
     let checksums_bytes = fetch_release_asset(&client, format!("{mirror}{ELECTRON_RELEASE_BASE}/SHASUMS256.txt"), "Electron SHASUMS256.txt")
         .await?.bytes().await.ctx("Failed to read Electron SHASUMS256.txt")?;
-    let expected = expected_electron_checksum(&String::from_utf8_lossy(&checksums_bytes), ELECTRON_ARCHIVE_NAME)?;
+    let expected = expected_electron_checksum(&String::from_utf8_lossy(&checksums_bytes), archive_name)?;
     ecpa_core::write_bytes_atomically(&cache_dir.join(ELECTRON_CHECKSUMS_FILE), &checksums_bytes)?;
 
-    let (archive_path, tmp_path) = (cache_dir.join(ELECTRON_ARCHIVE_NAME), cache_dir.join(format!("{ELECTRON_ARCHIVE_NAME}.tmp")));
-    let resp = fetch_release_asset(&client, format!("{mirror}{ELECTRON_RELEASE_BASE}/{ELECTRON_ARCHIVE_NAME}"), ELECTRON_ARCHIVE_NAME).await?;
+    let (archive_path, tmp_path) = (cache_dir.join(archive_name), cache_dir.join(format!("{archive_name}.tmp")));
+    let resp = fetch_release_asset(&client, format!("{mirror}{ELECTRON_RELEASE_BASE}/{archive_name}"), archive_name).await?;
     let actual = {
         let mut out = BufWriter::with_capacity(asar::IO_BUF_SIZE, File::create(&tmp_path).ctx("Failed to create temporary Electron archive")?);
         let (mut hasher, mut stream) = (Sha256::new(), resp.bytes_stream());
@@ -394,12 +448,12 @@ pub(crate) async fn download_electron_runtime(cache_dir: &Path, mirror_prefix: O
     };
     if actual != expected {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Downloaded {ELECTRON_ARCHIVE_NAME} SHA-256 mismatch: expected {expected}, got {actual}"));
+        return Err(format!("Downloaded {archive_name} SHA-256 mismatch: expected {expected}, got {actual}"));
     }
     let _ = fs::remove_file(&archive_path);
     fs::rename(&tmp_path, &archive_path).ctx("Failed to commit downloaded Electron archive")?;
     if let Ok(stamp) = file_stamp(&archive_path) { SHA256_CACHE.insert_stamped(&archive_path, stamp, actual); }
-    Ok(inspect_electron_cache(cache_dir, None))
+    Ok(inspect_electron_cache(cache_dir, archive_name, None))
 }
 
 fn extract_zip_safely(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
@@ -651,7 +705,8 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
 
     let source_version = read_package_version_from_asar(&original_asar)?
         .ok_or("app.asar package.json is missing version")?;
-    let layout = candidate_layout(&source_version, source_layouts(is_win, &original_server))?;
+    let target = if is_win { BuildTarget::Windows } else { BuildTarget::Mac(detect_macos_arch(&original_server)?) };
+    let layout = candidate_layout(&source_version, target.layouts())?;
     if is_win && !args.skip_strict_source_hashes {
         verify_windows_source(args.source_dir, &source_version)?;
     }
@@ -720,6 +775,10 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
             } else { None };
             let helpers = brand_macos_helpers(&bundle.join("Contents/Frameworks"), &source_version)?;
             let srv = resources.join("bin/language_server");
+            let server_arch = detect_macos_arch(&srv)?;
+            if BuildTarget::Mac(server_arch) != target || detect_macos_arch(&macos_dir.join(DISPLAY_NAME))? != server_arch {
+                return Err(format!("Electron architecture does not match the language server. Use {}.", BuildTarget::Mac(server_arch).archive_name()));
+            }
             (bundle, resources.clone(), resources, srv, helpers, has_custom_icon, source_icon_name)
         };
 
@@ -843,6 +902,10 @@ pub(crate) fn inspect_built_copy_and_original(
         BuiltCopyStatus {
             output_dir: output_dir.to_string_lossy().into_owned(),
             built,
+            arch_mismatch: built && cfg!(target_os = "macos") && matches!(
+                (detect_macos_arch(&exe), detect_macos_arch(&output_dir.join("Contents/Resources/bin/language_server"))),
+                (Ok(exe_arch), Ok(server_arch)) if exe_arch != server_arch
+            ),
             executable_path: exe.to_string_lossy().into_owned(),
             running,
             metadata,

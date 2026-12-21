@@ -156,6 +156,7 @@ pub(crate) struct CpaEndpointSummary {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AntigravityBridgeStatus {
     pub platform_supported: bool,
+    pub running_under_rosetta: bool,
     pub supported_versions: &'static [&'static str],
     pub bridge_root_dir: String,
     pub bridge_config_path: String,
@@ -348,12 +349,17 @@ fn apply_history_mode_if_idle(root: &Path, config: &AntigravityBridgeConfig) -> 
     Ok(true)
 }
 
+fn source_path(config: &AntigravityBridgeConfig) -> PathBuf {
+    trim_opt_path(config.source_path.as_deref()).unwrap_or_else(builder::default_source_path)
+}
+
 fn build_status_snapshot(root: &Path, config: &AntigravityBridgeConfig, gui: &GuiConfigFile) -> Result<AntigravityBridgeStatus, String> {
     let cpa = cpa_summary_from_gui(gui, config.default_cpa_api_key.as_deref());
     let resolved = sync_bridge_config_at(root, config, &cpa)?;
     let diag_dir = root.join("diagnostics");
-    let source = builder::inspect_source(&trim_opt_path(config.source_path.as_deref()).unwrap_or_else(builder::default_source_path));
-    let electron = builder::inspect_electron_cache(&root.join("cache"), trim_opt_path(config.electron_archive_path.as_deref()).as_deref());
+    let (source, target) = builder::inspect_source(&source_path(config));
+    let archive_name = target.archive_name();
+    let electron = builder::inspect_electron_cache(&root.join("cache"), archive_name, trim_opt_path(config.electron_archive_path.as_deref()).as_deref());
     let (copy, original_running) = builder::inspect_built_copy_and_original(
         &builder::default_output_dir(root),
         history_sync::is_original_antigravity_running_in,
@@ -363,7 +369,8 @@ fn build_status_snapshot(root: &Path, config: &AntigravityBridgeConfig, gui: &Gu
 
     Ok(AntigravityBridgeStatus {
         platform_supported: builder::platform_supported(),
-        supported_versions: binary_patch::SUPPORTED_VERSIONS,
+        running_under_rosetta: builder::running_under_rosetta(),
+        supported_versions: target.layouts(),
         bridge_root_dir: root.to_string_lossy().into_owned(),
         bridge_config_path: root.join("bridge-config.json").to_string_lossy().into_owned(),
         diagnostics_dir: diag_dir.to_string_lossy().into_owned(),
@@ -595,7 +602,10 @@ pub(crate) async fn antigravity_bridge_download_electron(
     gui_state: ecpa_core::runtime::State<'_, GuiConfigState>,
 ) -> Result<AntigravityBridgeStatus, String> {
     let _build_guard = BRIDGE_BUILD_LOCK.lock().await;
-    builder::download_electron_runtime(&bridge_root_dir()?.join("cache"), mirror_prefix_for_gui(&gui_state.snapshot()?).as_deref()).await?;
+    let (cache_dir, archive_name) = with_bridge_config(|root, config| {
+        Ok((root.join("cache"), builder::BuildTarget::for_source(&source_path(config))?.archive_name()))
+    })?;
+    builder::download_electron_runtime(&cache_dir, archive_name, mirror_prefix_for_gui(&gui_state.snapshot()?).as_deref()).await?;
     with_bridge_status(&gui_state, |_, _, _| Ok(false))
 }
 
@@ -615,7 +625,7 @@ pub(crate) async fn antigravity_bridge_build_copy(
             return Err("Please close Antigravity CPA before rebuilding its copy.".to_string());
         }
         Ok((
-            trim_opt_path(config.source_path.as_deref()).unwrap_or_else(builder::default_source_path),
+            source_path(config),
             output_dir,
             root.join("cache"),
             trim_opt_path(config.electron_archive_path.as_deref()),
@@ -624,12 +634,13 @@ pub(crate) async fn antigravity_bridge_build_copy(
         ))
     })?;
 
-    let mut electron = builder::inspect_electron_cache(&cache_dir, electron_override.as_deref());
+    let archive_name = builder::BuildTarget::for_source(&source_path)?.archive_name();
+    let mut electron = builder::inspect_electron_cache(&cache_dir, archive_name, electron_override.as_deref());
     if !electron.verified {
         if electron_override.is_some() && electron.archive_exists {
             return Err(electron.error.unwrap_or_else(|| "Selected local Electron archive failed verification.".into()));
         }
-        electron = builder::download_electron_runtime(&cache_dir, mirror.as_deref()).await?;
+        electron = builder::download_electron_runtime(&cache_dir, archive_name, mirror.as_deref()).await?;
         if !electron.verified {
             return Err(electron.error.unwrap_or_else(|| "Electron runtime verification failed after download.".into()));
         }
@@ -875,12 +886,13 @@ mod tests {
         fs::write(&ls_path, vec![0xA5u8; 16 * 1024 * 1024]).unwrap();
         fs::write(unpacked_dir.join("addon.node"), vec![0x3Cu8; 4 * 1024 * 1024]).unwrap();
 
-        let electron_zip = cache_dir.join(builder::ELECTRON_ARCHIVE_NAME);
+        let archive_name = builder::BuildTarget::for_source(&src_dir).unwrap().archive_name();
+        let electron_zip = cache_dir.join(archive_name);
         fs::write(&electron_zip, vec![0x7Eu8; 24 * 1024 * 1024]).unwrap();
         let electron_hash = ecpa_core::sha256_file(&electron_zip).unwrap();
         fs::write(
             cache_dir.join(builder::ELECTRON_CHECKSUMS_FILE),
-            format!("{electron_hash} *{}\n", builder::ELECTRON_ARCHIVE_NAME),
+            format!("{electron_hash} *{archive_name}\n"),
         )
         .unwrap();
 

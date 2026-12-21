@@ -11,7 +11,7 @@ export type SourceInspection = {
 };
 export type ElectronCacheStatus = {
   expectedVersion: string; archiveName: string; archivePath: string; checksumsPath: string;
-  archiveExists: boolean; checksumsExists: boolean; verified: boolean;
+  archiveExists: boolean; localOverride: boolean; checksumsExists: boolean; verified: boolean;
   sizeBytes: number | null; error: string | null;
 };
 export type BuildMetadata = {
@@ -19,7 +19,7 @@ export type BuildMetadata = {
   loginIsolated: boolean; contextCapLifted: boolean; rendererPatched: boolean;
 };
 export type BuiltCopyStatus = {
-  outputDir: string; built: boolean; executablePath: string; running: boolean; metadata: BuildMetadata | null;
+  outputDir: string; built: boolean; archMismatch: boolean; executablePath: string; running: boolean; metadata: BuildMetadata | null;
 };
 export type CpaApiKeyOption = { key: string; masked: string; remark: string };
 export type CpaEndpointSummary = {
@@ -74,7 +74,7 @@ export type MergeHistoryResponse = {
   mergedConversations: number; skippedExisting: number; copiedFiles: number; status: AntigravityBridgeStatus;
 };
 export type AntigravityBridgeStatus = {
-  platformSupported: boolean; supportedVersions: string[];
+  platformSupported: boolean; runningUnderRosetta: boolean; supportedVersions: string[];
   bridgeRootDir: string; bridgeConfigPath: string; diagnosticsDir: string; profileDir: string;
   shareGeminiConfig: boolean; syncConversationHistory: boolean; syncMcpConfig: boolean; originalRunning: boolean;
   localHistory: LocalHistorySummary; source: SourceInspection; electron: ElectronCacheStatus;

@@ -1,6 +1,10 @@
 use super::*;
 use zip::write::SimpleFileOptions;
 
+const ARM64_HEADER: &[u8] = b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01";
+#[cfg(target_os = "macos")]
+const X64_HEADER: &[u8] = b"\xcf\xfa\xed\xfe\x07\x00\x00\x01";
+
 #[test]
 fn isolated_windows_copy_builds_end_to_end_with_synthetic_fixtures() {
     let root = ecpa_core::unique_test_temp_path("cpa-agy-builder-e2e");
@@ -23,7 +27,7 @@ fn isolated_windows_copy_builds_end_to_end_with_synthetic_fixtures() {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let inspection = inspect_source(&source);
+        let (inspection, _) = inspect_source(&source);
         assert!(inspection.supported_version && inspection.can_build);
         assert!(!inspection.hash_verified);
     }
@@ -240,6 +244,42 @@ fn macos_info_plist_rewrite_rebrands_bundle_and_tracks_app_asar_integrity() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn macos_source_selects_matching_cached_runtime_and_rejects_wrong_override() {
+    let root = ecpa_core::unique_test_temp_path("agy-mac-arch");
+    let source = root.join("Antigravity.app");
+    let server = source.join("Contents/Resources/bin/language_server");
+    fs::create_dir_all(server.parent().unwrap()).unwrap();
+    assert_eq!(BuildTarget::for_source(&source).unwrap(), BuildTarget::Mac(native_mac_arch()));
+
+    let arm = "electron-v44.9.1-darwin-arm64.zip";
+    let intel = "electron-v44.9.1-darwin-x64.zip";
+    fs::write(root.join(arm), ARM64_HEADER).unwrap();
+    fs::write(root.join(intel), X64_HEADER).unwrap();
+    let hashes = [arm, intel].map(|name| format!("{} *{name}\n", sha256_file(&root.join(name)).unwrap()));
+    fs::write(root.join(ELECTRON_CHECKSUMS_FILE), hashes.concat()).unwrap();
+    for (header, expected, other, layout) in [
+        (ARM64_HEADER, arm, intel, "2.42.0"),
+        (X64_HEADER, intel, arm, "2.39.0"),
+    ] {
+        fs::write(&server, header).unwrap();
+        let (_, target) = inspect_source(&source);
+        assert_eq!(target.archive_name(), expected);
+        assert_eq!(candidate_layout("2.42.0", target.layouts()).unwrap(), layout);
+        let status = inspect_electron_cache(&root, target.archive_name(), None);
+        assert!(status.verified && !status.local_override);
+        assert_eq!(Path::new(&status.archive_path), root.join(expected));
+        let wrong = inspect_electron_cache(&root, target.archive_name(), Some(&root.join(other)));
+        assert!(wrong.local_override && !wrong.verified);
+        assert!(wrong.error.unwrap().contains(expected));
+        assert!(inspect_electron_cache(&root, target.archive_name(), Some(&root.join(expected))).verified);
+    }
+    fs::write(&server, b"invalid!").unwrap();
+    assert!(BuildTarget::for_source(&source).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
     let root = ecpa_core::unique_test_temp_path("cpa-agy-builder-macos-e2e");
     fs::create_dir_all(&root).unwrap();
@@ -255,10 +295,11 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
     let source_resources = source.join("Contents/Resources");
     fs::create_dir_all(source_resources.join("bin")).unwrap();
     asar::pack_asar(&app_src, &source_resources.join("app.asar"), None).unwrap();
-    fs::write(source_resources.join("bin/language_server"), b"MOCK_LS").unwrap();
+    fs::write(source_resources.join("bin/language_server"), ARM64_HEADER).unwrap();
 
     fs::create_dir_all(&cache).unwrap();
-    let archive_path = cache.join(ELECTRON_ARCHIVE_NAME);
+    let archive_name = BuildTarget::Mac(MacArch::Arm64).archive_name();
+    let archive_path = cache.join(archive_name);
     {
         let file = File::create(&archive_path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
@@ -269,7 +310,7 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
             .unwrap();
         zip.start_file("Electron.app/Contents/MacOS/Electron", opts)
             .unwrap();
-        zip.write_all(b"MOCK_ELECTRON").unwrap();
+        zip.write_all(ARM64_HEADER).unwrap();
         zip.start_file("Electron.app/Contents/Resources/default_app.asar", opts)
             .unwrap();
         zip.write_all(b"MOCK_DEFAULT_APP").unwrap();
@@ -285,11 +326,11 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
     let checksums_path = cache.join(ELECTRON_CHECKSUMS_FILE);
     fs::write(
         &checksums_path,
-        format!("{archive_hash} *{ELECTRON_ARCHIVE_NAME}\n"),
+        format!("{archive_hash} *{archive_name}\n"),
     )
     .unwrap();
 
-    let metadata = build_isolated_macos_copy(&BuildIsolatedCopyArgs {
+    let args = BuildIsolatedCopyArgs {
         source_dir: &source,
         electron_archive: &archive_path,
         electron_checksums: &checksums_path,
@@ -300,14 +341,14 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
         skip_strict_source_hashes: false,
         skip_binary_patch: true,
         skip_codesign: true,
-    })
-    .unwrap();
+    };
+    let metadata = build_isolated_macos_copy(&args).unwrap();
 
     assert_eq!(metadata.version, "2.36.0");
     let contents = output.join("Contents");
     assert_eq!(
         fs::read(contents.join("MacOS").join(DISPLAY_NAME)).unwrap(),
-        b"MOCK_ELECTRON"
+        ARM64_HEADER
     );
     assert!(!contents
         .join("MacOS")
@@ -316,7 +357,7 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
     assert!(!contents.join("Resources/default_app.asar").exists());
     assert_eq!(
         fs::read(contents.join("Resources/bin/language_server")).unwrap(),
-        b"MOCK_LS"
+        ARM64_HEADER
     );
     assert!(
         fs::symlink_metadata(contents.join("Frameworks/Dummy.framework/Versions/Current"))
@@ -348,7 +389,7 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
     );
 
     let status = inspect_built_copy(&output);
-    assert!(status.built);
+    assert!(status.built && !status.arch_mismatch);
     assert!(!output.join(BUILD_METADATA_FILE).exists());
     assert_eq!(
         status.executable_path,
@@ -356,8 +397,16 @@ fn isolated_macos_copy_builds_end_to_end_with_synthetic_fixtures() {
     );
     assert_eq!(
         fs::read(source_resources.join("bin/language_server")).unwrap(),
-        b"MOCK_LS"
+        ARM64_HEADER
     );
+
+    // Reject mismatched executable contents even with a valid archive checksum.
+    fs::write(source_resources.join("bin/language_server"), X64_HEADER).unwrap();
+    let err = build_isolated_macos_copy(&args).unwrap_err();
+    assert!(err.contains("darwin-x64.zip"), "{err}");
+    assert_eq!(fs::read(contents.join("Resources/bin/language_server")).unwrap(), ARM64_HEADER);
+    fs::write(contents.join("MacOS").join(DISPLAY_NAME), X64_HEADER).unwrap();
+    assert!(inspect_built_copy(&output).arch_mismatch);
 
     remove_isolated_copy(&output).unwrap();
     assert!(!output.exists());
@@ -392,6 +441,9 @@ fn real_macos_copy_build_from_environment() {
         return;
     };
 
+    let (inspection, target) = inspect_source(&source_dir);
+    assert!(inspection.can_build, "{:?}", inspection.message);
+    assert_eq!(electron_archive.file_name(), Some(OsStr::new(target.archive_name())));
     let metadata = build_isolated_macos_copy(&BuildIsolatedCopyArgs {
         source_dir: &source_dir,
         electron_archive: &electron_archive,
@@ -406,7 +458,8 @@ fn real_macos_copy_build_from_environment() {
     })
     .unwrap();
     eprintln!("{metadata:?}");
-    assert!(inspect_built_copy(&output_dir).built);
+    let status = inspect_built_copy(&output_dir);
+    assert!(status.built && !status.arch_mismatch);
     run_codesign(&[
         "--verify".as_ref(),
         "--deep".as_ref(),
@@ -447,16 +500,17 @@ fn macos_builder_rejects_below_minimum_version_before_extracting_electron() {
     let source_resources = source.join("Contents/Resources");
     fs::create_dir_all(source_resources.join("bin")).unwrap();
     asar::pack_asar(&app_src, &source_resources.join("app.asar"), None).unwrap();
-    fs::write(source_resources.join("bin/language_server"), b"MOCK_LS").unwrap();
+    fs::write(source_resources.join("bin/language_server"), ARM64_HEADER).unwrap();
 
     fs::create_dir_all(&cache).unwrap();
-    let archive_path = cache.join(ELECTRON_ARCHIVE_NAME);
+    let archive_name = BuildTarget::Mac(MacArch::Arm64).archive_name();
+    let archive_path = cache.join(archive_name);
     fs::write(&archive_path, b"NOT_A_ZIP").unwrap();
     let archive_hash = sha256_file(&archive_path).unwrap();
     let checksums_path = cache.join(ELECTRON_CHECKSUMS_FILE);
     fs::write(
         &checksums_path,
-        format!("{archive_hash} *{ELECTRON_ARCHIVE_NAME}\n"),
+        format!("{archive_hash} *{archive_name}\n"),
     )
     .unwrap();
 

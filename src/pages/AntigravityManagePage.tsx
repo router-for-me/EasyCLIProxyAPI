@@ -78,6 +78,7 @@ const fmtTime = (locale: string, v: string | null, opts: Intl.DateTimeFormatOpti
 };
 
 function CopyBadge({ copy, t }: { copy: AntigravityBridgeStatus['copy']; t: TFn }) {
+  if (copy.archMismatch) return <Badge tone="warning" dot>{t('copyArchMismatch')}</Badge>;
   const tone: BadgeTone = copy.running ? 'success' : copy.built ? 'info' : 'neutral';
   const label = copy.running ? t('copyRunning') : copy.built ? t('copyReady', { version: copy.metadata?.version ?? '' }) : t('copyNotBuilt');
   return <Badge tone={tone} dot>{label}</Badge>;
@@ -383,9 +384,15 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
         <p className="agy-hint-line">{t('electronDesc', { version: electron.expectedVersion })}</p>
         {electron.error ? <Notice tone="error" live={false}>{electron.error}</Notice> : null}
         <div className="agy-card-actions">
-          <Button variant="secondary" size="sm" icon={<Download size={14} />} loading={busyAction === 'download-electron'} disabled={anyBusy} onClick={handleDownloadElectron}>
-            {busyAction === 'download-electron' ? t('downloadingElectron') : t('downloadElectron', { version: electron.expectedVersion })}
-          </Button>
+          {electron.localOverride ? (
+            <Button variant="secondary" size="sm" disabled={anyBusy} onClick={() => void runAction('reset-electron', () => bridge.saveAntigravityBridgeSettings({ electronArchivePath: '' }))}>
+              {t('automaticElectron')}
+            </Button>
+          ) : (
+            <Button variant="secondary" size="sm" icon={<Download size={14} />} loading={busyAction === 'download-electron'} disabled={anyBusy} onClick={handleDownloadElectron}>
+              {busyAction === 'download-electron' ? t('downloadingElectron') : t('downloadElectron', { version: electron.expectedVersion })}
+            </Button>
+          )}
           <Button variant="secondary" size="sm" disabled={anyBusy} onClick={() => browsePath('electron')}>{t('pickLocalArchive')}</Button>
         </div>
       </SectionCard>
@@ -1093,6 +1100,8 @@ export function AntigravityManagePage() {
         <div className="agy-loading-card surface-card">{t('loading')}</div>
       ) : status ? (
         <div id={activeTabDef.panelId} role="tabpanel" aria-labelledby={activeTabDef.id} className="agy-section-stack">
+          {status.copy.archMismatch ? <Notice tone="warn" live={false}>{t('rebuildArchHint')}</Notice> : null}
+          {status.runningUnderRosetta && activeTab === 'copy' ? <Notice tone="info" live={false}>{t('rosettaHint')}</Notice> : null}
           {activeTab === 'models' ? (
             <>
               {!status.copy.built && status.platformSupported ? <SetupReadinessStrip status={status} busyAction={busyAction} ctx={ctx} /> : null}
