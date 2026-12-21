@@ -38,6 +38,7 @@ export type OAuthDialogState = {
 
 export function OAuthLoginDialog({
   provider,
+  subtitle,
   state,
   canPickLocalBrowser,
   canSubmitCallback,
@@ -52,6 +53,7 @@ export function OAuthLoginDialog({
   onSubmitCallback,
 }: {
   provider: OAuthDialogProviderMeta;
+  subtitle?: string;
   state: OAuthDialogState;
   canPickLocalBrowser: boolean;
   canSubmitCallback: boolean;
@@ -72,7 +74,7 @@ export function OAuthLoginDialog({
   const isWaiting = Boolean(state.polling) && Boolean(state.url);
   const isSuccess = state.status === 'success';
   const isError = state.status === 'error';
-  const refreshDisabled = Boolean(state.refreshing) || browsersLoading;
+  const refreshDisabled = Boolean(state.refreshing || state.callbackSubmitting) || browsersLoading;
   const callbackPlaceholderKey: MessageKey =
     provider.id === 'xai' ? 'oauth.xaiCallbackPlaceholder' : 'oauth.callbackPlaceholder';
 
@@ -95,7 +97,7 @@ export function OAuthLoginDialog({
           </div>
           <div>
             <h2 id={`${id}-title`}>{provider.name}</h2>
-            <p>{t('oauth.title')}</p>
+            <p style={{ overflowWrap: 'anywhere' }}>{subtitle ?? t('oauth.title')}</p>
           </div>
         </div>
         <button

@@ -1,3 +1,4 @@
+import { getRuntimeCapabilities } from './platform';
 import { authFileHealth } from './authFileHealth';
 import { authFileCooldownResetIndex, authFileName, dedupeAuthFiles, isOAuthCredentialFile } from './authFiles';
 import { invalidateCredentialsCache, isRecord, managementApi, readBoolean, readString, responseList } from './managementApi';
@@ -64,7 +65,14 @@ export type ReauthResult =
   | { status: 'cancelled' };
 export type ActiveCredentialReauthSnapshot = {
   pending: string | null;
-  openFailure: { name: string; url: string } | null;
+  session: {
+    file: AuthFile;
+    provider: string;
+    browser: string;
+    url?: string;
+    state?: string;
+    userCode?: string;
+  } | null;
   completedRevision: number;
 };
 
@@ -274,7 +282,7 @@ let activeSessionId = 0;
 let activeOAuthState: string | null = null;
 let activePendingId: string | null = null;
 let activeConnectionFingerprint: string | null = null;
-let snapshot: ActiveCredentialReauthSnapshot = { pending: null, openFailure: null, completedRevision: 0 };
+let snapshot: ActiveCredentialReauthSnapshot = { pending: null, session: null, completedRevision: 0 };
 const stateListeners = new Set<() => void>();
 
 const emitSnapshot = (next: ActiveCredentialReauthSnapshot) => {
@@ -305,14 +313,14 @@ export function cancelCredentialReauth(options: { remoteSession?: boolean } = {}
   activeSessionId += 1;
   activeOAuthState = activePendingId = activeConnectionFingerprint = null;
   if (pendingId) acknowledgePendingCredentialReauths([pendingId]);
-  if (snapshot.pending !== null || snapshot.openFailure !== null) emitSnapshot({ ...snapshot, pending: null, openFailure: null });
+  if (snapshot.pending !== null || snapshot.session !== null) emitSnapshot({ ...snapshot, pending: null, session: null });
   if (options.remoteSession !== false && state && sameConnection) {
     void managementApi.delete('/oauth/session', { query: { state } }).catch(() => undefined);
   }
 }
 
 subscribeCredentialConnectionChange(() => {
-  if (activeOAuthState || snapshot.pending !== null || snapshot.openFailure !== null) cancelCredentialReauth({ remoteSession: false });
+  if (activeOAuthState || snapshot.pending !== null || snapshot.session !== null) cancelCredentialReauth({ remoteSession: false });
 });
 
 subscribeObservedCredentialFiles((files, fp) => {
@@ -333,29 +341,37 @@ export async function startCredentialReauth(file: AuthFile, currentFiles?: reado
   if (!baselineFiles.length) {
     try { baselineFiles = dedupeAuthFiles(responseList(await managementApi.get('/credentials'), 'files')); } catch { baselineFiles = [file]; }
   }
+  if (fp !== currentCredentialConnectionFingerprint() || snapshot.pending !== null) return { status: 'cancelled' };
   const baseline = createCredentialReauthBaseline({ file, files: baselineFiles });
   if (!baseline) return { status: 'error', error: 'invalid credential baseline' };
 
   const id = ++activeSessionId;
   activeConnectionFingerprint = fp;
   activePendingId = recordPendingCredentialReauth({ connectionFingerprint: fp, baseline })?.id ?? null;
-  emitSnapshot({ ...snapshot, pending: name, openFailure: null });
+  const browser = loadOAuthBrowserPreference() || 'default';
+  const session = { file, provider, browser };
+  emitSnapshot({ ...snapshot, pending: name, session });
   const isAlive = () => activeSessionId === id && currentCredentialConnectionFingerprint() === fp;
 
   try {
-    const preferred = loadOAuthBrowserPreference();
-    const manualOnly = preferred === NO_AUTO_OPEN_BROWSER_ID;
-    const browser = manualOnly ? NO_AUTO_OPEN_BROWSER_ID : (preferred || 'default');
-    const started = await startOAuthLogin({ provider, browser });
-    if (!isAlive()) return { status: 'cancelled' };
-    if (!started.state) return { status: 'error', error: 'missing OAuth state' };
-
-    if (manualOnly) emitSnapshot({ ...snapshot, pending: name, openFailure: { name, url: started.url } });
-    else if (!started.opened) {
-      try { await openOAuthUrl({ url: started.url, browser }); }
-      catch { if (activeSessionId === id) emitSnapshot({ ...snapshot, pending: name, openFailure: { name, url: started.url } }); }
+    const started = await startOAuthLogin({
+      provider, browser: getRuntimeCapabilities().canOpenLocalBrowser ? browser : NO_AUTO_OPEN_BROWSER_ID,
+    });
+    if (!isAlive()) {
+      if (started.state && currentCredentialConnectionFingerprint() === fp) {
+        void managementApi.delete('/oauth/session', { query: { state: started.state } }).catch(() => undefined);
+      }
+      return { status: 'cancelled' };
     }
+    if (!started.state || !started.url) return { status: 'error', error: 'missing OAuth state or URL' };
     activeOAuthState = started.state;
+    emitSnapshot({ ...snapshot, session: {
+      ...session, state: started.state, url: started.url, userCode: started.userCode?.trim(),
+    } });
+    if (!started.opened && browser !== NO_AUTO_OPEN_BROWSER_ID) {
+      // The dialog keeps the link available if the browser blocks automatic opening.
+      void openOAuthUrl({ url: started.url, browser }).catch(() => undefined);
+    }
 
     while (isAlive()) {
       await new Promise((resolve) => window.setTimeout(resolve, OAUTH_POLL_INTERVAL_MS));
@@ -367,7 +383,7 @@ export async function startCredentialReauth(file: AuthFile, currentFiles?: reado
       if (status === 'ok') {
         invalidateCredentialsCache();
         const freshFiles = dedupeAuthFiles(responseList(await managementApi.get('/credentials'), 'files'));
-        if (currentCredentialConnectionFingerprint() !== fp) return { status: 'cancelled' };
+        if (!isAlive()) return { status: 'cancelled' };
         const rec = reconcileCredentialReauth(baseline, freshFiles, getQuotaCacheSnapshot());
         if (rec.status === 'confirmed') {
           clearStaleQuotaErrorsFor([file, rec.file]);
@@ -376,27 +392,30 @@ export async function startCredentialReauth(file: AuthFile, currentFiles?: reado
           if (rec.replacedOldFile) {
             try {
               await managementApi.delete('/credentials', { query: { name } });
+              if (!isAlive()) return { status: 'cancelled' };
               replacedFile = authFileName(rec.file);
               observed = freshFiles.filter((c) => readString(c, 'name') !== name);
             } catch {}
           }
+          if (!isAlive()) return { status: 'cancelled' };
           observeCredentialSignIn(observed);
-          emitSnapshot({ pending: null, openFailure: null, completedRevision: snapshot.completedRevision + 1 });
+          emitSnapshot({ pending: null, session: null, completedRevision: snapshot.completedRevision + 1 });
           return { status: 'success', ...(replacedFile ? { replacedFile } : {}) };
         }
         observeCredentialSignIn(freshFiles);
-        emitSnapshot({ pending: null, openFailure: null, completedRevision: snapshot.completedRevision + 1 });
+        emitSnapshot({ pending: null, session: null, completedRevision: snapshot.completedRevision + 1 });
         return rec.status === 'identity-changed' ? { status: 'identity-changed', observedAccount: rec.observedAccount } : { status: rec.status };
       }
     }
     return { status: 'cancelled' };
   } catch (error) {
+    if (!isAlive()) return { status: 'cancelled' };
     return { status: 'error', error: error instanceof Error ? error.message : String(error) };
   } finally {
     if (activeSessionId === id) {
       if (activePendingId) acknowledgePendingCredentialReauths([activePendingId]);
       activeOAuthState = activePendingId = activeConnectionFingerprint = null;
-      if (snapshot.pending !== null || snapshot.openFailure !== null) emitSnapshot({ ...snapshot, pending: null, openFailure: null });
+      if (snapshot.pending !== null || snapshot.session !== null) emitSnapshot({ ...snapshot, pending: null, session: null });
     }
   }
 }
@@ -404,6 +423,6 @@ export async function startCredentialReauth(file: AuthFile, currentFiles?: reado
 export function resetCredentialReauthStateForTests() {
   activeSessionId += 1;
   activeOAuthState = activePendingId = activeConnectionFingerprint = null;
-  snapshot = { pending: null, openFailure: null, completedRevision: 0 };
+  snapshot = { pending: null, session: null, completedRevision: 0 };
   clearPendingCredentialReauthsForTests();
 }

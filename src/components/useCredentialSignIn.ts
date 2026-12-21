@@ -16,7 +16,7 @@ type ReauthSnapshot = ReturnType<ReauthModule['getCredentialReauthSnapshot']>;
 const EMPTY_ALERTS: readonly string[] = [];
 const IDLE_REAUTH_SNAPSHOT: ReauthSnapshot = {
   pending: null,
-  openFailure: null,
+  session: null,
   completedRevision: 0,
 };
 
@@ -136,7 +136,7 @@ export function useCredentialReauth() {
 
   return {
     pending: state.pending,
-    openFailure: state.openFailure,
+    session: state.session,
     completedRevision: state.completedRevision,
     signInAgain,
     cancel,

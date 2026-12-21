@@ -1,3 +1,4 @@
+import { CredentialReauthDialog } from './CredentialReauthDialog';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronDown, ChevronLeft, ChevronRight, Gauge, ListRestart, LoaderCircle, LogIn, Pencil, RefreshCw, Search, X } from 'lucide-react';
 import { FloatingNotice, MessageNotice, useAppNotice } from '../appNotice';
@@ -179,7 +180,7 @@ export function QuotaPage() {
   const signInRequiredKeys = useMemo(() => new Set(credentialsNeedingSignIn(allCredentials, quotas).map(quotaKey)), [allCredentials, quotas]);
 
   const signInAgain = useCallback(async (file: AuthFile) => {
-    if (reauth.pending) return;
+    if (getCredentialReauthSnapshot().pending) return;
     const name = privacy.credentialName(file);
     feedback.clearNotice();
     setError('');
@@ -199,10 +200,6 @@ export function QuotaPage() {
       setError(t('authFiles.signIn.failed', { name, error: result.error || t('oauth.authFailed') }));
     }
   }, [allCredentials, feedback, loadFiles, privacy, reauth, showNotice, t]);
-
-  const copySignInLink = useCallback((url: string) => {
-    void copyTextToClipboard(url).then(() => showNotice({ key: 'oauth.linkCopied' }, 'success'), () => setError(t('common.copyFailed')));
-  }, [showNotice, t]);
 
   const refreshAll = useCallback(async (targetFiles?: AuthFile[]) => {
     const scope = targetFiles ?? files;
@@ -295,7 +292,6 @@ export function QuotaPage() {
               {pageItems.map(({ provider, file, quota }) => {
                 const fileName = readString(file, 'name');
                 const key = quotaKey(file);
-                const copyUrl = reauth.openFailure?.name === fileName ? reauth.openFailure.url : undefined;
                 return (
                   <QuotaCard key={key} file={file} quota={quota} windowUsage={windowsByKey[key]}
                     onRefresh={() => void refreshOne(file)}
@@ -307,7 +303,7 @@ export function QuotaPage() {
                     signIn={signInRequiredKeys.has(key) ? {
                       pending: reauth.pending === fileName, busy: Boolean(reauth.pending),
                       onSignIn: canReauthenticate(file) ? () => void signInAgain(file) : undefined,
-                      onCancel: reauth.cancel, ...(copyUrl ? { copyUrl, onCopyLink: () => copySignInLink(copyUrl) } : {}),
+                      onCancel: reauth.cancel,
                     } : undefined} />
                 );
               })}
@@ -333,6 +329,7 @@ export function QuotaPage() {
           onResetQuota={detailProvider === 'codex' || detailProvider === 'claude' ? () => void resetQuota(detailFile, detailQuota) : undefined}
           onSignIn={() => void signInAgain(detailFile)} onCancelSignIn={reauth.cancel} onCopy={() => copyFileName(detailRawName)} />
       ) : null}
+      {reauth.session && <CredentialReauthDialog session={reauth.session} onCancel={reauth.cancel} onRestart={signInAgain} />}
     </section>
   );
 }
@@ -341,7 +338,7 @@ type QuotaCardProps = {
   file: AuthFile; quota: QuotaState; windowUsage?: ReadonlyMap<number, QuotaWindowUsageEntry>;
   onRefresh: () => void; onReset?: () => void; onInspect?: () => void;
   glance?: boolean; onToggleGlance?: () => void; onSaveNote?: (note: string) => Promise<void> | void;
-  signIn?: { pending: boolean; busy: boolean; onSignIn?: () => void; onCancel: () => void; copyUrl?: string; onCopyLink?: () => void };
+  signIn?: { pending: boolean; busy: boolean; onSignIn?: () => void; onCancel: () => void };
 };
 
 /** `glance` is set only in the Compact layout: true shows the one-line-per-quota summary, false the full card; `onToggleGlance` switches between them. */
@@ -425,7 +422,6 @@ export const QuotaCard = memo(function QuotaCard({ file, quota, windowUsage, onR
         <Notice tone="error" variant="text" className="quota-card-error quota-card-signin" icon={<LogIn size={18} />} title={t('authFiles.signIn.required')}
           action={signIn.pending ? (
             <div className="quota-card-signin-actions">
-              {signIn.copyUrl && signIn.onCopyLink ? <button type="button" className="secondary-button tiny-button" onClick={signIn.onCopyLink}>{t('authFiles.signIn.copyLink')}</button> : null}
               <button type="button" className="secondary-button tiny-button" onClick={signIn.onCancel}>{t('common.cancel')}</button>
             </div>
           ) : signIn.onSignIn ? <button type="button" className="primary-button tiny-button" disabled={signIn.busy} onClick={signIn.onSignIn}>{t('authFiles.signIn.action')}</button> : null}>

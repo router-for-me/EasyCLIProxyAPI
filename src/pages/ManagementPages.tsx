@@ -1,14 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, FileKey, Puzzle, RefreshCw } from 'lucide-react';
 import { FloatingNotice, useAppNotice } from '../appNotice';
-import antigravityIcon from '../assets/icons/antigravity.svg';
-import claudeIcon from '../assets/icons/claude.svg';
-import codexIcon from '../assets/icons/codex.svg';
-import copilotIcon from '../assets/icons/copilot.svg';
-import devinIcon from '../assets/icons/devin.svg';
-import grokIcon from '../assets/icons/grok.svg';
-import kimiIcon from '../assets/icons/kimi-light.svg';
-import metaIcon from '../assets/icons/meta.svg';
+import { oauthProviders, type OAuthProviderId } from './oauthProviders';
 import { Notice } from '../components/Notice';
 import { PageHeader } from '../components/PageHeader';
 import { Select } from '../components/Select';
@@ -37,25 +30,11 @@ import '../styles/oauth-page.css';
 import '../styles/providers-shared.css';
 import '../styles/responsive-providers.css';
 
-type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'copilot' | 'meta';
 type OAuthProviderState = {
   url?: string; userCode?: string; state?: string; status: 'idle' | 'waiting' | 'success' | 'error';
   error?: string; polling?: boolean; callbackUrl?: string; callbackSubmitting?: boolean;
   callbackStatus?: 'success' | 'error'; callbackError?: string; refreshing?: boolean;
 };
-
-const oauthProviders: readonly {
-  id: OAuthProviderId; name: string; icon: string; monochrome?: boolean; devinLogo?: boolean; supportsCallback?: boolean; flowHintKey?: MessageKey;
-}[] = [
-  { id: 'codex', name: 'Codex OAuth', icon: codexIcon, supportsCallback: true },
-  { id: 'claude', name: 'Claude OAuth', icon: claudeIcon, supportsCallback: true },
-  { id: 'antigravity', name: 'Antigravity OAuth', icon: antigravityIcon, supportsCallback: true },
-  { id: 'kimi', name: 'Kimi OAuth', icon: kimiIcon, monochrome: true },
-  { id: 'xai', name: 'xAI OAuth', icon: grokIcon, monochrome: true, supportsCallback: true },
-  { id: 'devin', name: 'Devin OAuth', icon: devinIcon, devinLogo: true, supportsCallback: true, flowHintKey: 'oauth.devinHint' },
-  { id: 'copilot', name: 'GitHub Copilot OAuth', icon: copilotIcon, monochrome: true, flowHintKey: 'oauth.copilotHint' },
-  { id: 'meta', name: 'Muse (Meta) OAuth', icon: metaIcon, flowHintKey: 'oauth.metaHint' },
-];
 
 const BUILTIN_IDS = oauthProviders.map(p => p.id);
 const XAI_CALLBACK_URL = 'http://127.0.0.1:56121/callback';

@@ -1,3 +1,4 @@
+import { CredentialReauthDialog } from './CredentialReauthDialog';
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, FileDown, FolderOpen, Gauge, Import, LoaderCircle, LogIn, RefreshCw, Settings2, X } from 'lucide-react';
 import { FloatingNotice, MessageNotice, useAppNotice } from '../appNotice';
@@ -341,7 +342,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
   }, [loadFiles, reauth.completedRevision]);
 
   const signInAgain = async (file: AuthFile) => {
-    if (reauth.pending) return;
+    if (getCredentialReauthSnapshot().pending) return;
     const name = shownName(file);
     feedback.clearNotice(); setError('');
     const result = await reauth.signInAgain(file, files);
@@ -584,11 +585,6 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
                             <div className="auth-signin-strip" role="group" aria-label={t('authFiles.signIn.required')}>
                               <LogIn size={15} aria-hidden="true" />
                               <span>{signingIn ? t('authFiles.signIn.waiting') : t('authFiles.signIn.hint')}</span>
-                              {signingIn && reauth.openFailure?.name === name ? (
-                                <button type="button" className="secondary-button small-button" onClick={() => {
-                                  void copyTextToClipboard(reauth.openFailure?.url ?? '').then(() => showNotice({ key: 'oauth.linkCopied' }, 'success'), () => setError(t('common.copyFailed')));
-                                }}>{t('authFiles.signIn.copyLink')}</button>
-                              ) : null}
                               {signingIn ? (
                                 <button type="button" className="secondary-button small-button" onClick={reauth.cancel}>{t('common.cancel')}</button>
                               ) : canReauthenticate(file) ? (
@@ -656,6 +652,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
         );
       })() : null}
 
+      {reauth.session && <CredentialReauthDialog session={reauth.session} onCancel={reauth.cancel} onRestart={signInAgain} />}
       {oauthModal ? (
         <Dialog className="model-discovery-dialog auth-model-dialog" backdropClassName="model-discovery-backdrop" labelledBy="oauth-model-title" onClose={closeOauthModels} closeDisabled={oauthModal.saving} dismissOnBackdrop>
           <div className="model-discovery-header">

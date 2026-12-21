@@ -18,6 +18,7 @@ import {
 } from '../src/services/credentialSignIn';
 import {
   acknowledgePendingCredentialReauths,
+  cancelCredentialReauth,
   clearPendingCredentialReauthsForTests,
   createCredentialReauthBaseline,
   getCredentialReauthSnapshot,
@@ -519,9 +520,8 @@ describe('4-state re-authentication baseline reconciliation and session persiste
     });
     const openSpy = spyOn(oauth, 'openOAuthUrl').mockResolvedValue(undefined);
     const statusSpy = spyOn(oauth, 'getOAuthStatus').mockImplementation(async () => {
-      // While waiting in manual-only mode, openFailure exposes the copyable link.
-      expect(getCredentialReauthSnapshot().openFailure).toEqual({
-        name: 'claude-expired.json',
+      expect(getCredentialReauthSnapshot().session).toMatchObject({
+        file: target, provider: 'claude', state: 's1',
         url: 'https://example.test/oauth?state=s1',
       });
       return { status: 'ok', error: null };
@@ -546,6 +546,31 @@ describe('4-state re-authentication baseline reconciliation and session persiste
       getSpy.mockRestore();
       deleteSpy.mockRestore();
       timeoutSpy.mockRestore();
+    }
+  });
+
+  it('keeps the link and device code visible after automatic opening and discards cancelled polling results', async () => {
+    const file = expired();
+    const url = 'https://example.test/oauth?state=old';
+    const start = spyOn(oauth, 'startOAuthLogin').mockResolvedValue({ url, state: 'old', opened: true, userCode: ' ABCD ' });
+    const remove = spyOn(managementApi, 'delete').mockResolvedValue(null as never);
+    const timer = spyOn(window, 'setTimeout').mockImplementation(((fn: () => void) => { fn(); return 0; }) as never);
+    const poll = spyOn(oauth, 'getOAuthStatus').mockImplementation(async () => {
+      expect(getCredentialReauthSnapshot().session).toMatchObject({ url, userCode: 'ABCD' });
+      cancelCredentialReauth();
+      return { status: 'ok' };
+    });
+    try {
+      expect(await startCredentialReauth(file, [file])).toEqual({ status: 'cancelled' });
+      expect(poll).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledWith('/oauth/session', { query: { state: 'old' } });
+      expect(getCredentialReauthSnapshot().session).toBeNull();
+    } finally {
+      start.mockRestore();
+      remove.mockRestore();
+      timer.mockRestore();
+      poll.mockRestore();
     }
   });
 
