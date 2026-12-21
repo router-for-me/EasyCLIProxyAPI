@@ -136,6 +136,7 @@ pub(crate) struct ElectronCacheStatus {
     pub checksums_path: String,
     pub archive_exists: bool,
     pub local_override: bool,
+    pub archive_name_mismatch: bool,
     pub checksums_exists: bool,
     pub verified: bool,
     pub size_bytes: Option<u64>,
@@ -397,20 +398,27 @@ pub(crate) fn verify_electron_archive(archive: &Path, checksums: &Path) -> Resul
 }
 
 pub(crate) fn inspect_electron_cache(cache_dir: &Path, archive_name: &str, archive_override: Option<&Path>) -> ElectronCacheStatus {
+    // Only a missing file permits automatic fallback. Keep inaccessible or invalid selections visible.
+    let archive_override = archive_override.filter(|path| !matches!(path.try_exists(), Ok(false)));
     let archive_path = archive_override.map(PathBuf::from).unwrap_or_else(|| cache_dir.join(archive_name));
     let checksums_path = archive_path.parent().unwrap_or(cache_dir).join(ELECTRON_CHECKSUMS_FILE);
     let (archive_exists, checksums_exists) = (archive_path.is_file(), checksums_path.is_file());
-    let (verified, error) = if cfg!(target_os = "macos") && archive_override.is_some()
-        && archive_path.file_name() != Some(OsStr::new(archive_name))
-    {
+    let archive_name_mismatch = cfg!(target_os = "macos") && archive_override.is_some()
+        && archive_path.file_name() != Some(OsStr::new(archive_name));
+    let (verified, error) = if archive_name_mismatch {
         (false, Some(format!("The selected Electron ZIP does not match the source. Select {archive_name} or use the automatic download.")))
+    } else if archive_override.is_some() && !archive_exists {
+        (false, Some("Cannot read the selected Electron ZIP.".into()))
+    } else if archive_override.is_some() && !checksums_exists {
+        (false, Some(format!("Missing {ELECTRON_CHECKSUMS_FILE} next to the selected Electron ZIP.")))
     } else if archive_exists && checksums_exists {
         match verify_electron_archive(&archive_path, &checksums_path) { Ok(()) => (true, None), Err(e) => (false, Some(e)) }
     } else { (false, None) };
     ElectronCacheStatus {
         expected_version: EXPECTED_ELECTRON_VERSION.into(), archive_name: archive_name.into(),
         archive_path: archive_path.to_string_lossy().into_owned(), checksums_path: checksums_path.to_string_lossy().into_owned(),
-        archive_exists, local_override: archive_override.is_some(), checksums_exists, verified, size_bytes: fs::metadata(&archive_path).ok().map(|m| m.len()), error,
+        archive_exists, local_override: archive_override.is_some(), archive_name_mismatch,
+        checksums_exists, verified, size_bytes: fs::metadata(&archive_path).ok().map(|m| m.len()), error,
     }
 }
 

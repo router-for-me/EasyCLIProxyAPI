@@ -353,6 +353,16 @@ fn source_path(config: &AntigravityBridgeConfig) -> PathBuf {
     trim_opt_path(config.source_path.as_deref()).unwrap_or_else(builder::default_source_path)
 }
 
+fn clear_missing_archive(config: &mut AntigravityBridgeConfig, previous: &Path) -> bool {
+    if trim_opt_path(config.electron_archive_path.as_deref()).as_deref() != Some(previous)
+        || !matches!(previous.try_exists(), Ok(false))
+    {
+        return false;
+    }
+    config.electron_archive_path = None;
+    true
+}
+
 fn build_status_snapshot(root: &Path, config: &AntigravityBridgeConfig, gui: &GuiConfigFile) -> Result<AntigravityBridgeStatus, String> {
     let cpa = cpa_summary_from_gui(gui, config.default_cpa_api_key.as_deref());
     let resolved = sync_bridge_config_at(root, config, &cpa)?;
@@ -636,8 +646,9 @@ pub(crate) async fn antigravity_bridge_build_copy(
 
     let archive_name = builder::BuildTarget::for_source(&source_path)?.archive_name();
     let mut electron = builder::inspect_electron_cache(&cache_dir, archive_name, electron_override.as_deref());
+    let missing_override = electron_override.filter(|_| !electron.local_override);
     if !electron.verified {
-        if electron_override.is_some() && electron.archive_exists {
+        if electron.local_override {
             return Err(electron.error.unwrap_or_else(|| "Selected local Electron archive failed verification.".into()));
         }
         electron = builder::download_electron_runtime(&cache_dir, archive_name, mirror.as_deref()).await?;
@@ -656,7 +667,9 @@ pub(crate) async fn antigravity_bridge_build_copy(
     })
     .await
     .ctx("Antigravity CPA build worker panicked")??;
-    with_bridge_status(&gui_state, |_, _, _| Ok(false))
+    with_bridge_status(&gui_state, |_, config, _| {
+        Ok(missing_override.as_deref().is_some_and(|path| clear_missing_archive(config, path)))
+    })
 }
 
 #[ecpa_macros::ecpa_command]
@@ -734,6 +747,23 @@ pub(crate) fn antigravity_bridge_get_diagnostics(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn clearing_a_missing_archive_preserves_new_or_restored_selections() {
+        let path = ecpa_core::unique_test_temp_path("agy-old-archive");
+        let mut config = AntigravityBridgeConfig {
+            electron_archive_path: Some("new.zip".into()),
+            ..Default::default()
+        };
+        assert!(!clear_missing_archive(&mut config, &path));
+        assert_eq!(config.electron_archive_path.as_deref(), Some("new.zip"));
+        config.electron_archive_path = Some(path.to_string_lossy().into_owned());
+        fs::write(&path, b"restored").unwrap();
+        assert!(!clear_missing_archive(&mut config, &path));
+        fs::remove_file(&path).unwrap();
+        assert!(clear_missing_archive(&mut config, &path));
+        assert!(config.electron_archive_path.is_none());
+    }
 
     #[test]
     fn config_roundtrip_and_bridge_sync_in_temp_dir() {

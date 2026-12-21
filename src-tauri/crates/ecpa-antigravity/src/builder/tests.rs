@@ -242,6 +242,34 @@ fn macos_info_plist_rewrite_rebrands_bundle_and_tracks_app_asar_integrity() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn deleted_local_archive_falls_back_to_verified_cache_only_when_missing() {
+    let root = ecpa_core::unique_test_temp_path("agy-deleted-zip");
+    let local = root.join("local");
+    fs::create_dir_all(&local).unwrap();
+    let name = BuildTarget::for_source(&root).unwrap().archive_name();
+    let cached = root.join(name);
+    let selected = local.join(name);
+    fs::write(&cached, b"cached").unwrap();
+    let manifest = format!("{} *{name}\n", sha256_file(&cached).unwrap());
+    fs::write(root.join(ELECTRON_CHECKSUMS_FILE), &manifest).unwrap();
+    fs::write(&selected, b"invalid").unwrap();
+    let inspect = || inspect_electron_cache(&root, name, Some(&selected));
+    let no_checksum = inspect();
+    assert!(no_checksum.local_override && !no_checksum.verified && no_checksum.error.is_some());
+    fs::write(local.join(ELECTRON_CHECKSUMS_FILE), &manifest).unwrap();
+    let bad_checksum = inspect();
+    assert!(bad_checksum.local_override && !bad_checksum.verified && bad_checksum.error.is_some());
+    fs::remove_file(&selected).unwrap();
+    let fallback = inspect();
+    assert!(!fallback.local_override && fallback.verified && fallback.error.is_none());
+    assert_eq!(Path::new(&fallback.archive_path), cached);
+    fs::remove_file(&cached).unwrap();
+    let missing = inspect();
+    assert!(!missing.local_override && !missing.verified && !missing.archive_exists);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_source_selects_matching_cached_runtime_and_rejects_wrong_override() {
@@ -269,7 +297,7 @@ fn macos_source_selects_matching_cached_runtime_and_rejects_wrong_override() {
         assert!(status.verified && !status.local_override);
         assert_eq!(Path::new(&status.archive_path), root.join(expected));
         let wrong = inspect_electron_cache(&root, target.archive_name(), Some(&root.join(other)));
-        assert!(wrong.local_override && !wrong.verified);
+        assert!(wrong.local_override && !wrong.verified && wrong.archive_name_mismatch);
         assert!(wrong.error.unwrap().contains(expected));
         assert!(inspect_electron_cache(&root, target.archive_name(), Some(&root.join(expected))).verified);
     }

@@ -11,7 +11,7 @@ export type SourceInspection = {
 };
 export type ElectronCacheStatus = {
   expectedVersion: string; archiveName: string; archivePath: string; checksumsPath: string;
-  archiveExists: boolean; localOverride: boolean; checksumsExists: boolean; verified: boolean;
+  archiveExists: boolean; localOverride: boolean; archiveNameMismatch: boolean; checksumsExists: boolean; verified: boolean;
   sizeBytes: number | null; error: string | null;
 };
 export type BuildMetadata = {

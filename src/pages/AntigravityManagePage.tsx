@@ -143,10 +143,11 @@ const SetupReadinessStrip = memo(function SetupReadinessStrip({
   const { t, buildCopy, browsePath } = ctx;
   const { source, electron } = status;
   const { canBuild } = source;
+  const invalidLocalZip = electron.localOverride && !electron.verified;
   const titleKey: MsgKey = canBuild ? 'setupReadyTitle' : source.exists ? 'setupSourceIncompatibleTitle' : 'setupNeedSourceTitle';
-  const desc = canBuild
-    ? t('setupReadyDesc', { version: electron.expectedVersion })
-    : sourceFailure(source, t);
+  const desc = !canBuild ? sourceFailure(source, t)
+    : invalidLocalZip ? t('invalidLocalElectron')
+    : t('setupReadyDesc', { version: electron.expectedVersion });
 
   return (
     <section className="agy-setup-strip surface-card">
@@ -158,15 +159,17 @@ const SetupReadinessStrip = memo(function SetupReadinessStrip({
         <p className="agy-hint-line">{desc}</p>
         <div className="agy-setup-checks">
           <SourceBadge source={source} compact t={t} />
-          <Badge size="sm" tone={electron.verified ? 'success' : 'neutral'}>
-            {t(electron.verified ? 'setupCheckElectronReady' : 'setupCheckElectronAuto')}
-          </Badge>
+          {!invalidLocalZip && (
+            <Badge size="sm" tone={electron.verified ? 'success' : 'neutral'}>
+              {t(electron.verified ? 'setupCheckElectronReady' : 'setupCheckElectronAuto')}
+            </Badge>
+          )}
           <Badge size="sm" tone="neutral" icon={<HardDrive size={12} />}>{t('setupCheckStorage')}</Badge>
         </div>
       </div>
       <div className="agy-setup-strip-actions">
         {canBuild ? (
-          <Button variant="primary" size="sm" icon={<Hammer size={14} />} loading={busyAction === 'build-copy'} disabled={Boolean(busyAction) || !status.platformSupported || status.copy.running} onClick={buildCopy}>
+          <Button variant="primary" size="sm" icon={<Hammer size={14} />} loading={busyAction === 'build-copy'} disabled={Boolean(busyAction) || !status.platformSupported || status.copy.running || invalidLocalZip} onClick={buildCopy}>
             {t(busyAction === 'build-copy' ? 'buildingCopy' : 'oneClickBuild')}
           </Button>
         ) : (
@@ -270,6 +273,11 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
 
   const anyBusy = Boolean(busyAction);
   const { copy, source, electron } = status;
+  const invalidLocalZip = electron.localOverride && !electron.verified;
+  const electronError = electron.archiveNameMismatch ? t('electronMismatch', { name: electron.archiveName })
+    : invalidLocalZip && electron.archiveExists && !electron.checksumsExists
+      ? t('electronChecksumMissing', { name: electron.checksumsPath.split(/[\\/]/).pop() ?? '' })
+      : electron.error;
   const meta = copy.metadata;
   const storageRows: readonly [MsgKey, string][] = [
     ['storageRootLabel', status.bridgeRootDir],
@@ -319,7 +327,7 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
         <div className="agy-card-actions agy-build-actions">
           <Button
             variant="primary" size="sm" icon={<Hammer size={14} />} loading={busyAction === 'build-copy'}
-            disabled={anyBusy || !status.platformSupported || !source.canBuild || copy.running} onClick={buildCopy}
+            disabled={anyBusy || !status.platformSupported || !source.canBuild || copy.running || invalidLocalZip} onClick={buildCopy}
           >
             {t(busyAction === 'build-copy' ? 'buildingCopy' : copy.built ? 'rebuildCopy' : 'buildCopy')}
           </Button>
@@ -360,10 +368,10 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
       <SectionCard
         title={<h2>{t('advancedCardTitle')}</h2>}
         extra={
-          <Badge tone={electron.verified ? 'success' : 'neutral'} icon={electron.verified ? <CheckCircle2 size={13} /> : undefined}>
+          <Badge tone={invalidLocalZip ? 'danger' : electron.verified ? 'success' : 'neutral'} icon={electron.verified ? <CheckCircle2 size={13} /> : undefined}>
             {electron.verified
               ? t('electronVerified', { name: electron.archiveName, size: fmtMb(electron.sizeBytes) })
-              : t('electronMissing', { name: electron.archiveName })}
+              : invalidLocalZip ? t('invalidLocalElectron') : t('electronMissing', { name: electron.archiveName })}
           </Badge>
         }
       >
@@ -382,7 +390,7 @@ const CopySettingsPanel = memo(function CopySettingsPanel({
           <p className="agy-hint-line">{t('syncMcpHint')}</p>
         </div>
         <p className="agy-hint-line">{t('electronDesc', { version: electron.expectedVersion })}</p>
-        {electron.error ? <Notice tone="error" live={false}>{electron.error}</Notice> : null}
+        {electronError ? <Notice tone="error" live={false}>{electronError}</Notice> : null}
         <div className="agy-card-actions">
           {electron.localOverride ? (
             <Button variant="secondary" size="sm" disabled={anyBusy} onClick={() => void runAction('reset-electron', () => bridge.saveAntigravityBridgeSettings({ electronArchivePath: '' }))}>
