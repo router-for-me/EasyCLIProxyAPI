@@ -8,8 +8,8 @@ use ecpa_core::{
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    collections::HashSet,
-    ffi::{OsStr, OsString},
+    collections::{HashMap, HashSet},
+    borrow::Cow,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -241,53 +241,53 @@ fn configuration_watch_path(path: &Path) -> PathBuf {
     })
 }
 
-#[inline]
-fn os_name_key(name: &OsStr) -> OsString {
+fn watch_key(path: &Path) -> Cow<'_, Path> {
     #[cfg(windows)]
-    { OsString::from(name.to_string_lossy().to_ascii_lowercase()) }
+    return PathBuf::from(path.as_os_str().to_ascii_lowercase()).into();
+    #[cfg(target_os = "macos")]
+    {
+        // FSEvents may report /var and /tmp without their canonical /private prefix.
+        if let Ok(relative) = path.strip_prefix("/private") {
+            if ["var", "tmp", "etc"].iter().any(|name| relative.starts_with(name)) {
+                return Path::new("/").join(relative).into();
+            }
+        }
+    }
     #[cfg(not(windows))]
-    { name.to_os_string() }
+    path.into()
 }
 
-/// Precomputed filename & ancestor-name sets so unrelated filesystem chatter
-/// under `~/.claude` / `~/.codex` is discarded in nanoseconds without `fs::canonicalize`.
+/// Index complete paths so unrelated events never need a filesystem lookup.
 struct WatchPathIndex {
     tracked: Vec<(PathBuf, PathBuf)>,
-    file_names: HashSet<OsString>,
-    ancestor_names: HashSet<OsString>,
+    files: HashMap<PathBuf, Vec<usize>>,
+    ancestors: HashMap<PathBuf, Vec<usize>>,
 }
 
 impl WatchPathIndex {
+    fn from_paths(paths: &[PathBuf]) -> Self {
+        Self::new(paths.iter().map(|p| (p.clone(), configuration_watch_path(p))).collect())
+    }
+
     fn new(tracked: Vec<(PathBuf, PathBuf)>) -> Self {
-        let mut file_names = HashSet::with_capacity(tracked.len() * 2);
-        let mut ancestor_names = HashSet::with_capacity(tracked.len() * 4);
-        for (path, canonical) in &tracked {
+        let mut index = Self { tracked, files: HashMap::new(), ancestors: HashMap::new() };
+        for (id, (path, canonical)) in index.tracked.iter().enumerate() {
             for candidate in [path, canonical] {
-                if let Some(name) = candidate.file_name() {
-                    file_names.insert(os_name_key(name));
-                }
-                for dir in candidate.ancestors().skip(1) {
-                    if let Some(name) = dir.file_name() {
-                        ancestor_names.insert(os_name_key(name));
-                    }
+                for (depth, part) in candidate.ancestors().enumerate() {
+                    let map = if depth == 0 { &mut index.files } else { &mut index.ancestors };
+                    let ids = map.entry(watch_key(part).into_owned()).or_default();
+                    if ids.last() != Some(&id) { ids.push(id); }
                 }
             }
         }
-        Self { tracked, file_names, ancestor_names }
+        index
     }
 
-    #[inline]
-    fn may_match(&self, path: &Path, allow_ancestor: bool) -> bool {
-        let Some(name) = path.file_name() else { return allow_ancestor };
-        #[cfg(windows)]
-        {
-            let key = os_name_key(name);
-            self.file_names.contains(&key) || (allow_ancestor && self.ancestor_names.contains(&key))
-        }
-        #[cfg(not(windows))]
-        {
-            self.file_names.contains(name) || (allow_ancestor && self.ancestor_names.contains(name))
-        }
+    fn matches(&self, path: &Path, allow_ancestor: bool) -> impl Iterator<Item = &PathBuf> {
+        let key = watch_key(path);
+        let files = self.files.get(&*key);
+        let ancestors = if allow_ancestor { self.ancestors.get(&*key) } else { None };
+        files.into_iter().chain(ancestors).flatten().map(|&id| &self.tracked[id].0)
     }
 }
 
@@ -315,19 +315,9 @@ impl PendingConfigurationChanges {
         };
         let mut relevant = false;
         for path in &event.paths {
-            if !index.may_match(path, allow_ancestor) {
-                continue;
-            }
-            let mut normalized: Option<PathBuf> = None;
-            for (tracked, canonical) in &index.tracked {
-                let matched = path == tracked || path == canonical || {
-                    let norm = normalized.get_or_insert_with(|| configuration_watch_path(path));
-                    norm == canonical || (allow_ancestor && (tracked.starts_with(path) || canonical.starts_with(&*norm)))
-                };
-                if matched {
-                    self.insert(tracked.clone());
-                    relevant = true;
-                }
+            for tracked in index.matches(path, allow_ancestor) {
+                self.insert(tracked.clone());
+                relevant = true;
             }
         }
         relevant
@@ -352,17 +342,17 @@ impl PendingConfigurationChanges {
 
 pub fn start_configuration_file_watcher(app: ecpa_core::runtime::AppHandle) -> Result<(), String> {
     let tracked_paths = tracked_configuration_paths(&app)?;
-    let callback_index = WatchPathIndex::new(
-        tracked_paths.iter().map(|p| (p.clone(), configuration_watch_path(p))).collect(),
-    );
-    let pending = Arc::new(Mutex::new(PendingConfigurationChanges::default()));
+    let pending = Arc::new(Mutex::new((
+        PendingConfigurationChanges::default(), WatchPathIndex::from_paths(&tracked_paths),
+    )));
     let callback_pending = pending.clone();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let mut watcher: RecommendedWatcher =
         notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
-            let Ok(mut pending) = callback_pending.lock() else { return };
+            let Ok(mut state) = callback_pending.lock() else { return };
+            let (pending, callback_index) = &mut *state;
             let relevant = match event {
-                Ok(event) => pending.record_indexed(event, &callback_index),
+                Ok(event) => pending.record_indexed(event, callback_index),
                 Err(error) => {
                     pending.error = Some(error.to_string());
                     for (path, _) in &callback_index.tracked {
@@ -389,7 +379,7 @@ pub fn start_configuration_file_watcher(app: ecpa_core::runtime::AppHandle) -> R
                 }
             }
             let mut changes = match pending.lock() {
-                Ok(mut p) => std::mem::take(&mut *p),
+                Ok(mut p) => std::mem::take(&mut p.0),
                 Err(_) => return,
             };
             if let Some(error) = changes.error.take() {
@@ -397,6 +387,12 @@ pub fn start_configuration_file_watcher(app: ecpa_core::runtime::AppHandle) -> R
             }
             match ensure_configuration_watch_directories(&mut watcher, &tracked_paths, &mut watched_directories) {
                 Ok(new_dirs) => {
+                    // A newly created directory can be a symlink to a different watch root.
+                    if !new_dirs.is_empty() {
+                        let index = WatchPathIndex::from_paths(&tracked_paths);
+                        let Ok(mut state) = pending.lock() else { return };
+                        state.1 = index;
+                    }
                     for tracked in &tracked_paths {
                         let parent = tracked.parent().map(normalized_config_path);
                         if tracked.is_file() && parent.as_ref().is_some_and(|p| new_dirs.contains(p)) {

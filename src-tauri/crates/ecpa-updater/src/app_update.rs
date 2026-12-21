@@ -795,8 +795,16 @@ pub(crate) async fn download_and_stage_portable_app_update(
     {
         validate_portable_update_asset(&pending.asset)?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let work = env::temp_dir().join(format!("EasyCLIProxyAPI-update-{}-{}-{nanos}", pending.version, std::process::id()));
-        tokio::fs::create_dir_all(&work).await.ctx("Failed to create temporary application update directory")?;
+        let root = if cfg!(unix) && automatic_config.is_some() && pending.variant == AppUpdateVariant::WebUi && app.supports_reexec() {
+            let root = ecpa_core::web_update_cache_root()?;
+            tokio::fs::create_dir_all(&root).await.ctx("Failed to create WebUI update cache")?;
+            ensure!(!root.is_symlink(), "Invalid WebUI update cache");
+            root
+        } else {
+            env::temp_dir()
+        };
+        let work = root.join(format!("EasyCLIProxyAPI-update-{}-{}-{nanos}", pending.version, std::process::id()));
+        tokio::fs::create_dir(&work).await.ctx("Failed to create application update directory")?;
         let archive = work.join(match (env::consts::OS, pending.variant) {
             ("windows", _) => "update.zip",
             ("macos", AppUpdateVariant::Desktop) => "update.dmg",
@@ -858,10 +866,13 @@ where
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
         let v = arg.as_ref();
-        if v == "--preserve-core" || v.starts_with("--portable-update-ack=") || v.starts_with("--portable-update-helper=") {
+        // The WebUI already persisted the password hash. Never save its plaintext in update metadata.
+        let flag = v.split_once('=').map_or(v, |(flag, _)| flag);
+        if flag == "--preserve-core" { continue; }
+        if matches!(flag, "--password" | "--portable-update-ack" | "--portable-update-helper") {
+            if flag == v { let _ = iter.next(); }
             continue;
         }
-        if v == "--portable-update-ack" || v == "--portable-update-helper" { let _ = iter.next(); continue; }
         result.push(v.to_string());
     }
     result
@@ -1265,8 +1276,11 @@ pub(crate) fn rollback_in_place_update_for_process(
 pub fn rollback_in_place_update_for_reexec(descriptor_path: &Path, reason: &str) -> Option<ecpa_core::ReexecRequest> {
     #[cfg(unix)]
     {
-        let exe = env::current_exe().ok()?;
-        rollback_in_place_update_for_process(descriptor_path, std::process::id(), &exe, crate::app_version(), reason)
+        // After a failed exec, macOS current_exe() still names the launch path now occupied
+        // by the replacement. The kernel tracks the running image renamed to the backup.
+        let pid = std::process::id();
+        let exe = process_executable_path(pid).or_else(|| env::current_exe().ok())?;
+        rollback_in_place_update_for_process(descriptor_path, pid, &exe, crate::app_version(), reason)
     }
     #[cfg(not(unix))]
     { let _ = (descriptor_path, reason); None }
@@ -1290,7 +1304,7 @@ pub(crate) fn portable_update_helper_command(helper_path: &Path, descriptor_path
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl PortableUpdateDescriptor {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn as_portable(&self) -> Option<&PortableUpdateDescriptor> { Some(self) }
     pub(crate) fn portable_helper_path(&self) -> PathBuf { self.work_dir.join(self.variant().updater_helper_name()) }
     pub(crate) fn work_dir(&self) -> &Path { &self.work_dir }
@@ -1299,6 +1313,12 @@ impl PortableUpdateDescriptor {
     pub(crate) fn helper_path(&self) -> PathBuf { self.portable_helper_path() }
     pub(crate) fn protected_files(&self) -> Vec<PathBuf> {
         vec![self.portable_helper_path(), self.staged_exe.clone(), self.staged_manifest.clone(), self.staged_core_version.clone(), self.staged_core_archive.clone()]
+    }
+    pub(crate) fn refresh_for_install(&mut self) {
+        self.refresh();
+        if self.variant() == AppUpdateVariant::WebUi {
+            self.relaunch_args = collect_relaunch_args_from(env::args());
+        }
     }
     pub(crate) fn refresh(&mut self) {
         self.parent_pid = std::process::id();
@@ -1344,8 +1364,8 @@ impl UpdateDescriptor {
             ],
         }
     }
-    pub(crate) fn refresh(&mut self) {
-        match self { Self::Portable(d) => d.refresh(), Self::Macos(d) => d.parent_pid = std::process::id() }
+    pub(crate) fn refresh_for_install(&mut self) {
+        match self { Self::Portable(d) => d.refresh_for_install(), Self::Macos(d) => d.parent_pid = std::process::id() }
     }
     pub(crate) fn validate_cached(&self, executable: &Path) -> Result<(), String> {
         match self {
@@ -1368,9 +1388,10 @@ impl UpdateDescriptor {
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn validated_update_work_dir(work_dir: &Path) -> Result<PathBuf, String> {
     let work = fs::canonicalize(work_dir).ctx("Failed to read application update temporary directory")?;
-    let temp = fs::canonicalize(env::temp_dir()).map_err(|e| e.to_string())?;
+    let temporary = fs::canonicalize(env::temp_dir()).is_ok_and(|temp| work.starts_with(temp));
+    let persistent = || ecpa_core::web_update_cache_root().is_ok_and(|root| work.parent() == Some(root.as_path()));
     ensure!(
-        work.starts_with(temp) && work.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("EasyCLIProxyAPI-update-")),
+        (temporary || persistent()) && work.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("EasyCLIProxyAPI-update-")),
         "Invalid application update working directory"
     );
     Ok(work)

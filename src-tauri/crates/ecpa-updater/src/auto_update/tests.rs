@@ -217,3 +217,13 @@ fn automatic_app_update_requires_newer_stable_semver() {
     assert!(!target_newer("app", "1.2.9", "1.2.10-rc.1"));
     assert!(target_newer("core", "1.2.9", "1.2.10"));
 }
+
+#[test]
+fn live_install_requires_webui_app_reexec_and_core_preservation() {
+    use AppUpdateVariant::{Desktop, WebUi};
+    assert!(apply_while_running("app", WebUi, true, true));
+    assert!(!apply_while_running("core", WebUi, true, true));
+    assert!(!apply_while_running("app", Desktop, true, true));
+    assert!(!apply_while_running("app", WebUi, false, true));
+    assert!(!apply_while_running("app", WebUi, true, false));
+}

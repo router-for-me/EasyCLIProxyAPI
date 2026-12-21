@@ -418,6 +418,19 @@ jobs:
           security import "$certificate_path" -k "$keychain_path" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain_path"
 
+          if [ "$BUILD_WEBUI" = "true" ]; then
+            web_binary="release/${{ steps.package.outputs.webui_stem }}/EasyCLIProxyAPI-web"
+            web_identifier="com.cpa.gui.web"
+            test -s "$web_binary"
+            codesign --force --options runtime --timestamp \
+              --identifier "$web_identifier" --sign "$APPLE_SIGNING_IDENTITY" \
+              --keychain "$keychain_path" "$web_binary"
+            codesign --verify --strict --verbose=2 "$web_binary"
+            web_signature="$(codesign -dv "$web_binary" 2>&1)"
+            grep -Fxq "Identifier=$web_identifier" <<< "$web_signature"
+            grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$web_signature"
+          fi
+
           core_archive="$(find cpa-core -maxdepth 1 -type f -name 'CLIProxyAPI_*_darwin_${{ matrix.arch }}.tar.gz' -print -quit)"
           cp "$core_archive" "$unsigned_core_archive"
           mkdir -p "$signed_core_dir"

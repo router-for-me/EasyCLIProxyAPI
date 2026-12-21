@@ -5,7 +5,7 @@ pub mod server;
 pub mod upload;
 
 use auth::{AuthManager, WebServerRuntimeInfo};
-use config::{parse_cli_args, resolve_config, usage_text};
+use config::{parse_cli_args, resolve_config_at, resolve_data_dir, usage_text};
 use ecpa_core::{
     acquire_app_instance_guard, in_place_update_finalize_argument, set_data_dir_override,
     AppBuildInfo, AppHandle as CoreAppHandle, AppShellServices, ReexecRequest,
@@ -52,10 +52,14 @@ pub fn run(build_info: AppBuildInfo, services: Arc<dyn AppShellServices>, embedd
         return;
     }
 
-    let web_config = resolve_config(&cli).unwrap_or_else(|e| {
+    let data_dir = resolve_data_dir(&cli)
+        .unwrap_or_else(|e| abort_startup(&services, in_place_finalize.as_deref(), None, &e, 2));
+    // Resolve the rollback descriptor before parsing a potentially incompatible config.
+    set_data_dir_override(data_dir.clone());
+    let in_place_finalize = in_place_update_finalize_argument();
+    let web_config = resolve_config_at(&cli, data_dir).unwrap_or_else(|e| {
         abort_startup(&services, in_place_finalize.as_deref(), None, &format!("Configuration error: {e}"), 2)
     });
-    set_data_dir_override(web_config.data_dir.clone());
     upload::cleanup_stale_uploads(&web_config.data_dir);
 
     let instance_guard = acquire_app_instance_guard()

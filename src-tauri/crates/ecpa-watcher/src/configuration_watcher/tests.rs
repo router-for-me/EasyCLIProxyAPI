@@ -290,3 +290,37 @@ fn configuration_watcher_uses_the_nearest_existing_parent() {
 
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn same_names_in_unrelated_directories_are_rejected_before_resolution() {
+    let home = std::env::temp_dir().join("watch-home");
+    let tracked = home.join(".agent/config.toml");
+    let canonical = home.join("real-agent/config.toml");
+    let index = WatchPathIndex::new(vec![(tracked.clone(), canonical.clone())]);
+    for path in [&tracked, &canonical] {
+        assert!(index.matches(path, false).next().is_some());
+        assert!(index.matches(path.parent().unwrap(), true).next().is_some());
+    }
+    for unrelated in ["Documents/repo/config.toml", "Documents/.agent", ".agent-copy/config.toml"] {
+        assert!(index.matches(&home.join(unrelated), true).next().is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn newly_linked_config_directory_matches_real_events_without_matching_other_files() {
+    let root = ecpa_core::unique_test_temp_path("watch-linked-directory");
+    let real = root.join("real");
+    let alias = root.join("agent");
+    fs::create_dir_all(&real).unwrap();
+    let tracked = vec![alias.join("config.toml")];
+    let initial = WatchPathIndex::from_paths(&tracked);
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    assert_eq!(initial.matches(&alias, true).next(), Some(&tracked[0]));
+    let event = fs::canonicalize(&real).unwrap().join("config.toml");
+    assert!(initial.matches(&event, false).next().is_none());
+    let updated = WatchPathIndex::from_paths(&tracked);
+    assert_eq!(updated.matches(&event, false).next(), Some(&tracked[0]));
+    assert!(updated.matches(&root.join("Documents/config.toml"), true).next().is_none());
+    fs::remove_dir_all(root).unwrap();
+}

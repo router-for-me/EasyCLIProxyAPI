@@ -64,15 +64,24 @@ pub fn is_semver_newer(current: &str, candidate: &str) -> bool {
 
 pub const IN_PLACE_UPDATE_FINALIZE_ENV: &str = "ECPA_PORTABLE_UPDATE_FINALIZE";
 
-fn is_valid_update_temp_file(path: &Path, filename: &str) -> bool {
+pub const WEB_UPDATE_CACHE_DIR: &str = "automatic-web-updates";
+
+pub fn web_update_cache_root() -> Result<PathBuf, String> {
+    let data_dir = crate::core_runtime::core_base_dir()?.canonicalize().map_err(|e| e.to_string())?;
+    Ok(data_dir.join(WEB_UPDATE_CACHE_DIR))
+}
+
+fn is_valid_update_file(path: &Path, filename: &str, allow_web_cache: bool) -> bool {
     let Some(parent) = path.parent() else { return false };
     path.file_name().and_then(|v| v.to_str()) == Some(filename)
-        && parent.starts_with(env::temp_dir())
+        && !path.components().any(|part| part == std::path::Component::ParentDir)
+        && (parent.starts_with(env::temp_dir())
+            || (allow_web_cache && web_update_cache_root().is_ok_and(|root| parent.parent() == Some(root.as_path()))))
         && parent.file_name().and_then(|v| v.to_str()).is_some_and(|v| v.starts_with("EasyCLIProxyAPI-update-"))
 }
 
 pub fn is_valid_in_place_update_descriptor_path(path: &Path) -> bool {
-    is_valid_update_temp_file(path, "update-descriptor.json")
+    is_valid_update_file(path, "update-descriptor.json", true)
 }
 
 pub fn in_place_update_finalize_argument() -> Option<PathBuf> {
@@ -85,7 +94,7 @@ pub fn portable_update_ack_argument() -> Option<PathBuf> {
     while let Some(arg) = args.next() {
         if arg == "--portable-update-ack" {
             let path = PathBuf::from(args.next()?);
-            return is_valid_update_temp_file(&path, "update-started.ack").then_some(path);
+            return is_valid_update_file(&path, "update-started.ack", false).then_some(path);
         }
     }
     None
@@ -146,6 +155,16 @@ pub fn github_https_redirect_policy() -> reqwest::redirect::Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_update_descriptors_must_be_directly_under_the_cache() {
+        let root = web_update_cache_root().unwrap();
+        let work = root.join("EasyCLIProxyAPI-update-1.2.3-42");
+        assert!(is_valid_in_place_update_descriptor_path(&work.join("update-descriptor.json")));
+        assert!(!is_valid_in_place_update_descriptor_path(&work.join("other.json")));
+        assert!(!is_valid_in_place_update_descriptor_path(&root.join("unrelated/update-descriptor.json")));
+        assert!(!is_valid_in_place_update_descriptor_path(&root.join("../EasyCLIProxyAPI-update-42/update-descriptor.json")));
+    }
 
     #[test]
     fn in_place_update_descriptor_path_validation_enforces_temp_bounds() {

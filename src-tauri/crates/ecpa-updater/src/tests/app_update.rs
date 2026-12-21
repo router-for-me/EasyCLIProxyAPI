@@ -73,7 +73,7 @@ fn all_test_sources() -> [VersionDownloadCandidate; 5] {
     ]
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn write_test_tar_gz(path: &Path, entries: &[(&str, &[u8], u32)]) {
     use flate2::{write::GzEncoder, Compression};
     use tar::{Builder, Header};
@@ -1254,19 +1254,20 @@ fn webui_portable_update_manifest_validates_web_assets() {
 fn webui_relaunch_args_preserve_runtime_flags_and_strip_internal_update_flags() {
     let preserved = collect_relaunch_args_from([
         "/opt/ecpa/EasyCLIProxyAPI-web", "--host", "192.168.100.184", "--port=9317",
+        "--password", "test-secret", "--password=inline-secret",
         "--portable-update-ack", "/tmp/update-started.ack", "--preserve-core", "--data-dir", "/data",
         "--portable-update-ack=/tmp/other.ack", "--portable-update-helper", "/tmp/desc.json", "--trust-proxy",
     ]);
     assert_eq!(preserved, ["--host", "192.168.100.184", "--port=9317", "--data-dir", "/data", "--trust-proxy"]);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 struct TestReexecWebHost {
     capabilities: ecpa_core::RuntimeCapabilities,
     scheduled: Mutex<Vec<ecpa_core::ReexecRequest>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl TestReexecWebHost {
     fn new(data_dir: &Path) -> Self {
         Self { capabilities: ecpa_core::RuntimeCapabilities::webui(path_to_string(data_dir)), scheduled: Mutex::new(Vec::new()) }
@@ -1276,7 +1277,7 @@ impl TestReexecWebHost {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl ecpa_core::HostPlatform for TestReexecWebHost {
     fn capabilities(&self) -> ecpa_core::RuntimeCapabilities { self.capabilities.clone() }
     fn supports_reexec(&self) -> bool { true }
@@ -1286,8 +1287,8 @@ impl ecpa_core::HostPlatform for TestReexecWebHost {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn build_linux_webui_update_fixture(name: &str, new_bin: &[u8]) -> (PathBuf, PathBuf, PathBuf, PortableUpdateDescriptor) {
+#[cfg(unix)]
+fn build_webui_update_fixture(name: &str, new_bin: &[u8]) -> (PathBuf, PathBuf, PathBuf, PortableUpdateDescriptor) {
     use std::os::unix::fs::PermissionsExt;
     let root = agent_test_home(name);
     let app_dir = root.join("app");
@@ -1295,49 +1296,59 @@ fn build_linux_webui_update_fixture(name: &str, new_bin: &[u8]) -> (PathBuf, Pat
     let current_exe = app_dir.join(PORTABLE_WEB_BINARY);
     fs::write(&current_exe, b"#!/bin/sh\necho 'ecpa-web 1.2.2'\n").unwrap();
     fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(app_dir.join(PORTABLE_APP_MANIFEST_FILE), br#"{"schemaVersion":1,"application":"EasyCLIProxyAPI-web","version":"1.2.2","platform":"linux","arch":"amd64","autoUpdate":true}"#).unwrap();
+    let (platform, display, _) = portable_update_asset_platform().unwrap();
+    let manifest = |version| serde_json::json!({
+        "schemaVersion": 1, "application": "EasyCLIProxyAPI-web", "variant": "webui",
+        "version": version, "platform": platform, "arch": "amd64", "autoUpdate": true,
+    }).to_string();
+    fs::write(app_dir.join(PORTABLE_APP_MANIFEST_FILE), manifest("1.2.2")).unwrap();
     fs::write(app_dir.join(CORE_VERSION_FILE), b"7.2.100\n").unwrap();
-    fs::write(app_dir.join("cpa-core/CLIProxyAPI_7.2.100_linux_amd64.tar.gz"), b"old core archive").unwrap();
+    fs::write(app_dir.join(format!("cpa-core/CLIProxyAPI_7.2.100_{platform}_amd64.tar.gz")), b"old core archive").unwrap();
     let archive = root.join("update.tar.gz");
-    let pkg = "EasyCLIProxyAPI-web-v1.2.3-Linux-amd64";
-    let new_manifest = br#"{"schemaVersion":1,"application":"EasyCLIProxyAPI-web","variant":"webui","version":"1.2.3","platform":"linux","arch":"amd64","autoUpdate":true}"#;
+    let pkg = format!("EasyCLIProxyAPI-web-v1.2.3-{display}-amd64");
+    let new_manifest = manifest("1.2.3");
     write_test_tar_gz(&archive, &[
         (&format!("{pkg}/EasyCLIProxyAPI-web"), new_bin, 0o755),
-        (&format!("{pkg}/portable-app.json"), new_manifest, 0o644),
+        (&format!("{pkg}/portable-app.json"), new_manifest.as_bytes(), 0o644),
         (&format!("{pkg}/core-version.txt"), b"7.2.109\n", 0o644),
-        (&format!("{pkg}/cpa-core/CLIProxyAPI_7.2.109_linux_amd64.tar.gz"), b"new core archive", 0o644),
+        (&format!("{pkg}/cpa-core/CLIProxyAPI_7.2.109_{platform}_amd64.tar.gz"), b"new core archive", 0o644),
     ]);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let work_dir = env::temp_dir().join(format!("EasyCLIProxyAPI-update-{name}-{}-{nanos}", std::process::id()));
-    let _ = fs::remove_dir_all(&work_dir);
+    let cache = if cfg!(target_os = "macos") { ecpa_core::web_update_cache_root().unwrap() } else { env::temp_dir() };
+    let work_dir = cache.join(format!("EasyCLIProxyAPI-update-{name}-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&work_dir).unwrap();
     let pending = PendingAppUpdate {
         version: "1.2.3".into(),
         asset: PortableUpdateAsset {
-            url: format!("{APP_RELEASE_DOWNLOAD_PREFIX}v1.2.3/EasyCLIProxyAPI-web-v1.2.3-Linux-amd64.tar.gz"),
+            url: format!("{APP_RELEASE_DOWNLOAD_PREFIX}v1.2.3/EasyCLIProxyAPI-web-v1.2.3-{display}-amd64.tar.gz"),
             fallback_urls: Vec::new(), sha256: "ef".repeat(32), size_bytes: 1024,
         },
         arch: "amd64".into(), variant: AppUpdateVariant::WebUi,
     };
-    let mut desc = stage_portable_file_update(&work_dir, &archive, &pending, current_exe, false).unwrap();
+    let mut desc = stage_portable_file_update(&work_dir, &archive, &pending, current_exe, cfg!(target_os = "macos")).unwrap();
     desc.relaunch_args = vec!["--host".into(), "127.0.0.1".into(), "--port".into(), "9317".into()];
     (root, app_dir, work_dir, desc)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 async fn launch_webui_fixture(name: &str, new_bin: &[u8]) -> (PathBuf, PathBuf, PathBuf, PortableUpdateDescriptor, Arc<TestReexecWebHost>, Result<(), String>) {
-    let (root, app_dir, work_dir, desc) = build_linux_webui_update_fixture(name, new_bin);
+    let (root, app_dir, work_dir, desc) = build_webui_update_fixture(name, new_bin);
     let host = Arc::new(TestReexecWebHost::new(&app_dir));
     let app = AppHandle::new(host.clone());
     app.manage(AppUpdateState::default());
-    let res = launch_prepared_portable_update(&app, &desc).await;
+    app.manage(CoreProcessState::default());
+    #[cfg(target_os = "macos")]
+    let update = UpdateDescriptor::Portable(desc.clone());
+    #[cfg(not(target_os = "macos"))]
+    let update = desc.clone();
+    let res = launch_prepared_portable_update(&app, &update).await;
     (root, app_dir, work_dir, desc, host, res)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn webui_portable_update_tar_gz_stages_replaces_and_rolls_back() {
-    let (root, app_dir, work_dir, mut desc) = build_linux_webui_update_fixture("portable-webui-linux-e2e", b"new web binary");
+    let (root, app_dir, work_dir, mut desc) = build_webui_update_fixture("portable-webui-unix-e2e", b"new web binary");
     fs::write(&desc.current_exe, b"old web binary").unwrap();
     fs::write(app_dir.join("config.toml"), b"[webui]\nhost = \"192.168.100.184\"\n").unwrap();
     desc.relaunch_args = vec!["--host".into(), "192.168.100.184".into()];
@@ -1346,6 +1357,11 @@ fn webui_portable_update_tar_gz_stages_replaces_and_rolls_back() {
     fs::write(&desc_path, serde_json::to_vec(&desc).unwrap()).unwrap();
     validate_portable_update_descriptor(&desc_path, &desc).unwrap();
     desc.validate_cached(&desc.current_exe).unwrap();
+
+    let mut cached = desc.clone();
+    cached.relaunch_args = vec!["--port=1234".into(), "--password=old-secret".into()];
+    cached.refresh_for_install();
+    assert_eq!(cached.relaunch_args, collect_relaunch_args_from(env::args()));
 
     let mut bad = desc.clone();
     bad.relaunch_args.push("--portable-update-ack=/tmp/evil".into());
@@ -1380,7 +1396,7 @@ fn webui_replacement_binary_probe_verifies_version_and_rejects_bad_binaries() {
     let _ = fs::remove_dir_all(&root);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn webui_in_place_update_schedules_reexec_and_finalizes_cleanly() {
     let new_bin = b"#!/bin/sh\necho 'ecpa-web 1.2.3'\n";
@@ -1391,7 +1407,10 @@ async fn webui_in_place_update_schedules_reexec_and_finalizes_cleanly() {
     let scheduled = host.take_scheduled();
     assert_eq!(scheduled.len(), 1);
     let desc_path = work_dir.join("update-descriptor.json");
-    assert_eq!((&scheduled[0].executable, &scheduled[0].args), (&desc.current_exe, &desc.relaunch_args));
+    let mut expected = desc.relaunch_args.clone();
+    if cfg!(target_os = "macos") { expected.push("--preserve-core".into()); }
+    assert_eq!((&scheduled[0].executable, &scheduled[0].args), (&desc.current_exe, &expected));
+    assert!(ecpa_core::is_valid_in_place_update_descriptor_path(&desc_path));
     assert_eq!(scheduled[0].env_set, vec![(ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.into(), path_to_string(&desc_path))]);
     assert_eq!(scheduled[0].rollback_descriptor, Some(desc_path.clone()));
 
@@ -1402,11 +1421,12 @@ async fn webui_in_place_update_schedules_reexec_and_finalizes_cleanly() {
 
     finalize_in_place_update_for_process_with_probe(&desc_path, std::process::id(), &desc.current_exe, "1.2.3", true, || Ok((4242, 3))).unwrap();
     assert!(!desc.backup_exe.exists() && !desc.backup_manifest.exists() && !desc.backup_core_version.exists());
-    assert!(!app_dir.join("cpa-core/CLIProxyAPI_7.2.100_linux_amd64.tar.gz").exists() && desc.target_core_archive.is_file() && !work_dir.exists());
+    let platform = portable_update_platform_key().unwrap();
+    assert!(!app_dir.join(format!("cpa-core/CLIProxyAPI_7.2.100_{platform}_amd64.tar.gz")).exists() && desc.target_core_archive.is_file() && !work_dir.exists());
     let _ = fs::remove_dir_all(&root);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn webui_in_place_update_rolls_back_from_new_and_pre_exec_states() {
     let (new_bin, old_bin) = (b"#!/bin/sh\necho 'ecpa-web 1.2.3'\n", b"#!/bin/sh\necho 'ecpa-web 1.2.2'\n");
@@ -1419,7 +1439,9 @@ async fn webui_in_place_update_rolls_back_from_new_and_pre_exec_states() {
         let desc_path = work_dir.join("update-descriptor.json");
         let exe = if use_backup { &desc.backup_exe } else { &desc.current_exe };
         let rb = rollback_in_place_update_for_process(&desc_path, std::process::id(), exe, version, reason).expect("rollback expected");
-        assert_eq!((rb.executable, rb.args), (desc.current_exe.clone(), desc.relaunch_args));
+        let mut expected = desc.relaunch_args.clone();
+        if cfg!(target_os = "macos") { expected.push("--preserve-core".into()); }
+        assert_eq!((rb.executable, rb.args), (desc.current_exe.clone(), expected));
         assert!(rb.env_set.is_empty() && rb.rollback_descriptor.is_none());
         assert_eq!(rb.env_remove, vec![ecpa_core::IN_PLACE_UPDATE_FINALIZE_ENV.to_string()]);
         assert_eq!(fs::read(&desc.current_exe).unwrap(), old_bin);
@@ -1429,7 +1451,7 @@ async fn webui_in_place_update_rolls_back_from_new_and_pre_exec_states() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn webui_in_place_update_probe_failure_leaves_live_files_untouched() {
     let (root, _, work_dir, desc, host, res) = launch_webui_fixture("webui-inplace-probe-fail", b"#!/bin/sh\necho 'ecpa-web 9.9.9'\n").await;
@@ -1453,4 +1475,41 @@ fn trusted_release_redirects_allow_known_and_custom_mirrors_over_https_only() {
     ] {
         assert_eq!(is_trusted_release_redirect(&reqwest::Url::parse(url).unwrap(), &mirrors), ok, "{url}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_exec_recognizes_the_renamed_running_webui() {
+    const DESCRIPTOR: &str = "ECPA_TEST_RENAMED_WEBUI_DESCRIPTOR";
+    let exe = env::current_exe().unwrap();
+    if let Some(path) = env::var_os(DESCRIPTOR) {
+        // Only the isolated test copy may replace itself.
+        let path = PathBuf::from(path);
+        let mut desc: PortableUpdateDescriptor = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(exe.file_name().unwrap(), PORTABLE_WEB_BINARY);
+        assert!(fs::canonicalize(&exe).unwrap().starts_with(fs::canonicalize(env::temp_dir()).unwrap()));
+        assert_eq!(fs::canonicalize(&exe).unwrap(), fs::canonicalize(&desc.current_exe).unwrap());
+        ecpa_core::set_data_dir_override(desc.work_dir.ancestors().nth(2).unwrap().to_path_buf());
+        desc.refresh();
+        fs::write(&path, serde_json::to_vec(&desc).unwrap()).unwrap();
+        validate_portable_update_descriptor(&path, &desc).unwrap();
+        replace_portable_update_files(&desc).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"replacement");
+        let rollback = rollback_in_place_update_for_reexec(&path, "simulated exec failure").unwrap();
+        assert_eq!(rollback.executable, desc.current_exe);
+        return;
+    }
+
+    let (root, _, work, desc) = build_webui_update_fixture("webui-rename", b"replacement");
+    let path = work.join("update-descriptor.json");
+    fs::write(&path, serde_json::to_vec(&desc).unwrap()).unwrap();
+    fs::copy(&exe, &desc.current_exe).unwrap();
+    let result = std::process::Command::new(&desc.current_exe)
+        .args(["--exact", "tests::app_update::failed_exec_recognizes_the_renamed_running_webui"])
+        .env(DESCRIPTOR, &path)
+        .output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    assert!(!work.exists() && !desc.backup_exe.exists());
+    assert_eq!(sha256_file(&exe).unwrap(), sha256_file(&desc.current_exe).unwrap());
+    fs::remove_dir_all(root).unwrap();
 }

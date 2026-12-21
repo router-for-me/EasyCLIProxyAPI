@@ -1,4 +1,4 @@
-//! Download while running; install verified payloads only before startup services.
+//! Install verified updates at startup or by restarting a WebUI that can preserve its core.
 mod prepared;
 use crate::*;
 pub use ecpa_core::{
@@ -7,6 +7,7 @@ pub use ecpa_core::{
 use prepared::{Payload, PreparedUpdate};
 use std::{collections::BTreeMap, future::Future};
 
+const PRESERVE_CORE: bool = cfg!(any(windows, target_os = "macos"));
 const CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 const TARGETS: [&str; 2] = ["core", "app"];
 const PREVIOUS_INSTALL_INCOMPLETE: &str =
@@ -216,11 +217,64 @@ async fn apply_cached(app: &crate::runtime::AppHandle, prepared: &PreparedUpdate
         }
         Payload::App { descriptor, .. } => {
             let mut descriptor = descriptor.as_ref().clone();
-            descriptor.refresh();
+            descriptor.refresh_for_install();
             app_update::launch_prepared_portable_update(app, &descriptor).await?;
             Ok(true)
         }
     }
+}
+
+// The caller holds the shared update operation lock through verification and handoff.
+async fn install_cached_target(
+    app: &crate::runtime::AppHandle,
+    config: &GuiConfigFile,
+    download: Option<&CancellationToken>,
+    target: &'static str,
+    version: &mut String,
+) -> Result<bool, String> {
+    let state = app.state::<AutoUpdateState>();
+    if !config.auto_update.includes(target) { return Ok(false); }
+    let current = current_version(target)?;
+    let Some(cached) = present_cache(target, config, current.as_deref())? else { return Ok(false); };
+    version.clone_from(&cached.version);
+    if let Some(token) = download {
+        matching_download(app, config, token, target)?;
+        let Payload::App { descriptor, .. } = &cached.payload else { return Ok(false) };
+        let webui = descriptor.as_portable().is_some_and(|p| p.variant() == AppUpdateVariant::WebUi);
+        ensure!(webui && descriptor.preserve_core(), "Invalid automatic WebUI update");
+    }
+    let mut attempts = load_attempts()?;
+    ensure!(!blocked(&attempts, target, version), PREVIOUS_INSTALL_INCOMPLETE);
+    let check = cached.clone();
+    let valid = tokio::task::spawn_blocking(move || check.validate_files())
+        .await
+        .ctx("Automatic update verification task failed")?;
+    if let Err(error) = valid {
+        cached.discard()?;
+        return Err(error);
+    }
+    {
+        let mut control = state.control()?;
+        let token = download.cloned().unwrap_or_default();
+        matching_download(app, config, &token, target)?;
+        if app.state::<CoreProcessState>().is_shutting_down() { return Ok(false); }
+        attempts.insert(target.into(), version.clone());
+        save_attempts(&attempts)?;
+        control.status = Status {
+            phase: "installing", target: Some(target), version: Some(version.clone()), ..Status::default()
+        };
+    }
+    let installed = apply_cached(app, &cached).await;
+    if installed == Ok(true) { return installed; }
+    let cleanup = cached.discard();
+    installed?;
+    cleanup?;
+    state.report("completed", target, version, None);
+    Ok(false)
+}
+
+fn apply_while_running(target: &str, variant: AppUpdateVariant, reexec: bool, preserve_core: bool) -> bool {
+    target == "app" && variant == AppUpdateVariant::WebUi && reexec && preserve_core
 }
 
 pub(crate) async fn startup(app: &crate::runtime::AppHandle) -> bool {
@@ -228,40 +282,10 @@ pub(crate) async fn startup(app: &crate::runtime::AppHandle) -> bool {
     let Ok(_operation) = state.try_operation() else { return false; };
     for target in TARGETS {
         let mut version = String::new();
-        let result: Result<bool, String> = async {
-            let config = app.state::<GuiConfigState>().snapshot()?;
-            if !config.auto_update.includes(target) { return Ok(false); }
-            let current = current_version(target)?;
-            let Some(cached) = present_cache(target, &config, current.as_deref())? else { return Ok(false); };
-            version.clone_from(&cached.version);
-            let mut attempts = load_attempts()?;
-            ensure!(!blocked(&attempts, target, &version), PREVIOUS_INSTALL_INCOMPLETE);
-            let check = cached.clone();
-            let valid = tokio::task::spawn_blocking(move || check.validate_files())
-                .await
-                .ctx("Automatic update verification task failed")?;
-            if let Err(error) = valid {
-                cached.discard()?;
-                return Err(error);
-            }
-            {
-                let mut control = state.control()?;
-                matching_download(app, &config, &CancellationToken::new(), target)?;
-                if app.state::<CoreProcessState>().is_shutting_down() { return Ok(false); }
-                attempts.insert(target.into(), version.clone());
-                save_attempts(&attempts)?;
-                control.status = Status {
-                    phase: "installing", target: Some(target), version: Some(version.clone()), ..Status::default()
-                };
-            }
-            let installed = apply_cached(app, &cached).await;
-            if installed == Ok(true) { return installed; }
-            let cleanup = cached.discard();
-            installed?;
-            cleanup?;
-            state.report("completed", target, &version, None);
-            Ok(false)
-        }.await;
+        let result = match app.state::<GuiConfigState>().snapshot() {
+            Ok(config) => install_cached_target(app, &config, None, target, &mut version).await,
+            Err(error) => Err(error),
+        };
         match result {
             Ok(true) => return true,
             Ok(false) => {}
@@ -325,7 +349,7 @@ async fn download_target(
         matching_download(app, config, token, target)?;
         state.report("downloading", target, version, None);
         let updates = app.state::<AppUpdateState>();
-        let preserve_core = cfg!(any(windows, target_os = "macos"));
+        let preserve_core = PRESERVE_CORE;
         updates.start(token.clone())?;
         updates.update_task(|t| { t.automatic = true; t.preserve_core = preserve_core; });
         let result = async {
@@ -356,6 +380,20 @@ pub(crate) async fn run(app: crate::runtime::AppHandle) {
                     let mut version = String::new();
                     let result = download_target(&app, &config, &token, target, &mut version).await;
                     if token.is_cancelled() { break; }
+                    let result = match result {
+                        Ok(Some(ver)) if apply_while_running(
+                            target, AppUpdateVariant::from_app(&app), app.supports_reexec(), PRESERVE_CORE,
+                        ) => {
+                            version = ver;
+                            match install_cached_target(&app, &config, Some(&token), target, &mut version).await {
+                                Ok(true) => return,
+                                Ok(false) => continue,
+                                Err(_) if token.is_cancelled() => break,
+                                Err(error) => Err(error),
+                            }
+                        }
+                        other => other,
+                    };
                     match result {
                         Ok(Some(ver)) => state.report("waiting-startup", target, &ver, None),
                         Ok(None) => {}

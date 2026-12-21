@@ -285,7 +285,7 @@ fn pick_path(cli: &Option<PathBuf>, env_key: &str, file: &Option<String>) -> Opt
 pub fn load_file_config(path: &Path) -> Result<WebUiFileConfig, String> { ecpa_core::read_webui_config_from_path(path) }
 pub fn save_file_config(path: &Path, config: &WebUiFileConfig) -> Result<(), String> { ecpa_core::write_webui_config_to_path(path, config) }
 
-pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
+pub(crate) fn resolve_data_dir(cli: &CliArgs) -> Result<PathBuf, String> {
     let data_dir = match cli.data_dir.clone().or_else(|| non_empty_env("ECPA_DATA_DIR").map(PathBuf::from)) {
         Some(dir) => dir,
         None => ecpa_core::core_base_dir()?,
@@ -295,6 +295,14 @@ pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
     } else {
         data_dir
     };
+    Ok(data_dir)
+}
+
+pub fn resolve_config(cli: &CliArgs) -> Result<WebServerConfig, String> {
+    resolve_config_at(cli, resolve_data_dir(cli)?)
+}
+
+pub(crate) fn resolve_config_at(cli: &CliArgs, data_dir: PathBuf) -> Result<WebServerConfig, String> {
     fs::create_dir_all(&data_dir).map_err(|e| format!("Failed to create data directory {}: {e}", data_dir.display()))?;
 
     let file_config = load_file_config(&data_dir.join(WEBUI_CONFIG_FILE))?;
