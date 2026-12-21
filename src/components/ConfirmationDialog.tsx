@@ -14,6 +14,7 @@ export type ConfirmationOptions = {
   busyText?: string;
   warning?: string;
   details?: { label: string; value: string }[];
+  choice?: { label: string; options: { label: string; detail: string }[]; onSelect: (index: number) => void };
   variant?: 'primary' | 'danger';
   onConfirm?: () => Promise<void> | void;
 };
@@ -25,7 +26,7 @@ type ConfirmationDialogProps = ConfirmationOptions & {
 };
 
 export function ConfirmationDialog({
-  title, message, confirmText, cancelText, busyText, warning, details,
+  title, message, confirmText, cancelText, busyText, warning, details, choice,
   variant = 'primary', busy = false, error, onConfirm, onDecision,
 }: ConfirmationDialogProps) {
   const { t } = useI18n();
@@ -68,6 +69,18 @@ export function ConfirmationDialog({
     >
       <p id={descriptionId}>{privacy.text(message)}</p>
       {details?.length ? <dl className="app-confirm-details">{details.map((d) => <div key={d.label}><dt>{d.label}</dt><dd>{privacy.text(d.value)}</dd></div>)}</dl> : null}
+      {choice && (
+        <fieldset className="app-confirm-choice" disabled={isBusy}>
+          <legend>{choice.label}</legend>
+          {choice.options.map((option, index) => (
+            <label key={index}>
+              <input type="radio" name={descriptionId} defaultChecked={index === 0} onChange={() => choice.onSelect(index)} />
+              <span>{option.label}</span>
+              <span>{option.detail}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       {warning ? <p className="app-confirm-warning">{privacy.text(warning)}</p> : null}
       {shownError ? <Notice tone="error">{privacy.text(shownError)}</Notice> : null}
     </Dialog>

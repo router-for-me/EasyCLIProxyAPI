@@ -47,18 +47,18 @@ test('Codex and Claude resets consume credits and refresh only that account', as
   const accounts = await files();
   for (const provider of ['codex', 'claude']) {
     const account = accounts.find(file => file.provider === provider)!;
-    const reset = provider === 'codex' ? consumeCodexResetCredit : consumeClaudeResetCredit;
+    const reset = (file: AuthFile, id: string) => provider === 'codex' ? consumeCodexResetCredit(file, id) : consumeClaudeResetCredit(file);
     const initial = await loadQuota(account);
     expect(initial.resetCredits).toBe(2);
-    const result = await reset(account);
+    const result = await reset(account, 'mock-credit-later');
     expect(result.status).toBe('success');
     expect(result.resetCredits).toBe(1);
     if (provider === 'codex') {
       expect(initial.resetCreditItems?.map(item => item.id)).toEqual(['mock-credit-earlier', 'mock-credit-later']);
-      expect(result.resetCreditItems?.map(item => item.id)).toEqual(['mock-credit-later']);
+      expect(result.resetCreditItems?.map(item => item.id)).toEqual(['mock-credit-earlier']);
     }
     expect(result.rows[0].remainingPercent).toBe(100);
-    expect((await reset(account)).resetCredits).toBe(0);
+    expect((await reset(account, 'mock-credit-earlier')).resetCredits).toBe(0);
   }
   expect((await loadQuota(accounts.find(file => file.name === 'codex-idle.json')!)).resetCredits).toBe(2);
 });

@@ -4,7 +4,7 @@ import {
   codexResetCreditDetailsFor,
   codexResetCreditsFor,
   quotaRowsFor,
-  selectCodexResetCreditId,
+  selectableCodexResetCredits,
 } from '../src/services/quotaService';
 
 describe('Codex account credits', () => {
@@ -172,7 +172,9 @@ describe('quotaRowsFor', () => {
     });
   });
 
-  it('优先选择最早过期的可用 Codex 重置卡，永不过期排在最后并支持同到期排序与缺 ID 保护', () => {
+  it('优先选择最早过期的可用 Codex 重置卡，缺失有效期不可选并支持同到期排序与缺 ID 保护', () => {
+    const selectCodexResetCreditId = (items: Parameters<typeof selectableCodexResetCredits>[0], now: number) =>
+      selectableCodexResetCredits(items, now)[0]?.id;
     const now = Date.parse('2026-12-02T07:00:00Z');
     const details = codexResetCreditDetailsFor({
       available_count: 4,
@@ -186,16 +188,16 @@ describe('quotaRowsFor', () => {
     expect(details.credits?.map((credit) => credit.id)).toEqual(['early', 'mid', 'late', 'no-expiry']);
     expect(selectCodexResetCreditId(details.credits, now)).toBe('early');
     expect(selectCodexResetCreditId(details.credits, Date.parse('2026-12-04T00:00:00Z'))).toBe('mid');
-    expect(selectCodexResetCreditId([{ id: 'no-expiry', grantedAt: '2026-11-01T00:00:00Z' }], now)).toBe('no-expiry');
+    expect(selectCodexResetCreditId([{ id: 'no-expiry', grantedAt: '2026-11-01T00:00:00Z' }], now)).toBeUndefined();
     expect(selectCodexResetCreditId([
       { id: 'b', grantedAt: '2026-11-10T00:00:00Z', expiresAt: '2026-12-03T00:51:00Z' },
       { id: 'a', grantedAt: '2026-11-05T00:00:00Z', expiresAt: '2026-12-03T00:51:00Z' },
     ], now)).toBe('a');
-    // Earliest entry missing id must not skip ahead to a later-expiring card.
+    // Only identifiable cards are shown for explicit confirmation.
     expect(selectCodexResetCreditId([
       { id: '', expiresAt: '2026-12-03T00:51:00Z' },
       { id: 'mid', expiresAt: '2026-12-13T06:46:00Z' },
-    ], now)).toBeUndefined();
+    ], now)).toBe('mid');
   });
 
   it('不会把数组、对象和布尔值当作百分比', () => {

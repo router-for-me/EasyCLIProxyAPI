@@ -8,17 +8,26 @@ import type { ConfirmationOptions } from './ConfirmationDialog';
 export function useQuotaReset(
   askConfirmation: (options: ConfirmationOptions) => Promise<boolean>,
   setError: (message: string) => void,
+  onCooldownCleared: (file: AuthFile) => void,
 ) {
   const { locale, t } = useI18n();
   const { credentialName } = usePrivacyMask();
   return useCallback(async (file: AuthFile, quota: QuotaState) => {
     setError('');
     try {
-      await resetQuotaWithConfirmation(file, () => askConfirmation({
+      const outcome = await resetQuotaWithConfirmation(file, (picker) => askConfirmation({
         title: t('quota.reset'),
         message: t(providerForFile(file) === 'claude' ? 'quota.claude.confirm' : 'quota.confirm.title', { name: credentialName(file) }),
         confirmText: t(hasPendingClaudeReset(file) ? 'quota.claude.retry' : 'quota.confirm.button'),
-        details: [
+        choice: picker && {
+          label: t('quota.resetCard.choose'),
+          options: picker.cards.map(card => ({
+            label: t('quota.resetCard.number', { index: card.index + 1 }),
+            detail: t('quota.resetCard.expires', { time: formatQuotaTimestamp(card.expiresAt, locale) }),
+          })),
+          onSelect: index => picker.select(picker.cards[index].id),
+        },
+        details: picker ? undefined : [
           { label: t('quota.resetCredits'), value: String(quota.resetCredits ?? '—') },
           ...quotaResetExpiries(quota).map((expiry, index) => ({
             label: t('quota.resetCreditExpiry', { index: index + 1 }),
@@ -27,8 +36,9 @@ export function useQuotaReset(
         ],
         warning: t(providerForFile(file) === 'claude' ? hasPendingClaudeReset(file) ? 'quota.claude.unknown' : 'quota.claude.warning' : 'quota.confirm.warning'),
       }));
+      if (providerForFile(file) === 'codex' && (outcome === 'success' || outcome === 'refresh-error')) onCooldownCleared(file);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : String(requestError));
     }
-  }, [askConfirmation, credentialName, locale, setError, t]);
+  }, [askConfirmation, credentialName, locale, onCooldownCleared, setError, t]);
 }

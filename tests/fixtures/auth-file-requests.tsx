@@ -13,6 +13,9 @@ document.documentElement.dataset.theme = params.get('theme') || 'light';
 
 let refreshCount = 0;
 let resetCount = 0;
+const credits = ['2031', '2030'].map(year => ({
+  id: 'credit-' + year, reset_type: 'codex_rate_limits', status: 'available', expires_at: year + '-01-01T00:00:00Z',
+}));
 const metadata: Record<string, Record<string, unknown>> = {};
 const settingsFor = (name: string) => metadata[name] ??= {
   prefix: 'team', proxy_url: '', priority: 3, weight: 2, disable_cooling: false,
@@ -64,17 +67,22 @@ mockIPC(async (cmd, args) => {
       if (output) output.textContent = JSON.stringify(request.body, null, 2);
       return { status: 'ok' };
     }
+    if (request.path === '/routing/cooldown/reset') return { status: 'ok', auth_index: request.body?.auth_index };
     if (request.path === '/requests/api-call') {
       await new Promise((resolve) => setTimeout(resolve, 800));
       if (params.has('quotaError')) throw new Error('Fixture quota unavailable');
       if (String(request.body?.url).endsWith('/consume')) {
+        const { credit_id } = JSON.parse(String(request.body?.data));
+        const index = credits.findIndex(card => card.id === credit_id);
+        if (index < 0) return { status_code: 409, body: 'Unknown credit' };
+        credits.splice(index, 1);
         resetCount += 1;
         const output = document.getElementById('fixture-reset-count');
         if (output) output.textContent = String(resetCount);
-        return { status_code: 200, body: '{}' };
+        return { status_code: 200, body: JSON.stringify({ code: 'reset' }) };
       }
       return { status_code: 200, body: JSON.stringify(String(request.body?.url).includes('reset-credits')
-        ? { available_count: Math.max(0, 2 - resetCount), applicable_available_count: 0, credits: [{ reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-01-01T00:00:00Z' }] }
+        ? { available_count: credits.length, applicable_available_count: 0, credits }
         : { plan_type: 'Plus', rate_limit: { primary_window: { used_percent: resetCount ? 0 : 16, limit_window_seconds: 18000, reset_after_seconds: 3600 }, secondary_window: { used_percent: resetCount ? 0 : 72, limit_window_seconds: 604800, reset_after_seconds: 86400 } } }) };
     }
     if (request.path === '/credentials' && request.method === 'GET') {

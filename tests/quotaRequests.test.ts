@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { managementApi } from '../src/services/managementApi';
-import { getQuotaCacheSnapshot, updateQuotaCache } from '../src/services/quotaCache';
-import { consumeCodexResetCredit, loadQuota, quotaKey } from '../src/services/quotaService';
+import { resetTargetQuotaCache } from '../src/services/quotaCache';
+import { consumeCodexResetCredit, loadQuota } from '../src/services/quotaService';
 
 const success = (body: unknown) => ({ status_code: 200, body });
 const codexUsage = {
@@ -14,13 +14,19 @@ const codexFile = { name: 'codex-test.json', provider: 'codex', auth_index: 1 };
 type Request = { url: string; method: string; header: Record<string, string>; data?: string; authIndex: string };
 let post: ReturnType<typeof spyOn>;
 let get: ReturnType<typeof spyOn>;
+let cleared: unknown[];
 let calls: Request[];
 let handler: (request: Request) => unknown | Promise<unknown>;
 
 beforeEach(() => {
   calls = [];
+  cleared = [];
   handler = () => { throw new Error('Unexpected API request'); };
   post = spyOn(managementApi, 'post').mockImplementation(async (path, body) => {
+    if (path === '/routing/cooldown/reset') {
+      cleared.push(body);
+      return { status: 'ok', auth_index: '1' } as never;
+    }
     expect(path).toBe('/requests/api-call');
     const request = body as unknown as Request;
     calls.push(request);
@@ -237,7 +243,7 @@ describe('quota API compatibility', () => {
   it('缺少 auth-index 或禁用的凭据不发起请求', async () => {
     expect((await loadQuota({ provider: 'kimi' })).status).toBe('error');
     expect((await loadQuota({ ...codexFile, disabled: 'true' })).status).toBe('error');
-    await expect(consumeCodexResetCredit({ ...codexFile, disabled: true })).rejects.toThrow();
+    await expect(consumeCodexResetCredit({ ...codexFile, disabled: true }, 'credit-early')).rejects.toThrow();
     expect(post).not.toHaveBeenCalled();
   });
 });
@@ -311,6 +317,7 @@ describe('xAI quota queries aligned with Management Center', () => {
   it('已识别的空周周期或零按量上限不触发付费探测', async () => {
     for (const config of [{ currentPeriod: { type: 'weekly' } }, { onDemandCap: 0 }]) {
       calls = [];
+  cleared = [];
       handler = () => success({ config });
       expect(await loadQuota(file)).toMatchObject({
         status: 'success', rows: [{ remainingPercent: null }],
@@ -326,6 +333,10 @@ describe('xAI quota queries aligned with Management Center', () => {
     expect(calls).toHaveLength(2);
   });
 });
+const validCards = { available_count: 1, credits: [
+  { id: 'credit-early', reset_type: 'codex_rate_limits', status: 'available', expires_at: '2030-12-03T00:51:00Z' },
+] };
+
 describe('quota request synchronization', () => {
   it('跨页面重复刷新共用同一个请求', async () => {
     let release!: () => void;
@@ -348,12 +359,12 @@ describe('quota request synchronization', () => {
     handler = async (request) => {
       if (request.url.endsWith('/consume')) {
         await gate;
-        return success({});
+        return success({ code: 'already_redeemed' });
       }
-      return success(request.url.endsWith('/usage') ? codexUsage : { available_count: 1 });
+      return success(request.url.endsWith('/usage') ? codexUsage : request.url.endsWith('/consume') ? { code: 'reset' } : validCards);
     };
-    const reset = consumeCodexResetCredit(codexFile);
-    const secondReset = consumeCodexResetCredit(codexFile);
+    const reset = consumeCodexResetCredit(codexFile, 'credit-early');
+    const secondReset = consumeCodexResetCredit(codexFile, 'credit-early');
     const refresh = loadQuota(codexFile);
     expect(secondReset).toBe(reset);
     release();
@@ -361,7 +372,9 @@ describe('quota request synchronization', () => {
     expect(await refresh).toEqual(await reset);
     const consumes = calls.filter((request) => request.url.endsWith('/consume'));
     expect(consumes).toHaveLength(1);
+    expect(cleared).toEqual([{ auth_index: '1' }]);
     expect(JSON.parse(consumes[0].data!)).toEqual({
+      credit_id: 'credit-early',
       redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
     expect(calls.map((request) => request.method)).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
@@ -372,10 +385,10 @@ describe('quota request synchronization', () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     handler = async (request) => {
       await gate;
-      return success(request.url.endsWith('/usage') ? codexUsage : { available_count: 1 });
+      return success(request.url.endsWith('/usage') ? codexUsage : request.url.endsWith('/consume') ? { code: 'reset' } : validCards);
     };
     const refresh = loadQuota(codexFile);
-    const reset = consumeCodexResetCredit(codexFile);
+    const reset = consumeCodexResetCredit(codexFile, 'credit-early');
     await Promise.resolve();
     expect(calls.some((request) => request.url.endsWith('/consume'))).toBe(false);
     release();
@@ -383,7 +396,7 @@ describe('quota request synchronization', () => {
     expect(calls.map((request) => request.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'POST', 'GET', 'GET', 'GET']);
   });
 
-  it('重置 Codex 额度时显式传递最早过期卡片的 credit_id，不依赖服务端默认顺序', async () => {
+  it('重置 Codex 额度时保留用户选择的较晚过期卡片', async () => {
     handler = (request) => {
       if (request.url.endsWith('/rate-limit-reset-credits')) {
         return success({
@@ -398,83 +411,56 @@ describe('quota request synchronization', () => {
       if (request.url.endsWith('/consume')) return success({ code: 'reset', windows_reset: 2 });
       return success(request.url.endsWith('/usage') ? codexUsage : {});
     };
-    const result = await consumeCodexResetCredit(codexFile);
+    const result = await consumeCodexResetCredit(codexFile, 'credit-late');
     expect(result.status).toBe('success');
     const consumeCall = calls.find((request) => request.url.endsWith('/consume'));
     expect(consumeCall).toBeDefined();
     expect(JSON.parse(consumeCall!.data!)).toEqual({
       redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-      credit_id: 'credit-early',
+      credit_id: 'credit-late',
     });
   });
 
-  it('消费前拉取重置卡详情失败时回退使用缓存中最早过期的 credit_id', async () => {
-    const originalCache = getQuotaCacheSnapshot();
-    updateQuotaCache({
-      ...originalCache,
-      [quotaKey(codexFile)]: {
-        status: 'success',
-        rows: [],
-        resetCredits: 2,
-        resetCreditItems: [
-          { id: 'cached-late', expiresAt: '2030-12-26T14:24:00Z' },
-          { id: 'cached-early', expiresAt: '2030-12-03T00:51:00Z' },
-        ],
-      },
-    });
-    try {
-      handler = (request) => {
-        if (request.url.endsWith('/rate-limit-reset-credits')) {
-          return { status_code: 503, body: 'temporarily unavailable' };
-        }
-        if (request.url.endsWith('/consume')) return success({ code: 'reset', windows_reset: 2 });
-        return success(request.url.endsWith('/usage') ? codexUsage : {});
-      };
-      await consumeCodexResetCredit(codexFile);
-      const consumeCall = calls.find((request) => request.url.endsWith('/consume'));
-      expect(JSON.parse(consumeCall!.data!)).toEqual({
-        redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-        credit_id: 'cached-early',
-      });
-    } finally {
-      updateQuotaCache(originalCache);
-    }
+  it.each([{ available_count: 1 }, { available_count: 0, credits: [] },
+    { credits: [{ ...validCards.credits[0], id: 'replacement' }] },
+    { credits: [{ ...validCards.credits[0], expires_at: '2001-01-01T00:00:00Z' }] },
+    { credits: [{ ...validCards.credits[0], status: 'redeemed' }] },
+  ])('never substitutes a different card or submits without details: %j', async details => {
+    handler = () => success(details);
+    await expect(consumeCodexResetCredit(codexFile, 'credit-early')).rejects.toThrow();
+    expect(calls.map(call => call.method)).toEqual(['GET']);
+    expect(cleared).toHaveLength(0);
   });
 
-  it('消费前刷新明确返回空卡列表时，不复用缓存中的旧 credit_id', async () => {
-    const originalCache = getQuotaCacheSnapshot();
-    updateQuotaCache({
-      ...originalCache,
-      [quotaKey(codexFile)]: {
-        status: 'success',
-        rows: [],
-        resetCredits: 1,
-        resetCreditItems: [{ id: 'stale-credit', expiresAt: '2030-12-03T00:51:00Z' }],
-      },
-    });
-    try {
-      handler = (request) => {
-        if (request.url.endsWith('/rate-limit-reset-credits')) {
-          return success({ available_count: 0, credits: [] });
-        }
-        if (request.url.endsWith('/consume')) return success({});
-        return success(request.url.endsWith('/usage') ? codexUsage : {});
-      };
-      await consumeCodexResetCredit(codexFile);
-      const consumeCall = calls.find((request) => request.url.endsWith('/consume'));
-      expect(JSON.parse(consumeCall!.data!)).toEqual({
-        redeem_request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-      });
-    } finally {
-      updateQuotaCache(originalCache);
-    }
+  it('blocks blank IDs before sending requests', async () => {
+    await expect(consumeCodexResetCredit(codexFile, '  ')).rejects.toThrow();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('stops if the target changes while checking availability', async () => {
+    handler = () => { resetTargetQuotaCache(); return success(validCards); };
+    await expect(consumeCodexResetCredit(codexFile, 'credit-early')).rejects.toThrow();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('does not redeem cached credits after a failed availability check', async () => {
+    handler = () => ({ status_code: 503, body: 'temporarily unavailable' });
+    await expect(consumeCodexResetCredit(codexFile, 'credit-early')).rejects.toThrow();
+    expect(calls.map(call => call.method)).toEqual(['GET']);
+  });
+
+  it.each(['no_credit', 'nothing_to_reset', 'unknown', undefined])('requires confirmation before clearing cooldown: %s', async code => {
+    handler = request => success(request.url.endsWith('/consume') ? { code } : validCards);
+    await expect(consumeCodexResetCredit(codexFile, 'credit-early')).rejects.toThrow();
+    expect(cleared).toHaveLength(0);
+    expect(calls.map(call => call.method)).toEqual(['GET', 'POST']);
   });
 
   it('重置失败后释放锁，允许重新刷新', async () => {
     handler = (request) => request.url.endsWith('/consume')
       ? { status_code: 409, body: 'reset denied' }
-      : success(request.url.endsWith('/usage') ? codexUsage : { available_count: 1 });
-    const reset = consumeCodexResetCredit(codexFile);
+      : success(request.url.endsWith('/usage') ? codexUsage : request.url.endsWith('/consume') ? { code: 'reset' } : validCards);
+    const reset = consumeCodexResetCredit(codexFile, 'credit-early');
     const refresh = loadQuota(codexFile);
     await expect(reset).rejects.toThrow('reset denied');
     expect(await refresh).toMatchObject({ status: 'error', error: 'HTTP 409: reset denied' });

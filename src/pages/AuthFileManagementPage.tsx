@@ -127,7 +127,10 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
   const [cooldownResetting, setCooldownResetting] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
-  const resetQuota = useQuotaReset(askConfirmation, setError);
+  const resetQuota = useQuotaReset(askConfirmation, setError, (file) => {
+    setFileSnapshot(current => ({ ...current, files: current.files.map(item =>
+      authFileCooldownResetIndex(item) === authFileCooldownResetIndex(file) ? { ...item, cooldowns: [] } : item) }));
+  });
   const feedback = useAppNotice();
   const { showNotice } = feedback;
   const [copied, setCopied] = useState('');

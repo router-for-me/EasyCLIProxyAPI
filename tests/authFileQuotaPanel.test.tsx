@@ -79,12 +79,14 @@ it.each([
   { credits: 2, fileDisabled: true, visible: true, disabled: true },
   { credits: 2, provider: 'claude', visible: false, disabled: false },
   { credits: 2, result: 'error', visible: true, disabled: false },
-  { credits: 2, result: 'refresh-error', visible: true, disabled: false },
+  { credits: 2, result: 'refresh-error', visible: true, disabled: true },
+  { credits: 2, countOnly: true, visible: true, disabled: true },
 ] as const)('matches quota-page reset visibility and availability: %j', (scenario) => {
-  const values = scenario as { credits?: number; applicable?: number; remaining?: number; loading?: boolean; fileDisabled?: boolean; provider?: string; result?: 'error' | 'refresh-error'; visible: boolean; disabled: boolean };
-  const file = { name: 'test.json', provider: values.provider ?? 'codex', disabled: values.fileDisabled ?? false };
+  const values = scenario as { countOnly?: boolean; credits?: number; applicable?: number; remaining?: number; loading?: boolean; fileDisabled?: boolean; provider?: string; result?: 'error' | 'refresh-error'; visible: boolean; disabled: boolean };
+  const file = { name: 'test.json', auth_index: 'test', provider: values.provider ?? 'codex', disabled: values.fileDisabled ?? false };
   const quota: QuotaState = {
     status: values.loading ? 'loading' : 'success', rows: [{ label: '5h', remainingPercent: values.remaining ?? 0 }],
+    resetCreditItems: values.countOnly ? undefined : [{ id: 'card', expiresAt: '2030-01-01T00:00:00Z' }],
     resetCredits: values.credits, resetCreditsApplicable: values.applicable,
     pendingAction: values.loading ? 'reset' : undefined,
     actionResult: values.result ? { action: 'reset', status: values.result, error: 'test error' } : undefined,

@@ -5,7 +5,7 @@ import { I18nProvider } from '../src/i18n';
 import { parsePluginCredentialQuota } from '../src/services/pluginCredentialQuota';
 import type { AuthFile, QuotaState } from '../src/services/quotaService';
 
-const renderDense = (quota: QuotaState, file: AuthFile = { name: 'test.json', provider: 'codex' }, busy = false) =>
+const renderDense = (quota: QuotaState, file: AuthFile = { name: 'test.json', auth_index: 'test', provider: 'codex' }, busy = false) =>
   renderToStaticMarkup(<I18nProvider><AuthFileQuotaPanel file={file} quota={quota}
     compact dense disabled={busy || file.disabled === true} onRefresh={() => {}} onReset={() => {}} /></I18nProvider>);
 
@@ -55,7 +55,7 @@ it('keeps plugin summary values compact without empty quota tracks', () => {
 
 it('shows reset credits beside the button while preserving applicability and expiry', () => {
   const html = renderDense({ status: 'success', rows: [{ label: '5h', remainingPercent: 0 }],
-    resetCredits: 2, resetCreditsApplicable: 0, subscriptionActiveUntil: '2030-01-01T00:00:00Z',
+    resetCredits: 2, resetCreditItems: [{ id: 'card', expiresAt: '2030-01-01T00:00:00Z' }], resetCreditsApplicable: 0, subscriptionActiveUntil: '2030-01-01T00:00:00Z',
   });
   const resetButton = html.match(/<button[^>]*credential-quota-reset[^>]*>[\s\S]*?<\/button>/)?.[0];
   expect(resetButton).toContain('Reset');

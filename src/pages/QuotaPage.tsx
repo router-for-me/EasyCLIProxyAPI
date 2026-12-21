@@ -165,7 +165,9 @@ export function QuotaPage() {
     commitFetchedQuota(gen, file, await loadQuota(file));
   }, []);
 
-  const resetQuota = useQuotaReset(askConfirmation, setError);
+  const resetQuota = useQuotaReset(askConfirmation, setError, (file) => {
+    setFiles(current => current.map(item => quotaKey(item) === quotaKey(file) ? { ...item, cooldowns: [] } : item));
+  });
   const reauth = useCredentialReauth();
   const lastReauthRevision = useRef(reauth.completedRevision);
   useEffect(() => {

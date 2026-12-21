@@ -6,7 +6,7 @@ import { quotaRowsFor, formatQuotaTimestamp } from '../src/services/quotaService
 import type { QuotaState } from '../src/services/quotaService';
 
 const render = (quota: QuotaState, provider = 'codex') => renderToStaticMarkup(
-  <I18nProvider><QuotaCard file={{ name: 'test.json', provider }} quota={quota} onRefresh={() => {}} onReset={() => {}} /></I18nProvider>,
+  <I18nProvider><QuotaCard file={{ name: 'test.json', auth_index: 'test', provider }} quota={quota} onRefresh={() => {}} onReset={() => {}} /></I18nProvider>,
 );
 
 describe('quota card rendering', () => {
@@ -20,7 +20,7 @@ describe('quota card rendering', () => {
   });
   it('当前适用次数为零时仍可重置，并保留额度详情', () => {
     const html = render({
-      status: 'success', rows: [], resetCredits: 2, resetCreditsApplicable: 0,
+      status: 'success', rows: [], resetCredits: 2, resetCreditItems: [{ id: 'card', expiresAt: '2030-01-01T00:00:00Z' }], resetCreditsApplicable: 0,
       resetCreditsError: 'temporary failure', subscriptionActiveUntil: '2030-01-01T00:00:00Z',
     });
     expect(html).toMatch(/<button[^>]*title="Reset Quota"[^>]*>Reset Quota<\/button>/);
@@ -46,13 +46,13 @@ describe('quota card rendering', () => {
       .toContain('quota-reset-credit-summary');
   });
 
-  it.each(['error', 'refresh-error'] as const)('重置结果为 %s 时仍可再次点击重置', (status) => {
+  it.each(['error', 'refresh-error', 'cooldown-error'] as const)('重置结果为 %s 时仅在未消费时允许重试', (status) => {
     const html = render({
-      status: 'success', rows: [], resetCredits: 2,
+      status: 'success', rows: [], resetCredits: 2, resetCreditItems: [{ id: 'card', expiresAt: '2030-01-01T00:00:00Z' }],
       actionResult: { action: 'reset', status, error: 'temporary failure' },
     });
     expect(html).toMatch(/<button[^>]*title="Reset Quota"[^>]*>Reset Quota<\/button>/);
-    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Reset Quota<\/button>/);
+    expect(/<button[^>]*disabled=""[^>]*>Reset Quota<\/button>/.test(html)).toBe(status !== 'error');
     expect(html).not.toContain('temporary failure');
   });
 

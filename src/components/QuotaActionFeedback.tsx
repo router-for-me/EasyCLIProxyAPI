@@ -7,7 +7,7 @@ export function QuotaActionFeedback({ quota, name }: { quota: QuotaState; name?:
   const result = quota.actionResult;
   if (!result) return null;
   const successful = result.status === 'success';
-  const message = t(successful ? 'quota.resetResult.submitted' : result.status === 'refresh-error'
+  const message = result.status === 'cooldown-error' ? t('quota.resetCard.cooldownFailed') : t(successful ? 'quota.resetResult.submitted' : result.status === 'refresh-error'
       ? 'quota.resetResult.refreshFailed' : 'quota.resetResult.failed', { error: result.error ?? '' });
   return <MessageNotice tone={successful ? 'success' : 'error'} message={name ? name + ': ' + message : message} />;
 }

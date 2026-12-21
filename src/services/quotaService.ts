@@ -5,7 +5,8 @@ import { selectResetGrant } from './selectClaudeResetGrant';
 import { resetGrantOperations, RETRY_WINDOW_MS } from './claudeResetOperations';
 import { buildXaiBillingSummary, mergeXaiBillingSummaries, type XaiBillingConfig } from './xaiBilling';
 import { apiCallErrorMessage, isRecord, managementApi, normalizeAuthIndex, readString } from './managementApi';
-import { authFileName } from './authFiles';
+import { selectedTargetRevision } from './remoteCpa';
+import { authFileName, resetAuthFileCooldown } from './authFiles';
 import { credentialQuotaPlugin, supportsPluginCredentialQuota, loadPluginCredentialQuota } from './pluginCredentialQuota';
 import { DEVIN_QUOTA_DATA, DEVIN_QUOTA_HEADERS, DEVIN_QUOTA_URL, readDevinQuota } from './devinQuota';
 import { antigravityProjectFor, codexOrganizationIdFor, isPaidXaiFile } from './quotaMetadata';
@@ -84,7 +85,7 @@ export type QuotaState = {
   serverTimeOffsetMs?: number;
   fetchedAt?: number;
   pendingAction?: 'reset';
-  actionResult?: { action: 'reset'; status: 'success' | 'refresh-error' | 'error'; error?: string };
+  actionResult?: { action: 'reset'; status: 'success' | 'refresh-error' | 'cooldown-error' | 'error'; error?: string };
 };
 
 export const idleQuota = (): QuotaState => ({ status: 'idle', rows: [] });
@@ -354,17 +355,19 @@ const readCreditId = (credit: Record<string, unknown>): string => {
   return '';
 };
 
-export const selectCodexResetCreditId = (credits: readonly CodexResetCredit[] | undefined, nowMs = Date.now()): string | undefined => {
-  if (!credits?.length) return undefined;
-  const usable = credits.flatMap((credit) => {
-    const hasExpiry = Boolean(credit.expiresAt?.trim());
-    const expiresAtMs = hasExpiry ? quotaResetInstant(credit.expiresAt) : Infinity;
-    if (hasExpiry && (expiresAtMs === undefined || expiresAtMs <= nowMs)) return [];
-    const grantedAtMs = credit.grantedAt ? (quotaResetInstant(credit.grantedAt) ?? Infinity) : Infinity;
-    return [{ id: credit.id.trim(), expiresAtMs: expiresAtMs ?? Infinity, grantedAtMs }];
-  }).sort(cmpCredits);
-  return usable[0]?.id || undefined;
-};
+export function selectableCodexResetCredits(credits: readonly CodexResetCredit[] = [], now = Date.now()) {
+  const seen = new Set<string>();
+  return credits.flatMap((credit, index) => {
+    const id = credit.id?.trim();
+    const expiresAtMs = quotaResetInstant(credit.expiresAt);
+    if (!id || !credit.expiresAt || expiresAtMs === undefined || expiresAtMs <= now) return [];
+    return [{ id, index, expiresAt: credit.expiresAt, expiresAtMs, grantedAtMs: quotaResetInstant(credit.grantedAt) ?? Infinity }];
+  }).sort(cmpCredits).filter(({ id }) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
 
 export const codexResetCreditDetailsFor = (payload: unknown, nowMs = Date.now()): CodexResetCreditDetails => {
   const value = parseBody(payload);
@@ -1040,7 +1043,7 @@ const createRedeemRequestId = () =>
       return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
     });
 
-async function consumeCodexResetCreditSnapshot(file: AuthFile): Promise<QuotaState> {
+async function consumeCodexResetCreditSnapshot(file: AuthFile, selectedId: string, isCurrent: () => boolean): Promise<QuotaState> {
   if (providerForFile(file) !== 'codex') throw new Error(quotaText('quota.service.error.codexResetOnly'));
   if (booleanValue(file.disabled) === true) throw new Error(quotaText('quota.fileDisabled'));
   const authIndex = normalizeAuthIndex(file.auth_index ?? file.authIndex);
@@ -1048,18 +1051,34 @@ async function consumeCodexResetCreditSnapshot(file: AuthFile): Promise<QuotaSta
   const cachedQuota = getQuotaCacheSnapshot()[quotaKey(file)];
   const accountId = resolveCodexMetadata(file).accountId || cachedQuota?.codexAccountId || '';
   const header = { ...HEADERS.codex, ...(accountId ? { 'Chatgpt-Account-Id': accountId } : {}) };
-  let creditId: string | undefined;
-  let observedFresh = false;
-  try {
-    const latest = await callCodexResetCredits(file, accountId);
-    observedFresh = latest.creditsObserved === true;
-    creditId = selectCodexResetCreditId(latest.credits);
-  } catch {}
-  if (!creditId && !observedFresh) creditId = selectCodexResetCreditId(cachedQuota?.resetCreditItems);
-  await requestQuotaPayload(authIndex, CODEX_RESET_CREDITS_CONSUME_URL, header, 'POST', JSON.stringify({
-    redeem_request_id: createRedeemRequestId(), ...(creditId ? { credit_id: creditId } : {}),
+  const creditId = selectedId?.trim();
+  const unavailable = () => new Error(quotaText('quota.resetCard.unavailable'));
+  if (!creditId || !isCurrent()) throw unavailable();
+  const latest = await callCodexResetCredits(file, accountId);
+  if (!isCurrent() || latest.availableCount === 0
+    || !selectableCodexResetCredits(latest.credits).some(card => card.id === creditId)) throw unavailable();
+
+  const result = await requestQuotaPayload(authIndex, CODEX_RESET_CREDITS_CONSUME_URL, header, 'POST', JSON.stringify({
+    redeem_request_id: createRedeemRequestId(), credit_id: creditId,
   }));
-  return loadQuotaSnapshot(file);
+  if (!isRecord(result) || (result.code !== 'reset' && result.code !== 'already_redeemed')) {
+    throw new Error(quotaText('quota.resetCard.unconfirmed'));
+  }
+
+  // Redemption has completed. A follow-up failure must never trigger another redemption.
+  if (!isCurrent()) throw unavailable();
+  try {
+    await resetAuthFileCooldown(authIndex);
+  } catch {
+    return { status: 'error', rows: [], actionResult: { action: 'reset', status: 'cooldown-error' },
+      error: quotaText('quota.resetCard.cooldownFailed') };
+  }
+  if (!isCurrent()) throw unavailable();
+  const refreshed = await loadQuotaSnapshot(file);
+  if (refreshed.resetCreditsError) {
+    return { status: 'error', rows: [], error: refreshed.resetCreditsError };
+  }
+  return refreshed;
 }
 
 const quotaRequests = new Map<string, Promise<QuotaState>>();
@@ -1086,8 +1105,12 @@ function runQuotaMutation(file: AuthFile, mutate: () => Promise<QuotaState>): Pr
   return req;
 }
 
-export const consumeCodexResetCredit = (file: AuthFile): Promise<QuotaState> =>
-  runQuotaMutation(file, () => consumeCodexResetCreditSnapshot(file));
+export function consumeCodexResetCredit(file: AuthFile, selectedId: string): Promise<QuotaState> {
+  const generation = captureQuotaCacheGeneration();
+  const revision = selectedTargetRevision();
+  const isCurrent = () => generation === captureQuotaCacheGeneration() && revision === selectedTargetRevision();
+  return runQuotaMutation(file, () => consumeCodexResetCreditSnapshot(file, selectedId, isCurrent));
+}
 
 export function consumeClaudeResetCredit(file: AuthFile): Promise<QuotaState> {
   const gen = captureQuotaCacheGeneration();

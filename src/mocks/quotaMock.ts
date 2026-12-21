@@ -63,7 +63,7 @@ export function createQuotaMock() {
       if (isCodex) {
         const list = creditsFor(auth);
         const requested = typeof data.credit_id === 'string' ? data.credit_id.trim() : '';
-        const idx = !list.length ? -1 : requested ? list.findIndex((c) => c.id === requested) : 0;
+        const idx = list.findIndex((c) => c.id === requested);
         if (idx < 0) return false;
         list.splice(idx, 1);
       } else if (!remaining) return false;
@@ -76,7 +76,7 @@ export function createQuotaMock() {
     const routes: Array<[boolean, () => unknown]> = [
       [path.endsWith('/rate-limit-reset-credits/consume'), () => {
         if (body.method !== 'POST') throw new Error('Browser Mock: credit consumption requires POST');
-        return consume(true) ? ok({ status: 'ok' }) : { status_code: 409, body: { error: 'No reset credits remaining' } };
+        return consume(true) ? ok({ code: 'reset' }) : { status_code: 409, body: { error: 'No reset credits remaining' } };
       }],
       [path.endsWith('/rate-limit-reset-credits'), () => {
         const list = creditsFor(auth);
