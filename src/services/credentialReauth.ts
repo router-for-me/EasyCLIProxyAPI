@@ -282,6 +282,7 @@ let activeSessionId = 0;
 let activeOAuthState: string | null = null;
 let activePendingId: string | null = null;
 let activeConnectionFingerprint: string | null = null;
+let pendingCancellation: { fingerprint: string; request: Promise<unknown> } | null = null;
 let snapshot: ActiveCredentialReauthSnapshot = { pending: null, session: null, completedRevision: 0 };
 const stateListeners = new Set<() => void>();
 
@@ -309,14 +310,21 @@ function clearStaleQuotaErrorsFor(files: readonly AuthFile[]) {
 export function cancelCredentialReauth(options: { remoteSession?: boolean } = {}) {
   const state = activeOAuthState;
   const pendingId = activePendingId;
-  const sameConnection = activeConnectionFingerprint === currentCredentialConnectionFingerprint();
+  const fingerprint = currentCredentialConnectionFingerprint();
+  const sameConnection = activeConnectionFingerprint === fingerprint;
   activeSessionId += 1;
   activeOAuthState = activePendingId = activeConnectionFingerprint = null;
   if (pendingId) acknowledgePendingCredentialReauths([pendingId]);
-  if (snapshot.pending !== null || snapshot.session !== null) emitSnapshot({ ...snapshot, pending: null, session: null });
   if (options.remoteSession !== false && state && sameConnection) {
-    void managementApi.delete('/oauth/session', { query: { state } }).catch(() => undefined);
+    // Closing is immediate, but a replacement login must wait for the old session to end.
+    const request = managementApi.delete('/oauth/session', { query: { state } });
+    pendingCancellation = { fingerprint, request };
+    const clear = () => {
+      if (pendingCancellation?.request === request) pendingCancellation = null;
+    };
+    void request.then(clear, clear);
   }
+  if (snapshot.pending !== null || snapshot.session !== null) emitSnapshot({ ...snapshot, pending: null, session: null });
 }
 
 subscribeCredentialConnectionChange(() => {
@@ -354,6 +362,10 @@ export async function startCredentialReauth(file: AuthFile, currentFiles?: reado
   const isAlive = () => activeSessionId === id && currentCredentialConnectionFingerprint() === fp;
 
   try {
+    if (pendingCancellation?.fingerprint === fp) {
+      await pendingCancellation.request;
+      if (!isAlive()) return { status: 'cancelled' };
+    }
     const started = await startOAuthLogin({
       provider, browser: getRuntimeCapabilities().canOpenLocalBrowser ? browser : NO_AUTO_OPEN_BROWSER_ID,
     });
@@ -422,6 +434,7 @@ export async function startCredentialReauth(file: AuthFile, currentFiles?: reado
 
 export function resetCredentialReauthStateForTests() {
   activeSessionId += 1;
+  pendingCancellation = null;
   activeOAuthState = activePendingId = activeConnectionFingerprint = null;
   snapshot = { pending: null, session: null, completedRevision: 0 };
   clearPendingCredentialReauthsForTests();

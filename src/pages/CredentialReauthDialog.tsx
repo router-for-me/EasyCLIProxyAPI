@@ -59,7 +59,7 @@ export function CredentialReauthDialog({ session, onCancel, onRestart }: {
 
   return (
     <>
-      <OAuthLoginDialog provider={provider}
+      <OAuthLoginDialog provider={provider} size="lg"
         subtitle={`${t('authFiles.signIn.action')} · ${account}`}
         state={{ status: 'waiting', polling: true, url, userCode, callbackUrl, callbackSubmitting: submitting }}
         canPickLocalBrowser={canOpenLocalBrowser} canSubmitCallback={Boolean(provider.supportsCallback)}

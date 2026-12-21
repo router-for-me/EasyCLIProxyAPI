@@ -420,11 +420,12 @@ export const QuotaCard = memo(function QuotaCard({ file, quota, windowUsage, onR
       <QuotaActionFeedback quota={quota} name={name} />
       {signIn ? (
         <Notice tone="error" variant="text" className="quota-card-error quota-card-signin" icon={<LogIn size={18} />} title={t('authFiles.signIn.required')}
-          action={signIn.pending ? (
-            <div className="quota-card-signin-actions">
-              <button type="button" className="secondary-button tiny-button" onClick={signIn.onCancel}>{t('common.cancel')}</button>
-            </div>
-          ) : signIn.onSignIn ? <button type="button" className="primary-button tiny-button" disabled={signIn.busy} onClick={signIn.onSignIn}>{t('authFiles.signIn.action')}</button> : null}>
+          action={signIn.pending || signIn.onSignIn ? (
+            <button type="button" className={signIn.pending ? 'secondary-button tiny-button' : 'primary-button tiny-button'}
+              disabled={!signIn.pending && signIn.busy} onClick={signIn.pending ? signIn.onCancel : signIn.onSignIn}>
+              {t(signIn.pending ? 'common.cancel' : 'authFiles.signIn.action')}
+            </button>
+          ) : null}>
           <small>{t(signIn.pending ? 'authFiles.signIn.waiting' : 'authFiles.signIn.hint')}</small>
         </Notice>
       ) : null}

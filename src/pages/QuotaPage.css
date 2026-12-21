@@ -74,7 +74,6 @@
 }
 .quota-page .quota-card-signin .notice-main { align-items: flex-start; gap: 10px; }
 .quota-page .quota-card-signin small { color: var(--text-secondary); }
-.quota-page .quota-card-signin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .quota-page .quota-identity strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
 .quota-page .quota-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 0; }
 .quota-page .quota-plan span { color: var(--text-tertiary); font-size: 11.5px; line-height: 1.35; }
