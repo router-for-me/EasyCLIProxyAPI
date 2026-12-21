@@ -2,6 +2,7 @@ use super::aliases::{
     edit_yaml_doc, ensure_oauth_channel_models_mut, for_each_provider_models,
     oauth_channel_models_mut, parse_yaml_doc, provider_models, provider_models_mut,
     rewrite_payload_sections, set_str, yaml_root, yaml_root_mut, yaml_str,
+    detach_codex_compact_tier, sync_codex_compact_tier,
 };
 use super::*;
 use serde_norway::{Mapping as YamlMap, Value as Yaml};
@@ -204,7 +205,7 @@ pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
             change_fast: find_speed_alias_service_tier(root, original_alias, orig_proto).as_deref().filter(|t| matches!(*t, "priority" | "ultrafast")) != service_tier,
         };
         if same_group && original.value.as_mapping() == Some(&replacement) && orig_proto == &source.source.protocol && !payload_edit.change_effort && !payload_edit.change_fast {
-            return Ok(false);
+            return Ok(source.source.kind == "codex-oauth" && service_tier.is_some() && sync_codex_compact_tier(root, alias));
         }
         if !same_group { remove_editable_model_alias(root, &original)?; }
         let models = match &source.location {
@@ -216,7 +217,10 @@ pub fn edit_model_alias_with_tier_in_yaml_for_mapping(
         } else {
             models.push(Yaml::Mapping(replacement));
         }
+        if orig_proto == "codex" { detach_codex_compact_tier(root, original_alias); }
         edit_alias_payload(root, original_alias, orig_proto, alias, &payload_edit)?;
+        if original_alias != alias { sync_codex_compact_tier(root, original_alias); }
+        sync_codex_compact_tier(root, alias);
         Ok(true)
     })
 }
@@ -320,6 +324,13 @@ fn edit_alias_payload(root: &mut YamlMap, original_alias: &str, original_protoco
     })?;
     let mut params = YamlMap::new();
     if edit.change_effort && !found_effort && !edit.effort.is_empty() { insert_thinking_effort_params(&mut params, edit.source, edit.effort)?; }
-    if edit.change_fast && !found_fast { if let Some(tier) = edit.service_tier { set_str(&mut params, "service_tier", tier); } }
+    if edit.change_fast && !found_fast {
+        if let Some(tier) = edit.service_tier {
+            if edit.source.kind == "codex-oauth" && !params.is_empty() {
+                append_alias_payload_override(root, alias, protocol, std::mem::take(&mut params))?;
+            }
+            set_str(&mut params, "service_tier", tier);
+        }
+    }
     append_alias_payload_override(root, alias, protocol, params)
 }

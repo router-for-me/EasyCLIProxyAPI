@@ -215,3 +215,62 @@ fn alias_regression_unchanged_save_keeps_comments_and_empty_rules_byte_for_byte(
     let content = format!("# custom config\n{BASE}payload: {{override: []}} # keep placeholder\n");
     assert_eq!(unchanged_save(&content), content);
 }
+
+#[test]
+fn codex_oauth_speed_alias_covers_responses_compaction() {
+    let source = test_codex_oauth_thinking_source("gpt-6.3-astra");
+    let created = add_model_alias_with_tier_to_yaml("{}\n", &source, "astra-ultra", "high", Some("ultrafast")).unwrap();
+    let check = |content: &str, alias: &str, tier: &str| {
+        let doc = json(content);
+        let rules = doc["payload"]["override"].as_array().unwrap();
+        let speed = rules.iter().find(|r| r["params"]["service_tier"] == tier).unwrap();
+        assert_eq!(speed["models"], serde_json::json!([
+            {"name": alias, "protocol": "codex"},
+            {"name": alias, "protocol": "openai-response", "from-protocol": "responses"}
+        ]));
+        assert_eq!(speed["params"], serde_json::json!({"service_tier": tier}));
+        let reasoning = rules.iter().find(|r| r["params"]["reasoning.effort"] == "high").unwrap();
+        assert_eq!(reasoning["models"], serde_json::json!([{"name":alias, "protocol":"codex"}]));
+    };
+    check(&created, "astra-ultra", "ultrafast");
+    let edit = |content: &str, alias: &str, new_alias: &str, tier: Option<&str>| {
+        let resolved = resolve_model_alias_edit_source(content, alias, &[]).unwrap();
+        edit_model_alias_with_tier_in_yaml_for_mapping(content, alias, &resolved, new_alias, "high", tier, None).unwrap()
+    };
+    assert_eq!(edit(&created, "astra-ultra", "astra-ultra", Some("ultrafast")), created);
+    let renamed = edit(&created, "astra-ultra", "astra-fast", Some("priority"));
+    check(&renamed, "astra-fast", "priority");
+    assert!(!renamed.contains("astra-ultra"));
+    let disabled = edit(&renamed, "astra-fast", "astra-fast", None);
+    assert!(!disabled.contains("openai-response") && !disabled.contains("service_tier"));
+    check(&edit(&disabled, "astra-fast", "astra-fast", Some("ultrafast")), "astra-fast", "ultrafast");
+    check(&edit(BASE, "my-alias", "astra-ultra", Some("ultrafast")), "astra-ultra", "ultrafast");
+    let removed = remove_speed_alias_from_yaml_for_channel(&created, "astra-ultra", Some("codex")).unwrap();
+    assert!(!removed.contains("astra-ultra") && !removed.contains("service_tier"));
+}
+
+#[test]
+fn codex_oauth_speed_alias_upgrades_legacy_tier_without_broadening_custom_rules() {
+    let content = format!("{BASE}payload:\n  override:\n    - models: [{{name: my-alias, protocol: codex}}]\n      params: {{service_tier: priority}}\n    - models: [{{name: my-alias, protocol: codex, headers: {{X-Client: premium}}}}]\n      params: {{service_tier: priority}}\n");
+    let source = resolve_model_alias_edit_source(&content, "my-alias", &[]).unwrap();
+    let saved = unchanged_save(&content);
+    assert_eq!(json(&saved)["payload"]["override"][0]["models"][1]["protocol"], "openai-response");
+    assert_eq!(unchanged_save(&saved), saved);
+    let updated = edit_model_alias_with_tier_in_yaml_for_mapping(&content, "my-alias", &source, "my-alias", "", Some("ultrafast"), None).unwrap();
+    let doc = json(&updated);
+    let rules = &doc["payload"]["override"];
+    assert_eq!(rules[0]["models"][1]["protocol"], "openai-response");
+    assert_eq!(rules[0]["params"]["service_tier"], "ultrafast");
+    assert_eq!(rules[1]["models"], json(&content)["payload"]["override"][1]["models"]);
+}
+
+#[test]
+fn codex_oauth_speed_alias_does_not_set_compact_tier_for_a_shared_openai_route() {
+    let input = "openai-compatibility:\n  - name: Other\n    models: [{name: other-model, alias: shared}]\n";
+    let source = test_codex_oauth_thinking_source("gpt-6.3-astra");
+    let shared = add_model_alias_with_tier_to_yaml(input, &source, "shared", "", Some("ultrafast")).unwrap();
+    assert!(!shared.contains("openai-response"));
+    let entry = thinking_aliases_from_yaml(&shared).unwrap().into_iter().find(|e| e.provider == "Other").unwrap();
+    let unique = remove_model_alias_mapping_from_yaml(&shared, "shared", &entry).unwrap();
+    assert_eq!(json(&unique)["payload"]["override"][0]["models"][1]["protocol"], "openai-response");
+}

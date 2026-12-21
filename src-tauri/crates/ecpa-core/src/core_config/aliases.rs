@@ -1,4 +1,6 @@
 use super::*;
+mod compact_tier;
+pub(super) use compact_tier::{detach_codex_compact_tier, sync_codex_compact_tier};
 use serde_norway::{Mapping as YamlMap, Value as Yaml};
 use std::collections::BTreeSet;
 
@@ -1189,6 +1191,7 @@ fn add_model_alias_core(content: &str, source: &ResolvedThinkingAliasSource, ali
             set_str(&mut params, "service_tier", tier);
             append_alias_payload_override(root, alias, &source.source.protocol, params)?;
         }
+        sync_codex_compact_tier(root, alias);
         Ok(true)
     })
 }
@@ -1334,6 +1337,7 @@ impl AliasPayloadScope {
 }
 
 pub fn remove_alias_payload_options(root: &mut YamlMap, alias: &str, scope: &AliasPayloadScope) -> Result<(), String> {
+    detach_codex_compact_tier(root, alias);
     rewrite_payload_sections(root, &["override", "override-raw"], |section, rule, next| {
         let Some(mapping) = rule.as_mapping() else { next.push(rule.clone()); return Ok(()); };
         let Some(params) = mapping.get("params").and_then(Yaml::as_mapping) else { next.push(rule.clone()); return Ok(()); };
@@ -1355,7 +1359,9 @@ pub fn remove_alias_payload_options(root: &mut YamlMap, alias: &str, scope: &Ali
             next.push(Yaml::Mapping(kept));
         }
         Ok(())
-    })
+    })?;
+    sync_codex_compact_tier(root, alias);
+    Ok(())
 }
 
 fn split_trailing_undocumentable_yaml(content: &str) -> Option<(usize, &str)> {
