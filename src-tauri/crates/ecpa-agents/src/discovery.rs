@@ -1106,8 +1106,7 @@ pub(crate) fn inspect_agent_managed_config_from_parsed(
             let exp = agent_effective_loopback_origin("claude-code", port);
             let configured = env.and_then(|e| e.get("ANTHROPIC_BASE_URL")?.as_str()).map(str::trim) == Some(exp.as_str())
                 && env.and_then(|e| e.get("ANTHROPIC_AUTH_TOKEN")?.as_str()) == Some(api_key)
-                && env.and_then(|e| e.get(CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV)?.as_str()) == Some("1")
-                && env.and_then(|e| e.get(CLAUDE_CODE_AUTO_MODE_SERVER_ENV)?.as_str()) == Some("0");
+                && env.and_then(|e| e.get(CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV)?.as_str()) == Some("1");
             let model = non_empty_trimmed(env.and_then(|e| e.get("ANTHROPIC_MODEL")).or_else(|| f.value.get("model")))
                 .map(strip_claude_code_context_suffix).map(str::to_string);
             (configured, model)

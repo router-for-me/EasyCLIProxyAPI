@@ -306,7 +306,7 @@ fn claude_agent_config_preserves_fields_and_inspects_flags() {
     assert_eq!(value["env"]["ANTHROPIC_AUTH_TOKEN"], DEFAULT_API_KEY);
     assert_eq!(value["env"]["ANTHROPIC_MODEL"], "claude-test");
     assert_eq!(value["env"][CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV], "1");
-    assert_eq!(value["env"][CLAUDE_CODE_AUTO_MODE_SERVER_ENV], "0");
+    assert_eq!(value["env"][CLAUDE_CODE_AUTO_MODE_SERVER_ENV], "1");
     assert_eq!(value["autoCompactWindow"], 200_000);
     assert_eq!(value["autoCompactEnabled"], true);
     assert!(value["env"].get("CLAUDE_CODE_EFFORT_LEVEL").is_none());
@@ -333,7 +333,7 @@ fn claude_agent_config_preserves_fields_and_inspects_flags() {
     assert_eq!((mappings.opus_1m, mappings.sonnet_1m, mappings.haiku_1m), (true, true, false));
     assert_eq!((mappings.max_context_tokens, mappings.auto_compact_pct, mappings.disable_auto_compact), (1_000_000, 90, false));
 
-    for (discovery, auto_server) in [("0", "0"), ("1", "1")] {
+    for (discovery, auto_server, expected) in [("0", "0", false), ("1", "1", true)] {
         dir.write_json("settings.json", &json!({
             "env": {
                 "ANTHROPIC_BASE_URL": BASE, "ANTHROPIC_AUTH_TOKEN": "test-key",
@@ -342,7 +342,7 @@ fn claude_agent_config_preserves_fields_and_inspects_flags() {
                 "CLAUDE_CODE_AUTO_MODE_SERVER": auto_server
             }
         }));
-        assert_eq!(inspect_claude_agent_config(&path, 8317, "test-key").unwrap(), (false, Some("gpt-test".into())));
+        assert_eq!(inspect_claude_agent_config(&path, 8317, "test-key").unwrap(), (expected, Some("gpt-test".into())));
     }
 
     let legacy: ClaudeDesktopModelMappings = serde_json::from_str(r#"{"opus":"model-a","sonnet":"model-b","haiku":"model-c"}"#).unwrap();

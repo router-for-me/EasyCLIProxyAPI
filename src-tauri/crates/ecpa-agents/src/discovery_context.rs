@@ -360,7 +360,7 @@ mod bench {
         write_file(
             &home.join(".claude/settings.json"),
             &format!(
-                r#"{{"env":{{"ANTHROPIC_BASE_URL":"http://127.0.0.1:{port}","ANTHROPIC_AUTH_TOKEN":"{active_key}","ANTHROPIC_MODEL":"claude-sonnet-4-5","{CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV}":"1","{CLAUDE_CODE_AUTO_MODE_SERVER_ENV}":"0"}}}}"#
+                r#"{{"env":{{"ANTHROPIC_BASE_URL":"http://127.0.0.1:{port}","ANTHROPIC_AUTH_TOKEN":"{active_key}","ANTHROPIC_MODEL":"claude-sonnet-4-5","{CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV}":"1"}}}}"#
             ),
         );
         write_file(

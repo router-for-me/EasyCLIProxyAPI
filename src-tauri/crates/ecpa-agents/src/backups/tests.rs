@@ -338,15 +338,67 @@ fn clear_integration_client_specific_preservation_and_endpoints() {
         save(&cpaths[0], &raw);
         assert!(ch.clear(cc, 8317).unwrap().changed_files.is_empty() && fs::read_to_string(&cpaths[0]).unwrap() == raw, "{url}");
     }
-    for port in [8317, 9527] {
+    for (port, auto_mode) in [(8317, "0"), (9527, "1")] {
         let url = format!("http://127.0.0.1:{port}/");
-        save(&cpaths[0], build_claude_agent_config(Some(r#"{"env":{"KEEP":"yes"}}"#), &url, "test-secret", "gpt-one", &models(), None).unwrap());
+        let original = json!({"env":{"KEEP":"yes", "CLAUDE_CODE_AUTO_MODE_SERVER": auto_mode}});
+        save(&cpaths[0], build_claude_agent_config(Some(&original.to_string()), &url, "test-secret", "gpt-one", &models(), None).unwrap());
         ch.clear(cc, port).unwrap();
-        assert_eq!(parsed(&cpaths[0]), json!({"env":{"KEEP":"yes"}}));
+        assert_eq!(parsed(&cpaths[0]), original);
     }
     for url in ["https://[::1]:9527", "https://192.168.1.10:9527"] {
         save(&cpaths[0], build_claude_agent_config(None, url, "test-secret", "gpt-one", &models(), None).unwrap());
         assert_eq!(prepare_claude_code_managed_removal(&cpaths, url).unwrap(), vec![(cpaths[0].clone(), None)], "{url}");
+    }
+}
+
+#[test]
+fn claude_auto_mode_is_optional_and_survives_repair_and_disconnect() {
+    let client = AgentClient::ClaudeCode;
+    for setting in [None, Some(json!("0")), Some(json!("1"))] {
+        let home = Home::new();
+        let path = &home.paths(client.id())[0];
+        home.apply(client, "gpt-one").unwrap();
+        let mut config = parsed(path);
+        assert!(config["env"].get(CLAUDE_CODE_AUTO_MODE_SERVER_ENV).is_none());
+        if let Some(value) = &setting {
+            config["env"][CLAUDE_CODE_AUTO_MODE_SERVER_ENV] = value.clone();
+            save(path, config.to_string());
+        }
+        assert!(inspect_claude_agent_config(path, 8317, "test-secret").unwrap().0);
+        assert!(!inspect_claude_agent_config(path, 8317, "new-key").unwrap().0);
+        home.apply_with(client, 8317, "new-key", "gpt-two").unwrap();
+        assert!(inspect_claude_agent_config(path, 8317, "new-key").unwrap().0);
+        assert_eq!(parsed(path)["env"].get(CLAUDE_CODE_AUTO_MODE_SERVER_ENV), setting.as_ref());
+        home.clear(client, 8317).unwrap();
+        assert_eq!(parsed(path)["env"].get(CLAUDE_CODE_AUTO_MODE_SERVER_ENV), setting.as_ref());
+    }
+}
+
+#[test]
+fn claude_auto_mode_legacy_override_restores_original_unless_deleted() {
+    let client = AgentClient::ClaudeCode;
+    for deleted in [false, true] {
+        let home = Home::new();
+        let paths = home.paths(client.id());
+        let path = &paths[0];
+        let original = json!({"env": {"CLAUDE_CODE_AUTO_MODE_SERVER": "1", "KEEP": "yes"}});
+        save(path, original.to_string());
+        let mut legacy = json!({"env": {
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:8317", "ANTHROPIC_AUTH_TOKEN": "test-secret",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1", "CLAUDE_CODE_AUTO_MODE_SERVER": "0", "KEEP": "yes"
+        }});
+        let after = vec![(path.clone(), Some(legacy.to_string().into_bytes()))];
+        commit_config(client.id(), &paths, &imgs(&paths), &after, "update", None).unwrap();
+        if deleted {
+            legacy["env"].as_object_mut().unwrap().remove(CLAUDE_CODE_AUTO_MODE_SERVER_ENV);
+            save(path, legacy.to_string());
+        }
+        assert!(inspect_claude_agent_config(path, 8317, "test-secret").unwrap().0);
+        home.apply(client, "gpt-two").unwrap();
+        let auto_mode = CLAUDE_CODE_AUTO_MODE_SERVER_ENV;
+        assert_eq!(parsed(path)["env"].get(auto_mode), legacy["env"].get(auto_mode));
+        home.clear(client, 8317).unwrap();
+        assert_eq!(parsed(path), if deleted { json!({"env": {"KEEP": "yes"}}) } else { original });
     }
 }
 

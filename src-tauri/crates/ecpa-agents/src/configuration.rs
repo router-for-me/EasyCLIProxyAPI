@@ -26,7 +26,7 @@ const CLAUDE_CODE_MANAGED_ENV_KEYS: &[&str] = &[
     "EASYCLIPROXY_MANAGE_CLAUDE_CODE_DEFAULT_MODEL",
     "EASYCLIPROXY_MANAGE_CLAUDE_CODE_SUBAGENT_MODEL",
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV, CLAUDE_CODE_MAX_CONTEXT_TOKENS_ENV,
-    CLAUDE_CODE_AUTO_COMPACT_WINDOW_ENV, CLAUDE_CODE_AUTO_MODE_SERVER_ENV,
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW_ENV,
     CLAUDE_AUTOCOMPACT_PCT_OVERRIDE_ENV, DISABLE_AUTO_COMPACT_ENV,
     CLAUDE_CODE_MANAGED_MODEL_SETTINGS_ENV, CLAUDE_CODE_MANAGED_STARTUP_MODEL_ENV,
     "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL",
@@ -782,7 +782,7 @@ pub(crate) fn build_claude_agent_config(
     }
 
     let env = ensure_json_object_entry(&mut root, "env");
-    for k in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_EFFORT_LEVEL", CLAUDE_CODE_AUTO_MODE_SERVER_ENV] { env.remove(k); }
+    for k in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_EFFORT_LEVEL"] { env.remove(k); }
     let window_text = max_ctx.to_string();
     let compact_pct = mappings.auto_compact_pct.to_string();
     let managed_models_json = serde_json::to_string(&managed_model_ids)
@@ -796,7 +796,6 @@ pub(crate) fn build_claude_agent_config(
         ("EASYCLIPROXY_MANAGE_CLAUDE_CODE_DEFAULT_MODEL", if manage_default { "1" } else { "0" }),
         ("EASYCLIPROXY_MANAGE_CLAUDE_CODE_SUBAGENT_MODEL", if manage_subagent { "1" } else { "0" }),
         (CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY_ENV, "1"),
-        (CLAUDE_CODE_AUTO_MODE_SERVER_ENV, "0"),
         (CLAUDE_AUTOCOMPACT_PCT_OVERRIDE_ENV, compact_pct.as_str()),
         (DISABLE_AUTO_COMPACT_ENV, if mappings.disable_auto_compact { "1" } else { "0" }),
         (CLAUDE_CODE_MAX_CONTEXT_TOKENS_ENV, window_text.as_str()),
@@ -1415,6 +1414,10 @@ pub(crate) fn build_restored_claude_code_config(current: &str, original: Option<
     restore_json_key(&mut root, orig.as_ref(), "model");
     restore_json_child(&mut root, orig.as_ref(), "env", true, |env, orig_env| {
         for k in CLAUDE_CODE_MANAGED_ENV_KEYS { restore_json_key(env, orig_env, k); }
+        // Older connections forced "0". The recorded original includes subsequent user edits.
+        if env.get(CLAUDE_CODE_AUTO_MODE_SERVER_ENV).and_then(JsonValue::as_str) == Some("0") {
+            restore_json_key(env, orig_env, CLAUDE_CODE_AUTO_MODE_SERVER_ENV);
+        }
     });
     render_restored_json(root, original.is_some(), "Restored Claude Code configuration")
 }
