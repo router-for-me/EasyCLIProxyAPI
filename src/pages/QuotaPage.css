@@ -83,6 +83,7 @@
 .quota-page .quota-model-group { display: grid; gap: 8px; min-width: 0; }
 .quota-page .quota-model-group + .quota-model-group { border-top: 1px dashed color-mix(in srgb, var(--border-color) 70%, transparent); padding-top: 10px; }
 .quota-page .quota-model-heading { display: grid; gap: 2px; }
+.quota-page .quota-model-heading p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .quota-page .quota-model-heading h3 {
   margin: 0; color: var(--text-tertiary); font: 600 10.5px/1.35 var(--font-mono, monospace); letter-spacing: .05em;
   text-transform: uppercase;

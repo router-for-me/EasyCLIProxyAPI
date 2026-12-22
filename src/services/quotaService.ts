@@ -38,7 +38,7 @@ export type QuotaProvider = 'claude' | 'codex' | 'kimi' | 'xai' | 'antigravity' 
 export type QuotaDisplayProvider = QuotaProvider | 'plugin';
 export type QuotaStatus = 'idle' | 'loading' | 'success' | 'error';
 export type QuotaRow = {
-  kind?: 'cloud-credits';
+  kind?: 'cloud-credits' | 'group-description';
   durationSeconds?: number;
   // Some upstream meters cannot be attributed from per-request usage records.
   excludeLocalUsage?: boolean;
@@ -610,20 +610,26 @@ function parseAntigravityRows(value: Record<string, unknown>): QuotaRow[] {
   const nested = parseBody(value.body);
   const summary = !Array.isArray(value.groups) && isRecord(nested) ? nested : value;
   const groups = Array.isArray(summary.groups) ? summary.groups : [];
-  return groups.flatMap((group) => {
-    if (!isRecord(group) || !Array.isArray(group.buckets)) return [];
+  return groups.flatMap((group): QuotaRow[] => {
+    if (!isRecord(group)) return [];
+    const rawGroup = readString(group, 'display_name', 'displayName');
+    const groupLabel = antigravityGroupLabel(rawGroup) || quotaText('quota.service.quota');
+    // Workspace plans can report access and billing terms without a per-user meter.
+    const buckets = group.buckets ?? [];
+    if (!Array.isArray(buckets)) return [];
+    if (!buckets.length) {
+      const detail = typeof group.description === 'string' ? group.description.trim() : '';
+      return detail ? [{ kind: 'group-description', label: groupLabel, detail, remainingPercent: null, excludeLocalUsage: true }] : [];
+    }
     const rank = (b: unknown) => {
       const w = antigravityWindow(readString(b, 'display_name', 'displayName', 'description'), readString(b, 'window'));
       return ['5h', 'five-hour', 'five_hour'].includes(w) ? 0 : ['weekly', 'week'].includes(w) ? 1 : 2;
     };
-    const buckets = [...group.buckets].sort((a, b) => rank(a) - rank(b));
-    const rawGroup = readString(group, 'display_name', 'displayName');
-    const groupLabel = antigravityGroupLabel(rawGroup) || quotaText('quota.service.quota');
     const groupDescription = antigravityDescription(rawGroup, readString(group, 'description'));
     const weeklyExhausted = buckets.some((b) => isRecord(b)
       && antigravityWindow(readString(b, 'display_name', 'displayName', 'description'), readString(b, 'window')) === 'weekly'
       && quotaFraction(b.remaining_fraction ?? b.remainingFraction) === 0);
-    return buckets.flatMap((bucket, index): QuotaRow[] => {
+    return [...buckets].sort((a, b) => rank(a) - rank(b)).flatMap((bucket, index): QuotaRow[] => {
       if (!isRecord(bucket)) return [];
       const remaining = quotaFraction(bucket.remaining_fraction ?? bucket.remainingFraction);
       if (remaining === null) return [];

@@ -230,6 +230,25 @@ describe('quota API compatibility', () => {
     expect(Math.abs((result.serverTimeOffsetMs ?? 0) - (Date.parse(serverTime) - Date.now()))).toBeLessThan(1000);
   });
 
+  it('Antigravity 企业套餐仅返回分组说明时保留套餐名，不重试其他端点', async () => {
+    const groups = [
+      { displayName: 'Gemini Models', description: 'Contact your administrator for usage details.' },
+      { displayName: 'Third-Party Models', description: 'Usage is billed pay-as-you-go. Contact your administrator for access.' },
+    ];
+    handler = (request) => request.url.endsWith(':loadCodeAssist')
+      ? success({ currentTier: { id: 'free-tier' }, paidTier: { id: 'ws-gemini-teams-standard-tier', name: 'Gemini Teams Standard' } })
+      : success({ groups });
+    const result = await loadQuota({ name: 'teams.json', provider: 'antigravity', auth_index: 'teams', attributes: { gemini_virtual_project: 'workspace' } });
+    expect(result).toMatchObject({
+      status: 'success', plan: 'Gemini Teams Standard',
+      rows: [
+        { label: 'Gemini models', remainingPercent: null, detail: groups[0].description, excludeLocalUsage: true },
+        { label: 'Third-Party Models', remainingPercent: null, detail: groups[1].description, excludeLocalUsage: true },
+      ],
+    });
+    expect(calls.filter((request) => request.url.endsWith(':retrieveUserQuotaSummary'))).toHaveLength(1);
+  });
+
   it('Antigravity 项目缺失时从下载的 JSON 中提取 installed 项目', async () => {
     get.mockImplementation(async () => JSON.stringify({ installed: { project_id: 'downloaded-project' } }));
     handler = (request) => success(request.url.endsWith(':loadCodeAssist') ? {} : {

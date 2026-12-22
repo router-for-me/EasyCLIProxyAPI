@@ -28,6 +28,38 @@ describe('Antigravity current quota response', () => {
     expect(antigravityDescription('Unknown models', 'Custom description')).toBe('Custom description');
   });
 
+  it('shows Workspace group descriptions without placeholder percentages or missing-quota hints', () => {
+    const rows = quotaRowsFor('antigravity', { groups: [
+      { displayName: 'Gemini Models', description: 'Contact your administrator for usage details.' },
+      { display_name: 'Third-Party Models', description: 'Not included in base quota.', buckets: [] },
+    ] });
+    const html = renderToStaticMarkup(
+      <I18nProvider><QuotaCard file={{ name: 'teams.json', provider: 'antigravity' }}
+        quota={{ status: 'success', plan: 'Gemini Teams Standard', rows }} onRefresh={() => {}} /></I18nProvider>,
+    );
+    expect(html).toContain('Gemini Teams Standard');
+    expect(html).toContain('Gemini models');
+    expect(html).toContain('>Contact your administrator for usage details.<');
+    expect(html).toContain('Third-Party Models');
+    expect(html).toContain('>Not included in base quota.<');
+    expect(html).not.toContain('Quota not reported yet');
+    expect(html).not.toContain('quota-window-status');
+    expect(html).not.toContain('progressbar');
+  });
+
+  it('keeps descriptions alongside numeric windows and rejects empty or malformed groups', () => {
+    const rows = quotaRowsFor('antigravity', { groups: [
+      { displayName: 'Gemini Models', buckets: [{ window: 'weekly', remainingFraction: 0 }] },
+      { displayName: 'Third-Party Models', description: 'Contact your administrator for access.' },
+      { displayName: 'Empty', description: '   ', buckets: [] },
+      { displayName: 'Invalid', description: 'Incomplete data', buckets: [{}] },
+      { displayName: 'Invalid', description: {}, buckets: [] },
+    ] });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ remainingPercent: 0, windowLabel: 'Weekly limit' });
+    expect(rows[1]).toMatchObject({ remainingPercent: null, detail: 'Contact your administrator for access.' });
+  });
+
   it('does not claim availability when the weekly quota is exhausted', () => {
     const rows = rowsFor(0);
     expect(rows[0].remainingPercent).toBe(100);

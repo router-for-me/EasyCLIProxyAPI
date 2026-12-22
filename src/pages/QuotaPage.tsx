@@ -367,7 +367,8 @@ export const QuotaCard = memo(function QuotaCard({ file, quota, windowUsage, onR
 
   const hasCreditBalance = Boolean(quota.creditsUnlimited) || quota.creditBalance !== undefined;
   const resetExpiries = quotaResetExpiries(quota);
-  const quotaUnknown = quota.status === 'success' && quota.rows.length > 0 && quota.rows.every((r) => r.remainingPercent === null);
+  const quotaUnknown = quota.status === 'success' && quota.rows.length > 0
+    && quota.rows.every((r) => r.remainingPercent === null && r.kind !== 'group-description');
   const groups = useMemo(() => quota.rows.reduce<{ label?: string; description?: string; rows: Array<{ row: QuotaState['rows'][number]; rowIndex: number }> }[]>((acc, row, rowIndex) => {
     const prev = acc[acc.length - 1];
     if (prev && prev.label === row.groupLabel) prev.rows.push({ row, rowIndex });
@@ -448,6 +449,14 @@ export const QuotaCard = memo(function QuotaCard({ file, quota, windowUsage, onR
             <section className="quota-model-group" key={groupIndex}>
               {group.label ? <div className="quota-model-heading" title={group.description}><h3>{group.label}</h3></div> : null}
               {group.rows.map(({ row, rowIndex }, index) => {
+                if (row.kind === 'group-description') {
+                  return (
+                    <div className="quota-model-heading" key={index} title={glance ? row.detail : undefined}>
+                      <h3>{row.label}</h3>
+                      <p>{row.detail}</p>
+                    </div>
+                  );
+                }
                 const reset = countdown(row);
                 const percent = row.remainingPercent !== null && Number.isFinite(row.remainingPercent) ? Math.max(0, Math.min(100, row.remainingPercent)) : null;
                 const percentLabel = percent === null ? null : Math.round(percent);
