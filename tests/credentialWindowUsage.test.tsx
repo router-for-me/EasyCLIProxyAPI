@@ -14,6 +14,7 @@ import {
   inferQuotaWindowDefinition,
   matchesModelScope,
   MONTH_SECONDS,
+  parseTimelineBounds,
   WEEK_SECONDS,
   type QuotaWindowUsageEntry,
 } from '../src/services/credentialWindowUsage';
@@ -254,5 +255,43 @@ describe('credential window quota usage & forecast', () => {
     expect(html).toContain('$22.45');
     expect(formatCompactUsageCount(1_250_000)).toBe('1.3M');
     expect(formatInlineWindowUsage({ cost: 2.2, tokens: 52_700_000, requests: 12 })).toBe('$2.20 / 52.7M');
+  });
+
+  it('parses both 30-minute and legacy hourly timeline buckets into history bounds', () => {
+    const point = (hour: string) => ({
+      hour,
+      requests: 1,
+      success: 1,
+      failure: 0,
+      tokens: 100,
+      inputTokens: 60,
+      outputTokens: 40,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      models: [],
+    });
+
+    const halfHourBounds = parseTimelineBounds([point('2026-04-01-14-00'), point('2026-04-01-15-30')]);
+    expect(halfHourBounds).toEqual({
+      firstSeenMs: new Date(2026, 3, 1, 14, 0, 0).getTime(),
+      lastSeenMs: new Date(2026, 3, 1, 15, 59, 59).getTime(),
+    });
+
+    const singleHalfHour = parseTimelineBounds([point('2026-04-01-14-00')]);
+    expect(singleHalfHour).toEqual({
+      firstSeenMs: new Date(2026, 3, 1, 14, 0, 0).getTime(),
+      lastSeenMs: new Date(2026, 3, 1, 14, 29, 59).getTime(),
+    });
+
+    const legacyHourlyBounds = parseTimelineBounds([point('2026-04-01-14'), point('2026-04-01-16')]);
+    expect(legacyHourlyBounds).toEqual({
+      firstSeenMs: new Date(2026, 3, 1, 14, 0, 0).getTime(),
+      lastSeenMs: new Date(2026, 3, 1, 16, 59, 59).getTime(),
+    });
+
+    expect(parseTimelineBounds([])).toEqual({ firstSeenMs: null, lastSeenMs: null });
+    expect(parseTimelineBounds([point('2026-02-31-10-00')])).toEqual({ firstSeenMs: null, lastSeenMs: null });
+    expect(parseTimelineBounds([point('invalid')])).toEqual({ firstSeenMs: null, lastSeenMs: null });
   });
 });
