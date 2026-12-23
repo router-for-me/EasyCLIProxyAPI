@@ -1086,6 +1086,30 @@ fn queries_timeline_and_overview_tps_calculations() {
 }
 
 #[test]
+fn bundled_prices_resolve_provider_ids_and_versioned_fast_tiers() {
+    let index = bundled_price_index().unwrap();
+    for (model, input, output, read, write) in [
+        ("openai/gpt-6.3-astra", 8.0, 40.0, 0.4, Some(10.0)),
+        ("anthropic/claude-opus-5.6", 4.0, 20.0, 0.2, Some(5.0)),
+        ("anthropic/claude-sonnet-5.6", 2.0, 10.0, 0.1, Some(2.5)),
+        ("google/gemini-4-carbon", 4.0, 20.0, 0.2, None),
+        ("google/gemini-helium", 1.5, 7.5, 0.075, None),
+        ("deepseek/deepseek-v4.1-flash-1214", 0.3, 1.2, 0.006, Some(0.0)),
+    ] {
+        let (_, price) = index.resolve(model, "").unwrap();
+        assert_eq!((price.prompt, price.completion, price.cache_read), (input, output, read), "{model}");
+        assert_eq!(price.cache_creation_configured.then_some(price.cache_creation), write, "{model}");
+    }
+    for model in ["gpt-6.1-terra", "gpt-6.2-sol", "openai/GPT-6.3-Astra"] {
+        let (_, price) = index.resolve(model, "").unwrap();
+        let tokens = CostTokens { input: 400_000, long_input: 300_000, ..Default::default() };
+        for tier in ["fast", "priority"] {
+            assert!((cost_for_price(model, tier, &tokens, price) - 1.4 * price.prompt).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
 fn cost_estimation_pricing_catalogs_and_manual_prices() {
     // Request cost matches aggregate & recalculates on price updates
     let mut db = TestUsageDb::mem();
@@ -1216,6 +1240,34 @@ async fn price_catalog_retries_after_truncated_body_and_decodes_gzip() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     assert_eq!(tokio::time::timeout(Duration::from_secs(5), fetch_model_price_catalog(&client, "test", &url)).await.unwrap().unwrap(), "{}");
     server.await.unwrap();
+}
+
+#[test]
+fn deleting_manual_prices_is_atomic_and_preserves_usage_and_catalog_prices() {
+    let mut db = TestUsageDb::mem();
+    db.insert(&[sample_record("priced", "2026-10-04T00:00:00Z", "gpt-6-sol")]);
+    for model in ["gpt-6-sol", "custom"] {
+        upsert_model_price(db.conn(), &manual_price(model, 1.0, 2.0, None)).unwrap();
+    }
+    upsert_model_price(db.conn(), &ModelPrice {
+        source: "models.dev".into(), ..manual_price("synced", 3.0, 4.0, None)
+    }).unwrap();
+    let pricing = load_usage_pricing(db.conn(), &UsageQuery::default()).unwrap();
+    let row = pricing.rows.iter().find(|r| r.model == "gpt-6-sol").unwrap();
+    assert_eq!(row.price.as_ref().unwrap().source, "builtin");
+    assert_eq!(row.manual_price.as_ref().unwrap().prompt, 1.0);
+    for protected in ["synced", "missing"] {
+        assert!(delete_manual_prices(db.conn_mut(), &["custom".into(), protected.into()]).is_err());
+        assert!(load_model_prices(db.conn()).unwrap().contains_key("custom"));
+    }
+    delete_manual_prices(db.conn_mut(), &["custom".into(), "gpt-6-sol".into()]).unwrap();
+    let prices = load_model_prices(db.conn()).unwrap();
+    assert!(!prices.contains_key("custom"));
+    assert_eq!(prices["synced"].source, "models.dev");
+    assert_eq!(prices["gpt-6-sol"].source, "builtin");
+    let after = load_usage_pricing(db.conn(), &UsageQuery::default()).unwrap();
+    assert_eq!(after.total_requests, 1);
+    assert_eq!(after.total_cost, pricing.total_cost);
 }
 
 #[test]
@@ -1383,4 +1435,77 @@ fn quota_completion_window_counts_the_opening_request_once() {
     q.end = Some("2026-12-19T18:30:36.600+08:00".into());
     q.start = None;
     assert_eq!(load_usage_overview(&conn, &q).unwrap().total_requests, 1);
+}
+
+#[test]
+fn pricing_query_filter_unused_bundled_consistency_and_case_insensitive_upsert() {
+    let mut db = TestUsageDb::mem();
+
+    // 1. Unused bundled model with saved manual price stays consistent with requests > 0 (no flip-flop)
+    upsert_model_price(db.conn(), &manual_price("gpt-6-sol", 1.5, 9.5, None)).unwrap();
+    let unused_pricing = load_usage_pricing(db.conn(), &UsageQuery::default()).unwrap();
+    let unused_row = unused_pricing.rows.iter().find(|r| r.model == "gpt-6-sol").unwrap();
+    assert_eq!(unused_row.requests, 0);
+    assert_eq!(unused_row.price.as_ref().unwrap().source, "builtin");
+    assert_eq!(unused_row.manual_price.as_ref().unwrap().prompt, 1.5);
+
+    db.insert(&[sample_record("used-sol", "2026-10-04T00:00:00Z", "gpt-6-sol")]);
+    let used_pricing = load_usage_pricing(db.conn(), &UsageQuery::default()).unwrap();
+    let used_row = used_pricing.rows.iter().find(|r| r.model == "gpt-6-sol").unwrap();
+    assert_eq!(used_row.requests, 1);
+    assert_eq!(used_row.price.as_ref().unwrap().source, "builtin");
+    assert_eq!(used_row.manual_price.as_ref().unwrap().prompt, 1.5);
+
+    // 2. query.model filters catalog rows case-insensitively instead of flooding with unrelated models
+    let only_sol = load_usage_pricing(db.conn(), &UsageQuery { model: Some("GPT-6-SOL".into()), ..Default::default() }).unwrap();
+    assert_eq!(only_sol.rows.len(), 1);
+    assert_eq!(only_sol.rows[0].model, "gpt-6-sol");
+    assert_eq!(only_sol.rows[0].requests, 1);
+    assert_eq!(only_sol.rows[0].manual_price.as_ref().unwrap().prompt, 1.5);
+
+    let unused_filtered = load_usage_pricing(db.conn(), &UsageQuery { model: Some("GPT-5.6-TERRA".into()), ..Default::default() }).unwrap();
+    assert_eq!(unused_filtered.rows.len(), 1);
+    assert_eq!(unused_filtered.rows[0].model, "gpt-5.6-terra");
+    assert_eq!(unused_filtered.rows[0].requests, 0);
+    assert_eq!(unused_filtered.rows[0].price.as_ref().unwrap().source, "builtin");
+
+    let missing_filtered = load_usage_pricing(db.conn(), &UsageQuery { model: Some("no-such-model".into()), ..Default::default() }).unwrap();
+    assert!(missing_filtered.rows.is_empty());
+
+    // Alias-filtered query still attaches manual_price for the underlying model without flooding catalog rows
+    let mut aliased = sample_record("aliased-sol", "2026-10-04T01:00:00Z", "gpt-6-sol");
+    aliased.alias = "team-sol-alias".into();
+    db.insert(&[aliased]);
+    let alias_filtered = load_usage_pricing(db.conn(), &UsageQuery { model: Some("team-sol-alias".into()), ..Default::default() }).unwrap();
+    assert_eq!(alias_filtered.rows.len(), 1);
+    assert_eq!(alias_filtered.rows[0].model, "gpt-6-sol");
+    assert_eq!(alias_filtered.rows[0].manual_price.as_ref().unwrap().prompt, 1.5);
+
+    // 3. Case-insensitive upsert replaces colliding PK rows cleanly both standalone and inside a transaction
+    upsert_model_price(db.conn(), &manual_price("custom-case-model", 1.0, 2.0, None)).unwrap();
+    upsert_model_price(db.conn(), &manual_price("CUSTOM-CASE-MODEL", 3.5, 7.0, Some(0.25))).unwrap();
+    let count: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM model_prices WHERE LOWER(model) = 'custom-case-model'",
+        [],
+        |r| r.get(0),
+    ).unwrap();
+    assert_eq!(count, 1);
+    let prices = load_model_prices(db.conn()).unwrap();
+    assert_eq!(prices["CUSTOM-CASE-MODEL"].prompt, 3.5);
+    assert!(!prices.contains_key("custom-case-model"));
+
+    // Verify SAVEPOINT nests cleanly inside an outer SQLite transaction
+    {
+        let tx = db.conn_mut().transaction().unwrap();
+        upsert_model_price(&tx, &manual_price("Custom-Case-Model", 4.0, 8.0, None)).unwrap();
+        tx.commit().unwrap();
+    }
+    let nested_count: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM model_prices WHERE LOWER(model) = 'custom-case-model'",
+        [],
+        |r| r.get(0),
+    ).unwrap();
+    assert_eq!(nested_count, 1);
+    let reloaded = load_model_prices(db.conn()).unwrap();
+    assert_eq!(reloaded["Custom-Case-Model"].prompt, 4.0);
 }

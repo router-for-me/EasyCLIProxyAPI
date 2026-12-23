@@ -41,7 +41,7 @@ ecpa_core::runtime::rpc_routes! {
             get_usage_collector_status, get_usage_overview, get_usage_analysis, get_usage_events,
             save_usage_events_export, get_usage_pricing, get_usage_storage_settings,
             repair_usage_cache_records, save_usage_storage_settings, shrink_usage_database,
-            save_usage_model_price, delete_usage_model_price, preview_usage_model_prices,
+            save_usage_model_price, delete_usage_model_price, delete_usage_manual_prices, preview_usage_model_prices,
             apply_usage_model_prices,
         ],
         ecpa_ranking => [

@@ -12,7 +12,6 @@
 .usage-tabs button, .config-subpage-tabs button, .oauth-subpage-tabs button { flex-shrink: 0; white-space: nowrap; }
 .usage-topbar-actions { min-width: 0; flex-wrap: wrap; }
 .usage-custom-range input, .usage-storage-limit-editor { min-width: 0; max-width: 100%; }
-.usage-pricing-table-wrap:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .usage-price-editor { min-height: 160px; max-height: min(320px, 40vh); flex-shrink: 0; }
 .usage-storage-limit-editor label { min-width: 0; flex: 1; }
 .usage-storage-limit-editor input { min-width: 0; width: 100%; max-width: 168px; }

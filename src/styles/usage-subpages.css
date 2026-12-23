@@ -4,16 +4,10 @@
   background: var(--bg-card); border-color: var(--usage-page-border); color: var(--usage-page-text);
   box-shadow: var(--usage-price-sync-shadow);
 }
-.usage-records-page .usage-tab-panel .usage-pricing-table :is(th, td) { background: var(--bg-card); color: var(--usage-page-text); border-bottom-color: var(--usage-page-border); }
-.usage-records-page .usage-tab-panel .usage-pricing-table tbody tr:hover td { background: var(--bg-hover); }
-.usage-records-page .usage-tab-panel .usage-pricing-table th { font-weight: 650; }
-.usage-records-page .usage-tab-panel .usage-pricing-table :is(th, td:first-child) { background: var(--theme-sticky-background, var(--bg-card)); }
-.usage-records-page .usage-tab-panel .usage-pricing-table tbody tr:hover td:first-child { background: var(--theme-sticky-hover-background, var(--bg-hover)); }
 :root .usage-records-page .usage-tab-panel .usage-request-log {
   --usage-log-text: var(--usage-page-text); --usage-log-muted: var(--usage-page-muted);
   --usage-log-line: var(--usage-page-border);
 }
-.usage-records-page .usage-tab-panel .usage-price-row-actions button:hover { background: var(--bg-hover); }
 .usage-records-page .usage-filter-item { width: auto; min-width: 0; padding: 0; overflow: hidden; }
 .usage-records-page .usage-filter-item .select-menu, .usage-records-page .usage-filter-item .select-menu-trigger {
   width: 100%; height: 100%; min-height: 0; border: 0; border-radius: inherit; background: transparent; box-shadow: none;

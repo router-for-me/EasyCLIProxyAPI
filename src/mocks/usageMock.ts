@@ -1,8 +1,12 @@
-import type { ModelPrice, UsageAnalysis, UsageOverview, UsagePriceRow, UsageQuery, UsageRecord } from '../services/usage';
+import type { ModelPrice, UsageAnalysis, UsageOverview, UsagePriceRow, UsagePricing, UsageQuery, UsageRecord } from '../services/usage';
+
+const normalizeModelKey = (model: string) => model.trim().toLowerCase();
 
 export function filterMockUsage(events: UsageRecord[], query: UsageQuery): UsageRecord[] {
+  const modelFilter = query.model?.trim().toLowerCase();
   return events.filter((e) => {
-    for (const k of ['model', 'provider', 'source', 'api_key_hash'] as const) if (query[k] && e[k] !== query[k]) return false;
+    if (modelFilter && e.model.trim().toLowerCase() !== modelFilter && e.alias.trim().toLowerCase() !== modelFilter) return false;
+    for (const k of ['provider', 'source', 'api_key_hash'] as const) if (query[k] && e[k] !== query[k]) return false;
     for (const k of ['failed', 'canceled'] as const) if (typeof query[k] === 'boolean' && e[k] !== query[k]) return false;
     if (query.upstream && query.upstream !== `auth:${e.auth_index}`) return false;
     const completion = query.quota_completion_window && query.upstream?.startsWith('auth:');
@@ -11,27 +15,126 @@ export function filterMockUsage(events: UsageRecord[], query: UsageQuery): Usage
   });
 }
 
-export function mockUsagePricing(events: UsageRecord[], prices: ModelPrice[]) {
+function resolveMockPricingCatalog(prices: ModelPrice[], bundledPrices?: ModelPrice[]) {
+  const bundled = new Map<string, ModelPrice>();
+  const auto = new Map<string, ModelPrice>();
+  const manual = new Map<string, ModelPrice>();
+  const catalog = new Map<string, ModelPrice>();
+
+  const registerBundled = (price: ModelPrice) => {
+    const key = normalizeModelKey(price.model);
+    if (!key) return;
+    bundled.set(key, price);
+    catalog.set(key, price);
+  };
+
+  if (bundledPrices) {
+    for (const price of bundledPrices) registerBundled(price);
+  }
+  for (const price of prices) {
+    const key = normalizeModelKey(price.model);
+    if (!key) continue;
+    if (price.source === 'builtin') {
+      registerBundled(price);
+    } else if (price.source === 'manual') {
+      manual.set(key, price);
+      catalog.set(key, price);
+    } else {
+      auto.set(key, price);
+      catalog.set(key, price);
+    }
+  }
+
+  // Match backend precedence: synced/auto > bundled > manual (model then alias).
+  const resolveEffective = (model: string, alias = ''): ModelPrice | null => {
+    const modelKey = normalizeModelKey(model);
+    if (modelKey) {
+      const autoHit = auto.get(modelKey);
+      if (autoHit) return autoHit;
+      const bundledHit = bundled.get(modelKey);
+      if (bundledHit) return bundledHit;
+      const manualHit = manual.get(modelKey);
+      if (manualHit) return manualHit;
+    }
+    const aliasKey = normalizeModelKey(alias);
+    if (aliasKey) {
+      const aliasManual = manual.get(aliasKey);
+      if (aliasManual) return aliasManual;
+    }
+    return null;
+  };
+
+  return { manual, catalog, resolveEffective };
+}
+
+export function mockUsagePricing(
+  events: UsageRecord[],
+  prices: ModelPrice[],
+  query?: UsageQuery,
+  bundledPrices?: ModelPrice[],
+): UsagePricing {
+  const { manual, catalog, resolveEffective } = resolveMockPricingCatalog(prices, bundledPrices);
   const rows = new Map<string, UsagePriceRow>();
   let pricedRequests = 0;
-  for (const { model, tokens: t } of events) {
-    const price = prices.find((p) => p.model === model) ?? null;
-    const row = rows.get(model) ?? { model, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, estimatedCost: 0, price };
-    row.requests++;
+
+  for (const { model, alias, tokens: t } of events) {
+    const price = resolveEffective(model, alias);
+    const row = rows.get(model) ?? {
+      model, pricedRequests: 0, requests: 0, inputTokens: 0, outputTokens: 0,
+      cacheReadTokens: 0, cacheCreationTokens: 0, totalTokens: 0, estimatedCost: 0, price: null,
+    };
+    row.requests += 1;
     row.inputTokens += t.input_tokens;
     row.outputTokens += t.output_tokens;
     row.cacheReadTokens += t.cache_read_tokens;
     row.cacheCreationTokens += t.cache_creation_tokens;
     row.totalTokens += t.total_tokens;
     if (price) {
-      pricedRequests++;
+      pricedRequests += 1;
+      row.pricedRequests = (row.pricedRequests ?? 0) + 1;
+      row.price = price;
       const input = Math.max(0, t.input_tokens - t.cache_read_tokens - t.cache_creation_tokens);
-      row.estimatedCost += (input * price.prompt + t.output_tokens * price.completion + t.cache_read_tokens * price.cacheRead + t.cache_creation_tokens * price.cacheCreation) / 1_000_000;
+      row.estimatedCost += (
+        input * price.prompt
+        + t.output_tokens * price.completion
+        + t.cache_read_tokens * price.cacheRead
+        + t.cache_creation_tokens * price.cacheCreation
+      ) / 1_000_000;
     }
     rows.set(model, row);
   }
-  const list = [...rows.values()];
-  return { rows: list, totalCost: list.reduce((s, r) => s + r.estimatedCost, 0), totalRequests: events.length, pricedRequests, savedPrices: prices.length };
+
+  const modelFilter = query?.model?.trim().toLowerCase() ?? '';
+  for (const entry of catalog.values()) {
+    if (modelFilter && entry.model.trim().toLowerCase() !== modelFilter && !rows.has(entry.model)) continue;
+    let row = rows.get(entry.model);
+    if (!row) {
+      const effective = resolveEffective(entry.model) ?? entry;
+      row = {
+        model: entry.model, pricedRequests: 0, price: effective, requests: 0,
+        inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0,
+        totalTokens: 0, estimatedCost: 0,
+      };
+      rows.set(entry.model, row);
+    }
+    const manualEntry = manual.get(normalizeModelKey(entry.model));
+    if (manualEntry && !(row.price && row.price.source === 'manual' && row.price.model === manualEntry.model)) {
+      row.manualPrice = manualEntry;
+    }
+  }
+
+  const list = [...rows.values()].sort((l, r) =>
+    Number(Boolean(l.price)) - Number(Boolean(r.price))
+    || r.requests - l.requests
+    || (l.model < r.model ? -1 : l.model > r.model ? 1 : 0),
+  );
+  return {
+    rows: list,
+    totalCost: list.reduce((s, r) => s + r.estimatedCost, 0),
+    totalRequests: events.length,
+    pricedRequests,
+    savedPrices: catalog.size,
+  };
 }
 
 export function mockUsageAnalysis(events: UsageRecord[]): UsageAnalysis {
@@ -56,7 +159,12 @@ export function mockUsageAnalysis(events: UsageRecord[]): UsageAnalysis {
   };
 }
 
-export function mockUsageOverview(events: UsageRecord[], prices: ModelPrice[], speedMode?: unknown): UsageOverview {
+export function mockUsageOverview(
+  events: UsageRecord[],
+  prices: ModelPrice[],
+  speedMode?: unknown,
+  bundledPrices?: ModelPrice[],
+): UsageOverview {
   const sum = (read: (e: UsageRecord) => number) => events.reduce((t, e) => t + read(e), 0);
   const successCount = events.filter((e) => !e.failed && !e.canceled).length;
   const completedCount = events.filter((e) => !e.canceled).length;
@@ -81,7 +189,7 @@ export function mockUsageOverview(events: UsageRecord[], prices: ModelPrice[], s
   const samples = events.filter((e) => !e.failed && !e.canceled && e.tokens.output_tokens > 0 && e.latency_ms > (speedMode === 'ttft' ? e.ttft_ms ?? e.latency_ms : 0));
   const seconds = samples.reduce((t, e) => t + (e.latency_ms - (speedMode === 'ttft' ? e.ttft_ms ?? 0 : 0)) / 1000, 0);
   const recent = events.filter((e) => Date.parse(e.timestamp) >= Date.now() - 60_000);
-  const pricing = mockUsagePricing(events, prices);
+  const pricing = mockUsagePricing(events, prices, undefined, bundledPrices);
   return {
     totalRequests: events.length, successCount, failureCount: events.filter((e) => e.failed && !e.canceled).length,
     canceledCount: events.filter((e) => e.canceled).length, successRate: completedCount ? (successCount / completedCount) * 100 : 0,

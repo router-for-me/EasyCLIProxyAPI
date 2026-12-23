@@ -1497,6 +1497,11 @@ pub(crate) async fn delete_usage_model_price(remote: crate::runtime::State<'_, c
 }
 
 #[ecpa_macros::ecpa_command]
+pub(crate) async fn delete_usage_manual_prices(remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>, target_revision: u32, models: Vec<String>) -> Result<(), String> {
+    run_db_command(remote, target_revision, move |c| delete_manual_prices(c, &models)).await
+}
+
+#[ecpa_macros::ecpa_command]
 pub(crate) async fn preview_usage_model_prices(
     remote: crate::runtime::State<'_, crate::remote_cpa::RemoteCpaState>, target_revision: u32, query: UsageQuery, source: String, gui_config_state: crate::runtime::State<'_, GuiConfigState>,
 ) -> Result<ModelPriceSyncPreview, String> {

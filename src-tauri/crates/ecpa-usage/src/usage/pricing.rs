@@ -95,6 +95,9 @@ pub(super) struct UsagePriceRow {
     pub(super) model: String, pub(super) requests: u64, pub(super) input_tokens: u64, pub(super) output_tokens: u64,
     pub(super) cache_read_tokens: u64, pub(super) cache_creation_tokens: u64, pub(super) total_tokens: u64,
     pub(super) estimated_cost: f64, pub(super) price: Option<ModelPrice>,
+    // A stored manual rate can differ from the rate used for the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) manual_price: Option<ModelPrice>,
 }
 
 #[derive(Serialize)]
@@ -239,13 +242,14 @@ pub(super) fn cost_for_price(model: &str, service_tier: &str, t: &CostTokens, pr
     let long = seg(t.long_input, t.long_output, t.long_cache_read, t.long_cache_creation, 2.0, if is_model_family(model, "grok-4.7") { 2.0 } else { 1.5 });
     let tier = service_tier.trim();
     let is_prio = tier.eq_ignore_ascii_case("priority") || tier.eq_ignore_ascii_case("fast");
+    let is_gpt6 = is_prio && ["gpt-6", "gpt-6.1", "gpt-6.2", "gpt-6.3"].iter().any(|f| is_model_family(model, f));
     let mult = if tier.eq_ignore_ascii_case("flex") || tier.eq_ignore_ascii_case("batch") { 0.5 }
         else if is_prio {
             if is_model_family(model, "gpt-5.5") { 2.5 }
-            else if ["gpt-6", "gpt-5.6", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"].iter().any(|f| is_model_family(model, f)) { 2.0 }
+            else if is_gpt6 || ["gpt-5.6", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex"].iter().any(|f| is_model_family(model, f)) { 2.0 }
             else { 1.0 }
         } else { 1.0 };
-    short * mult + long * if is_prio && !is_model_family(model, "gpt-6") { 1.0 } else { mult }
+    short * mult + long * if is_prio && !is_gpt6 { 1.0 } else { mult }
 }
 
 pub(super) fn sum_usage_cost_indexed(groups: &[UsageCostGroup], index: &ModelPriceIndex) -> (f64, u64) {
@@ -320,27 +324,58 @@ pub(super) fn validate_model_price(p: &ModelPrice) -> Result<(), String> {
 
 pub(super) fn upsert_model_price(connection: &Connection, p: &ModelPrice) -> Result<(), String> {
     validate_model_price(p)?;
-    connection.prepare_cached(
-        "INSERT INTO model_prices (model, prompt_per_1m, completion_per_1m, cache_read_per_1m, cache_creation_per_1m, \
-         prompt_configured, completion_configured, cache_read_configured, cache_creation_configured, source, source_model_id, updated_at_ms) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(model) DO UPDATE SET \
-         prompt_per_1m=excluded.prompt_per_1m, completion_per_1m=excluded.completion_per_1m, cache_per_1m=0, \
-         cache_read_per_1m=excluded.cache_read_per_1m, cache_creation_per_1m=excluded.cache_creation_per_1m, \
-         prompt_configured=excluded.prompt_configured, completion_configured=excluded.completion_configured, \
-         cache_read_configured=excluded.cache_read_configured, cache_creation_configured=excluded.cache_creation_configured, \
-         source=excluded.source, source_model_id=excluded.source_model_id, updated_at_ms=excluded.updated_at_ms",
-    ).and_then(|mut s| s.execute(params![
-        p.model.trim(), p.prompt, p.completion, p.cache_read, p.cache_creation,
-        p.prompt_configured, p.completion_configured, p.cache_read_configured, p.cache_creation_configured,
-        p.source, p.source_model_id, p.updated_at_ms,
-    ])).map_err(db_err("Failed to save model pricing"))?;
-    bump_model_price_cache();
-    Ok(())
+    let model = p.model.trim();
+    connection.execute_batch("SAVEPOINT ecpa_upsert_model_price")
+        .map_err(db_err("Failed to save model pricing"))?;
+    let res = (|| -> Result<(), String> {
+        connection.prepare_cached("DELETE FROM model_prices WHERE model = ?1 COLLATE NOCASE AND model != ?1")
+            .and_then(|mut s| s.execute(params![model]))
+            .map_err(db_err("Failed to save model pricing"))?;
+        connection.prepare_cached(
+            "INSERT INTO model_prices (model, prompt_per_1m, completion_per_1m, cache_read_per_1m, cache_creation_per_1m, \
+             prompt_configured, completion_configured, cache_read_configured, cache_creation_configured, source, source_model_id, updated_at_ms) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) ON CONFLICT(model) DO UPDATE SET \
+             prompt_per_1m=excluded.prompt_per_1m, completion_per_1m=excluded.completion_per_1m, cache_per_1m=0, \
+             cache_read_per_1m=excluded.cache_read_per_1m, cache_creation_per_1m=excluded.cache_creation_per_1m, \
+             prompt_configured=excluded.prompt_configured, completion_configured=excluded.completion_configured, \
+             cache_read_configured=excluded.cache_read_configured, cache_creation_configured=excluded.cache_creation_configured, \
+             source=excluded.source, source_model_id=excluded.source_model_id, updated_at_ms=excluded.updated_at_ms",
+        ).and_then(|mut s| s.execute(params![
+            model, p.prompt, p.completion, p.cache_read, p.cache_creation,
+            p.prompt_configured, p.completion_configured, p.cache_read_configured, p.cache_creation_configured,
+            p.source, p.source_model_id, p.updated_at_ms,
+        ])).map_err(db_err("Failed to save model pricing"))?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            connection.execute_batch("RELEASE SAVEPOINT ecpa_upsert_model_price")
+                .map_err(db_err("Failed to save model pricing"))?;
+            bump_model_price_cache();
+            Ok(())
+        }
+        Err(err) => {
+            let _ = connection.execute_batch("ROLLBACK TO SAVEPOINT ecpa_upsert_model_price; RELEASE SAVEPOINT ecpa_upsert_model_price");
+            Err(err)
+        }
+    }
 }
 
 #[cfg(test)]
 pub(super) fn load_estimated_cost(connection: &Connection, filter: &UsageSqlFilter) -> Result<(f64, u64), String> {
     Ok(sum_usage_cost_indexed(&super::load_usage_cost_groups(connection, filter)?, load_model_price_index(connection)?.as_ref()))
+}
+
+pub(super) fn delete_manual_prices(connection: &mut Connection, models: &[String]) -> Result<(), String> {
+    let tx = connection.transaction().map_err(db_err("Failed to begin deleting model prices"))?;
+    for model in models {
+        let deleted = tx.execute("DELETE FROM model_prices WHERE model = ?1 AND source = 'manual'", [model])
+            .map_err(db_err("Failed to delete manual model price"))?;
+        if deleted != 1 { return Err("Model prices changed. Refresh the list and try again.".into()); }
+    }
+    tx.commit().map_err(db_err("Failed to commit model price deletion"))?;
+    bump_model_price_cache();
+    Ok(())
 }
 
 pub(super) fn load_usage_pricing(connection: &Connection, query: &UsageQuery) -> Result<UsagePricing, String> {
@@ -362,8 +397,20 @@ pub(super) fn load_usage_pricing(connection: &Connection, query: &UsageQuery) ->
             total_cost += cost; priced_requests = priced_requests.saturating_add(g.requests);
         }
     }
+    let model_filter = query.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
     for p in index.prices.values() {
-        rows.entry(p.model.clone()).or_insert_with(|| UsagePriceRow { model: p.model.clone(), price: Some(enriched_model_price(&p.model, p)), ..Default::default() });
+        if let Some(filter) = model_filter {
+            if !p.model.eq_ignore_ascii_case(filter) && !rows.contains_key(&p.model) {
+                continue;
+            }
+        }
+        let row = rows.entry(p.model.clone()).or_insert_with(|| {
+            let effective = index.resolve(&p.model, "").map(|(_, resolved)| resolved).unwrap_or(p);
+            UsagePriceRow { model: p.model.clone(), price: Some(enriched_model_price(&p.model, effective)), ..Default::default() }
+        });
+        if p.source == "manual" && !row.price.as_ref().is_some_and(|price| price.source == "manual" && price.model == p.model) {
+            row.manual_price = Some(p.clone());
+        }
     }
     let mut rows: Vec<_> = rows.into_values().collect();
     rows.sort_by(|l, r| l.price.is_some().cmp(&r.price.is_some()).then_with(|| r.requests.cmp(&l.requests)).then_with(|| l.model.cmp(&r.model)));

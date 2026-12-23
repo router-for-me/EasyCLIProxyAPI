@@ -41,10 +41,18 @@ export function SearchInput({
         type="search" className={inputClassName} value={value} disabled={disabled}
         onChange={(e) => onChange(e.currentTarget.value)} onKeyDown={handleKeyDown}
       />
-      {clearable && value && !disabled ? (
-        <IconButton variant="ghost" size="xs" quiet className={clearButtonClassName} onClick={handleClear} aria-label={resolvedClearLabel} title={resolvedClearLabel}>
-          <X size={13} aria-hidden="true" />
-        </IconButton>
+      {clearable ? (
+        value && !disabled ? (
+          <IconButton variant="ghost" size="xs" quiet className={clearButtonClassName} onClick={handleClear} aria-label={resolvedClearLabel} title={resolvedClearLabel}>
+            <X size={13} aria-hidden="true" />
+          </IconButton>
+        ) : (
+          <span
+            className="search-control-clear-spacer"
+            aria-hidden="true"
+            style={{ flex: 'none', width: 24, height: 24, pointerEvents: 'none' }}
+          />
+        )
       ) : null}
       {trailing}
     </div>

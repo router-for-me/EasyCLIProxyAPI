@@ -26,7 +26,7 @@ input::-ms-reveal, input::-ms-clear { display: none; }.usage-records-page .usage
 .usage-records-page .usage-tab-panel .usage-data-management-action strong {
   color: var(--usage-page-text);
 }
-.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']) :is( input:not([type='checkbox']):not([type='radio']), select, .usage-price-row-actions button, .secondary-button ),
+.usage-records-page .usage-tab-panel:not([aria-labelledby='usage-tab-overview']) :is( input:not([type='checkbox']):not([type='radio']), select, .usage-price-row-actions button:not(.danger), .secondary-button:not([aria-pressed='true']) ),
 :root .app-dialog.usage-price-sync-dialog :is(input:not([type='checkbox']):not([type='radio']), .secondary-button),
 :root .app-dialog.usage-column-dialog :is(input:not([type='checkbox']):not([type='radio']), select, .secondary-button) {
   background-color: var(--bg-card); color: var(--usage-page-text); border-color: var(--usage-page-border);

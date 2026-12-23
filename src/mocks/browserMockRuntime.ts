@@ -10,7 +10,7 @@ import { createQuotaMock, createQuotaMockFiles } from './quotaMock';
 import { normalizeAuthFileTags } from '../services/authFiles';
 import { hasDeepSeekArgumentConflict, parseAgentLaunchArguments } from '../services/agentLaunchArguments';
 import { DEFAULT_ACP_POOL_SETTINGS, type AcpAccountRuntime, type AcpPoolSettings, type AcpStatus } from '../services/acp';
-import type { UsageQuery } from '../services/usage';
+import type { ModelPrice, UsageQuery } from '../services/usage';
 import { filterMockUsage, mockUsageAnalysis, mockUsageOverview, mockUsagePricing } from './usageMock';
 import { initialMockConfigYaml } from './configDocumentFixture';
 import type { ConfigDocument, KeyRemark } from '../services/configDocument';
@@ -149,6 +149,7 @@ function createUsageEvents() {
     ['mock-kimi-personal', 'kimi', 'kimi-code', 'Kimi Code', 'kimi-k2-5', '/v1/chat/completions', [0.8, 2.4, 6.5, 38, 130, 260], 88_000, 19_000],
     ['mock-xai-subscription', 'xai', 'grok-build', 'Grok Build', 'grok-code', '/v1/chat/completions', [1.2, 4.5, 28, 76, 168], 76_000, 18_000],
     ['mock-devin-team', 'devin', 'opencode', 'OpenCode', 'claude-sonnet-4-6', '/v1/messages', [1.0, 3.8, 14, 32, 92, 176], 92_000, 22_000],
+    ['mock-devin-team', 'devin', 'opencode', 'OpenCode', 'deepseek-reasoner', '/v1/chat/completions', [3.2, 22], 64_000, 14_000],
   ];
   let nextId = recentEvents.length + 1;
   const historicalEvents = windowSeeds.flatMap(([authIndex, provider, source, sourceDisplay, model, endpoint, hoursAgo, inputBase, outputBase]) =>
@@ -247,6 +248,8 @@ function createState(scenario: BrowserMockScenario) {
   const priceSeeds: Array<[string, number, number, number, number, boolean]> = [
     ['gpt-5.2-codex', 1.25, 10, 0.125, 0, false], ['claude-sonnet-4-6', 3, 15, 0.3, 3.75, true],
     ['gemini-3-pro', 1.25, 10, 0.3, 0, false], ['kimi-k2-5', 0.6, 2.5, 0.15, 0, false], ['grok-code', 0.2, 1.5, 0.05, 0, false],
+    ['claude-opus-4-6', 5, 25, 0.5, 6.25, true], ['claude-haiku-4-5', 1, 5, 0.1, 1.25, true],
+    ['gpt-5.1-codex', 1.25, 10, 0.125, 0, false], ['gemini-3-flash', 0.3, 2.5, 0.075, 0, false],
   ];
   return {
     scenario,
@@ -302,10 +305,11 @@ function createState(scenario: BrowserMockScenario) {
     oauthExcludedModels: { codex: [], claude: ['claude-legacy-*'], gemini: [] } as Record<string, string[]>,
     oauthSessions: new Map<string, string>(),
     usageEvents: events,
-    usagePrices: priceSeeds.map(([model, prompt, completion, cacheRead, cacheCreation, cacheCreationConfigured]) => ({
+    usageBundledPrices: priceSeeds.map(([model, prompt, completion, cacheRead, cacheCreation, cacheCreationConfigured]): ModelPrice => ({
       model, prompt, completion, cacheRead, cacheCreation, promptConfigured: true, completionConfigured: true,
-      cacheReadConfigured: true, cacheCreationConfigured, source: 'mock', sourceModelId: model, updatedAtMs: Date.now(),
+      cacheReadConfigured: true, cacheCreationConfigured, source: 'builtin', sourceModelId: model, updatedAtMs: Date.now(),
     })),
+    usagePrices: [] as ModelPrice[],
     usageStorage: { maxDatabaseSizeMb: 512, databaseSizeBytes: 84 * 1024 * 1024, totalRecords: events.length, deletedRecords: 0 },
     agentStatuses: createAgentStatuses(),
     deepSeekStatus: { running: false, pid: null as number | null, mode: null as string | null },
@@ -796,7 +800,7 @@ export function createBrowserMockRuntime(
   let privacyMode: boolean | null = null;
   let themeSelection: ThemeSelection | null = null;
   if (scenario === 'empty') {
-    state.usageEvents = []; state.usagePrices = [];
+    state.usageEvents = []; state.usagePrices = []; state.usageBundledPrices = [];
     state.usageStorage.databaseSizeBytes = 0; state.usageStorage.totalRecords = 0;
     state.coreConfig.apiKeys = [];
   }
@@ -1259,14 +1263,14 @@ export function createBrowserMockRuntime(
       }
 
       case 'get_usage_collector_status': return { state: state.coreStatus.ready ? 'collecting' : 'waiting-core', message: state.coreStatus.ready ? 'Browser Mock is collecting usage records' : 'Waiting for the core to start', lastCollectedAt: new Date().toISOString(), totalRecords: state.usageEvents.length };
-      case 'get_usage_overview': return mockUsageOverview(filteredUsage(payload), state.usagePrices, asObject(payload.query).speed_mode);
+      case 'get_usage_overview': return mockUsageOverview(filteredUsage(payload), state.usagePrices, asObject(payload.query).speed_mode, state.usageBundledPrices);
       case 'get_usage_analysis': { const a = mockUsageAnalysis(filteredUsage(payload)); if (scenario === 'empty') delete a.upstreams; return a; }
       case 'get_usage_events': {
         const q = asObject(payload.query); const page = Math.max(1, readNumber(q.page, 1)); const pageSize = Math.max(1, readNumber(q.page_size, 50));
         const events = filteredUsage(payload); const start = (page - 1) * pageSize;
         return { items: clone(events.slice(start, start + pageSize)), total: events.length, page, pageSize, totalPages: Math.max(1, Math.ceil(events.length / pageSize)) };
       }
-      case 'get_usage_pricing': return clone(mockUsagePricing(filteredUsage(payload), state.usagePrices));
+      case 'get_usage_pricing': return clone(mockUsagePricing(filteredUsage(payload), state.usagePrices, asObject(payload.query) as UsageQuery, state.usageBundledPrices));
       case 'get_usage_storage_settings': return clone(state.usageStorage);
       case 'save_usage_storage_settings': state.usageStorage.maxDatabaseSizeMb = readNumber(payload.maxDatabaseSizeMb); state.usageStorage.deletedRecords = 0; return clone(state.usageStorage);
       case 'shrink_usage_database':
@@ -1274,14 +1278,68 @@ export function createBrowserMockRuntime(
         state.usageStorage.deletedRecords = 42; state.usageStorage.totalRecords = Math.max(0, state.usageStorage.totalRecords - 42); return clone(state.usageStorage);
       case 'repair_usage_cache_records': return { scanned: 312, repaired: 3, deleted: 1, backupPath: 'C:\\EasyCLIProxyAPI\\usage-records\\backups\\mock.sqlite' };
       case 'save_usage_model_price': {
-        const n = asObject(payload.price ?? payload); const model = readString(n.model);
-        const row = { model, prompt: readNumber(n.prompt), completion: readNumber(n.completion), cacheRead: readNumber(n.cacheRead), cacheCreation: readNumber(n.cacheCreation), promptConfigured: true, completionConfigured: true, cacheReadConfigured: true, cacheCreationConfigured: true, source: 'manual', sourceModelId: model, updatedAtMs: Date.now() };
-        const cur = state.usagePrices.find((p) => p.model === model);
-        if (cur) Object.assign(cur, row); else state.usagePrices.push(row); return null;
+        const n = asObject(payload.price ?? payload);
+        const model = readString(n.model).trim();
+        if (!model) throw new Error('Model name cannot be empty');
+        const prompt = readNumber(n.prompt);
+        const completion = readNumber(n.completion);
+        const cacheRead = n.cacheRead == null ? 0 : readNumber(n.cacheRead);
+        const cacheCreation = n.cacheCreation == null ? 0 : readNumber(n.cacheCreation);
+        if ([prompt, completion, cacheRead, cacheCreation].some((v) => !Number.isFinite(v) || v < 0)) {
+          throw new Error(`Model ${model} contains invalid pricing`);
+        }
+        const row: ModelPrice = {
+          model, prompt, completion, cacheRead, cacheCreation,
+          promptConfigured: typeof n.promptConfigured === 'boolean' ? n.promptConfigured : n.prompt != null,
+          completionConfigured: typeof n.completionConfigured === 'boolean' ? n.completionConfigured : n.completion != null,
+          cacheReadConfigured: typeof n.cacheReadConfigured === 'boolean' ? n.cacheReadConfigured : n.cacheRead != null,
+          cacheCreationConfigured: typeof n.cacheCreationConfigured === 'boolean' ? n.cacheCreationConfigured : n.cacheCreation != null,
+          source: 'manual', sourceModelId: '', updatedAtMs: Date.now(),
+        };
+        const lower = model.toLowerCase();
+        state.usagePrices = state.usagePrices.filter((p) => p.model.toLowerCase() !== lower);
+        state.usagePrices.push(row);
+        return null;
       }
-      case 'delete_usage_model_price': state.usagePrices = state.usagePrices.filter((p) => p.model !== payload.model); return null;
-      case 'preview_usage_model_prices': return { source: readString(payload.source) || 'models-dev', sourceUrl: 'https://example.com/browser-mock-prices.json', matches: clone(state.usagePrices), unmatched: ['mock-unknown-model'] };
-      case 'apply_usage_model_prices': { const prices = asArray(payload.prices); for (const price of prices) await invoke('save_usage_model_price', { price }); return { imported: prices.length }; }
+      case 'delete_usage_model_price': {
+        const lower = readString(payload.model).trim().toLowerCase();
+        const savedBefore = state.usagePrices.length;
+        state.usagePrices = state.usagePrices.filter((p) => p.model.toLowerCase() !== lower);
+        if (state.usagePrices.length === savedBefore) {
+          state.usageBundledPrices = state.usageBundledPrices.filter((p) => p.model.toLowerCase() !== lower);
+        }
+        return null;
+      }
+      case 'delete_usage_manual_prices': {
+        const models = asArray(payload.models);
+        const manual = new Set(state.usagePrices.filter((p) => p.source === 'manual').map((p) => p.model));
+        if (models.some((model) => typeof model !== 'string' || !manual.delete(model))) throw new Error('Model prices changed. Refresh the list and try again.');
+        const toDelete = new Set(models as string[]);
+        state.usagePrices = state.usagePrices.filter((p) => !(p.source === 'manual' && toDelete.has(p.model)));
+        return null;
+      }
+      case 'preview_usage_model_prices': {
+        const syncSource = readString(payload.source) === 'litellm' ? 'litellm-sync' : 'models.dev';
+        const merged = new Map<string, ModelPrice>();
+        for (const p of [...state.usageBundledPrices, ...state.usagePrices]) {
+          merged.set(p.model.toLowerCase(), { ...clone(p), source: syncSource, sourceModelId: p.sourceModelId || p.model });
+        }
+        return { source: readString(payload.source) || 'models-dev', sourceUrl: 'https://example.com/browser-mock-prices.json', matches: [...merged.values()], unmatched: ['mock-unknown-model'] };
+      }
+      case 'apply_usage_model_prices': {
+        const prices = asArray(payload.prices);
+        for (const price of prices) {
+          const item = asObject(price);
+          await invoke('save_usage_model_price', { price: item });
+          const lower = readString(item.model).trim().toLowerCase();
+          const saved = state.usagePrices.find((p) => p.model.toLowerCase() === lower);
+          if (saved) {
+            saved.source = readString(item.source) === 'litellm-sync' ? 'litellm-sync' : 'models.dev';
+            saved.sourceModelId = readString(item.sourceModelId).trim() || saved.model;
+          }
+        }
+        return { imported: prices.length };
+      }
 
       case 'get_agent_environment_options': return { supported: false, defaultDirectory: '/home/user/.config', distributions: [] };
       case 'get_agent_config_statuses': case 'refresh_agent_config_statuses': return clone(state.agentStatuses);

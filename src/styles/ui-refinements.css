@@ -160,10 +160,7 @@ button.oauth-account-count:focus-visible { outline: 2px solid var(--primary-colo
 .usage-tab-panel > .usage-pricing-panel, .usage-tab-panel > .usage-data-management-panel, .usage-tab-panel > .usage-initial-loading {
   min-height: 0; flex: 1 1 auto;
 }
-.usage-tab-panel > :is(.usage-pricing-panel, .usage-data-management-panel) { flex: 0 1 auto; }
-@media (max-width: 760px) {
-  .usage-table-wrap.usage-pricing-table-wrap { height: auto; min-height: 0; max-height: min(70vh, 640px); }
-}
+.usage-tab-panel > :is(.usage-pricing-panel, .usage-data-management-panel) { flex: 0 0 auto; }
 .usage-col-resizer:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .usage-records-page { color: var(--usage-records-page-color); }
 .usage-records-page .usage-collector-state {
@@ -174,7 +171,7 @@ button.oauth-account-count:focus-visible { outline: 2px solid var(--primary-colo
 .usage-records-page .usage-collector-state span, .usage-records-page .usage-section-heading span { color: var(--text-secondary); }
 .usage-records-page .panel.usage-filter-panel { display: grid; gap: 8px; padding: 0; }
 .usage-records-page .usage-filter-row, .usage-records-page .usage-filter-group { align-items: center; gap: 8px; }
-.usage-records-page .usage-filter-group { display: grid; min-width: 0; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.usage-records-page .usage-filter-group { display: grid; min-width: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .usage-records-page .usage-filter-item {
   flex: 1 1 150px; flex-direction: row; align-items: center; gap: 0; height: 36px; border: 1px solid var(--border-color);
   border-radius: var(--radius-md); background: var(--bg-primary);
@@ -246,6 +243,43 @@ button.oauth-account-count:focus-visible { outline: 2px solid var(--primary-colo
   transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
 }
 .secondary-button:hover:not(:disabled) { background: var(--bg-tertiary); border-color: var(--border-primary); color: var(--text-primary); }
+.usage-pricing-manage-toggle.secondary-button[aria-pressed='true'],
+.usage-pricing-manage-toggle.secondary-button[aria-pressed='true']:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-strong);
+}
+.usage-pricing-unpriced-inline.link-button {
+  color: var(--color-warning-text);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+}
+.usage-pricing-unpriced-inline.link-button:hover:not(:disabled) {
+  color: var(--color-warning-text);
+}
+.usage-pricing-row-main.link-button {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: center;
+  min-width: 0;
+  width: 100%;
+  gap: 3px;
+  padding: 0;
+  color: var(--color-text-primary);
+  font-weight: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.usage-pricing-row-main.link-button:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+.usage-pricing-row-main.link-button:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
 .danger-button {
   background: var(--button-danger-soft-bg, var(--color-danger-subtle));
   border: 1px solid var(--button-danger-soft-border, var(--color-danger-border)); color: var(--button-danger-soft-text);
@@ -280,6 +314,9 @@ button.oauth-account-count:focus-visible { outline: 2px solid var(--primary-colo
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   :is(.primary-button, .secondary-button, .danger-button, .btn, .btn-primary, .btn-secondary, .btn-danger):not(:disabled, [aria-disabled='true'], .ghost):hover {
     transform: translateY(-1px);
+  }
+  :is(.usage-pricing-panel, .usage-price-drawer-dialog, .usage-price-sync-dialog, .usage-pricing-undo-floating) :is(button, .primary-button, .secondary-button, .danger-button, .btn, .btn-primary, .btn-secondary, .btn-danger):not(:disabled, [aria-disabled='true']):hover {
+    transform: none;
   }
 }
 :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger):not(:disabled, [aria-disabled='true']):active {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useReducer, useRef, useState, type ReactNode } from 'react';
 import { NoticePortal } from './components/NoticePortal';
 import { Notice } from './components/Notice';
 import { useI18n } from './i18n';
@@ -47,12 +47,14 @@ export interface InlineNoticeProps {
   notice?: AppNotice | null;
   revision?: number;
   duration?: number;
+  action?: ReactNode;
   onDismiss?: () => void;
   className?: string;
 }
 
 export function InlineNotice({
   notice,
+  action,
   onDismiss,
   className = '',
 }: InlineNoticeProps) {
@@ -75,6 +77,7 @@ export function InlineNotice({
       bodyClassName="action-feedback-text"
       bodyTabIndex={0}
       dismissClassName="action-feedback-dismiss"
+      action={action}
       onDismiss={onDismiss}
     >
       {notice.source ? <strong className="action-feedback-source">{t(notice.source)}: </strong> : null}
@@ -93,7 +96,7 @@ export function FloatingNotice(props: InlineNoticeProps) {
   return <FloatingNoticeInstance key={instanceKey} {...props} notice={notice} />;
 }
 
-function FloatingNoticeInstance({ notice, duration, onDismiss, className }: InlineNoticeProps & { notice: AppNotice }) {
+function FloatingNoticeInstance({ notice, duration, action, onDismiss, className }: InlineNoticeProps & { notice: AppNotice }) {
   const [dismissed, setDismissed] = useState(false);
   const [closing, setClosing] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -145,7 +148,7 @@ function FloatingNoticeInstance({ notice, duration, onDismiss, className }: Inli
       onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       onKeyDown={(event) => { if (event.key !== 'Tab') event.stopPropagation(); }}
       onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
-      <InlineNotice notice={notice} onDismiss={dismiss} className={className} />
+      <InlineNotice notice={notice} action={action} onDismiss={dismiss} className={className} />
     </div>
   </NoticePortal>;
 }

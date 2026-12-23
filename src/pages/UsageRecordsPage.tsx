@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { Activity, Database, Gauge, Pencil, Plus, RefreshCw, Search, Trash2, TriangleAlert, Wallet, Wrench, X } from 'lucide-react';
-import { FloatingNotice, MessageNotice, useAppNotice } from '../appNotice';
-import { Checkbox } from '../components/Checkbox';
+import { Activity, Database, Gauge, RefreshCw, TriangleAlert, Wallet, Wrench } from 'lucide-react';
+import { MessageNotice } from '../appNotice';
 import { useConfirmation } from '../components/ConfirmationDialog';
-import { Dialog } from '../components/Dialog';
 import { EmptyState } from '../components/EmptyState';
 import { Notice } from '../components/Notice';
 import { PageHeader } from '../components/PageHeader';
 import { RoutingPanel } from '../components/routing/RoutingPanel';
-import { Select } from '../components/Select';
 import { SelectMenu } from '../components/SelectMenu';
 import { Tabs } from '../components/Tabs';
 import { getCurrentLocale, useI18n } from '../i18n';
@@ -19,11 +16,10 @@ import { formatCachedDate, formatCachedNumber } from '../services/intlCache';
 import { createRefreshScheduler } from '../services/refreshScheduler';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import {
-  applyUsageModelPrices, deleteUsageModelPrice, getUsageAnalysis, getUsageCollectorStatus, getUsageEvents,
-  getUsageOverview, getUsagePricing, getUsageStorageSettings, previewUsageModelPrices, repairUsageCacheRecords,
-  saveUsageModelPrice, saveUsageStorageSettings, shrinkUsageDatabase,
-  type CollectorStatus, type ModelPrice, type ModelPriceSyncPreview, type TimelinePoint, type UsageOverview,
-  type UsagePricing, type UsageQuery, type UsageRepairResult, type UsageStorageSettings,
+  getUsageAnalysis, getUsageCollectorStatus, getUsageEvents, getUsageOverview, getUsagePricing,
+  getUsageStorageSettings, repairUsageCacheRecords, saveUsageStorageSettings, shrinkUsageDatabase,
+  type CollectorStatus, type TimelinePoint, type UsageOverview, type UsagePricing, type UsageQuery,
+  type UsageRepairResult, type UsageStorageSettings,
 } from '../services/usage';
 import { calculateTokenComposition, getSpeedMode } from '../services/usageMetrics';
 import { formatDuration, formatUsageNumber } from '../services/usageNumber';
@@ -37,12 +33,11 @@ import { usageViewScopeKey } from '../services/usageViewScope';
 import { pollWhileActive, windowActivity } from '../services/windowActivity';
 import { UsageAnalysisView, type UsageAnalysis, type UsageCategory } from './UsageAnalysisView';
 import { EventsView, type UsageEventPage } from './UsageEventsView';
+import { UsagePricingView } from './UsagePricingView';
 import '../styles/usage-page.css';
 import '../styles/usage-subpages.css';
 
 type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'data-management';
-type SyncPriceDraft = { selected: boolean; price: ModelPrice; prompt: string; completion: string; cacheRead: string; cacheCreation: string };
-type PriceDraft = { model: string; prompt: string; completion: string; cacheRead: string; cacheCreation: string; isNew: boolean };
 
 const USAGE_TABS: readonly { value: UsageTab; labelKey: MessageKey }[] = [
   { value: 'overview', labelKey: 'usage.tab.overview' }, { value: 'live-routing', labelKey: 'routing.live' },
@@ -204,6 +199,9 @@ export function UsageRecordsPage() {
   const sourceOptions = [...(optionsAnalysis.upstreams ?? [])].sort((a, b) => a.label.localeCompare(b.label));
   const keyOptions = filterOptions(optionsAnalysis.apiKeys);
   const currentQuery = buildQueries().query;
+  const pricingScopeKey = useMemo(() => usageViewScopeKey({
+    tab: 'pricing', range, customStart, customEnd, model, provider: '', source, apiKeyHash, result, page: 1, pageSize: 1,
+  }), [apiKeyHash, customEnd, customStart, model, range, result, source]);
 
   const filterMenus = [
     { value: range, ariaLabel: t('usage.filter.timeRange'), onChange: (v: string) => { const r = v as UsageRange; setRange(r); saveUsageRange(r); setPage(1); }, options: (['4h', '24h', 'today', '7d', '30d', 'all', 'custom'] as const).map((r) => ({ value: r, label: t(`usage.range.${r}`) })) },
@@ -269,7 +267,7 @@ export function UsageRecordsPage() {
           <EventsView events={events ?? { items: [], total: 0, page, pageSize, totalPages: 1 }} loading={!events} pageSize={pageSize} query={currentQuery}
             onPage={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
         ) : null}
-        {activeTab === 'pricing' && pricing ? <PricingView pricing={pricing} query={currentQuery} onChanged={() => loadData(true)} /> : null}
+        {activeTab === 'pricing' && pricing ? <UsagePricingView pricing={pricing} query={currentQuery} scopeKey={pricingScopeKey} onChanged={() => loadData(true)} /> : null}
         {activeTab === 'data-management' ? <UsageDataManagementView /> : null}
       </div>
     </section>
@@ -653,267 +651,6 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
           ))}
         </div>
       </div>
-    </section>
-  );
-}
-
-const emptyPriceDraft = (): PriceDraft => ({ model: '', prompt: '', completion: '', cacheRead: '', cacheCreation: '', isNew: true });
-const priceDraftFor = (model = '', p?: ModelPrice | null): PriceDraft => ({
-  model, prompt: p ? String(p.prompt) : '', completion: p ? String(p.completion) : '', cacheRead: p ? String(p.cacheRead) : '', cacheCreation: p ? String(p.cacheCreation) : '', isNew: false,
-});
-const parsePrice = (v: string) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : 0; };
-const formatRate = (v: number | undefined) => (Number.isFinite(v) ? `$${Number(v).toFixed(4)}` : '—');
-const formatMicroUsd = (a: number) => (!Number.isFinite(a) ? '—' : `$${a.toFixed(a >= 0.01 ? 4 : a >= 0.0001 ? 6 : 8)}`);
-const realisedUnitPrice = (cost: number, tokens: number) => (tokens > 0 && Number.isFinite(cost) ? formatMicroUsd((cost / tokens) * 1000) : null);
-const priceStatus = (p: ModelPrice | null): 'manual' | 'synced' | 'unpriced' => (!p ? 'unpriced' : p.source === 'manual' ? 'manual' : 'synced');
-
-const RATE_FIELDS = [
-  { key: 'prompt', labelKey: 'usage.pricing.prompt', shortKey: 'usage.pricing.shortPrompt', required: true },
-  { key: 'completion', labelKey: 'usage.pricing.completion', shortKey: 'usage.pricing.shortCompletion', required: true },
-  { key: 'cacheRead', labelKey: 'usage.pricing.cacheRead', shortKey: 'usage.pricing.shortCacheRead', required: false },
-  { key: 'cacheCreation', labelKey: 'usage.pricing.cacheCreation', shortKey: 'usage.pricing.shortCacheCreation', required: false },
-] as const satisfies readonly { key: keyof PriceDraft; labelKey: MessageKey; shortKey: MessageKey; required: boolean }[];
-
-function PricingView({ pricing, query, onChanged }: { pricing: UsagePricing; query: UsageQuery; onChanged: () => void | Promise<void> }) {
-  const { askConfirmation, confirmationDialog } = useConfirmation();
-  const { t } = useI18n();
-  const [search, setSearch] = useState('');
-  const [draft, setDraft] = useState<PriceDraft | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [applyingSync, setApplyingSync] = useState(false);
-  const [syncSource, setSyncSource] = useState<'models-dev' | 'litellm'>(() => {
-    try { return usagePreferences.getItem('cpa-gui.pricing-sync-source.v1') === 'litellm' ? 'litellm' : 'models-dev'; } catch { return 'models-dev'; }
-  });
-  const [syncPreview, setSyncPreview] = useState<ModelPriceSyncPreview | null>(null);
-  const [syncDrafts, setSyncDrafts] = useState<SyncPriceDraft[]>([]);
-  const [syncError, setSyncError] = useState('');
-  const { notice, revision, showNotice, clearNotice } = useAppNotice();
-  const modelInputRef = useRef<HTMLInputElement | null>(null);
-
-  const keyword = search.trim().toLowerCase();
-  const visibleRows = pricing.rows.filter((r) => !keyword || r.model.toLowerCase().includes(keyword));
-  const unpricedCount = pricing.rows.filter((r) => !r.price).length;
-  const coverageRatio = pricing.totalRequests > 0 ? Math.min(1, Math.max(0, pricing.pricedRequests / pricing.totalRequests)) : 0;
-  const creatingPrice = Boolean(draft?.isNew);
-  useLayoutEffect(() => { if (creatingPrice) modelInputRef.current?.focus(); }, [creatingPrice]);
-
-  const savePrice = async () => {
-    if (!draft?.model.trim()) { showNotice({ key: 'usage.pricing.modelRequired' }, 'error'); return; }
-    setSaving(true); clearNotice();
-    try {
-      await saveUsageModelPrice({
-        price: {
-          model: draft.model.trim(), prompt: parsePrice(draft.prompt), completion: parsePrice(draft.completion),
-          cacheRead: parsePrice(draft.cacheRead), cacheCreation: parsePrice(draft.cacheCreation),
-          promptConfigured: draft.prompt.trim() !== '', completionConfigured: draft.completion.trim() !== '',
-          cacheReadConfigured: draft.cacheRead.trim() !== '', cacheCreationConfigured: draft.cacheCreation.trim() !== '',
-          source: 'manual', sourceModelId: '', updatedAtMs: 0,
-        },
-      });
-      setDraft(null); showNotice({ key: 'usage.pricing.saved' }); await onChanged();
-    } catch (e) { showNotice(String(e), 'error'); } finally { setSaving(false); }
-  };
-
-  const deletePrice = async (model: string) => {
-    if (!await askConfirmation({ title: t('common.delete'), message: t('usage.pricing.deleteConfirm', { model }), confirmText: t('common.delete'), variant: 'danger' })) return;
-    clearNotice();
-    try {
-      await deleteUsageModelPrice({ model });
-      setDraft((cur) => (cur?.model === model ? null : cur));
-      showNotice({ key: 'usage.pricing.deleted' }); await onChanged();
-    } catch (e) { showNotice(String(e), 'error'); }
-  };
-
-  const previewPrices = async () => {
-    setSyncing(true); setSyncError(''); clearNotice();
-    try {
-      const preview = await previewUsageModelPrices({ query, source: syncSource });
-      const existing = new Map(pricing.rows.map((r) => [r.model.toLowerCase(), r.price]));
-      setSyncPreview(preview);
-      setSyncDrafts(preview.matches.map((price) => ({
-        selected: existing.get(price.model.toLowerCase())?.source !== 'manual', price,
-        prompt: String(price.prompt), completion: String(price.completion), cacheRead: String(price.cacheRead), cacheCreation: String(price.cacheCreation),
-      })));
-    } catch (e) { showNotice(String(e), 'error'); } finally { setSyncing(false); }
-  };
-
-  const applySyncPrices = async () => {
-    const selected = syncDrafts.filter((i) => i.selected);
-    if (!selected.length) return;
-    const valid = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
-    if (selected.some((i) => !valid(i.prompt) || !valid(i.completion) || (i.cacheRead.trim() !== '' && !valid(i.cacheRead)) || (i.cacheCreation.trim() !== '' && !valid(i.cacheCreation)))) {
-      setSyncError(t('usage.pricing.syncInvalid')); return;
-    }
-    setApplyingSync(true); setSyncError(''); clearNotice();
-    try {
-      const res = await applyUsageModelPrices({
-        prices: selected.map((i): ModelPrice => ({
-          ...i.price, prompt: Number(i.prompt), completion: Number(i.completion),
-          cacheRead: i.cacheRead.trim() === '' ? 0 : Number(i.cacheRead), cacheCreation: i.cacheCreation.trim() === '' ? 0 : Number(i.cacheCreation),
-          cacheReadConfigured: i.cacheRead.trim() !== '', cacheCreationConfigured: i.cacheCreation.trim() !== '',
-        })),
-      });
-      setSyncPreview(null); showNotice({ key: 'usage.pricing.syncResult', variables: { imported: res.imported } }); await onChanged();
-    } catch (e) { setSyncError(String(e)); } finally { setApplyingSync(false); }
-  };
-
-  const updateSyncDraft = (idx: number, patch: Partial<SyncPriceDraft>) => setSyncDrafts((cur) => cur.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
-  const setAllSyncSelected = (selected: boolean) => setSyncDrafts((cur) => cur.map((item) => ({ ...item, selected })));
-  const changeSyncSource = (s: 'models-dev' | 'litellm') => { setSyncSource(s); try { usagePreferences.setItem('cpa-gui.pricing-sync-source.v1', s); } catch {} };
-  const openEditor = (model: string, price: ModelPrice | null) => setDraft(priceDraftFor(model, price));
-  const previousPrice = draft?.model ? pricing.rows.find((r) => r.model === draft.model)?.price ?? null : null;
-  const selectedSyncCount = syncDrafts.filter((i) => i.selected).length;
-  const allSyncSelected = syncDrafts.length > 0 && selectedSyncCount === syncDrafts.length;
-
-  return (
-    <section className="panel surface-card usage-pricing-panel">
-      {confirmationDialog}
-      <div className="usage-pricing-toolbar">
-        <div className="usage-pricing-summary">
-          <span className="usage-pricing-summary-label">{t('usage.pricing.cost')}</span>
-          <strong className="usage-pricing-summary-value">{formatUsd(pricing.totalCost)}</strong>
-          <div className="usage-pricing-coverage">
-            <div className="usage-pricing-coverage-track" role="progressbar" aria-label={t('usage.pricing.coverageLabel')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(coverageRatio * 100)}
-              title={t('usage.pricing.coverageValue', { priced: compactNumber(pricing.pricedRequests), total: compactNumber(pricing.totalRequests) })}>
-              <span className="usage-pricing-coverage-fill" style={{ width: `${coverageRatio * 100}%` }} />
-            </div>
-            <span className="usage-pricing-coverage-text">
-              {t('usage.pricing.coverageValue', { priced: compactNumber(pricing.pricedRequests), total: compactNumber(pricing.totalRequests) })}{' · '}{t('usage.pricing.savedPrices', { count: compactNumber(pricing.savedPrices) })}
-            </span>
-          </div>
-        </div>
-        <div className="usage-pricing-actions">
-          <div className="usage-pricing-action-group">
-            <div className="usage-pricing-search search-control" data-size="default">
-              <Search size={16} aria-hidden="true" />
-              <input value={search} onChange={(e) => setSearch(e.currentTarget.value)} placeholder={t('usage.pricing.search')} aria-label={t('usage.pricing.search')} />
-            </div>
-            <button type="button" className="secondary-button compact-button usage-pricing-add" onClick={() => setDraft(emptyPriceDraft())}><Plus size={14} aria-hidden="true" />{t('usage.pricing.add')}</button>
-          </div>
-          <div className="usage-pricing-action-group usage-pricing-sync-group">
-            <Select value={syncSource} onChange={(e) => changeSyncSource(e.currentTarget.value as 'models-dev' | 'litellm')} aria-label={t('usage.pricing.syncSource')}>
-              <option value="models-dev">Models.dev</option>
-              <option value="litellm">LiteLLM</option>
-            </Select>
-            <button type="button" className="primary-button compact-button usage-pricing-sync-button" disabled={syncing} title={t('usage.pricing.syncHelp')} onClick={() => void previewPrices()}>
-              <RefreshCw size={14} aria-hidden="true" className={syncing ? 'usage-pricing-sync-spin' : undefined} />
-              {syncing ? t('usage.pricing.syncing') : t('usage.pricing.syncButton')}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <FloatingNotice key={revision} notice={notice} onDismiss={clearNotice} />
-      {unpricedCount > 0 && visibleRows.length > 0 ? <p className="usage-pricing-hint">{t('usage.pricing.unpriced')}</p> : null}
-
-      {visibleRows.length ? (
-        <ul className="usage-pricing-list" aria-label={t('usage.tab.pricing')}>
-          {visibleRows.map((row) => {
-            const status = priceStatus(row.price);
-            const unitRate = row.price ? realisedUnitPrice(row.estimatedCost, row.totalTokens) : null;
-            return (
-              <li key={row.model} className="usage-pricing-card" data-status={status} tabIndex={0} onClick={() => openEditor(row.model, row.price)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEditor(row.model, row.price); } }}>
-                <div className="usage-pricing-card-main">
-                  <div className="usage-pricing-identity">
-                    <strong className="usage-pricing-model" title={row.model}>{row.model}</strong>
-                    <span className={`usage-pricing-chip is-${status}`}>{t(status === 'manual' ? 'usage.pricing.statusManual' : status === 'synced' ? 'usage.pricing.statusSynced' : 'usage.pricing.statusUnpriced')}</span>
-                  </div>
-                  <div className="usage-pricing-identity-meta">
-                    <span>{t('usage.pricing.requests')} <b>{compactNumber(row.requests)}</b></span>
-                    <span>{compactNumber(row.totalTokens)} {t('usage.unit.tokens')}</span>
-                    {unitRate ? <span className="usage-pricing-unit-price">{t('usage.pricing.realisedRate', { rate: unitRate })}</span> : null}
-                    {status === 'synced' && row.price ? <span className="usage-pricing-source" title={row.price.sourceModelId || row.price.source}>{t('usage.pricing.syncedFrom', { source: row.price.sourceModelId || row.price.source })}</span> : null}
-                  </div>
-                </div>
-                {row.price ? (
-                  <dl className="usage-pricing-rates">
-                    {RATE_FIELDS.map(({ key, labelKey, shortKey }) => (
-                      <div key={key} className="usage-pricing-rate" data-empty={row.price![key] <= 0}>
-                        <dt title={t(labelKey)}>{t(shortKey)}<small>{t('usage.pricing.perMillion')}</small></dt>
-                        <dd>{formatRate(row.price![key])}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                ) : <button type="button" className="secondary-button compact-button usage-pricing-set-price" onClick={(e) => { e.stopPropagation(); openEditor(row.model, null); }}>{t('usage.pricing.setPrice')}</button>}
-                <div className="usage-pricing-card-side">
-                  <div className="usage-pricing-cost" data-empty={!row.price}>
-                    <span>{t('usage.pricing.estimated')}</span>
-                    <strong>{row.price ? formatUsd(row.estimatedCost) : t('usage.pricing.unpriced')}</strong>
-                  </div>
-                  <div className="usage-price-row-actions">
-                    <button type="button" className="icon-button quiet" title={t('common.edit')} aria-label={`${t('common.edit')}: ${row.model}`} onClick={(e) => { e.stopPropagation(); openEditor(row.model, row.price); }}><Pencil size={14} aria-hidden="true" /></button>
-                    {row.price?.source === 'manual' ? <button type="button" className="icon-button danger" title={t('common.delete')} aria-label={`${t('common.delete')}: ${row.model}`} onClick={(e) => { e.stopPropagation(); void deletePrice(row.model); }}><Trash2 size={14} aria-hidden="true" /></button> : null}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      ) : keyword ? <p className="usage-pricing-empty">{t('usage.pricing.noMatch', { keyword: search.trim() })}</p> : <UsageEmpty />}
-
-      {draft ? (
-        <Dialog className="usage-price-drawer-dialog" backdropClassName="usage-price-drawer-backdrop" labelledBy="usage-price-drawer-title" dismissOnBackdrop initialFocusRef={modelInputRef} onClose={() => { if (!saving) setDraft(null); }} closeDisabled={saving}>
-          <header className="usage-price-drawer-header"><div><h2 id="usage-price-drawer-title">{t(creatingPrice ? 'usage.pricing.editorCreate' : 'usage.pricing.editorTitle')}</h2><p>{t('usage.pricing.editorSubtitle')}</p></div></header>
-          <div className="usage-price-drawer-body">
-            <label className="usage-price-field"><span>{t('usage.pricing.editorModel')}</span><input ref={modelInputRef} value={draft.model} readOnly={!creatingPrice} onChange={(e) => setDraft({ ...draft, model: e.currentTarget.value })} placeholder={t('usage.pricing.editorModelPlaceholder')} /></label>
-            <div className="usage-price-drawer-grid">
-              {RATE_FIELDS.map((field) => (
-                <label key={field.key} className="usage-price-field">
-                  <span>{t(field.labelKey)}</span>
-                  <input type="number" min="0" step="0.0001" inputMode="decimal" value={draft[field.key]} onChange={(e) => setDraft({ ...draft, [field.key]: e.currentTarget.value })} placeholder={field.required ? '0.0000' : t('usage.pricing.optional')} />
-                  {previousPrice ? <small className="usage-price-previous">{t('usage.pricing.previous', { value: formatRate(previousPrice[field.key]) })}</small> : null}
-                </label>
-              ))}
-            </div>
-            <div className="usage-price-notes"><p className="usage-price-cost-preview">{t('usage.pricing.rateNote')}</p><p className="usage-price-tier-note">{t('usage.pricing.tierNote')}</p></div>
-          </div>
-          <footer className="usage-price-drawer-footer">
-            {previousPrice ? <button type="button" className="secondary-button compact-button usage-price-drawer-delete" disabled={saving} onClick={() => void deletePrice(draft.model)}><Trash2 size={14} aria-hidden="true" />{t('usage.pricing.deleteAction')}</button> : <span />}
-            <div className="usage-price-drawer-actions">
-              <button type="button" className="secondary-button compact-button" disabled={saving} onClick={() => setDraft(null)}>{t('common.cancel')}</button>
-              <button type="button" className="primary-button compact-button" disabled={saving} onClick={() => void savePrice()}>{saving ? t('usage.pricing.saving') : t('common.save')}</button>
-            </div>
-          </footer>
-        </Dialog>
-      ) : null}
-
-      {syncPreview ? (
-        <Dialog className="usage-price-sync-dialog" labelledBy="usage-price-sync-title" onClose={() => setSyncPreview(null)} closeDisabled={applyingSync}>
-          <header className="usage-price-sync-header">
-            <div><h2 id="usage-price-sync-title">{t('usage.pricing.syncPreview')}</h2><a href={syncPreview.sourceUrl} target="_blank" rel="noreferrer">{syncPreview.source}</a></div>
-            <div className="usage-price-sync-counts">
-              <span className="usage-price-sync-count is-matched"><b>{syncDrafts.length}</b> {t('usage.pricing.matchedLabel')}</span>
-              <span className="usage-price-sync-count is-unmatched"><b>{syncPreview.unmatched.length}</b> {t('usage.pricing.unmatchedLabel')}</span>
-            </div>
-            <button type="button" className="icon-button quiet" aria-label={t('common.close')} disabled={applyingSync} onClick={() => setSyncPreview(null)}><X size={16} /></button>
-          </header>
-          <p className="usage-price-sync-note">{t('usage.pricing.syncNote')}</p>
-          <div className="usage-price-sync-controls">
-            <label className="usage-price-sync-selectall"><Checkbox checked={allSyncSelected} disabled={applyingSync || !syncDrafts.length} onChange={(e) => setAllSyncSelected(e.currentTarget.checked)} /><span>{t('usage.pricing.selectAll')}</span></label>
-            <button type="button" className="secondary-button compact-button" disabled={applyingSync || !syncDrafts.length} onClick={() => setAllSyncSelected(false)}>{t('usage.pricing.selectNone')}</button>
-            <span className="usage-price-sync-selected">{t('usage.pricing.bulkSelected', { selected: selectedSyncCount, matched: syncDrafts.length })}</span>
-          </div>
-          <div className="usage-price-sync-list">
-            {syncDrafts.map((item, i) => (
-              <div className="usage-price-sync-row" key={item.price.model} data-selected={item.selected}>
-                <label className="usage-price-sync-identity"><Checkbox checked={item.selected} disabled={applyingSync} onChange={(e) => updateSyncDraft(i, { selected: e.currentTarget.checked })} /><span><strong title={item.price.model}>{item.price.model}</strong><small>{item.price.sourceModelId}</small></span></label>
-                {(['prompt', 'completion', 'cacheRead', 'cacheCreation'] as const).map((field) => (
-                  <label key={field} className="usage-price-sync-field"><span>{t(`usage.pricing.${field}`)}</span><input type="number" min="0" step="any" value={item[field]} disabled={applyingSync} onChange={(e) => updateSyncDraft(i, { [field]: e.currentTarget.value })} /></label>
-                ))}
-              </div>
-            ))}
-            {!syncDrafts.length ? <p>{t('usage.pricing.syncNoMatches')}</p> : null}
-          </div>
-          {syncPreview.unmatched.length > 0 ? <details className="usage-price-sync-unmatched"><summary>{t('usage.pricing.syncUnmatched', { count: syncPreview.unmatched.length })}</summary><p>{syncPreview.unmatched.join(', ')}</p></details> : null}
-          {syncError ? <Notice tone="error" variant="text">{syncError}</Notice> : null}
-          <footer className="usage-price-sync-footer">
-            <button type="button" className="secondary-button" disabled={applyingSync} onClick={() => setSyncPreview(null)}>{t('common.cancel')}</button>
-            <button type="button" className="primary-button" disabled={applyingSync || !selectedSyncCount} onClick={() => void applySyncPrices()}>{applyingSync ? t('usage.pricing.saving') : t('usage.pricing.applySelected', { count: selectedSyncCount })}</button>
-          </footer>
-        </Dialog>
-      ) : null}
     </section>
   );
 }

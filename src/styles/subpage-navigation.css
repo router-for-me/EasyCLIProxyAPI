@@ -49,7 +49,7 @@
 .tabs-control.secondary-page-tabs > button:hover:not(:disabled) { background: transparent; color: var(--text-primary); }
 .tabs-control.secondary-page-tabs > button.active {
   border-bottom-color: var(--ui-accent); background: transparent; color: var(--text-primary);
-  box-shadow: none; font-weight: var(--font-weight-semibold);
+  box-shadow: none; font-weight: var(--font-weight-medium);
 }
 @media (prefers-reduced-motion: reduce) {
   .tabs-control.secondary-page-tabs > button { transition: none; }

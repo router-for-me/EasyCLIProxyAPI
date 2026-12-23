@@ -39,6 +39,7 @@ export type ModelPrice = {
   source: string; sourceModelId: string; updatedAtMs: number;
 };
 export type UsagePriceRow = {
+  manualPrice?: ModelPrice;
   pricedRequests?: number;
   model: string; requests: number; inputTokens: number; outputTokens: number; cacheReadTokens: number;
   cacheCreationTokens: number; totalTokens: number; estimatedCost: number; price: ModelPrice | null;
@@ -62,6 +63,7 @@ export const shrinkUsageDatabase = (args: { targetDatabaseSizeMb: number }) => i
 export const repairUsageCacheRecords = () => invokeUsage<UsageRepairResult>('repair_usage_cache_records');
 export const saveUsageModelPrice = (args: { price: ModelPrice }) => invokeUsage<void>('save_usage_model_price', args);
 export const deleteUsageModelPrice = (args: { model: string }) => invokeUsage<void>('delete_usage_model_price', args);
+export const deleteUsageManualPrices = (models: string[]) => invokeUsage<void>('delete_usage_manual_prices', { models });
 export const previewUsageModelPrices = (args: { query: UsageQuery; source: 'models-dev' | 'litellm' }) =>
   invokeUsage<ModelPriceSyncPreview>('preview_usage_model_prices', args);
 export const applyUsageModelPrices = (args: { prices: ModelPrice[] }) => invokeUsage<ModelPriceSyncResult>('apply_usage_model_prices', args);

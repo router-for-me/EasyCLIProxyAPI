@@ -20,7 +20,7 @@ const owners: Record<string, readonly string[]> = {
   'components/ThemeSelector.tsx': ['theme-selector-search'],
   'components/CommandPalette.tsx': ['command-palette-search'],
   'pages/QuotaPage.tsx': ['quota-search-control'],
-  'pages/UsageRecordsPage.tsx': ['usage-pricing-search'],
+  'pages/UsagePricingView.tsx': ['usage-pricing-search', 'usage-price-sync-search'],
   'pages/UsageEventsView.tsx': ['usage-events-search'],
 };
 
