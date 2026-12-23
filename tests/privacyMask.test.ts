@@ -15,6 +15,15 @@ test('masks opaque identifiers without revealing their middle', () => {
   expect(maskIdentifier('')).toBe('');
 });
 
+test('handles leading or trailing @ identifiers without infinite recursion', () => {
+  expect(maskIdentifier('@alice')).toBe('@***e');
+  expect(maskIdentifier('@org-team-account')).toBe('@o***nt');
+  expect(maskIdentifier('@')).toBe('***');
+  expect(maskEmail('@alice')).toBe('@***e');
+  expect(maskEmail('alice@')).toBe('a***@');
+  expect(maskSensitiveText('Logged in as @alice-dev', ['@alice-dev'])).toBe('Logged in as @***v');
+});
+
 test('masks every email in free text, including backend errors', () => {
   expect(maskSensitiveText('token for alice@example.com and bob@test.io expired'))
     .toBe('token for al***@e***.com and b***@t***.io expired');

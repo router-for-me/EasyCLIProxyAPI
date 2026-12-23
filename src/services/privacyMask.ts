@@ -4,11 +4,20 @@ const URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+@/g;
 const keepPrefix = (value: string, visible: number) => value.slice(0, Math.min(visible, value.length));
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+function maskOpaqueIdentifier(value: string): string {
+  const text = value.trim();
+  if (!text) return value;
+  if (text.length <= 4) return MASK;
+  const visible = text.length > 10 ? 2 : 1;
+  return `${text.slice(0, visible)}${MASK}${text.slice(-visible)}`;
+}
+
 export function maskEmail(email: string): string {
-  const at = email.lastIndexOf('@');
-  if (at <= 0) return maskIdentifier(email);
-  const local = email.slice(0, at);
-  const domain = email.slice(at + 1);
+  const text = email.trim();
+  const at = text.lastIndexOf('@');
+  if (at <= 0 || at === text.length - 1) return maskOpaqueIdentifier(email);
+  const local = text.slice(0, at);
+  const domain = text.slice(at + 1);
   const dot = domain.lastIndexOf('.');
   const host = dot > 0 ? domain.slice(0, dot) : domain;
   const suffix = dot > 0 ? domain.slice(dot) : '';
@@ -18,10 +27,9 @@ export function maskEmail(email: string): string {
 export function maskIdentifier(value: string): string {
   const text = value.trim();
   if (!text) return value;
-  if (text.includes('@')) return maskEmail(text);
-  if (text.length <= 4) return MASK;
-  const visible = text.length > 10 ? 2 : 1;
-  return `${text.slice(0, visible)}${MASK}${text.slice(-visible)}`;
+  const at = text.lastIndexOf('@');
+  if (at > 0 && at < text.length - 1) return maskEmail(text);
+  return maskOpaqueIdentifier(value);
 }
 
 const identityVariants = (identity: string) => {
