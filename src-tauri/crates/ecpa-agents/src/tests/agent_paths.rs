@@ -424,6 +424,14 @@ fn claude_desktop_detection_covers_squirrel_msix_data_dir_and_flatpak() {
     assert_eq!(detected, newer_exe);
     assert_eq!(extract_windows_squirrel_claude_version(&detected).as_deref(), Some("1.10.0"));
 
+    // Non-ASCII parent directories and model names must not panic on UTF-8 boundaries.
+    let cjk_exe = home.write("工具/Claude.exe", b"");
+    assert_eq!(extract_windows_squirrel_claude_version(&cjk_exe), None);
+    assert_eq!(strip_claude_code_context_suffix("测试"), "测试");
+    assert_eq!(strip_claude_code_context_suffix("模型ab"), "模型ab");
+    assert_eq!(strip_claude_code_context_suffix("测试[1m]"), "测试");
+    assert_eq!(strip_claude_code_context_suffix("测试[1M][1m]"), "测试");
+
     // MSIX package data and platform data-dir inference (macOS ignores leftover data dir).
     let msix_local = home.join("msix-local");
     home.mkdir("msix-local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
