@@ -155,9 +155,6 @@ pub(crate) fn extended_config_view(document: &serde_norway::Value) -> Result<Jso
             }
             set(&mut config, &legacy, None)?;
         }
-        if at(&config, &native).is_none() {
-            set(&mut config, &native, Some(Json::Bool(true)))?;
-        }
     }
     for (native, legacy) in PATHS {
         let (native, legacy) = (parts(native), parts(legacy));
@@ -165,6 +162,12 @@ pub(crate) fn extended_config_view(document: &serde_norway::Value) -> Result<Jso
             let value = at(&config, &native).map_or_else(|| old.clone(), |new| with_fallback(new, &old));
             set(&mut config, &legacy, None)?;
             set(&mut config, &native, Some(value))?;
+        }
+    }
+    for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
+        let native = parts(&format!("client/codex/{field}"));
+        if at(&config, &native).is_none() {
+            set(&mut config, &native, Some(Json::Bool(true)))?;
         }
     }
     if original.get("api-keys").is_some_and(Json::is_array) {

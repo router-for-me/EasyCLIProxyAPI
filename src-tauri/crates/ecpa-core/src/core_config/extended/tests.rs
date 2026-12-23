@@ -67,6 +67,16 @@ fn codex_compatibility_switches_default_on_only_when_missing() {
     let view = view_of("config-version: 8\nclient: {codex: {enable-apply-patch: false}}\n");
     assert_eq!(view["client"]["codex"]["enable-apply-patch"], false);
     assert_eq!(view["client"]["codex"]["optimize-multi-agent-v2"], true);
+
+    let legacy_view = view_of("codex:\n  enable-apply-patch: false\n  optimize-multi-agent-v2: false\n");
+    assert_eq!(legacy_view["client"]["codex"]["enable-apply-patch"], false);
+    assert_eq!(legacy_view["client"]["codex"]["optimize-multi-agent-v2"], false);
+
+    let legacy_base = "port: 8317\n";
+    let (rendered, result) = patch_ok(legacy_base, "client/codex/enable-apply-patch", json!(false));
+    assert_eq!(parse_yaml(&rendered)["codex"]["enable-apply-patch"], false);
+    assert_eq!(result.config["client"]["codex"]["enable-apply-patch"], false);
+    assert_eq!(result.config["client"]["codex"]["optimize-multi-agent-v2"], true);
 }
 
 #[test]
