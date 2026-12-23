@@ -873,6 +873,20 @@ fn runtime_api_key_patch_replaces_indentationless_core_sequence() {
 }
 
 #[test]
+fn runtime_api_key_patch_replaces_entire_block_across_blank_and_comment_lines() {
+    let input = "host: 127.0.0.1\napi-keys:\n  - \"sk-old-1\"\n\n# kept comment inside block\n  - \"sk-old-2\"\n\n# Next section\nport: 8317\n";
+    let rotated = patch_core_api_keys_yaml(input, &["sk-new".into()]).unwrap();
+    assert_eq!(parse_settings(&rotated).api_keys, vec!["sk-new"]);
+    assert!(!rotated.contains("sk-old-2"), "revoked key must not remain: {rotated}");
+    assert!(rotated.contains("# Next section\nport: 8317"));
+
+    let cleared = patch_core_api_keys_yaml(input, &[]).unwrap();
+    assert!(parse_settings(&cleared).api_keys.is_empty());
+    assert!(!cleared.contains("sk-old-2"), "revoked key must not remain after clearing: {cleared}");
+    assert!(cleared.contains("# Next section\nport: 8317"));
+}
+
+#[test]
 fn yaml_edit_runtime_patch_migrates_legacy_api_key_entries() {
     let rendered = patch_core_api_keys_yaml("auth:\n  providers:\n    config-api-key:\n      api-key-entries:\n        - api-key: first-key\n        - key: second-key\nplugins:\n  enabled: false\n", &["migrated-key".into()]).unwrap();
     let parsed = parse_yaml(&rendered);

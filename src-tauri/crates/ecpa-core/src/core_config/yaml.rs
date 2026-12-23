@@ -1297,6 +1297,9 @@ pub fn replace_top_level_yaml_block(content: &str, key: &str, block: &str) -> St
         if val.is_empty() || val.starts_with('#') {
             for r in lines.iter().copied().skip(idx + 1) {
                 let next = yaml_line_content(content, r);
+                if next.trim().is_empty() || next.starts_with('#') {
+                    continue;
+                }
                 if next.chars().next().is_some_and(char::is_whitespace) || is_indentationless_yaml_sequence_item(next) {
                     replace_end = r.1;
                 } else {
