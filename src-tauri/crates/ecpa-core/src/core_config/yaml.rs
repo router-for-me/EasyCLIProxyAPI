@@ -1183,6 +1183,13 @@ fn lift_legacy_core_config_fields(document: &mut Value, legacy: &Mapping, templa
     for (legacy_path, v8_path) in legacy_extended_config_paths() {
         copy(document, &legacy_path, &v8_path)?;
     }
+    // Migration overwrites fallbacks, so apply explicit aliases from lowest to highest priority.
+    for (native, alias) in extended::CODEX_PROVIDER_ALIASES.iter().rev() {
+        let path: Vec<_> = alias.split('/').collect();
+        if nested_yaml_value(legacy, &path).is_some() {
+            copy(document, &path, &native.split('/').collect::<Vec<_>>())?;
+        }
+    }
     Ok(())
 }
 
