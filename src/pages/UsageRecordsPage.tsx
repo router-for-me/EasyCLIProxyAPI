@@ -131,18 +131,19 @@ export function UsageRecordsPage() {
     };
   }, [apiKeyHash, customEnd, customStart, model, range, result, source]);
 
-  const filterScopeKey = useMemo(() => usageViewScopeKey({
-    tab: 'overview', range, customStart, customEnd, model: '', provider: '', source: '', apiKeyHash: '', result: 'all', page: 1, pageSize: 1,
-  }), [customEnd, customStart, range]);
+  // Keep invalidation pending across superseded requests until the latest load succeeds.
+  const [optionsRevision, setOptionsRevision] = useState(0);
+  const invalidateOptions = () => setOptionsRevision((revision) => revision + 1);
+  const filterScopeKey = JSON.stringify([range, customStart, customEnd, optionsRevision]);
 
-  const executeLoadData = useCallback(async (quiet = false) => {
+  const executeLoadData = useCallback(async (quiet: boolean) => {
     const requestId = ++requestIdRef.current;
     const { timeQuery, query } = buildQueries();
     if (!quiet) setLoading(true);
     try {
       const statusReq = getUsageCollectorStatus();
       const filtersChanged = loadedFilterScopeKeyRef.current !== filterScopeKey;
-      const refreshOptions = filtersChanged || !quiet || Date.now() - optionsLoadedAtRef.current >= 30_000;
+      const refreshOptions = filtersChanged || Date.now() - optionsLoadedAtRef.current >= 30_000;
       const optionsReq = refreshOptions ? getUsageAnalysis({ query: timeQuery }) : Promise.resolve(null);
       const speedMode = getSpeedMode();
       const needOverview = activeTab === 'overview' || activeTab === 'live-routing' || activeTab === 'analysis';
@@ -170,7 +171,7 @@ export function UsageRecordsPage() {
 
   const loadData = useCallback((quiet = false, immediate = !quiet) => {
     if (!quiet) { setLoading(true); return schedulerRef.current!.runForeground(() => executeLoadData(false)); }
-    return schedulerRef.current!.schedule(() => executeLoadData(quiet), immediate);
+    return schedulerRef.current!.schedule(() => executeLoadData(true), immediate);
   }, [executeLoadData]);
 
   useEffect(() => () => { ++requestIdRef.current; schedulerRef.current?.cancelPending(); }, [loadData]);
@@ -215,7 +216,7 @@ export function UsageRecordsPage() {
     <section className="panel surface-bare usage-filter-panel">
       <div className="usage-filter-row">
         <div className="usage-filter-group">
-          {filterMenus.map((menu) => <div className="usage-filter-item" key={menu.ariaLabel}><SelectMenu value={menu.value} ariaLabel={menu.ariaLabel} onChange={menu.onChange} options={menu.options} /></div>)}
+          {filterMenus.map((menu) => <div className="usage-filter-item" key={menu.ariaLabel}><SelectMenu inheritDocumentTheme className="usage-filter-select" value={menu.value} ariaLabel={menu.ariaLabel} onChange={menu.onChange} options={menu.options} /></div>)}
         </div>
       </div>
       {range === 'custom' ? (
@@ -242,7 +243,7 @@ export function UsageRecordsPage() {
               <strong>{status?.state === 'collecting' ? t('usage.collector.collecting') : status?.state === 'disabled' ? t('remote.usageDisabled') : status?.state === 'error' ? t('usage.collector.error') : t('usage.collector.waiting')}</strong>
               <span>{t('usage.longTermRecords', { count: compactNumber(status?.totalRecords ?? 0) })}</span>
             </div>
-            <button type="button" className="icon-button quiet usage-refresh-btn" onClick={() => void loadData(false)} disabled={loading} title={t('usage.refresh')} aria-label={t('usage.refresh')}>
+            <button type="button" className="icon-button quiet usage-refresh-btn" onClick={invalidateOptions} disabled={loading} title={t('usage.refresh')} aria-label={t('usage.refresh')}>
               <RefreshCw size={15} className={loading ? 'spin' : ''} />
             </button>
           </>
@@ -268,13 +269,13 @@ export function UsageRecordsPage() {
             onPage={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
         ) : null}
         {activeTab === 'pricing' && pricing ? <UsagePricingView pricing={pricing} query={currentQuery} scopeKey={pricingScopeKey} onChanged={() => loadData(true)} /> : null}
-        {activeTab === 'data-management' ? <UsageDataManagementView /> : null}
+        {activeTab === 'data-management' ? <UsageDataManagementView onRecordsDeleted={invalidateOptions} /> : null}
       </div>
     </section>
   );
 }
 
-function UsageDataManagementView() {
+function UsageDataManagementView({ onRecordsDeleted }: { onRecordsDeleted: () => void }) {
   const { askConfirmation, confirmationDialog } = useConfirmation();
   const { t, locale } = useI18n();
   const [busyOp, setBusyOp] = useState<'save' | 'shrink' | 'repair' | null>(null);
@@ -307,6 +308,7 @@ function UsageDataManagementView() {
     if (!/^\d+$/.test(n) || !Number.isSafeInteger(maxDatabaseSizeMb)) { setError(t('usage.dataManagement.storageInvalid')); return; }
     await runOp('save', async () => {
       const next = await saveUsageStorageSettings({ maxDatabaseSizeMb });
+      if (next.deletedRecords > 0) onRecordsDeleted();
       setStorage(next); setLimitDraft(String(next.maxDatabaseSizeMb));
       setStorageNotice(t(next.deletedRecords > 0 ? 'usage.dataManagement.storageSavedWithCleanup' : 'usage.dataManagement.storageSaved', { deleted: fmtInt(next.deletedRecords) }));
     });
@@ -319,6 +321,7 @@ function UsageDataManagementView() {
     if (!await askConfirmation({ title: t('usage.dataManagement.shrinkConfirmTitle'), message: t('usage.dataManagement.shrinkConfirm', { size: targetDatabaseSizeMb }) })) return;
     await runOp('shrink', async () => {
       const next = await shrinkUsageDatabase({ targetDatabaseSizeMb });
+      if (next.deletedRecords > 0) onRecordsDeleted();
       setStorage(next);
       setStorageNotice(t(next.deletedRecords > 0 ? 'usage.dataManagement.shrinkSuccess' : 'usage.dataManagement.shrinkNoCleanup', { deleted: fmtInt(next.deletedRecords), size: formatStorageBytes(next.databaseSizeBytes) }));
     });
@@ -327,7 +330,12 @@ function UsageDataManagementView() {
   const repair = async () => {
     if (!await askConfirmation({ title: t('usage.dataManagement.title'), message: t('usage.dataManagement.confirm') })) return;
     setResult(null);
-    await runOp('repair', async () => { setResult(await repairUsageCacheRecords()); setStorage(await getUsageStorageSettings()); }, false);
+    await runOp('repair', async () => {
+      const next = await repairUsageCacheRecords();
+      if (next.deleted > 0) onRecordsDeleted();
+      setResult(next);
+      setStorage(await getUsageStorageSettings());
+    }, false);
   };
 
   const busyAny = busyOp !== null;

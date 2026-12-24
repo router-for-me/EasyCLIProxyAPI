@@ -31,6 +31,9 @@
   padding: 4px 8px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-primary);
   text-align: left; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
 }
+.select-menu-dropdown[data-measuring] .select-menu-option {
+  width: max-content; max-width: none; grid-template-columns: max-content 16px;
+}
 .select-menu-option:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: -2px; }
 .select-menu-option span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-meta); }
 .select-menu-option:hover, .select-menu-option.active { background: var(--bg-secondary); }

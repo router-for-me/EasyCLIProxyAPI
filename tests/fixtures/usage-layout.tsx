@@ -78,6 +78,10 @@ const records = Array.from({ length: 400 }, (_, index) => ({
 const category = (key: string, label = key) => ({ key, label, requests: 200, failures: 25, tokens: 24_000 });
 const usageKeyFixture = {
   apiKeys: [category('test-key', 'Test key')],
+  optionRequests: 0,
+  pauseNextOptions: false,
+  releaseOptions: null as (() => void) | null,
+  deletedRecords: 0,
   lastEventKey: '',
   lastEventUpstream: '',
 };
@@ -89,12 +93,27 @@ mockIPC(async (cmd, args) => {
   if (cmd === 'get_usage_collector_status') {
     return { state: 'collecting', message: '', lastCollectedAt: now.toISOString(), totalRecords: 54 };
   }
+  if (cmd === 'get_usage_storage_settings' || cmd === 'save_usage_storage_settings' || cmd === 'shrink_usage_database' || cmd === 'repair_usage_cache_records') {
+    const deleted = cmd === 'get_usage_storage_settings' ? 0 : usageKeyFixture.deletedRecords;
+    if (deleted) usageKeyFixture.apiKeys = usageKeyFixture.apiKeys.filter(item => item.key !== 'obsolete');
+    if (cmd === 'repair_usage_cache_records') return { scanned: records.length, repaired: 0, deleted, backupPath: null };
+    return { maxDatabaseSizeMb: 0, databaseSizeBytes: 1024, totalRecords: records.length - deleted, deletedRecords: deleted };
+  }
   if (cmd === 'get_usage_analysis') {
+    const apiKeys = structuredClone(usageKeyFixture.apiKeys);
+    if (!(args?.query as { api_key_hash?: string })?.api_key_hash) {
+      usageKeyFixture.optionRequests++;
+      if (usageKeyFixture.pauseNextOptions) {
+        usageKeyFixture.pauseNextOptions = false;
+        await new Promise<void>(resolve => { usageKeyFixture.releaseOptions = resolve; });
+        usageKeyFixture.releaseOptions = null;
+      }
+    }
     return {
       models: [category('test-model'), category('secondary-model')],
       providers: [category('test-provider')],
       sources: [category('test-source', 'first@example.com'), category('secondary-source', 'second@example.com')],
-      apiKeys: usageKeyFixture.apiKeys,
+      apiKeys,
       upstreams: [
         { ...category('auth:auth-primary', 'first@example.com'), provider: 'codex' },
         { ...category('auth:auth-secondary', 'second@example.com'), provider: 'claude' },

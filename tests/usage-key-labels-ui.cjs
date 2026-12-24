@@ -11,8 +11,13 @@ const base = process.env.USAGE_TEST_URL || 'http://127.0.0.1:1427';
     for (const tab of ['events', 'overview', 'analysis']) {
       await page.goto(`${base}/tests/fixtures/usage-layout.html?tab=${tab}&locale=en`);
       const keyButton = page.locator('.usage-filter-item').nth(3).locator('.select-menu-trigger');
+      await page.locator('.usage-refresh-btn:not(:disabled)').waitFor();
+      const initialRequests = await page.evaluate(() => window.usageKeyFixture.optionRequests);
       await keyButton.click();
+      assert.equal(await page.locator('.select-menu-dropdown').evaluate(el => getComputedStyle(el).animationName), 'none');
       await page.getByRole('option', { name: 'Test key', exact: true }).click();
+      await page.locator('.usage-refresh-btn:not(:disabled)').waitFor();
+      assert.equal(await page.evaluate(() => window.usageKeyFixture.optionRequests), initialRequests, 'selecting a key reuses current filter options');
       await page.evaluate(() => {
         window.usageKeyFixture.apiKeys[0].label = 'Renamed key';
         window.usageKeyFixture.apiKeys.push({

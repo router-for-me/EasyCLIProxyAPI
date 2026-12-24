@@ -85,9 +85,9 @@ const settlePaint = locator => locator.evaluate(async element => {
     await assertMenuTheme('dark', 'graphite-dark');
     await page.evaluate(async () => (await import('/src/theme.ts')).setSystemTheme('sakura-light'));
     await assertMenuTheme('light', 'sakura-light');
-    await page.waitForFunction(() => document.querySelector('.select-menu-theme-scope').style.getPropertyValue('--theme-primary-button-text') !== '');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.select-menu-theme-scope')).getPropertyValue('--theme-primary-button-text') !== '');
     await assertMenuTheme('dark', 'graphite-dark');
-    await page.waitForFunction(() => document.querySelector('.select-menu-theme-scope').style.getPropertyValue('--theme-primary-button-text') === '');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.select-menu-theme-scope')).getPropertyValue('--theme-primary-button-text') === '');
     await page.keyboard.press('Escape');
 
     await openNav(page, '快捷配置');

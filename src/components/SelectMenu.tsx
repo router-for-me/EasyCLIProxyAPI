@@ -9,16 +9,18 @@ export type SelectMenuOption = { value: string; label: string; group?: string; d
 type MenuLayout = { top: number; left: number; width: number; height: number };
 
 const measureMenu = (menu: HTMLDivElement) => {
+  if (menu.hasAttribute('data-measuring')) {
+    const rect = menu.getBoundingClientRect();
+    return { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
+  }
   const list = menu.querySelector<HTMLDivElement>('.select-menu-list');
   const [scrollTop, scrollLeft] = [list?.scrollTop ?? 0, list?.scrollLeft ?? 0];
   const menuStyle = menu.getAttribute('style');
-  const optionButtons = [...menu.querySelectorAll<HTMLButtonElement>('.select-menu-option')];
-  const optionStyles = optionButtons.map((o) => o.getAttribute('style'));
+  menu.setAttribute('data-measuring', '');
   Object.assign(menu.style, { width: 'max-content', maxWidth: 'none', height: 'auto', maxHeight: 'none', visibility: 'hidden' });
-  optionButtons.forEach((o) => Object.assign(o.style, { width: 'max-content', maxWidth: 'none', gridTemplateColumns: 'max-content 16px' }));
   const rect = menu.getBoundingClientRect();
   if (menuStyle === null) menu.removeAttribute('style'); else menu.setAttribute('style', menuStyle);
-  optionButtons.forEach((o, i) => { const s = optionStyles[i]; if (s === null) o.removeAttribute('style'); else o.setAttribute('style', s); });
+  menu.removeAttribute('data-measuring');
   if (list) { list.scrollTop = scrollTop; list.scrollLeft = scrollLeft; }
   return { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
 };
@@ -31,7 +33,7 @@ const findEnabledIndex = (options: readonly SelectMenuOption[], reverse = false)
 
 export function SelectMenu({
   value, options, onChange, id, ariaLabel, ariaLabelledBy, ariaDescribedBy, ariaInvalid,
-  disabled = false, className, placeholder, emptyText, maxDropdownHeight = 280,
+  disabled = false, inheritDocumentTheme = false, className, placeholder, emptyText, maxDropdownHeight = 280,
 }: {
   value: string;
   options: readonly SelectMenuOption[];
@@ -42,6 +44,8 @@ export function SelectMenu({
   ariaDescribedBy?: string;
   ariaInvalid?: AriaAttributes['aria-invalid'];
   disabled?: boolean;
+  /** Use the portal's inherited theme when the trigger has no scoped theme overrides. */
+  inheritDocumentTheme?: boolean;
   className?: string;
   placeholder?: string;
   emptyText?: string;
@@ -66,10 +70,17 @@ export function SelectMenu({
   const syncThemeTokens = useCallback(() => {
     const [root, themeScope] = [rootRef.current, themeScopeRef.current];
     if (!root || !themeScope) return;
-    themeScope.style.cssText = '';
+    if (inheritDocumentTheme) {
+      if (themeScope.style.length) themeScope.removeAttribute('style');
+      return;
+    }
+    // Snapshot the live computed style before any portal writes to avoid repeated style recalculation.
     const style = getComputedStyle(root);
-    for (const name of style) if (name.startsWith('--')) themeScope.style.setProperty(name, style.getPropertyValue(name));
-  }, []);
+    const tokens: [string, string][] = [];
+    for (const name of style) if (name.startsWith('--')) tokens.push([name, style.getPropertyValue(name)]);
+    themeScope.style.cssText = '';
+    for (const [name, value] of tokens) themeScope.style.setProperty(name, value);
+  }, [inheritDocumentTheme]);
 
   const updateLayout = useCallback((remeasure = true) => {
     const root = rootRef.current;
@@ -214,7 +225,8 @@ export function SelectMenu({
       {open ? createPortal(
         <div className="select-menu-theme-scope" ref={themeScopeRef}>
           <div ref={menuRef} className={`select-menu-dropdown${className ? ` ${className}-dropdown` : ''}`} data-theme-surface="overlay"
-            style={layout ? { top: layout.top, left: layout.left, width: layout.width, height: layout.height } : { top: 0, left: 0, width: 0, height: 0, visibility: 'hidden' }}>
+            data-measuring={layout ? undefined : ''}
+            style={layout ? { top: layout.top, left: layout.left, width: layout.width, height: layout.height } : { top: 0, left: 0, maxWidth: 'none', visibility: 'hidden' }}>
             <div className="select-menu-list" id={listboxId} role="listbox" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}>
               {!options.length ? (
                 <div className="select-menu-no-options" role="presentation">{resolvedEmptyText}</div>

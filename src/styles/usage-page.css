@@ -26,6 +26,7 @@
 .usage-filter-panel { display: grid; gap: 8px; padding: 10px 12px; }
 .usage-filter-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .usage-filter-group { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; flex: 1; }
+.select-menu-dropdown.usage-filter-select-dropdown { animation: none; }
 .usage-filter-item { gap: 4px; min-width: 0; flex: 1 1 0; }
 .usage-filter-item select, .usage-filter-item input {
   min-width: 0; height: 34px; padding: 0 9px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md);
