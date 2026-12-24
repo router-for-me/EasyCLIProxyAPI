@@ -67,6 +67,16 @@ fn codex_compatibility_switches_default_on_only_when_missing() {
     let view = view_of("config-version: 8\nclient: {codex: {enable-apply-patch: false}}\n");
     assert_eq!(view["client"]["codex"]["enable-apply-patch"], false);
     assert_eq!(view["client"]["codex"]["optimize-multi-agent-v2"], true);
+
+    let legacy_view = view_of("codex:\n  enable-apply-patch: false\n  optimize-multi-agent-v2: false\n");
+    assert_eq!(legacy_view["client"]["codex"]["enable-apply-patch"], false);
+    assert_eq!(legacy_view["client"]["codex"]["optimize-multi-agent-v2"], false);
+
+    let legacy_base = "port: 8317\n";
+    let (rendered, result) = patch_ok(legacy_base, "client/codex/enable-apply-patch", json!(false));
+    assert_eq!(parse_yaml(&rendered)["codex"]["enable-apply-patch"], false);
+    assert_eq!(result.config["client"]["codex"]["enable-apply-patch"], false);
+    assert_eq!(result.config["client"]["codex"]["optimize-multi-agent-v2"], true);
 }
 
 #[test]
@@ -287,4 +297,40 @@ fn extended_restart_hint_distinguishes_live_updates_from_startup_settings() {
     }
     let unchanged = "config-version: 8\nmanagement: {allow-remote: false}\n";
     assert!(!patch_ok(unchanged, "management/allow-remote", json!(false)).1.restart_required);
+}
+
+#[test]
+fn codex_switches_follow_alias_priority_in_view_and_startup_migration() {
+    let template = "config-version: 8\nclient: {codex: {enable-apply-patch: true, optimize-multi-agent-v2: true}}\n";
+    for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
+        for (sections, expected) in [
+            ("providers: {codex: {FIELD: false}}", false),
+            ("providers: {codex: {FIELD: true}}\ncodex: {FIELD: false}", true),
+            ("providers: {codex: {FIELD: false}}\ncodex: {FIELD: true}", false),
+            ("oauth: {providers: {codex: {FIELD: false}}}\nproviders: {codex: {FIELD: true}}\ncodex: {FIELD: true}", false),
+            ("client: {codex: {FIELD: true}}\noauth: {providers: {codex: {FIELD: false}}}\nproviders: {codex: {FIELD: false}}", true),
+        ] {
+            let content = sections.replace("FIELD", field);
+            assert_eq!(view_of(&content)["client"]["codex"][field], expected, "{content}");
+            let migrated = migrate_legacy_core_config_to_v8(template, &content).unwrap();
+            assert_eq!(parse_yaml(&migrated)["client"]["codex"][field], expected, "{content}");
+        }
+    }
+}
+
+#[test]
+fn codex_switch_edits_remove_stale_aliases_and_preserve_siblings() {
+    for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
+        for version in ["", "config-version: 8\n"] {
+            let content = format!("{version}providers:\n  codex:\n    {field}: true\n    response-steering: true\ncodex:\n  {field}: false\n");
+            let path = format!("client/codex/{field}");
+            let (saved, _) = patch_ok(&content, &path, json!(false));
+            let doc = parse_yaml(&saved);
+            assert!(doc["providers"]["codex"].get(field).is_none());
+            assert_eq!(doc["providers"]["codex"]["response-steering"], true);
+            assert_eq!(view_of(&saved)["client"]["codex"][field], false);
+            let (enabled, _) = patch_ok(&saved, &path, json!(true));
+            assert_eq!(view_of(&enabled)["client"]["codex"][field], true);
+        }
+    }
 }
