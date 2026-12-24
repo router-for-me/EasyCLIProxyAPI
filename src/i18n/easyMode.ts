@@ -38,7 +38,7 @@ const messages = {
   "easyMode.api.platformName.claude": ["Anthropic 格式", "Anthropic Format", "Anthropic 形式", undefined, "Formato Anthropic"],
   "easyMode.api.platformName.codex": ["Codex API", "Codex API", "Codex API", undefined, "API do Codex"],
   "easyMode.api.platformName.gemini": ["Gemini 格式", "Gemini Format", "Gemini 形式", undefined, "Formato Gemini"],
-  "easyMode.api.platformName.deepseek": ["DeepSeek", "DeepSeek", "DeepSeek"],
+  "easyMode.api.platformName.deepseek": ["DeepSeek", "DeepSeek", "DeepSeek", undefined, "DeepSeek"],
   "easyMode.api.namePlaceholder": ["例如：主力 DeepSeek V3、中转 API", "e.g., Primary DeepSeek V3, Relay API", "例: メイン DeepSeek V3、中継 API", undefined, "Ex.: DeepSeek V3 principal, API intermediária"],
   "easyMode.api.saveAndConnect": ["保存并接入", "Save & Connect", "保存して接続", undefined, "Salvar e conectar"],
   "easyMode.api.baseUrlRequired": ["请先填写 API Base URL", "Please enter the API Base URL first", "まず API Base URL を入力してください", undefined, "Primeiro, informe a API Base URL"],

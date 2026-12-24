@@ -10,12 +10,12 @@ const messages = {
   "home.catalog.unsupported": ["当前内核不支持刷新模型目录，请在版本管理中更新内核。", "This core does not support model catalog refresh. Update the core in Version Management.", "このコアはモデルカタログの更新に対応していません。バージョン管理でコアを更新してください。", undefined, "Este núcleo não permite atualizar os catálogos de modelos. Atualize-o em Gerenciamento de versões."],
   "home.catalog.invalidResponse": ["内核未返回有效的模型目录刷新结果。", "The core returned an invalid model catalog refresh response.", "コアから有効なモデルカタログ更新結果が返されませんでした。", undefined, "O núcleo retornou uma resposta inválida ao atualizar o catálogo de modelos."],
   "home.catalog.codexSyncFailed": ["内核模型目录已刷新，但 Codex 模型目录同步失败：{error}", "Core model catalogs refreshed, but the Codex model catalog could not be synchronized: {error}", "コアのモデルカタログは更新されましたが、Codex のモデルカタログを同期できませんでした：{error}", undefined, "Os catálogos do núcleo foram atualizados, mas não foi possível sincronizar o catálogo do Codex: {error}"],
-  "home.runtime.externalTitle": ["外部 CPA 连接", "External CPA connection", "外部 CPA 接続", undefined, "Conexão com CPA externo"],
-  "home.runtime.checkConnection": ["检查连接", "Check connection", "接続を確認", undefined, "Verificar conexão"],
-  "home.runtime.connectionStatus": ["连接状态", "Connection status", "接続状態", undefined, "Status da conexão"],
-  "home.runtime.connectionFailed": ["管理 API 连接失败", "Management API connection failed", "管理 API への接続に失敗しました", undefined, "Falha na conexão com a API de gerenciamento"],
-  "home.runtime.externalHint": ["请在运行该 CPA 的主机上启动、停止或重启内核。", "Start, stop or restart this CPA on the host where it runs.", "起動、停止、再起動は、この CPA を実行しているホストで行ってください。", undefined, "Inicie, pare ou reinicie este CPA no computador em que ele roda."],
-  "home.runtime.checkEndpointHint": ["请检查该实例的服务地址、内核管理密钥和网络连接。", "Check the server URL, core management key and network connection for this instance.", "このインスタンスのサーバー URL、コア管理キー、ネットワーク接続を確認してください。", undefined, "Verifique o endereço do servidor, a chave de gerenciamento do núcleo e a conexão de rede desta instância."],
+  "home.runtime.externalTitle": ["外部 CPA 连接", "External CPA connection", "外部 CPA 接続", "Подключение к внешнему CPA", "Conexão com CPA externo"],
+  "home.runtime.checkConnection": ["检查连接", "Check connection", "接続を確認", "Проверить подключение", "Verificar conexão"],
+  "home.runtime.connectionStatus": ["连接状态", "Connection status", "接続状態", "Состояние подключения", "Status da conexão"],
+  "home.runtime.connectionFailed": ["管理 API 连接失败", "Management API connection failed", "管理 API への接続に失敗しました", "Не удалось подключиться к API управления", "Falha na conexão com a API de gerenciamento"],
+  "home.runtime.externalHint": ["请在运行该 CPA 的主机上启动、停止或重启内核。", "Start, stop or restart this CPA on the host where it runs.", "起動、停止、再起動は、この CPA を実行しているホストで行ってください。", "Запускайте, останавливайте и перезапускайте ядро на хосте, где работает этот экземпляр CPA.", "Inicie, pare ou reinicie este CPA no computador em que ele roda."],
+  "home.runtime.checkEndpointHint": ["请检查该实例的服务地址、内核管理密钥和网络连接。", "Check the server URL, core management key and network connection for this instance.", "このインスタンスのサーバー URL、コア管理キー、ネットワーク接続を確認してください。", "Проверьте URL сервера, ключ управления ядром и сетевое подключение этого экземпляра.", "Verifique o endereço do servidor, a chave de gerenciamento do núcleo e a conexão de rede desta instância."],
   "home.runtime.notInstalled": ["请先在版本管理中安装内核", "Install a core in Version Management", "バージョン管理からコアをインストール", undefined, "Instale um núcleo em Gerenciamento de versões"],
   "home.runtime.listenAddress": ["监听地址", "Listen address", "待受アドレス", undefined, "Endereço de escuta"],
   "home.runtime.checking": ["正在检测内核状态…", "Checking the core status…", "コアの状態を確認しています…", undefined, "Verificando o status do núcleo…"],
@@ -52,7 +52,7 @@ const messages = {
   "home.health.empty": ["暂无可用模型，请先添加 API 接入或 OAuth 凭证", "No models available. Add an API provider or OAuth credential first.", "モデルがありません。API 接続または OAuth 認証情報を追加してください。", undefined, "Nenhum modelo disponível. Adicione um provedor de API ou uma credencial OAuth primeiro."],
   "home.health.loadError": ["模型列表加载失败：{error}", "Could not load models: {error}", "モデルを取得できませんでした：{error}", undefined, "Não foi possível carregar os modelos: {error}"],
   "home.health.model": ["模型", "Model", "モデル", undefined, "Modelo"],
-  "home.health.status": ["状态", "Status", "状態"],
+  "home.health.status": ["状态", "Status", "状態", undefined, "Status"],
   "home.health.latency": ["首 Token / 响应", "First token / response", "最初の Token / 応答", undefined, "Primeiro token / resposta"],
   "home.health.checkedAt": ["最近检测", "Last checked", "最終確認", undefined, "Última verificação"],
   "home.health.checkOne": ["检测 {model}", "Check {model}", "{model} を確認", undefined, "Verificar {model}"],
@@ -68,4 +68,5 @@ const unpacked = unpackLocaleTable(messages);
 export const homeZhCN = unpacked.zhCN;
 export const homeEn = unpacked.en;
 export const homeJa = unpacked.ja;
+export const homeRu = unpacked.ru;
 export const homePtBR = unpacked.ptBR;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { languageOptions, normalizeLocale, supportedLocales, translate } from '../src/i18n';
-import { en, ja, ptBR, ru, zhCN, zhTW, type MessageKey } from '../src/i18n/resources';
+import { en, ja, ptBR, ru, tr, zhCN, zhTW, type MessageKey } from '../src/i18n/resources';
 import { jaOverrides } from '../src/i18n/ja';
 import { mcpSkillsText } from '../src/i18n/mcpSkills';
 import { pluginConfigText } from '../src/i18n/pluginConfig';
@@ -186,22 +186,15 @@ describe('i18n', () => {
     ]);
   });
 
-  it('requires complete dictionaries without a Japanese-to-English fallback', () => {
-    expect(Object.keys(en).sort()).toEqual(Object.keys(zhCN).sort());
-    expect(Object.keys(zhTW).sort()).toEqual(Object.keys(zhCN).sort());
-    expect(Object.keys(ja).sort()).toEqual(Object.keys(zhCN).sort());
-    expect(Object.keys(jaOverrides).sort()).toEqual(Object.keys(zhCN).sort());
+  it('provides every message key directly in each locale', () => {
+    const keys = Object.keys(zhCN).sort();
+    for (const [locale, messages] of Object.entries({ en, ja, ru, ptBR, tr, zhTW })) {
+      expect(Object.keys(messages).sort(), locale).toEqual(keys);
+    }
     expect(ja).toBe(jaOverrides);
   });
 
-  it('keeps PT-BR optional: known keys only, matching variables, English fallback', () => {
-    const variables = (message: string) =>
-      [...message.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
-    expect(Object.keys(ptBR).filter((key) => !(key in zhCN))).toEqual([]);
-    for (const key of Object.keys(ptBR) as MessageKey[]) {
-      expect(ptBR[key].trim(), key).not.toBe('');
-      expect(variables(ptBR[key]), key).toEqual(variables(zhCN[key]));
-    }
+  it('falls back to English if a PT-BR message is unavailable', () => {
     const missingKey = 'app.nav.plugins' as MessageKey;
     const translated = ptBR[missingKey];
     delete (ptBR as Record<string, string>)[missingKey];
@@ -216,6 +209,12 @@ describe('i18n', () => {
     // Brand and technical names, units, configuration examples and text shared by both languages.
     const intentionallyIdentical = new Set<MessageKey>([
       'acp.provider',
+      'ui.liveRouting.unitS',
+      'ui.liveRouting.unitH',
+      'ui.credQuota.metricTokens',
+      'ranking.boards.usage_metric',
+      'ranking.table.tokens',
+      'ranking.schedule.duration_minutes',
       'routing.unlimited',
       'routing.oauth',
       'routing.familyDetail',
@@ -286,12 +285,11 @@ describe('i18n', () => {
   });
 
   it('preserves interpolation variables and nonempty messages in every locale', () => {
-    const variables = (message: string) => [...new Set(
-      [...message.matchAll(/\{(\w+)\}/g)].map((match) => match[1]),
-    )].sort();
-    for (const [locale, messages] of Object.entries({ en, ru, ja, zhTW })) {
+    const variables = (message: string) =>
+      [...message.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
+    for (const [locale, messages] of Object.entries({ en, ja, ru, ptBR, tr, zhTW })) {
       const mismatches = (Object.keys(zhCN) as MessageKey[]).filter((key) =>
-        !messages[key].trim()
+        !messages[key]?.trim()
         || JSON.stringify(variables(messages[key])) !== JSON.stringify(variables(zhCN[key])),
       );
       expect({ locale, mismatches }).toEqual({ locale, mismatches: [] });

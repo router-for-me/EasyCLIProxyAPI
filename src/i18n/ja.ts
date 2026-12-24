@@ -1,3 +1,5 @@
+import { remoteCpaJa } from './remoteCpa';
+import { acpJa } from './acp';
 import { routingJa } from './locales/routing';
 import type { MessageKey } from './locales/zh-CN';
 import { easyModeJa } from './easyMode';
@@ -12,6 +14,8 @@ import { rankingJa } from './ranking';
 import { coreJa } from './locales/coreMessages';
 
 export const jaOverrides: Record<MessageKey, string> = {
+  ...acpJa,
+  ...remoteCpaJa,
   ...autoUpdateJa,
   ...agentSystemPromptsJa,
   ...accountSwitchJa,

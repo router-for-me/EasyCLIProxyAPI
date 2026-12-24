@@ -3053,7 +3053,7 @@ export const tr: Record<MessageKey, string> = {
   "agents.provider.hint": "İstekler hala CPA kullanır; kapalı olduğunda, sağlayıcı cpa-gui'dir. CPA kimlik doğrulaması etkinleştirilmeden önce kontrol edilir. Tahminler hala hesabınıza ve müşterinize bağlıdır. Bekleyen değişiklikleri önce uygulayın; Oturum açma yöntemini değiştirmeden önce bunu kapatın.",
   "agents.provider.title": "{provider}'ye geç",
   "agents.provider.description": "Geçerli proxy uç noktasını ve oturum açma yöntemini koruyun. Codex'yi yeniden açın ve yeni bir konuşma ile test edin; mevcut konuşmalar hala önceki sağlayıcıya ait olabilir.",
-  "agents.provider.historyChanged": "Yerel JSONL geçmişini ve SQLite indekslerini {provider} olarak güncelleyin, böylece eski konuşmalar varsayılan Codex listesinde görünür?",
+  "agents.provider.historyChanged": "Geçerli sağlayıcı {provider}. Eski konuşmaların varsayılan Codex listesinde yeniden görünmesi için yerel JSONL geçmişinde ve SQLite dizinlerinde sağlayıcı {provider} olarak ayarlansın mı?",
   "agents.provider.historyWarning": "Codex'yi tamamen ilk önce bırakın. Eşzamanlama, diğer tüm sağlayıcılardan yerel geçmişi mevcut sağlayıcıya geri gönderir ve aktarır. Büyük geçmişler zaman alabilir. Şifrelenmiş içerik hesaplar arasında çalışmayabilir. Bittiğinde Codex'ü yeniden açın.",
   "agents.provider.syncLater": "Daha sonra Sync",
   "agents.provider.sync": "Ayrıca konuşmaları senkronize et",
