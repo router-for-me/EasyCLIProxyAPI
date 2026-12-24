@@ -74,7 +74,7 @@ const CUSTOM_THEME_IMPORT_MAX_FILES: usize = 128;
 const CUSTOM_THEME_IMPORT_MAX_ENTRIES: usize = 256;
 const CUSTOM_THEME_IMPORT_MAX_DEPTH: usize = 8;
 const BUILTIN_THEME_IDS: &[&str] = &["light", "dark", "warm-sand-light", "graphite-dark", "midnight-dark", "sakura-light", "anime-light"];
-const THEME_LABEL_LOCALES: &[&str] = &["zh-CN", "zh-TW", "ja", "en", "ru", "pt-BR"];
+const THEME_LABEL_LOCALES: &[&str] = &["zh-CN", "zh-TW", "ja", "en", "ru", "pt-BR", "tr"];
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

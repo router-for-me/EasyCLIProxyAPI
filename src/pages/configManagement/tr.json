@@ -1,0 +1,526 @@
+{
+  "config_management": {
+    "actions": {
+      "discard": "Değişiklikleri geri al",
+      "save": "Değişiklikleri kaydet"
+    },
+    "discard_confirm_message": "Kaydedilmemiş tüm değişiklikler geri alınsın ve son kaydedilen örnek yapılandırma geri yüklensin mi?",
+    "mode": {
+      "label": "Düzenleyici modu",
+      "visual": "Görsel",
+      "source": "Kaynak"
+    },
+    "reload": "Yeniden yükle",
+    "reload_confirm_message": "Yeniden yükleme, kaydedilmemiş değişikliklerinizi atacaktır. Devam etmek istiyor musunuz?",
+    "save": "Kaydet",
+    "status_loaded": "Yapılandırma yüklendi",
+    "status_dirty": "Kaydedilmemiş değişiklikler",
+    "status_dirty_short": "Kaydedilmemiş",
+    "save_success": "Yapılandırma başarıyla kaydedildi",
+    "visual_mode_unavailable": "YAML sözdizimi sabitlenene kadar görsel düzenleyici kullanılamaz",
+    "visual_mode_unavailable_detail": "Yapılandırma geçersiz YAML içerdiği için görsel düzenleyici kullanılamıyor: {{message}}",
+    "editor_placeholder": "anahtar: değer",
+    "search_placeholder": "Yapılandırmayı ara...",
+    "search_button": "Ara",
+    "search_no_results": "Sonuç yok",
+    "search_prev": "Önceki",
+    "search_next": "Sonraki",
+    "diff": {
+      "title": "Değişiklikleri gözden geçirin",
+      "confirm": "Kaydetmeyi Onayla"
+    },
+    "visual": {
+      "serverExtras": {
+        "trustedProxies": {
+          "label": "Güvenilir proxy'ler",
+          "hint": "IP adresleri veya CIDR'ler; boş, iletilen başlıklara güvenilmediği anlamına gelir. Tüm adres aralıklarına güvenmek, istemci IP sahteciliği riskini taşır. Bir arka uç yeniden başlatma gerektirir."
+        },
+        "discoveryEnabled": {
+          "label": "Keşfi etkinleştir",
+          "hint": "LAN'da mDNS / DNS-SD üzerinden yayın yapın. Varsayılan olarak kapalı; değişiklikler yeniden başlatmadan geçerlidir."
+        },
+        "discoveryServiceName": {
+          "label": "Servis adı öneki",
+          "hint": "Arka uç kısa bir kimlik ekler. Boş CPA- < ShortID> kullanır."
+        },
+        "discoveryServiceType": {
+          "label": "Servis tipi"
+        },
+        "discoverySubtypes": {
+          "label": "Protokol alt tipleri",
+          "hint": "Boş, beş varsayılan protokolü kullanır. Eksik lead_ eklenir; geçersiz girdiler göz ardı edilir."
+        },
+        "discoveryInterfacesInclude": {
+          "label": "Arayüzleri dahil et",
+          "hint": "Fiziksel LAN arayüzlerini otomatik olarak seçin. * ile biten isimleri veya önek kalıplarını kullanın."
+        },
+        "discoveryInterfacesExclude": {
+          "label": "Arayüzleri hariç tut",
+          "hint": "* ile biten isimleri veya ön ek kalıplarını kullanın. Dışlamalar, dahil edilmelere göre öncelik alır."
+        },
+        "discoveryAuthRequired": {
+          "label": "Reklam kimlik doğrulama gereksinimi",
+          "hint": "Varsayılan olarak. Sadece meta verileri yayın; gerçek API kimlik doğrulamasını değiştirmez."
+        },
+        "discoveryAdvertiseManagement": {
+          "label": "Reklam yönetimi hizmeti",
+          "hint": "Varsayılan olarak kapalı. Sadece yönetim hizmetinin var olduğunu duyurur; uzaktan erişim izinlerini değiştirmez."
+        },
+        "discoveryTitle": "LAN keşfi",
+        "discoveryHint": "Çok kanallı özellikli fiziksel arayüzler ve döngü dışı bir dinleyici gerektirir. Docker genellikle ana bilgisayar ağına ihtiyaç duyar; Erişilebilirlik garanti edilmez."
+      },
+      "additions": {
+        "oauthTitle": "OAuth sağlayıcı davranışı",
+        "oauthHint": "Bu sağlayıcı ayarları yalnızca API anahtar kimlik bilgileri için değil, OAuth/file-backed kimlik bilgileri için geçerlidir.",
+        "claudeTitle": "Claude",
+        "codexTitle": "Codex",
+        "antigravityTitle": "Antigravity",
+        "xaiTitle": "xAI",
+        "liveRelayTitle": "Codex Canlı medya rölesi",
+        "iceAdd": "ICE sunucusu ekle",
+        "iceRemove": "ICE sunucusunu kaldır {{index}}",
+        "iceURLs": "STUN/TURN URL'leri",
+        "iceUsername": "TURN kullanıcı adı",
+        "iceCredential": "TURN parolası",
+        "iceServer": "ICE sunucusu {{index}}",
+        "routingSessionAffinitySubagents": {
+          "label": "Subagent oturumu afinite",
+          "hint": "Varsayılan olarak etkinleştirilir; yalnızca oturum afinitesi etkinleştirildiğinde etkilidir. Alt ajanlar, önbellekleri yeniden kullanmak için ebeveynlerinin kimlik bilgilerini miras alırlar. Daha büyük eşzamanlılık için altbelleklerin kimlik havuzuna dağıtılmasını devre dışı bırak."
+        },
+        "saveCooldownStatus": {
+          "label": "Persist cooldown durumu",
+          "hint": ".cds dosyalarında auth dosyalarının yanında credential cooldown durumu kaydet. Varsayılan olarak devre dışı; Aksi takdirde durum sadece bellekte tutulur."
+        },
+        "transientErrorCooldownSeconds": {
+          "label": "Geçici hata soğuması (saniye)",
+          "hint": "Yukarı akış 408/500/502/503/504/520 – 526 hataları için bekleme süresi. 0 varsayılan 60 saniye kullanır; negatif bir değer bu bekleme süresini devre dışı bırakır."
+        },
+        "videoResultAuthCacheTTL": {
+          "label": "Video sonucu credential cache TTL",
+          "hint": "Video kimliklerinin onları yaratan kimliklere ne kadar bağlı kaldığı. 30m veya 3h gibi bir süre kullanın; varsayılan: 3h."
+        },
+        "claudeHeaderTimezone": {
+          "label": "Fallback zaman dilimi",
+          "hint": "Gizlenen akım için IANA zaman dilimiDate, e.g. Asia/Singapore, veya arka uç sunucusunun zaman dilimi için Yerel. JSON'un kimlik zaman dilimi öncelik alır."
+        },
+        "claudeModelLevelCooling": {
+          "label": "Model düzeyinde soğutma",
+          "hint": "Claude kota bekleme sürelerini, kimlik bilgilerini paylaşan tüm modellerden ziyade yalnızca istenen modele uygulayın. Varsayılan olarak devre dışı bırakılır."
+        },
+        "claudeDisableCloakMode": {
+          "label": "İstek gizlemeyi devre dışı bırak",
+          "hint": "Claude Code CLI kılık değiştirmesini ve sistem istemi değiştirmesini devre dışı bırakın; orijinal sistem isteminden geçin. Kimlik dosyaları bunu pelerin_mode ile geçersiz kılabilir. Varsayılan: yanlış (-Claude-Kod istemcileri için otomatik gizleme)."
+        },
+        "claudeCodeDisableCloakingModelList": {
+          "label": "Model kimliği gizlemeyi devre dışı bırak",
+          "hint": "Gizlenmiş kimlikler yerine Antropik model listesi yanıtlarında orijinal model kimliklerini döndür. Varsayılan olarak devre dışı bırak."
+        },
+        "codexDisableCloaking": {
+          "label": "İstek gizlemeyi devre dışı bırak",
+          "hint": "HTTP/SSE ve WebSocket isteklerinde resmi Codex Kullanıcı-Ajan ve Originator başlıklarını zorlamayı bırakın. Varsayılan olarak devre dışı bırakılır."
+        },
+        "codexModelLevelCooling": {
+          "label": "Model düzeyinde soğutma",
+          "hint": "use_limit_reached kota cooldown'larını, credential'ı paylaşan tüm modellerden ziyade yalnızca istenen modele uygulayın. Varsayılan olarak devre dışı bırakılır."
+        },
+        "codexStreamBootstrapBuffering": {
+          "label": "Buffer dere bootstrap",
+          "hint": "İlk boş olayları ve kalp atışlarını, erken aşırı yük veya hız sınırı reddetmelerinde kimlik hatasına izin vermek için tutun. Varsayılan olarak devre dışı bırakılır. Yanıt başlıklarını geciktirir ve istemciyi veya ters-proxy zaman aşımlarını tetikleyebilir; tamponlama çerçeve ve bayt bütçelerine sahiptir."
+        },
+        "codexStreamBootstrapTimeout": {
+          "label": "Stream bootstrap zaman aşımı",
+          "hint": "İsteğe bağlı tamponlama süresi sınırı, e.g. 20s. Varsayılan: 0 (sınırsız zaman; çerçeve ve bayt bütçeleri hala geçerlidir). Yukarı akış çerçeveleri geldikçe kontrol edilir; her ağ standı için zor bir son tarih değildir. Başlıklar hala çevrilmiş çıktıyı bekleyebilir."
+        },
+        "codexOptimizeMultiAgentV2": {
+          "label": "Çoklu ajan v2 optimize edin",
+          "hint": "Resmi Codex çoklu ajan isteklerini optimize edin: spawn_agent model ayrıntılarını yenileyin, mesaj parametre şifrelemesini kaldırın, ajan_mesaj içeriğini normalleştirin ve Codex olmayan protokoller için kullanıcı mesajlarına dönüştürün. Varsayılan olarak devre dışı bırakılmıştır."
+        },
+        "codexOrphanDelegationCompatibility": {
+          "label": "Yetim heyeti uyumluluğu",
+          "hint": "X-Openai-Subagent için: collab_spawn istekleri, geçerli bir eşleme çağrısı olmadan yetim codex_app/create_thread ve codex_app/send_message_to_thread çıktılarını kullanıcı mesajlarına dönüştürün. Varsayılan olarak devre dışı bırakılır."
+        },
+        "codexResponseSteering": {
+          "label": "Tepki yönlendirme",
+          "hint": "Deneysel tam çift yönlü Codex Yanıt WebSockets. Her soket bir yukarı akış hesabına ve modeline bağlı kalır; Kabul edilen girdi asla tekrarlanmaz. Varsayılan olarak devre dışı bırakılır."
+        },
+        "antigravityConnectionPoolEnabled": {
+          "label": "Bağlantı havuzunu etkinleştir",
+          "hint": "HTTP/1.1 bağlantılarını yeniden kullan. Varsayılan: false (kısa ömürlü bağlantılar)."
+        },
+        "antigravityConnectionPoolIdleTimeout": {
+          "label": "Boş bağlantı zaman aşımı",
+          "hint": "Havuzda ne kadar uzun boşta bağlantı kalır. Varsayılan: 30s; 210s'de kaplanmış. Sıfır veya negatif bir süre kısa ömürlü bağlantılara geçer."
+        },
+        "antigravityConnectionPoolMaxIdleConnsPerHost": {
+          "label": "Ev sahibi başına maksimum boşta bağlantı",
+          "hint": "En yüksek boşta kalan bağlantılar credential başına upstream host başına tutulur. Öntanımlı: 2; 100'de kaplanır. Sıfır, Go'nun 2 varsayılanını kullanır; negatif değer kısa ömürlü bağlantılara geçer."
+        },
+        "xaiInjectXSearch": {
+          "label": "X_search'ü enjekte et",
+          "hint": "xAI'nin yerel x_arama aracını, istekte bulunmadığında, mümkün olduğunda tool_choice.allowed_tools de dahil olmak üzere ekleyin. Varsayılan olarak devre dışı bırakılır."
+        },
+        "codexLiveMediaRelayEnabled": {
+          "label": "Medya rölesini etkinleştir",
+          "hint": "Bu süreçte Codex Live WebRTC medyasını sonlandırın ve aktarın. Gelen UDP erişilebilirliği gerektirir. Doğrudan medya bağlantılarını korumak için varsayılan olarak devre dışı bırakılır."
+        },
+        "codexLiveMediaRelayMaxSessions": {
+          "label": "Maksimum eşzamanlı medya oturumları",
+          "hint": "Boş veya 0, 32 oturumun varsayılanını kullanır. Özel bir UDP aralığı oturum başına en az iki bağlantı noktası sağlamalıdır."
+        },
+        "codexLiveMediaRelayDisablePrivateRemoteIPs": {
+          "label": "Özel uzak IP adaylarını engelle",
+          "hint": "Varsayılan: yerel veya güvenilir ağ istemcileri için özel adaylara izin veren yanlış. Özel, döngüsel, link-yerel veya belirtilmemiş IP'leri hedefleyen aşağı akışlı SDP adaylarını reddetmeyi ve dahili ağ maruziyetini azaltmayı etkinleştirin; Yerel bağlantılar başarısız olabilir."
+        },
+        "codexLiveMediaRelayPublicIP": {
+          "label": "Reklam halka açık IP",
+          "hint": "Vekil sunucu 1:1 NAT'ın arkasındayken reklam vermek için isteğe bağlı genel IPv4 veya IPv6 adresi. Bir ana bilgisayar adı değil, bir IP adresi girin."
+        },
+        "codexLiveMediaRelayUDPPortMin": {
+          "label": "Minimum UDP portu",
+          "hint": "Sistem tahsisi için her iki UDP sınırını da 0 olarak ayarlayın veya portlarda en az iki kat etkili oturum limiti olan kapsayıcı bir sürekli aralık belirtin."
+        },
+        "codexLiveMediaRelayUDPPortMax": {
+          "label": "Maksimum UDP portu",
+          "hint": "En azından minimum port olmalıdır. Her iki sınır da 0 veya her ikisi de sıfır olmamalıdır; Özel bir aralık oturum başına en az iki port gerektirir (varsayılan 32 oturumla 64)."
+        },
+        "codexLiveMediaRelayICEServers": {
+          "label": "ICE sunucuları",
+          "hint": "Stun:, stuns:, turn: veya turn: URL'leri kullanan isteğe bağlı STUN/TURN sunucuları. JSON config API'sinden TURN kimlik bilgileri atlanır. Şifre olarak credential girin ve sırları ekran görüntüleri ve günlüklerden uzak tutun."
+        }
+      },
+      "search": {
+        "placeholder": "Arama ayarları (etiket veya YAML anahtarı)",
+        "no_results": "Eşleme ayarları yok"
+      },
+      "sections": {
+        "common": {
+          "title": "Genel"
+        },
+        "connectivity": {
+          "title": "Erişim ve Kimlik Doğrulama"
+        },
+        "logging": {
+          "title": "Günlük Kaydı & Teşhis"
+        },
+        "advanced": {
+          "antigravity_credits": "Antigravity Krediyi Kullan",
+          "title": "Gelişmiş & Deneysel",
+          "plugins_title": "Eklentiler",
+          "antigravity_title": "Antigravity",
+          "devin_title": "Devin",
+          "signature_title": "İmza Doğrulama"
+        },
+        "server": {
+          "github_token": "Küresel GitHub Token",
+          "github_token_hint": "Eklenti deposu, panel güncellemeleri, çekirdek sürüm listesi, model kataloğu ve bulut duyarlı kelime ithalatı boyunca GitHub API isteği için kullanılır. GITHUB_TOKEN'den önce gelir ve yalnızca api.github.com'e gönderilir; ortam kimlik bilgilerini kullanmak için boş bırakın veya hiçbiri ayarlanmamışsa doğrulanmamış istekler. Eklenti mağazası kimlik doğrulama kurallarını eşleştirmek öncelik alır.",
+          "github_token_create": "Simge oluştur",
+          "github_token_create_hint": "Hiçbir izine gerek yok: açılan sayfada, bir son kullanma tarihi seçin, her kapsamı kontrolsüz bırakın, altta Oluştur simgesini tıklayın, ardından ghp_ tokenunu yukarıdaki yapıştırın.",
+          "github_token_show": "Simgeyi göster",
+          "github_token_hide": "Simgeyi gizle",
+          "host": "Host Adresi",
+          "port": "Bağlantı noktası"
+        },
+        "tls": {
+          "title": "TLS/SSL Yapılandırması",
+          "enable": "TLS'yi Etkinleştir",
+          "cert": "Sertifika Dosya Yolu",
+          "key": "Özel Anahtar Dosya Yolu"
+        },
+        "remote": {
+          "title": "Uzaktan Yönetim",
+          "allow_remote": "Uzaktan Erişime İzin Ver",
+          "allow_remote_desc": "Yönetimin diğer ev sahiplerinden erişimine izin ver",
+          "disable_panel": "Kontrol Panelini Devre Dışı Bırak",
+          "disable_auto_update_panel": "Panel Otomatik Güncellemelerini Devre Dışı Bırak",
+          "disable_auto_update_panel_desc": "İlk eksik olduğunda paneli indirin, ancak asla GitHub'den otomatik güncelleyin",
+          "secret_key": "Çekirdek Yönetim Anahtarı",
+          "secret_key_placeholder": "Çekirdek yönetim anahtarını ayarla",
+          "panel_repo": "Panel Deposu"
+        },
+        "auth": {
+          "auth_dir": "OAuth Kimlik Dizini (oauth.auth-dir)"
+        },
+        "system": {
+          "debug": "Hata Ayıklama Modu",
+          "commercial_mode": "Ticari Mod",
+          "commercial_mode_desc": "Yüksek eşzamanlılığı desteklemek için yüksek overhead orta yazılımı devre dışı bırak",
+          "logging_to_file": "Dosyaya Giriş Yap",
+          "plugins_enabled": "Eklenti sistemini etkinleştir",
+          "plugins_enabled_desc": "Standart dinamik-kütüphane eklenti yüklemesini etkinleştirin; Bireysel eklenti örnekleri hala Eklentiler sayfasında yönetilir",
+          "plugin_store_sources": "Üçüncü taraf Eklenti Kaynakları",
+          "plugin_store_sources_desc": "Eklenti-store kayıt defteri kaynaklarını ekle; yerleşik resmi kaynak her zaman tutulur",
+          "plugin_store_sources_label": "Eklenti kaynak kayıt defteri URL'si (plugins.store-sources)",
+          "plugin_store_sources_placeholder": "https://example.com/cliproxy-plugins/registry.json",
+          "plugin_store_auth": "Eklenti Mağazası Auth Kuralları",
+          "plugin_store_auth_hint": "Ortam değişken adlarını yalnızca girin, gerçek tokenleri değil. Arka uç, çalışma süresi ortamından gelen değerleri okur.",
+          "store_auth_empty": "Hiçbir auth kuralı yapılandırılmamıştır. Genel eklenti kaynaklarının buna ihtiyacı yoktur.",
+          "store_auth_rule": "Auth kuralı",
+          "store_auth_add": "Auth kuralı ekle",
+          "store_auth_match": "Eşleşen URL öneki",
+          "store_auth_type": "Auth tipi",
+          "store_auth_apply_to": "Uygula",
+          "store_auth_apply_to_hint": "Hiçbir şey seçilmediğinde, kural tüm istek türleri için geçerlidir.",
+          "store_auth_apply_registry": "Kayıt",
+          "store_auth_apply_metadata": "Üst veriler",
+          "store_auth_apply_artifact": "Derleme çıktısı",
+          "store_auth_type_none": "Hiçbiri",
+          "store_auth_type_bearer": "Bearer",
+          "store_auth_type_basic": "Temel",
+          "store_auth_type_header": "Özel başlık",
+          "store_auth_type_github_token": "GitHub token",
+          "store_auth_token_env": "Token var",
+          "store_auth_username_env": "Kullanıcı adı var",
+          "store_auth_password_env": "Şifre env var",
+          "store_auth_header_name": "Başlık adı",
+          "store_auth_header_value_env": "Başlık değeri env var",
+          "store_auth_allow_insecure": "Güvensiz HTTP URL'lerine izin ver",
+          "logs_max_size": "Günlük Dosya Boyutu Sınırı (MB)",
+          "error_logs_max_files": "Retained Hata Günlüğü Dosyaları",
+          "usage_statistics_enabled": "Bellek İçi Kullanım İstatistiklerini Etkinleştir",
+          "redis_usage_retention": "Redis Kullanım Kuyruk Tutma (saniye)",
+          "redis_usage_retention_hint": "RESP LPOP/RPOP kullanım çıkışı için bellek içi tutma, maksimum 3600 saniye",
+          "antigravity_sensitive_words": "Hassas Kelime Engelleme",
+          "antigravity_sensitive_words_desc": "Sıfır genişlikli karakterleri, yukarı akışla eşleşen tam anahtar kelimeyi azaltmak için Antigravity sistem talimatlarında eşleşen kelimelere ekleyin",
+          "antigravity_sensitive_words_label": "OAuth hassas kelime (oauth.providers.antigravity.sensitive-words)",
+          "antigravity_sensitive_words_placeholder": "vekil",
+          "antigravity_sensitive_words_hint": "Satır başına bir kelime veya cümle. Eşleştirme, vakaya duyarsızdır; boş girişler kaldırılır ve 2 karakterden daha kısa girişler arka uç tarafından göz ardı edilir",
+          "devin_sensitive_words": "Devin Sistem İstemci Hassas Kelimeler",
+          "devin_sensitive_words_desc": "Devin sisteminde yalnızca, yapılandırılmış bir kelimeyi içeren bir satır tam olarak kaldırılır; kalan sistem istemi daha sonra obfuscated edilir. Düzenli mesajlar ve araç argümanları değiştirilmez",
+          "devin_sensitive_words_label": "OAuth hassas kelime (oauth.providers.devin.sensitive-words)",
+          "devin_sensitive_words_placeholder": "hassas cümle",
+          "devin_sensitive_words_hint": "Satır başına bir kelime veya cümle. Dikkatlice yapılandırın: İçerik eşleştirme, tüm sistem-prompt satırının silinmesine neden olur; Boş girişler kaydedildiğinde kaldırılır",
+          "antigravity_signature_cache": "Antigravity İmza Önbelleğini Etkinleştir",
+          "antigravity_signature_cache_desc": "Önbelleğe alınmış düşünce-blok imzalarını tercih edin ve doğrulayın",
+          "antigravity_signature_strict": "Strict Bypass İmza Doğrulama",
+          "antigravity_signature_strict_desc": "Sadece imza önbelleği devre dışı bırakıldığında geçerlidir; tam Claude protobuf ağacını doğrular"
+        },
+        "headers": {
+          "title": "Başlık Varsayılanları",
+          "claude_title": "Claude OAuth Başlık Varsayılanları",
+          "codex_title": "Codex OAuth Başlık Varsayılanları",
+          "user_agent": "Kullanıcı-Ajan",
+          "package_version": "Paket Sürümü",
+          "runtime_version": "Çalışma Zamanı Sürümü",
+          "os": "OS",
+          "arch": "Mimari",
+          "timeout": "Zaman aşımı",
+          "stabilize_device": "Stabilize Aygıt Profili",
+          "stabilize_device_desc": "Pin OS/Arch ve credential/API anahtarı başına yazılım parmak izi stabilize",
+          "beta_features": "Beta Özellikleri"
+        },
+        "network": {
+          "title": "Ağ Yapılandırması",
+          "proxy_url": "Proxy URL'si",
+          "request_retry": "İstek Yeniden Dene Sayımı",
+          "max_retry_credentials": "Max Retry Kimlikleri",
+          "max_retry_credentials_hint": "Ayarlanmamış tutmak için boş bırakın. Mevcut tüm kimlik bilgilerini denemek için 0 veya negatif bir tamsayıya ayarlayın.",
+          "max_retry_interval": "Max Retry Aralığı (saniye)",
+          "max_retry_interval_hint": "0 veya retry turları arasında bekleme süresini atlamak için negatif tamsayıyı ayarlayın.",
+          "auth_auto_refresh_workers": "Auth Otomatik Yenileme İşçileri",
+          "auth_auto_refresh_workers_hint": "Pozitif bir tam sayı, işçi sayısını geçersiz kılar; 0, negatif bir tam sayı veya boş bir alan varsayılanı kullanır (16)",
+          "disable_image_generation": "Görüntü Oluşturmayı Devre Dışı Bırak",
+          "disable_image_generation_false": "yanlış (etkin)",
+          "disable_image_generation_true": "Doğru (her yerde engelli)",
+          "disable_image_generation_chat": "sohbet (yalnızca sohbet enjeksiyonunu devre dışı bırak)",
+          "disable_image_generation_passthrough": "passthrough (müşteri araç listesini koru)",
+          "gpt_image_2_base_model": "GPT Görüntü 2 Taban Modeli",
+          "gpt_image_2_base_model_hint": "gpt-image-2 görüntü isteklerinin vekili olarak kullanılan anahat modeli; arka uç boş veya geçersiz olduğunda varsayılanını kullanır",
+          "routing_strategy": "Yönlendirme Stratejisi",
+          "strategy_round_robin": "Yuvarlak Robin",
+          "strategy_weighted_round_robin": "Ağırlıklı Yuvarlak Robin",
+          "strategy_fill_first": "Önce Doldur",
+          "session_affinity_ttl": "Oturum Affinity TTL",
+          "force_model_prefix": "Kuvvet Modeli Prefix",
+          "force_model_prefix_desc": "Öntanımlı olmayan model istekleri yalnızca ön ek olmadan kimlik bilgilerini kullanır",
+          "passthrough_headers": "Upstream Headers'tan Geç",
+          "disable_cooling": "Soğutmayı devre dışı bırak",
+          "disable_cooling_desc": "Başarısızlıklardan sonra auth/model soğutma pencerelerini küresel olarak devre dışı bırak",
+          "session_affinity": "Oturum Affinity Routing",
+          "ws_auth": "WebSocket Kimlik Doğrulama",
+          "ws_auth_desc": "AI Studio WebSocket bağlantıları için kimlik doğrulaması gerektirir (oauth.providers.aistudio.ws-auth)"
+        },
+        "streaming": {
+          "title": "Akış Yapılandırması",
+          "keepalive_seconds": "Kalıcı Saniyeler",
+          "bootstrap_retries": "Başlatma denemeleri",
+          "bootstrap_hint": "İlk bayttan önce tekrarlar; 0, bir negatif tamsayı veya boş bir alan bootstrap retries devre dışı bırakır",
+          "nonstream_keepalive": "Akışsız Keepalive Interval (saniye)",
+          "nonstream_keepalive_hint": "Akışsız yanıtlar için her N saniyede boş satırlar gönderin; 0, negatif bir tamsayı veya boş bir alan sürekliliği devre dışı bırakır",
+          "disabled": "Devre dışı"
+        },
+        "payload": {
+          "title": "Payload Yapılandırması",
+          "default_rules": "Varsayılan Kurallar",
+          "default_raw_rules": "Varsayılan Raw Kuralları",
+          "override_rules": "Kuralların Üzerine Geç",
+          "override_raw_rules": "Raw Kurallarının Üstesinden Gel",
+          "filter_rules": "Filtre Kuralları"
+        }
+      },
+      "api_keys": {
+        "label": "İstemci API Anahtarları (access.api-keys)",
+        "add": "API Anahtarı Ekle",
+        "generate": "Oluştur",
+        "empty": "API anahtarı yok",
+        "edit_title": "API Anahtarını Düzenle",
+        "add_title": "API Anahtarı Ekle",
+        "input_label": "API Anahtarı",
+        "input_placeholder": "API anahtarını yapıştır",
+        "name_label": "İsim / açıklama",
+        "name_placeholder": "Örneğin: Alice'in dizüstü bilgisayarı",
+        "name_hint": "İsimler seçilen örnek için ayrı ayrı kaydedilir ve YAML'a dahil edilmez. İsmi kaldırmak için alanı temizleyin.",
+        "input_hint": "Değişiklikler yapılandırma kaydedildikten sonra yürürlüğe girer. Upstream sağlayıcı anahtarları ayrı olarak yönetilir.",
+        "error_empty": "Lütfen bir API anahtarı girin",
+        "error_invalid": "API anahtarı geçersiz karakterler içerir",
+        "strength": {
+          "label": "API anahtar gücü",
+          "empty": "Girilmedi",
+          "weak": "Zayıf",
+          "fair": "Adil",
+          "good": "İyi",
+          "strong": "Güçlü"
+        }
+      },
+      "payload_rules": {
+        "rule": "Kural",
+        "models": "Uygulanabilir Modeller",
+        "model_name": "Model Adı",
+        "provider_type": "Sağlayıcı Tipi",
+        "add_model": "Model Ekle",
+        "params": "Parametre Ayarları",
+        "remove_params": "Parametreleri Kaldır",
+        "json_path": "JSON Path (e.g., sıcaklık)",
+        "json_path_filter": "JSON Yolu (gjson/sjson), e.g., generationConfig.thinkingConfig.thinkingBudget",
+        "param_type": "Parametre Türü",
+        "param_value": "Parametre Değeri",
+        "add_param": "Parametre Ekle",
+        "no_rules": "Kural yok.",
+        "add_rule": "Kural Ekle",
+        "provider_default": "Varsayılan",
+        "provider_openai": "OpenAI",
+        "provider_openai_response": "OpenAI Yanıt",
+        "provider_responses": "Yanıtlar",
+        "provider_gemini": "Gemini",
+        "provider_claude": "Claude",
+        "provider_codex": "Codex",
+        "provider_antigravity": "Antigravity",
+        "advanced": "Gelişmiş",
+        "hide_advanced": "Gelişmişi Gizle",
+        "from_protocol": "Kaynak Protokol (protokolden)",
+        "headers": "İstek Başlık Maçları",
+        "header_name": "Başlık Adı",
+        "header_value": "Başlık Değeri",
+        "add_header": "Başlık Ekle",
+        "match": "Gerekli Maçlar (maç)",
+        "notMatch": "Yasak Maçlar (eşleşmemiş)",
+        "exist": "Gerekli Yollar (varoluş)",
+        "notExist": "Yasak Yollar (varolmayan)",
+        "condition_path": "Eşleme Yolu",
+        "condition_value": "Maç Değeri",
+        "add_condition": "Koşul Ekle",
+        "value_type_string": "Dize",
+        "value_type_number": "Numara",
+        "value_type_boolean": "Mantıksal değer",
+        "value_type_json": "JSON",
+        "value_string": "Dize değeri",
+        "value_number": "Sayı değeri (e.g., 0.7)",
+        "value_boolean": "doğru veya yanlış",
+        "value_json": "JSON değeri",
+        "value_raw_json": "Raw JSON parçası, e.g. true, 123, \"yüksek\" veya · \"tipi\":\"object\" ·",
+        "value_default": "Değer",
+        "boolean_true": "doğru",
+        "boolean_false": "yanlış"
+      },
+      "validation": {
+        "invalid_trusted_proxies": "Her güvenilir proxy geçerli bir IP adresi veya CIDR olmalıdır.",
+        "invalid_discovery_service_type": "_name._tcp kullanın: isim 1 – 15 harf, basamak veya tire olmalıdır, önden veya takip eden tire olmamalıdır.",
+        "validation_blocked": "Kaydetmeden önce doğrulama hatalarını düzelt",
+        "invalid_duration": "30s veya 3h gibi geçerli bir süre girin",
+        "positive_duration": "Sıfırdan büyük bir süre girin",
+        "invalid_timezone": "Asya/Singapore gibi geçerli bir IANA zaman dilimi girin",
+        "invalid_ip": "Geçerli bir IPv4 veya IPv6 adresi girin",
+        "udp_port_pair": "Her iki UDP portunu da 0 olarak ayarlayın veya her ikisini de en az maksimumu aşmayan minimum ile ayarlayın",
+        "udp_port_capacity": "UDP aralığı, portlarda etkili maksimum oturum sayısının en az iki katı olmalıdır (0 oturum 32 kullanır)",
+        "invalid_ice_servers": "Her bir ICE sunucusunun en az bir geçerli sersemlemesine ihtiyacı vardır:, sersemletici:, döndürme: veya döndürme: URL",
+        "integer_range_0_65535": "0 ile 65535 arasında tam bir sayı girin",
+        "port_range": "1 ile 65535 arasında geçerli bir port girin",
+        "integer": "Tam bir sayı girin",
+        "non_negative_integer": "Negatif olmayan bir tam sayı girin",
+        "integer_range_1_3600": "1 ile 3600 arasında tam bir sayı girin",
+        "payload_invalid_number": "Geçerli bir sayı girin",
+        "payload_invalid_boolean": "Doğru veya yanlış seçin",
+        "payload_invalid_json": "Geçerli JSON girin",
+        "payload_replace_invalid_target": "Hedef rol olarak kullanıcı, sistem veya geliştiriciyi kullanın.",
+        "payload_replace_invalid_positions": "Seçilen rolün tüm mesajlarını seçin veya her ikisi de değil, boş olmayan bir pozitif tam sayı listesi girin.",
+        "payload_replace_invalid_paths": "En az bir boş olmayan JSON yolunu girin. Yollar bir rol, tüm veya pozisyonlarla birleştirilemez.",
+        "payload_replace_invalid_models": "Boş olmayan bir isim ve geçerli koşullara sahip en az bir model ekleyin.",
+        "payload_replace_invalid_replacements": "En az bir geçerli yedek ekle. Literal kaynaklar boş olamaz. Regex, Go RE2 kullanır; boş bir yedek eşleşen metni siler."
+      },
+      "common": {
+        "edit": "Düzenle",
+        "delete": "Sil",
+        "cancel": "İptal",
+        "update": "Güncelle",
+        "add": "Ekle"
+      },
+      "payload_replace": {
+        "title": "Payload metin değiştirmeleri",
+        "description": "Yükleyicilerden sonra ve filtrelerden önce çalışır. Yedekler mevcut dizelerde sırayla çalışır.",
+        "target": "Kapsam",
+        "replacements": "Değiştirmeler",
+        "target_all": "Bu rolün tüm mesajları",
+        "target_positions": "İleti konumları",
+        "target_hint": "Pozisyonlar 1'den başlar ve düzenlenebilir metin içermeyen mesajlar da dahil olmak üzere, seçilen rolün tüm mesajlarını son yukarı akış yükünde sayar. Virgüllerle ayrı pozisyonlar.",
+        "from": "Kaynak metin",
+        "to": "Değiştirme metni (boş silmeler)",
+        "add_replacement": "Değiştirme ekle",
+        "move_up": "Yukarı taşı",
+        "move_down": "Aşağıya taşı",
+        "reset_invalid": "Geçersiz kuralı sıfırla",
+        "invalid_hint": "Bu kural desteklenmeyen veya biçimlendirilmemiş değerler içerir. YAML'de düzeltin veya düzenlemeden önce sıfırlayın.",
+        "target_selector": "Hedef türü",
+        "target_paths": "JSON yolları",
+        "paths_hint": "Yollar yukarı akış yükü köküne göredir. Eksik veya dize olmayan değerler atlanır.",
+        "from_or_pattern": "Kaynak metin veya desen",
+        "replacement_type": "Değiştirme tipi",
+        "literal": "Düz metin",
+        "regex": "Regex (RE2)",
+        "pattern": "RE2 deseni"
+      }
+    }
+  },
+  "sensitive_replacements": {
+    "literal_title": "Literal yedekler",
+    "pattern_title": "Düzenli ifade değiştirmeleri",
+    "group_title": "Hassas metin değiştirme",
+    "literal_hint": "Gerçek metin içermeyen satırlar taslakta kalır ve kaydedilmez.",
+    "pattern_hint": "Kurallar, Go RE2 sözdizimi kullanılarak sırayla çalışır; desenlerdeki arka plan ve geri referanslar desteklenmez. Arka uç geçersiz veya boş kalıpları atar.",
+    "literal_key": "Literal metin",
+    "replacement": "Değiştirme",
+    "replacement_placeholder": "Maçı silmek için boş bırakın",
+    "pattern": "Desen",
+    "duplicate_key": "Kopyala tuşu. Kopyalanan tuşlar çözülünceye kadar, okuryazar değişiklikler uygulanmaz.",
+    "add_literal": "Gerçek değiştirme ekle",
+    "add_pattern": "Regex kuralı ekle",
+    "empty_literal": "Henüz gerçek anlamda yenileri yok.",
+    "empty_pattern": "Regex kuralları henüz yok.",
+    "literal_key_row": "Okuryazar metin, satır {{row}}",
+    "literal_value_row": "Literal değiştirme, satır {{row}}",
+    "pattern_row": "Regex deseni, sıra {{row}}",
+    "pattern_value_row": "Regex değiştirme, sıra {{row}}",
+    "remove_literal": "Satırı {{row}} kaldır",
+    "remove_pattern": "Regex satırını kaldır {{row}}",
+    "move_up": "Regex sırasını {{row}} yukarı taşı",
+    "move_down": "Regex satırını {{row}} aşağı taşı"
+  },
+  "common": {
+    "collapse": "Daralt",
+    "copy": "Kopyala",
+    "expand": "Genişlet"
+  },
+  "notification": {
+    "copy_failed": "Kopyalama başarısız oldu",
+    "link_copied": "Bağlantı panoya kopyalandı"
+  },
+  "routing": {}
+}

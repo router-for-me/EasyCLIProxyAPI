@@ -21,7 +21,7 @@ pub(crate) enum NativeText {
     OperationFailed = 16,
 }
 
-const TEXTS: [[&str; 17]; 6] = [
+const TEXTS: [[&str; 17]; 7] = [
     [
         "打开主界面", "退出", "内核状态：处理中", "内核状态：未安装", "内核状态：运行中",
         "内核状态：已停止", "内核状态：正在检查", "处理中...", "停止内核", "启动内核", "重启内核",
@@ -57,6 +57,14 @@ const TEXTS: [[&str; 17]; 6] = [
         "EasyCLIProxyAPI · Falha na operação do núcleo", "Falha na operação",
     ],
     [
+        "Ana pencereyi aç", "Çıkış", "Çekirdek durumu: İşlem sürüyor", "Çekirdek durumu: Kurulu değil",
+        "Çekirdek durumu: Çalışıyor", "Çekirdek durumu: Durduruldu", "Çekirdek durumu: Denetleniyor",
+        "İşlem sürüyor...", "Çekirdeği durdur", "Çekirdeği başlat", "Çekirdeği yeniden başlat",
+        "EasyCLIProxyAPI · Çekirdek işlem yapıyor", "EasyCLIProxyAPI · Çekirdek kurulu değil",
+        "EasyCLIProxyAPI · Çekirdek çalışıyor", "EasyCLIProxyAPI · Çekirdek durduruldu",
+        "EasyCLIProxyAPI · Çekirdek işlemi başarısız oldu", "İşlem başarısız oldu",
+    ],
+    [
         "Open Main Window", "Quit", "Core status: Working", "Core status: Not installed",
         "Core status: Running", "Core status: Stopped", "Core status: Checking", "Working...",
         "Stop Core", "Start Core", "Restart Core", "EasyCLIProxyAPI · Core working",
@@ -67,13 +75,13 @@ const TEXTS: [[&str; 17]; 6] = [
 
 pub(crate) fn native_text(locale: &str, text: NativeText) -> &'static str {
     let idx = match ecpa_core::normalize_app_locale(locale) {
-        "zh-CN" => 0, "zh-TW" => 1, "ja" => 2, "ru" => 3, "pt-BR" => 4, _ => 5,
+        "zh-CN" => 0, "zh-TW" => 1, "ja" => 2, "ru" => 3, "pt-BR" => 4, "tr" => 5, _ => 6,
     };
     TEXTS[idx][text as usize]
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn native_operation_failed(locale: &str, summary: &str) -> String {
-    let sep = if matches!(ecpa_core::normalize_app_locale(locale), "en" | "pt-BR") { ": " } else { "：" };
+    let sep = if matches!(ecpa_core::normalize_app_locale(locale), "en" | "pt-BR" | "tr") { ": " } else { "：" };
     format!("{}{sep}{summary}", native_text(locale, NativeText::OperationFailed))
 }

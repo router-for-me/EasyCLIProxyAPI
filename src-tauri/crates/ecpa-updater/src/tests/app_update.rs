@@ -457,10 +457,11 @@ fn portable_update_manifest_uses_only_explicit_locale_release_notes() {
     assert!(serde_json::from_value::<PortableUpdateManifest>(val.clone()).unwrap().release_notes.is_empty());
     val["releaseNotes"] = serde_json::json!({
         "zh-CN": "## 新增\n\n- 更新说明。\n", "en": "## Added\n\n- Release notes.\n",
-        "pt-BR": "## Novidades\n\n- Notas da versão.\n", "ja": null, "zh-TW": "  ", "fr": "Unsupported locale"
+        "pt-BR": "## Novidades\n\n- Notas da versão.\n", "tr": "Sürüm notları", "ja": null, "zh-TW": "  ", "fr": "Unsupported locale"
     });
     let m: PortableUpdateManifest = serde_json::from_value(val.clone()).unwrap();
-    assert_eq!(m.release_notes.len(), 3);
+    assert_eq!(m.release_notes.len(), 4);
+    assert_eq!(m.release_notes.get("tr").map(String::as_str), Some("Sürüm notları"));
     assert_eq!(m.release_notes.get("zh-CN").map(String::as_str), Some("## 新增\n\n- 更新说明。\n"));
     assert!(m.release_notes.contains_key("en") && !m.release_notes.contains_key("ja") && !m.release_notes.contains_key("zh-TW"));
     assert_eq!(m.release_notes.get("pt-BR").map(String::as_str), Some("## Novidades\n\n- Notas da versão.\n"));

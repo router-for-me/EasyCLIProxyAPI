@@ -6,12 +6,22 @@ export type LocaleDictionary = Partial<Record<MessageKey, string>>;
 const cache: Partial<Record<AppLocale, LocaleDictionary>> = {};
 const inflight: Partial<Record<AppLocale, Promise<LocaleDictionary>>> = {};
 
+export let turkishText = (english: string): string => english;
+
 const loaders: Record<AppLocale, () => Promise<{ default: LocaleDictionary }>> = {
   'zh-CN': () => import('virtual:i18n-locale/zh-CN'),
   'zh-TW': () => import('virtual:i18n-locale/zh-TW'),
   en: () => import('virtual:i18n-locale/en'),
   ja: () => import('virtual:i18n-locale/ja'),
   ru: () => import('virtual:i18n-locale/ru'),
+  tr: async () => {
+    const [messages, auxiliary] = await Promise.all([
+      import('virtual:i18n-locale/tr'),
+      import('./turkishText'),
+    ]);
+    turkishText = auxiliary.turkishText;
+    return messages;
+  },
   'pt-BR': () => import('virtual:i18n-locale/pt-BR'),
 };
 

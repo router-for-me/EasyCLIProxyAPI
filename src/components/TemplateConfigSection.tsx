@@ -227,6 +227,7 @@ export const TemplateConfigSection = forwardRef<TemplateConfigSectionHandle, {
   };
 
   const formatCount = (n: number) => n <= 0 ? templateText(emptyStructuredLabel, locale)
+    : locale === 'tr' ? `${n} öğe yapılandırıldı`
     : locale === 'en' ? `${n} configured` : locale === 'pt-BR' ? (n === 1 ? '1 configurado' : `${n} configurados`)
     : locale === 'ja' ? `${n} 件設定済み` : `已配置 ${n} 项`;
 

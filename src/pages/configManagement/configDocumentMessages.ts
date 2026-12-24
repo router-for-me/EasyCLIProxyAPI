@@ -171,6 +171,49 @@ const ptBR: Partial<typeof en> = {
   localFallbackSavedStillUnavailable: 'Salvo no config.yaml local, mas a API de gerenciamento continua inacessível. Tente novamente ou reinicie o núcleo.',
 };
 
+const tr: typeof en = {
+  "cloudRulesAdded": "Taslakta bulut kuralları eklendi. Kaydetmeden önce değişiklikleri gözden geçirin.",
+  "noNewCloudRules": "Eklenecek yeni bulut kuralları yok.",
+  "cloudRulesFailed": "Bulut kuralları yüklenemedi. Taslak değişmedi.",
+  "startCore": "Yapılandırmasını açmadan önce yerleşik CPA çekirdeğini başlatın.",
+  "start": "Çekirdeği başlat",
+  "restart": "Çekirdeği yeniden başlat",
+  "restartRequired": "Dinleyiciye, TLS'ye veya ticari moda değişiklikler uygulamak için yerleşik çekirdeği ayrı ayrı yeniden başlatın.",
+  "lifecycleFailed": "Çekirdek hazır olmadı. Tekrar denemeden önce durumunu kontrol edin.",
+  "unavailable": "Seçilen CPA yapılandırmasına erişilemiyor. Örnek bağlantıya bakın.",
+  "unsupported": "Bu örnek v8 YAML yapılandırma bitiş noktasını desteklemez.",
+  "reconnect": "Yeniden Bağla",
+  "readOnly": "Bu örnek güçlü bir yapılandırma sürümü sunmadı. Düzenleme salt okunurdur.",
+  "targetChanged": "Seçilen CPA örneği değişti. Düzenlemeden önce yapılandırmasını yeniden yükleyin.",
+  "rejected": "CPA bu yapılandırmayı reddetti. YAML ve ayarlarını kontrol edin.",
+  "conflict": "Yapılandırma CPA'da değişti. Geçerli sürümü okuyun ve diff'i tekrar gözden geçirin. Taslağınız tutulur.",
+  "verifyRequired": "Kaydetme sonucu belirsizdir. Yeniden denemeden önce CPA'nın mevcut yapılandırmasını okuyun. Taslaklarınız tutulur.",
+  "verify": "Geçerli sürümü oku",
+  "reviewedAgain": "Güncel sürüm yüklendi. Kaydetmeden önce diff'i tekrar gözden geçirin.",
+  "savedOffline": "Yapılandırma kaydedildi, ancak doğrulamak için CPA'ya ulaşılamadı.",
+  "syncFailed": "Yapılandırma kaydedildi, ancak masaüstü ayarları senkronize edilemedi.",
+  "remarksFailed": "API anahtarı notları kaydedilemedi.",
+  "remarksUnavailable": "Masaüstü API anahtarı notları yüklenemedi.",
+  "readbackChanged": "Yapılandırma kaydedildi, ancak CPA geri okumadan önce tekrar değişti. Geçerli sürüm gösterilir.",
+  "connectionWarning": "Bu ayarlar masaüstü uygulamasının bağlantısını kesebilir veya yönetim erişimini değiştirebilir:",
+  "remarksChange": "Masaüstü API anahtarı notları YAML’den ayrı olarak güncellenecek.",
+  "localFallbackTitle": "Yönetim API'si Ulaşılamıyor",
+  "localFallbackHint": "Mevcut yönetim anahtarıyla CPA'ye bağlanılamadı. Uzaktan kumandayı etkinleştirmek ve düz metin yönetim anahtarını ayarlamak için yerel config.yaml'yi aşağıda güncelleyin.",
+  "localFallbackFilePath": "Dosya",
+  "localFallbackAllowRemote": "Uzaktan kumandaya izin ver",
+  "localFallbackAllowRemoteDesc": "Yerel olmayan ana bilgisayarlardan yönetim API erişimine izin verin (bir yönetim anahtarı gerektirir).",
+  "localFallbackSecretKey": "Yönetim gizli anahtarı",
+  "localFallbackSecretKeyDesc": "config.yaml'de düz metin olarak kaydedildi ve ECPA ile senkronize edildi.",
+  "localFallbackSecretKeyPlaceholder": "Yeni bir düz metin yönetim anahtarı girin",
+  "localFallbackHashedKeyHint": "YAML şu anda karma bir anahtar depolar. Değiştirmek ve erişimi geri yüklemek için yeni bir düz metin anahtarı girin.",
+  "localFallbackGenerateKey": "Oluştur",
+  "localFallbackShowKey": "Anahtarı göster",
+  "localFallbackHideKey": "Anahtarı gizle",
+  "localFallbackRetryApi": "Yeniden dene",
+  "localFallbackRecovered": "Yapılandırma kaydedildi ve yönetim API'si yeniden bağlandı.",
+  "localFallbackSavedStillUnavailable": "Yerel config.yaml'ye kaydedildi, ancak yönetim API'si hala erişilemez. Çekirdeği yeniden deneyin veya yeniden başlatın."
+};
+
 const ptBRWithFallback: typeof en = { ...en, ...ptBR };
 
-export const configDocumentMessages = (locale: string) => locale === 'zh-CN' ? zhCN : locale === 'zh-TW' ? zhTW : locale === 'pt-BR' ? ptBRWithFallback : en;
+export const configDocumentMessages = (locale: string) => locale === 'tr' ? tr : locale === 'zh-CN' ? zhCN : locale === 'zh-TW' ? zhTW : locale === 'pt-BR' ? ptBRWithFallback : en;

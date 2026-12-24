@@ -13,6 +13,7 @@ const DEV_LOCALE_EXPORTS = {
   en: "export { en as default } from '/src/i18n/locales/en.ts';",
   ja: "export { jaOverrides as default } from '/src/i18n/ja.ts';",
   ru: "export { ru as default } from '/src/i18n/ru.ts';",
+  tr: "export { tr as default } from '/src/i18n/locales/tr.ts';",
   'pt-BR': "export { ptBR as default } from '/src/i18n/locales/pt-BR.ts';",
 };
 
@@ -70,6 +71,7 @@ function i18nPerLocalePlugin() {
       if (locale === 'zh-CN') dict = resources.zhCN;
       else if (locale === 'zh-TW') dict = resources.zhTW;
       else if (locale === 'en') dict = resources.en;
+      else if (locale === 'tr') dict = resources.tr;
       else if (locale === 'ja') dict = { ...resources.en, ...resources.ja };
       else if (locale === 'ru') dict = { ...resources.en, ...resources.ru };
       else if (locale === 'pt-BR') dict = { ...resources.en, ...resources.ptBR };

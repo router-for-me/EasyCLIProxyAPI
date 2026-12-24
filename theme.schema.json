@@ -40,7 +40,8 @@
               "ja",
               "en",
               "ru",
-              "pt-BR"
+              "pt-BR",
+              "tr"
             ]
           },
           "additionalProperties": {
@@ -68,7 +69,8 @@
               "ja",
               "en",
               "ru",
-              "pt-BR"
+              "pt-BR",
+              "tr"
             ]
           },
           "additionalProperties": {

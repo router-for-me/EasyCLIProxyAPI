@@ -165,6 +165,8 @@ pub fn normalize_app_locale(locale: &str) -> &'static str {
         "ja"
     } else if norm.starts_with("ru") {
         "ru"
+    } else if norm == "tr" || norm.starts_with("tr-") || norm.starts_with("tr_") {
+        "tr"
     } else if matches!(norm.as_str(), "pt" | "pt-br" | "pt_br") {
         "pt-BR"
     } else if matches!(norm.as_str(), "zh-tw" | "zh-hk" | "zh-mo") || norm.starts_with("zh-hant") {

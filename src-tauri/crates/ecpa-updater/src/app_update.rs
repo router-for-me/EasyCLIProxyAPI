@@ -183,7 +183,7 @@ where
     let value = serde_json::Value::deserialize(deserializer)?;
     let mut notes = HashMap::new();
     if let Some(translations) = value.as_object() {
-        for locale in ["zh-CN", "zh-TW", "en", "ja", "ru", "pt-BR"] {
+        for locale in ["zh-CN", "zh-TW", "en", "ja", "ru", "pt-BR", "tr"] {
             if let Some(text) = translations.get(locale).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
                 notes.insert(locale.to_string(), text.to_string());
             }

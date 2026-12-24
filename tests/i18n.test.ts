@@ -182,6 +182,7 @@ describe('i18n', () => {
       { value: 'en', nativeLabel: 'English' },
       { value: 'ru', nativeLabel: 'Русский' },
       { value: 'pt-BR', nativeLabel: 'Português (Brasil)' },
+      { value: 'tr', nativeLabel: 'Türkçe' },
     ]);
   });
 

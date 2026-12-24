@@ -170,6 +170,7 @@ export function maskApiKey(apiKey: string): string {
 
 export const formatStickySummary = (count: number, locale: AppLocale): string => {
   if (locale === 'en') return `${count} unsaved ${count === 1 ? 'section' : 'sections'}`;
+  if (locale === 'tr') return `${count} bölümde kaydedilmemiş değişiklik var`;
   if (locale === 'pt-BR') return `${count} ${count === 1 ? 'seção não salva' : 'seções não salvas'}`;
   if (locale === 'ja') return `${count} 件の未保存変更`;
   return `${count} 项分组有未保存修改`;
@@ -177,6 +178,7 @@ export const formatStickySummary = (count: number, locale: AppLocale): string =>
 
 export const STICKY_MULTI_LABELS: Record<string, { discardAll: string; saveAll: string }> = {
   en: { discardAll: 'Discard all', saveAll: 'Save all changes' },
+  tr: { discardAll: 'Tümünü geri al', saveAll: 'Tüm değişiklikleri kaydet' },
   'pt-BR': { discardAll: 'Descartar tudo', saveAll: 'Salvar tudo' },
   ja: { discardAll: 'すべて破棄', saveAll: 'すべて保存' },
   default: { discardAll: '全部放弃', saveAll: '一键全部保存' },

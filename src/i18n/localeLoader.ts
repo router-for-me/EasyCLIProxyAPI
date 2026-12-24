@@ -1,5 +1,6 @@
-import { en, ja, ptBR, ru, zhCN, zhTW, type MessageKey } from './resources';
+import { en, ja, ptBR, ru, tr, zhCN, zhTW, type MessageKey } from './resources';
 import type { AppLocale } from './index';
+export { turkishText } from './turkishText';
 
 export type LocaleDictionary = Partial<Record<MessageKey, string>>;
 
@@ -9,6 +10,7 @@ const syncResources: Record<AppLocale, LocaleDictionary> = {
   ja,
   en,
   ru,
+  tr,
   'pt-BR': ptBR,
 };
 

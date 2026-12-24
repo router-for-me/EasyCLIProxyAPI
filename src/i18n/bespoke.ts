@@ -1,4 +1,4 @@
-import { getCurrentLocale, type AppLocale } from './index';
+import { getCurrentLocale, turkishText, type AppLocale } from './index';
 import { toTraditional } from './traditional';
 
 export type MessageVars = Record<string, string | number>;
@@ -32,7 +32,9 @@ export function createBespokeI18n<T extends Record<string, BespokeEntry>>(
     const item = entries[key];
     if (!item) return key;
     let value: string;
-    if (locale === 'pt-BR') {
+    if (locale === 'tr') {
+      value = turkishText(item[1]);
+    } else if (locale === 'pt-BR') {
       value = ptBR[key] ?? item[1];
     } else if (locale === 'zh-TW') {
       let cached = zhTWCache.get(key);

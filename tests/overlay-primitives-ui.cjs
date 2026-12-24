@@ -236,7 +236,7 @@ const path = require('node:path');
       await page.close();
     }
 
-    // 5. All 6 locales render localized strings for SettingsHelp, SelectMenu empty, WebLoginScreen, ServerPathPickerModal
+    // 5. All locales render localized strings for SettingsHelp, SelectMenu empty, WebLoginScreen, ServerPathPickerModal
     const expectedLocales = {
       'zh-CN': {
         help: '说明',
@@ -272,6 +272,13 @@ const path = require('node:path');
         webSubtitle: 'Консоль WebUI без графической оболочки',
         webSignIn: 'Войти',
         pathTitle: 'Выбор каталога сервера',
+      },
+      tr: {
+        help: 'Yardım',
+        empty: 'Mevcut seçenek yok',
+        webSubtitle: 'WebUI yönetim konsolu',
+        webSignIn: 'Oturum aç',
+        pathTitle: 'Sunucu dizini seç',
       },
       'pt-BR': {
         help: 'Ajuda',

@@ -10,6 +10,7 @@ const loaders: Record<AppLocale, () => Promise<{ default: MessageTree }>> = {
   ru: () => import('./ru.json'),
   'zh-CN': () => import('./zh-CN.json'),
   'zh-TW': () => import('./zh-TW.json'),
+  tr: () => import('./tr.json'),
   'pt-BR': () => import('./pt-BR.json'),
 };
 

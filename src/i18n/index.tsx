@@ -4,7 +4,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { MessageKey, MessageVariables } from './resources';
 import { getSyncLocaleDictionary, loadLocaleDictionary } from './localeLoader';
 
-export type AppLocale = 'zh-CN' | 'zh-TW' | 'ja' | 'en' | 'ru' | 'pt-BR';
+export { turkishText } from './localeLoader';
+
+export type AppLocale = 'zh-CN' | 'zh-TW' | 'ja' | 'en' | 'ru' | 'pt-BR' | 'tr';
 
 export const languageOptions: ReadonlyArray<{
   value: AppLocale;
@@ -16,12 +18,13 @@ export const languageOptions: ReadonlyArray<{
   { value: 'en', nativeLabel: 'English' },
   { value: 'ru', nativeLabel: 'Русский' },
   { value: 'pt-BR', nativeLabel: 'Português (Brasil)' },
+  { value: 'tr', nativeLabel: 'Türkçe' },
 ];
 
 const STORAGE_KEY = 'easy-cli-proxy-api.locale';
 let currentLocale: AppLocale = 'en';
 
-export const supportedLocales: readonly AppLocale[] = ['zh-CN', 'zh-TW', 'ja', 'en', 'ru', 'pt-BR'];
+export const supportedLocales: readonly AppLocale[] = ['zh-CN', 'zh-TW', 'ja', 'en', 'ru', 'pt-BR', 'tr'];
 
 export function getCurrentLocale(): AppLocale {
   return currentLocale;
@@ -35,6 +38,7 @@ export function normalizeLocale(value: string | null | undefined): AppLocale {
   const normalized = value?.trim().toLowerCase() ?? '';
   if (normalized.startsWith('ja')) return 'ja';
   if (normalized.startsWith('ru')) return 'ru';
+  if (/^tr(?:[-_]|$)/.test(normalized)) return 'tr';
   if (normalized === 'pt' || normalized === 'pt-br' || normalized === 'pt_br') return 'pt-BR';
   if (
     normalized === 'zh-tw'

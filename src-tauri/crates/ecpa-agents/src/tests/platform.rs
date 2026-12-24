@@ -6,6 +6,7 @@ use super::*;
 fn app_locale_normalization_has_a_stable_english_fallback() {
     for (input, expected) in [
         ("en", "en"), ("en-US", "en"), ("ja-JP", "ja"), ("ru-RU", "ru"),
+        ("tr", "tr"), ("tr-TR", "tr"), (" TR_tr ", "tr"), ("true", "en"),
         ("pt", "pt-BR"), (" PT_br ", "pt-BR"), ("pt-PT", "en"),
         ("zh-TW", "zh-TW"), ("zh-Hant-HK", "zh-TW"), ("unsupported", "en"),
     ] {

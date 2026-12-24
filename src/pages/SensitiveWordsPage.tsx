@@ -17,7 +17,7 @@ import '../styles/responsive-settings.css';
 
 const PROVIDERS = ['antigravity', 'devin'] as const;
 const KINDS = ['replace', 'obfuscate'] as const;
-const EMPTY_HINT: Record<string, string> = { zh: '暂未配置规则', en: 'No rules added yet', 'pt-BR': 'Nenhuma regra adicionada', ja: 'ルール未設定' };
+const EMPTY_HINT: Record<string, string> = { zh: '暂未配置规则', en: 'No rules added yet', tr: 'Henüz kural eklenmedi', 'pt-BR': 'Nenhuma regra adicionada', ja: 'ルール未設定' };
 
 const toEntries = (settings: SensitiveWordsSettings): WordEntry[] =>
   PROVIDERS.flatMap((provider) => [

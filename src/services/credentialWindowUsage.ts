@@ -69,7 +69,7 @@ export const DAY_SECONDS = 86_400;
 export const WEEK_SECONDS = 604_800;
 export const MONTH_SECONDS = 30 * 86_400;
 
-const ALL_LOCALES: readonly AppLocale[] = ['zh-CN', 'en', 'ja', 'ru', 'zh-TW', 'pt-BR'];
+const ALL_LOCALES: readonly AppLocale[] = ['zh-CN', 'en', 'ja', 'ru', 'zh-TW', 'pt-BR', 'tr'];
 const CACHE_TTL_MS = 30_000;
 const MAX_CONCURRENT_QUERIES = 4;
 

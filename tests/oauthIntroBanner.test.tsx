@@ -17,6 +17,7 @@ describe('OAuth intro banner, card layout polish, and login dialog', () => {
       en: 'ECPA Featured Plugins',
       ja: 'ECPA 厳選プラグイン',
       ru: 'Избранные плагины ECPA',
+      tr: 'ECPA Öne Çıkan Eklentiler',
       'pt-BR': 'Plugins em destaque do ECPA',
     };
 
