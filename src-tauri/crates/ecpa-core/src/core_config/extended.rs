@@ -21,6 +21,11 @@ pub(crate) struct ExtendedConfigResult {
     restart_required: bool,
 }
 
+const DEFAULT_ON_CODEX_SWITCHES: &[&str] = &[
+    "client/codex/enable-apply-patch",
+    "client/codex/optimize-multi-agent-v2",
+];
+
 // Read provider aliases before flat codex settings. Legacy writes still use PATHS.
 pub(super) const CODEX_PROVIDER_ALIASES: &[(&str, &str)] = &[
     ("client/codex/enable-apply-patch", "oauth/providers/codex/enable-apply-patch"),
@@ -162,8 +167,8 @@ pub(crate) fn extended_config_view(document: &serde_norway::Value) -> Result<Jso
             set(&mut config, &native, Some(value))?;
         }
     }
-    for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
-        let native = parts(&format!("client/codex/{field}"));
+    for path in DEFAULT_ON_CODEX_SWITCHES {
+        let native = parts(path);
         if at(&config, &native).is_none() {
             set(&mut config, &native, Some(Json::Bool(true)))?;
         }
@@ -545,7 +550,13 @@ pub(crate) fn prepare_extended_patch(content: &str, changes: &[ExtendedConfigCha
         if !change.remove {
             validate_value(&change.path, &change.value, &before)?;
         }
-        set(&mut native, &change.path, (!change.remove).then(|| change.value.clone()))?;
+        // Persist the same defaults used at startup so a live reload also sees them.
+        let value = if change.remove {
+            DEFAULT_ON_CODEX_SWITCHES.contains(&change.path.join("/").as_str()).then_some(Json::Bool(true))
+        } else {
+            Some(change.value.clone())
+        };
+        set(&mut native, &change.path, value)?;
     }
     validate_cross_field_constraints(&before, &native, changes)?;
 

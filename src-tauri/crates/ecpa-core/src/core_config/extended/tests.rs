@@ -334,3 +334,19 @@ fn codex_switch_edits_remove_stale_aliases_and_preserve_siblings() {
         }
     }
 }
+
+#[test]
+fn resetting_codex_switches_restores_default_on_in_saved_yaml() {
+    for field in ["enable-apply-patch", "optimize-multi-agent-v2"] {
+        for version in ["", "config-version: 8\n"] {
+            let content = format!("{version}providers:\n  codex:\n    {field}: false\ncodex:\n  {field}: false\n");
+            let (saved, result) = patch_rm(&content, &format!("client/codex/{field}"));
+            let doc = parse_yaml(&saved);
+            let section = if version.is_empty() { &doc["codex"] } else { &doc["client"]["codex"] };
+            assert_eq!(section[field], true);
+            assert!(doc.get("providers").is_none());
+            assert_eq!(result.config["client"]["codex"][field], true);
+            assert_eq!(view_of(&saved)["client"]["codex"][field], true);
+        }
+    }
+}
