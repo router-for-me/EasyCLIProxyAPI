@@ -1693,6 +1693,17 @@ async fn native_responses_keeps_parallel_and_consecutive_tool_batches_on_one_pro
     srv.shutdown().await;
 }
 
+#[test]
+fn replayable_after_resume_failure_only_without_incremental_native_input() {
+    // Chat completions always carry the full transcript.
+    assert!(replayable_after_resume_failure(false, &None));
+    assert!(replayable_after_resume_failure(false, &Some("resp_acp_x".into())));
+    // Native Responses without a previous response replay the full input too.
+    assert!(replayable_after_resume_failure(true, &None));
+    // Incremental native turns must keep the hard error: a fresh session would lose the delta's context.
+    assert!(!replayable_after_resume_failure(true, &Some("resp_acp_x".into())));
+}
+
 #[tokio::test]
 async fn opt_in_pool_uses_distinct_accounts_and_keeps_continuation_sticky() {
     let (app, dir) = bridge_fixture();

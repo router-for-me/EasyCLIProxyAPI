@@ -1226,6 +1226,14 @@ fn build_json_response(
     compatibility_headers(response(StatusCode::OK, body), ignored)
 }
 
+/// Whether a failed resume can safely fall back to a fresh ACP session: the request carries its full
+/// history, so nothing is lost by starting over on the guard account. Chat completions always replay the
+/// full transcript; native Responses requests without `previous_response_id` do too. Incremental native
+/// turns (with `previous_response_id`) carry only the delta, so they keep the hard error.
+fn replayable_after_resume_failure(native: bool, previous: &Option<String>) -> bool {
+    !native || previous.is_none()
+}
+
 async fn handle(app: ecpa_core::runtime::AppHandle, request: Request<Incoming>, key: Arc<String>, spawn: SpawnClient) -> Result<Response<Body>, Infallible> {
     Ok(handle_inner(app, request, &key, spawn).await)
 }
@@ -1301,6 +1309,13 @@ async fn handle_inner(app: ecpa_core::runtime::AppHandle, request: Request<Incom
         let resumed = match agent_identity.as_ref() {
             Some(id) => match state.agents.resume(&request, id, parsed.continuation.as_deref()) {
                 Ok(s) => s,
+                Err(msg) if replayable_after_resume_failure(native, &parsed.previous) => {
+                    eprintln!("ACP continuation unusable ({msg}); starting a fresh session from the replayed history");
+                    if let Some(cont) = parsed.continuation.as_deref() {
+                        state.agents.abandon(cont);
+                    }
+                    None
+                }
                 Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
             },
             None => None,
