@@ -7,7 +7,7 @@ use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
 use std::time::{Duration, Instant};
 
 fn request_timeout(method: &str) -> Duration {
-    Duration::from_secs(match method { "authenticate" => 300, "session/prompt" => 120, _ => 30 })
+    Duration::from_secs(match method { "authenticate" => 300, "session/prompt" => 600, _ => 30 })
 }
 
 #[derive(Clone, Copy, Debug)]
