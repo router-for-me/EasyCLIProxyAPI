@@ -173,8 +173,8 @@ define_desktop_commands! {
     }
 }
 
-fn start_linux_activation_for_main_window(_app: &tauri::AppHandle) {
-    #[cfg(target_os = "linux")]
+fn start_app_activation_for_main_window(_app: &tauri::AppHandle) {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let activation_app = _app.clone();
         if let Err(error) = ecpa_core::start_app_activation_listener(move || {
@@ -220,7 +220,7 @@ pub fn run(
     let instance_guard = match acquire_app_instance_guard() {
         Ok(guard) => guard,
         Err(error) => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             if ecpa_core::portable_update_ack_argument().is_none() && ecpa_core::request_running_app_activation() {
                 return;
             }
@@ -330,7 +330,7 @@ pub fn run(
                 window.set_background_color(Some(tauri::window::Color(255, 255, 255, 255)))?;
             }
             if remote_launch {
-                start_linux_activation_for_main_window(app.handle());
+                start_app_activation_for_main_window(app.handle());
                 configure_initial_main_window(app.handle(), false)?;
                 setup_services.start_remote_background_services(&setup_core, portable_update_ack.as_deref())?;
                 return Ok(());
@@ -346,7 +346,7 @@ pub fn run(
             #[cfg(target_os = "windows")]
             setup_windows_tray(app)?;
             log_err("configure startup window state", configure_initial_main_window(app.handle(), start_hidden));
-            start_linux_activation_for_main_window(app.handle());
+            start_app_activation_for_main_window(app.handle());
             setup_services.start_local_background_services(&setup_core, switch_start, portable_update_ack);
             Ok(())
         })

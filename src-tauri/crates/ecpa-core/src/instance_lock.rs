@@ -75,10 +75,11 @@ pub(crate) fn acquire_app_instance_guard_for(executable_dir: &Path) -> Result<Ap
 }
 
 // Linux has no Dock reopen event; the running copy listens on a socket next to its lock.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const APP_ACTIVATION_CONNECT_ATTEMPTS: u32 = 10;
+
 #[cfg(target_os = "linux")]
 const APP_ACTIVATION_REQUEST: &[u8] = b"show\n";
-#[cfg(target_os = "linux")]
-const APP_ACTIVATION_CONNECT_ATTEMPTS: u32 = 10;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn app_activation_socket_path(executable_dir: &Path) -> std::path::PathBuf {
@@ -130,6 +131,94 @@ pub(crate) fn request_running_app_activation_for(executable_dir: &Path, attempts
     for attempt in 1..=attempts {
         if let Ok(mut stream) = UnixStream::connect(&socket_path) {
             return stream.write_all(APP_ACTIVATION_REQUEST).is_ok();
+        }
+        if attempt < attempts { std::thread::sleep(std::time::Duration::from_millis(200)); }
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn app_activation_event_name(base_dir: &Path) -> String {
+    format!("Local\\EasyCLIProxyAPI-activate-{}", app_instance_key(base_dir))
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsEventHandle(isize);
+
+#[cfg(target_os = "windows")]
+impl WindowsEventHandle {
+    fn as_raw(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0 as windows_sys::Win32::Foundation::HANDLE
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsEventHandle {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        unsafe { CloseHandle(self.0 as HANDLE) };
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn start_app_activation_listener<F: Fn() + Send + 'static>(on_activate: F) -> Result<(), String> {
+    start_app_activation_listener_for(&super::core_base_dir()?, on_activate)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn start_app_activation_listener_for<F: Fn() + Send + 'static>(base_dir: &Path, on_activate: F) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{CreateEventW, WaitForSingleObject, INFINITE},
+    };
+    let name = app_activation_event_name(base_dir);
+    let wide: Vec<u16> = std::ffi::OsStr::new(&name).encode_wide().chain(Some(0)).collect();
+    let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide.as_ptr()) };
+    if handle.is_null() {
+        return Err(format!("Failed to create the application activation event: {}", std::io::Error::last_os_error()));
+    }
+    let handle = WindowsEventHandle(handle as isize);
+    std::thread::Builder::new().name("app-activation".to_string()).spawn(move || {
+        let handle = handle;
+        loop {
+            let status = unsafe { WaitForSingleObject(handle.as_raw(), INFINITE) };
+            if status == WAIT_OBJECT_0 {
+                on_activate();
+            } else {
+                break;
+            }
+        }
+    }).map_err(|e| format!("Failed to start the application activation listener: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn request_running_app_activation() -> bool {
+    super::core_base_dir().is_ok_and(|dir| request_running_app_activation_for(&dir, APP_ACTIVATION_CONNECT_ATTEMPTS))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn request_running_app_activation_for(base_dir: &Path, attempts: u32) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+        UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY},
+    };
+    let name = app_activation_event_name(base_dir);
+    let wide: Vec<u16> = std::ffi::OsStr::new(&name).encode_wide().chain(Some(0)).collect();
+    for attempt in 1..=attempts {
+        let handle = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr()) };
+        if !handle.is_null() {
+            let ok = unsafe {
+                // Best effort: let the running background instance raise its window to the foreground.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let signaled = SetEvent(handle) != 0;
+                CloseHandle(handle);
+                signaled
+            };
+            return ok;
         }
         if attempt < attempts { std::thread::sleep(std::time::Duration::from_millis(200)); }
     }

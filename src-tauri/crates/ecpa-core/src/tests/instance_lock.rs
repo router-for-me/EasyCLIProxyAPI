@@ -9,12 +9,13 @@ impl std::ops::Deref for TempDir {
 }
 impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn assert_activation_roundtrip(root: &Path, msg: &str) {
     let (tx, rx) = std::sync::mpsc::channel();
     start_app_activation_listener_for(root, move || { let _ = tx.send(()); }).unwrap();
     assert!(request_running_app_activation_for(root, 1));
     rx.recv_timeout(Duration::from_secs(5)).expect(msg);
+    #[cfg(target_os = "linux")]
     let _ = fs::remove_file(app_activation_socket_path(root));
 }
 
@@ -43,12 +44,19 @@ fn app_instance_guard_state_release_allows_restarted_instance_to_acquire_lock() 
     drop(acquire_app_instance_guard_for(&root).unwrap());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 fn a_second_launch_asks_the_running_copy_to_show_its_window() {
     let root = TempDir::new("instance-activation");
     let _guard = acquire_app_instance_guard_for(&root).unwrap();
     assert_activation_roundtrip(&root, "the running copy was not asked to show its window");
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn activation_request_returns_false_without_a_running_listener() {
+    let root = TempDir::new("instance-activation-missing");
+    assert!(!request_running_app_activation_for(&root, 1));
 }
 
 #[cfg(target_os = "linux")]
