@@ -28,9 +28,11 @@ use tauri::menu::PredefinedMenuItem;
 use tauri::tray::{MouseButtonState, TrayIcon};
 use tauri::{
     menu::{Menu, MenuItem},
-    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     Manager,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tauri::tray::{MouseButton, TrayIconEvent};
 
 pub(crate) fn main_window<R: tauri::Runtime, M: Manager<R>>(manager: &M) -> Option<tauri::Window<R>> {
     manager.get_window("main")
@@ -244,6 +246,7 @@ pub(crate) fn windows_tray_presentation(status: &CoreStatus, busy: bool, locale:
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) struct WindowsTrayState {
+    _menu: Menu<tauri::Wry>,
     open_main_window: MenuItem<tauri::Wry>,
     status_item: MenuItem<tauri::Wry>,
     toggle_core_item: MenuItem<tauri::Wry>,
@@ -378,6 +381,270 @@ pub(crate) fn run_windows_tray_core_action(app_handle: &tauri::AppHandle, action
     });
 }
 
+#[cfg(target_os = "windows")]
+mod windows_tray_fallback {
+    use super::show_windows_main_window;
+    use std::{
+        cell::{Cell, RefCell},
+        panic::{catch_unwind, AssertUnwindSafe},
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{
+                GetCursorPos, PostMessageW, SetForegroundWindow, TrackPopupMenu, HMENU,
+                TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+                WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+            },
+        },
+    };
+
+    /// Matches `tray-icon`'s internal `WM_USER_TRAYICON` callback message.
+    const WM_USER_TRAYICON: u32 = 6002;
+    const SUBCLASS_ID: usize = 0x4543_5054;
+    const CONTEXT_MENU_DEDUP_WINDOW: Duration = Duration::from_millis(150);
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDoubleClickTime() -> u32;
+    }
+
+    fn system_double_click_interval() -> Duration {
+        let ms = unsafe { GetDoubleClickTime() };
+        Duration::from_millis(u64::from(ms.clamp(200, 1500)))
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum TrayAction {
+        None,
+        OpenMainWindow,
+        LeftUp,
+        ShowContextMenu,
+    }
+
+    pub(super) fn classify_tray_message(msg: u32, lparam: LPARAM) -> TrayAction {
+        if msg == WM_CONTEXTMENU {
+            return TrayAction::ShowContextMenu;
+        }
+        if msg == WM_USER_TRAYICON {
+            // Mask to LOWORD so both legacy and NOTIFYICON_VERSION_4 encodings match.
+            return match (lparam as u32) & 0xFFFF {
+                WM_LBUTTONDBLCLK => TrayAction::OpenMainWindow,
+                WM_LBUTTONUP => TrayAction::LeftUp,
+                WM_RBUTTONUP | WM_CONTEXTMENU => TrayAction::ShowContextMenu,
+                _ => TrayAction::None,
+            };
+        }
+        TrayAction::None
+    }
+
+    /// Detects left double-clicks whether the tray host emits native
+    /// `WM_LBUTTONDBLCLK` or two rapid `WM_LBUTTONUP` messages (common in
+    /// custom Windows tray flyouts).
+    struct LeftClickTracker {
+        last_up: Option<Instant>,
+        last_open: Option<Instant>,
+        interval: Duration,
+    }
+
+    impl LeftClickTracker {
+        fn new(interval: Duration) -> Self {
+            Self { last_up: None, last_open: None, interval }
+        }
+
+        fn on_double_click(&mut self, now: Instant) -> bool {
+            self.last_up = None;
+            if self.last_open.is_some_and(|at| now.duration_since(at) < self.interval) {
+                return false;
+            }
+            self.last_open = Some(now);
+            true
+        }
+
+        fn on_left_up(&mut self, now: Instant) -> bool {
+            // Ignore the trailing WM_LBUTTONUP that follows a native WM_LBUTTONDBLCLK.
+            if self.last_open.is_some_and(|at| now.duration_since(at) < self.interval) {
+                self.last_up = None;
+                return false;
+            }
+            if self.last_up.is_some_and(|at| now.duration_since(at) <= self.interval) {
+                self.last_up = None;
+                self.last_open = Some(now);
+                return true;
+            }
+            self.last_up = Some(now);
+            false
+        }
+    }
+
+    struct SubclassData {
+        app_handle: tauri::AppHandle,
+        hpopupmenu: isize,
+        showing_menu: Cell<bool>,
+        last_menu_closed_at: Cell<Option<Instant>>,
+        left_clicks: RefCell<LeftClickTracker>,
+    }
+
+    impl SubclassData {
+        fn can_open_menu(&self) -> bool {
+            if self.showing_menu.get() {
+                return false;
+            }
+            !self
+                .last_menu_closed_at
+                .get()
+                .is_some_and(|at| at.elapsed() < CONTEXT_MENU_DEDUP_WINDOW)
+        }
+    }
+
+    unsafe fn show_popup_menu(hwnd: HWND, data: &SubclassData) {
+        if data.hpopupmenu == 0 || !data.can_open_menu() {
+            return;
+        }
+        let mut cursor = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cursor) == 0 {
+            return;
+        }
+        data.showing_menu.set(true);
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(
+            data.hpopupmenu as HMENU,
+            TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            cursor.x,
+            cursor.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        // Finalize task switching after notification area context menus per Win32 docs.
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        data.showing_menu.set(false);
+        data.last_menu_closed_at.set(Some(Instant::now()));
+    }
+
+    unsafe extern "system" fn tray_event_guard(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        ref_data: usize,
+    ) -> LRESULT {
+        let handled = catch_unwind(AssertUnwindSafe(|| -> Option<LRESULT> {
+            if msg == WM_NCDESTROY {
+                RemoveWindowSubclass(hwnd, Some(tray_event_guard), SUBCLASS_ID);
+                drop(Rc::from_raw(ref_data as *const SubclassData));
+                return None;
+            }
+            let action = classify_tray_message(msg, lparam);
+            if action == TrayAction::None {
+                return None;
+            }
+            // Keep an extra Rc alive across modal TrackPopupMenu / window activation in case
+            // the tray window is destroyed re-entrantly before this callback returns.
+            let ptr = ref_data as *const SubclassData;
+            Rc::increment_strong_count(ptr);
+            let data = Rc::from_raw(ptr);
+            match action {
+                TrayAction::OpenMainWindow => {
+                    if data.left_clicks.borrow_mut().on_double_click(Instant::now()) {
+                        show_windows_main_window(&data.app_handle);
+                    }
+                    Some(0)
+                }
+                TrayAction::LeftUp => {
+                    if data.left_clicks.borrow_mut().on_left_up(Instant::now()) {
+                        show_windows_main_window(&data.app_handle);
+                        Some(0)
+                    } else {
+                        None
+                    }
+                }
+                TrayAction::ShowContextMenu => {
+                    show_popup_menu(hwnd, &data);
+                    Some(0)
+                }
+                TrayAction::None => None,
+            }
+        }))
+        .ok()
+        .flatten();
+        handled.unwrap_or_else(|| DefSubclassProc(hwnd, msg, wparam, lparam))
+    }
+
+    /// Bypasses `tray-icon`'s `Shell_NotifyIconGetRect` early return on Windows so
+    /// double-click and right-click menus keep working with custom tray hosts and
+    /// Windows shell quirks, and also responds to `WM_CONTEXTMENU`.
+    pub(super) fn install(tray: &tauri::tray::TrayIcon<tauri::Wry>, app_handle: tauri::AppHandle, hpopupmenu: isize) {
+        let res = tray.with_inner_tray_icon(move |icon| {
+            // Disable tray-icon's own right-click menu so the subclass never pops it twice.
+            icon.set_show_menu_on_right_click(false);
+            let hwnd = icon.window_handle() as isize as HWND;
+            if hwnd.is_null() {
+                return;
+            }
+            let data = Rc::into_raw(Rc::new(SubclassData {
+                app_handle,
+                hpopupmenu,
+                showing_menu: Cell::new(false),
+                last_menu_closed_at: Cell::new(None),
+                left_clicks: RefCell::new(LeftClickTracker::new(system_double_click_interval())),
+            }));
+            unsafe {
+                if SetWindowSubclass(hwnd, Some(tray_event_guard), SUBCLASS_ID, data as usize) == 0 {
+                    drop(Rc::from_raw(data));
+                    icon.set_show_menu_on_right_click(true);
+                    eprintln!("Failed to install Windows tray event fallback subclass");
+                }
+            }
+        });
+        crate::log_err("install Windows tray event fallback", res);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn classifies_double_click_right_click_and_context_menu_messages() {
+            assert_eq!(classify_tray_message(WM_USER_TRAYICON, WM_LBUTTONDBLCLK as LPARAM), TrayAction::OpenMainWindow);
+            assert_eq!(classify_tray_message(WM_USER_TRAYICON, WM_LBUTTONUP as LPARAM), TrayAction::LeftUp);
+            assert_eq!(classify_tray_message(WM_USER_TRAYICON, WM_RBUTTONUP as LPARAM), TrayAction::ShowContextMenu);
+            assert_eq!(classify_tray_message(WM_USER_TRAYICON, WM_CONTEXTMENU as LPARAM), TrayAction::ShowContextMenu);
+            // NOTIFYICON_VERSION_4 packs icon coordinates into HIWORD(lParam).
+            let v4_dblclk = ((1234isize) << 16) | (WM_LBUTTONDBLCLK as isize);
+            assert_eq!(classify_tray_message(WM_USER_TRAYICON, v4_dblclk), TrayAction::OpenMainWindow);
+            assert_eq!(classify_tray_message(WM_CONTEXTMENU, 0), TrayAction::ShowContextMenu);
+            assert_eq!(classify_tray_message(WM_USER_TRAYICON, 0x0201), TrayAction::None);
+        }
+
+        #[test]
+        fn detects_double_click_from_native_or_paired_left_up_events() {
+            let start = Instant::now();
+            let mut tracker = LeftClickTracker::new(Duration::from_millis(500));
+            // Paired WM_LBUTTONUP from custom tray flyouts opens on the second release.
+            assert!(!tracker.on_left_up(start));
+            assert!(tracker.on_left_up(start + Duration::from_millis(200)));
+            // A duplicate WM_LBUTTONDBLCLK right after is ignored.
+            assert!(!tracker.on_double_click(start + Duration::from_millis(220)));
+
+            // Native WM_LBUTTONDBLCLK opens once and suppresses its trailing WM_LBUTTONUP.
+            let t2 = start + Duration::from_secs(2);
+            assert!(!tracker.on_left_up(t2));
+            assert!(tracker.on_double_click(t2 + Duration::from_millis(180)));
+            assert!(!tracker.on_left_up(t2 + Duration::from_millis(210)));
+
+            // Slow single clicks do not trigger open.
+            let t3 = start + Duration::from_secs(5);
+            assert!(!tracker.on_left_up(t3));
+            assert!(!tracker.on_left_up(t3 + Duration::from_millis(700)));
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Result<()> {
     let locale = app.state::<ecpa_core::AppHandle>().state::<GuiConfigState>()
@@ -390,7 +657,13 @@ pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Res
     let (sep1, sep2) = (PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?);
     let menu = Menu::with_items(app, &[&open, &sep1, &status, &toggle, &restart, &sep2, &quit])?;
 
-    TrayIconBuilder::with_id(WINDOWS_TRAY_ID)
+    #[cfg(target_os = "windows")]
+    let hpopupmenu = {
+        use tauri::menu::ContextMenu;
+        menu.hpopupmenu()?
+    };
+
+    let tray = TrayIconBuilder::with_id(WINDOWS_TRAY_ID)
         .icon(app.default_window_icon().cloned().expect("application icon is required for the tray"))
         .tooltip("EasyCLIProxyAPI")
         .menu(&menu)
@@ -402,14 +675,21 @@ pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Res
             WINDOWS_TRAY_QUIT_MENU_ID => app_handle.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if matches!(event, TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }) {
-                show_windows_main_window(tray.app_handle());
+        .on_tray_icon_event(|_tray, _event| {
+            #[cfg(target_os = "linux")]
+            if matches!(_event, TrayIconEvent::DoubleClick { button: MouseButton::Left, .. }) {
+                show_windows_main_window(_tray.app_handle());
             }
         })
         .build(app)?;
 
+    #[cfg(target_os = "windows")]
+    windows_tray_fallback::install(&tray, app.handle().clone(), hpopupmenu);
+    #[cfg(not(target_os = "windows"))]
+    let _ = tray;
+
     let _ = app.manage(WindowsTrayState {
+        _menu: menu,
         open_main_window: open, status_item: status, toggle_core_item: toggle,
         restart_core_item: restart, quit_item: quit, locale: Mutex::new(locale), busy: AtomicBool::new(false),
     });
