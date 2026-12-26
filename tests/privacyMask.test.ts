@@ -15,6 +15,39 @@ test('masks opaque identifiers without revealing their middle', () => {
   expect(maskIdentifier('')).toBe('');
 });
 
+test('handles leading or trailing @ identifiers without infinite recursion', () => {
+  expect(maskIdentifier('@alice')).toBe('@***e');
+  expect(maskIdentifier('@org-team-account')).toBe('@o***nt');
+  expect(maskIdentifier('@')).toBe('***');
+  expect(maskEmail('@alice')).toBe('@***e');
+  expect(maskEmail('alice@')).toBe('a***@');
+  expect(maskSensitiveText('Logged in as @alice-dev', ['@alice-dev'])).toBe('Logged in as @***v');
+});
+
+test('masks short known identities in labels and credential filenames without matching parts of words', () => {
+  for (const id of ['@', '@a', 'a@', 'ab', '小', '💡']) {
+    expect(maskSensitiveText(id, [id])).toBe('***');
+    expect(maskSensitiveText(`codex-${id}.json`, [id])).toBe('codex-***.json');
+  }
+  expect(maskSensitiveText('Logged in as @A', ['@a'])).toBe('Logged in as ***');
+  expect(maskSensitiveText('label @alice alice@corp.com', ['ab', '@a', 'a@', '@'])).toBe('label @alice al***@c***.com');
+  expect(maskSensitiveText('alice@corp.io', ['io'])).toBe('al***@c***.io');
+  expect(maskSensitiveText('alice@host-ab.com', ['ab'])).toBe('al***@h***.com');
+  expect(maskSensitiveText('a@corp.com', ['a'])).toBe('a***@c***.com');
+  expect(maskSensitiveText('codex-@alice.json', ['@a', '@alice'])).toBe('codex-@***e.json');
+  expect(maskSensitiveText('file-name_tag', ['@', '', '  '])).toBe('file-name_tag');
+});
+
+test('keeps visible characters whole when masking emoji and combined characters', () => {
+  expect(maskIdentifier('@abc💡')).toBe('@***💡');
+  expect(maskIdentifier('💡test')).toBe('💡***t');
+  expect(maskIdentifier('abc💡')).toBe('***');
+  expect(maskIdentifier('abcde👩‍💻')).toBe('a***👩‍💻');
+  expect(maskIdentifier('abcdé')).toBe('a***é');
+  expect(maskSensitiveText('codex-@abc💡.json', ['@abc💡'])).toBe('codex-@***💡.json');
+  expect(maskEmail('💡abc@💡host.org')).toBe('💡***@💡***.org');
+});
+
 test('masks every email in free text, including backend errors', () => {
   expect(maskSensitiveText('token for alice@example.com and bob@test.io expired'))
     .toBe('token for al***@e***.com and b***@t***.io expired');
