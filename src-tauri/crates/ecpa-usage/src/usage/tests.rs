@@ -1025,6 +1025,31 @@ fn sqlite_pragmas_migrations_and_duplicate_keys() {
 }
 
 #[test]
+fn overview_reports_exact_request_bounds_for_rollups_and_credentials() {
+    let mut db = TestUsageDb::temp("overview-bounds");
+    let query = UsageQuery { upstream: Some("auth:auth".into()), ..Default::default() };
+    let empty = load_usage_overview(db.conn(), &query).unwrap();
+    assert_eq!((empty.first_seen_ms, empty.last_seen_ms), (None, None));
+
+    let first = "2026-07-17T20:13:25.123+08:00";
+    let last = "2026-07-17T20:42:03.456+08:00";
+    let ms = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+    db.insert(&[sample_record("last", last, "gpt-a")]);
+    let single = load_usage_overview(db.conn(), &query).unwrap();
+    assert_eq!((single.first_seen_ms, single.last_seen_ms), (Some(ms(last)), Some(ms(last))));
+
+    let mut other = sample_record("other", "2026-07-17T21:02:00+08:00", "gpt-a");
+    other.auth_index = "other".into();
+    let other_ms = ms(&other.timestamp);
+    db.insert(&[other, sample_record("first", first, "gpt-a")]);
+    let filtered = serde_json::to_value(load_usage_overview(db.conn(), &query).unwrap()).unwrap();
+    assert_eq!(filtered["firstSeenMs"], ms(first));
+    assert_eq!(filtered["lastSeenMs"], ms(last));
+    let all = load_usage_overview(db.conn(), &UsageQuery::default()).unwrap();
+    assert_eq!((all.first_seen_ms, all.last_seen_ms), (Some(ms(first)), Some(other_ms)));
+}
+
+#[test]
 fn queries_timeline_and_overview_tps_calculations() {
     let (mut db, cfg) = (TestUsageDb::temp("sqlite-query"), GuiConfigFile::default());
     let mut failed = sample_record("request-2", "2026-07-17T21:30:00+08:00", "gpt-5.6-terra"); failed.failed = true;

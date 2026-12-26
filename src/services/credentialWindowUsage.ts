@@ -272,8 +272,9 @@ export const formatInlineWindowUsage = (metrics: { cost: number; tokens: number;
 
 const RANGE_DT_OPTS: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false };
 export function formatWindowTimeRange(fromMs: number | null | undefined, toMs: number | null | undefined, locale: string): string {
-  if (!fromMs || !toMs || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return '—';
+  if (!fromMs || !toMs || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return '—';
   const fmt = getDateTimeFormat(locale, RANGE_DT_OPTS);
+  if (fromMs === toMs) return fmt.format(fromMs);
   return `${fmt.format(fromMs)} — ${fmt.format(toMs)}`;
 }
 
@@ -326,15 +327,35 @@ const historyCache = new Map<string, CacheEntry<CredentialHistoryUsageSummary | 
 const rangeCache = new Map<string, CacheEntry<WindowUsageMetrics | null>>();
 export function clearCredentialWindowUsageCache(): void { historyCache.clear(); rangeCache.clear(); }
 
-function parseTimelineBounds(timeline: UsageOverview['timeline']): { firstSeenMs: number | null; lastSeenMs: number | null } {
+export function credentialHistoryBounds({ firstSeenMs, lastSeenMs, timeline }: Pick<UsageOverview, 'firstSeenMs' | 'lastSeenMs' | 'timeline'>): { firstSeenMs: number | null; lastSeenMs: number | null } {
+  if (firstSeenMs !== undefined && lastSeenMs !== undefined) return { firstSeenMs, lastSeenMs };
+  // Older servers expose only the timeline buckets.
   if (!Array.isArray(timeline) || !timeline.length) return { firstSeenMs: null, lastSeenMs: null };
-  const parseHour = (hour: string, end: boolean): number | null => {
-    const m = hour.match(/^(\d{4})-(\d{2})-(\d{2})-(\d{2})$/);
+  const parseBucket = (hour: string, end: boolean): number | null => {
+    const m = hour.trim().match(/^(\d{4})-(\d{2})-(\d{2})-(\d{2})(?:-(\d{2}))?$/);
     if (!m) return null;
-    const ms = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), end ? 59 : 0, end ? 59 : 0).getTime();
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const hh = Number(m[4]);
+    const hasMinute = m[5] !== undefined;
+    const startMinute = hasMinute ? Number(m[5]) : 0;
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hh > 23 || startMinute > 59) return null;
+    const minute = end ? (hasMinute ? Math.min(59, startMinute + 29) : 59) : startMinute;
+    const date = new Date(year, month - 1, day, hh, minute, end ? 59 : 0);
+    if (
+      date.getFullYear() !== year
+      || date.getMonth() !== month - 1
+      || date.getDate() !== day
+      || date.getHours() !== hh
+      || date.getMinutes() !== minute
+    ) {
+      return null;
+    }
+    const ms = date.getTime();
     return Number.isFinite(ms) ? ms : null;
   };
-  return { firstSeenMs: parseHour(timeline[0].hour, false), lastSeenMs: parseHour(timeline[timeline.length - 1].hour, true) };
+  return { firstSeenMs: parseBucket(timeline[0].hour, false), lastSeenMs: parseBucket(timeline[timeline.length - 1].hour, true) };
 }
 
 export function loadCredentialHistoryUsage(file: AuthFile, force = false): Promise<CredentialHistoryUsageSummary | null> {
@@ -351,7 +372,7 @@ export function loadCredentialHistoryUsage(file: AuthFile, force = false): Promi
       if (selectedTargetRevision() !== revision) return null;
       const ov = await getUsageOverview({ query: { upstream: `auth:${authIndex}` } });
       if (!ov || typeof ov.totalRequests !== 'number') return null;
-      const bounds = parseTimelineBounds(ov.timeline);
+      const bounds = credentialHistoryBounds(ov);
       return {
         authIndex, totalRequests: ov.totalRequests, successCount: ov.successCount, failureCount: ov.failureCount,
         totalTokens: ov.totalTokens, estimatedCost: ov.estimatedCost, pricedRequests: ov.pricedRequests,
