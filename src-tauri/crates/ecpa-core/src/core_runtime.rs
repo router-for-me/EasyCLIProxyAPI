@@ -555,6 +555,18 @@ fn emit_current_core_status(app: &AppHandle, process_state: &CoreProcessState, p
 }
 
 fn start_or_restart_core_process(process_state: &CoreProcessState, gui_config_state: &GuiConfigState, stop_if_running: bool) -> Result<CoreStatus, String> {
+    let gui_path = core_base_dir()?.join(GUI_CONFIG_FILE);
+    let core_path = core_install_dir()?.join(CORE_CONFIG_FILE);
+    if let Some(keys) = newer_core_api_keys_at(&gui_path, &core_path)? {
+        gui_config_state.patch_disk_fields(
+            |config| {
+                if gui_api_key_values(&config.api_keys) == keys { return false; }
+                config.api_keys = merge_core_api_keys_with_gui_metadata(&config.api_keys, &keys, None);
+                true
+            },
+            patch_gui_api_keys,
+        )?;
+    }
     network_proxy::refresh(gui_config_state)?;
     let config = gui_config_state.snapshot()?;
     process_state.recovery.cancel();

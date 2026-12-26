@@ -875,6 +875,16 @@ pub fn sync_gui_config_to_core_config_at(
     Ok(Some(((before.host, before.port), (after.host, after.port))))
 }
 
+// A manual YAML edit can precede the file watcher and the first settings read.
+pub fn newer_core_api_keys_at(gui_path: &Path, core_path: &Path) -> Result<Option<Vec<String>>, String> {
+    let Some(modified) = file_modified_time(core_path) else { return Ok(None); };
+    if file_modified_time(gui_path).is_some_and(|gui| gui >= modified) {
+        return Ok(None);
+    }
+    let settings = read_core_config_settings_at(core_path)?;
+    Ok(settings.api_keys_configured.then_some(settings.api_keys))
+}
+
 pub fn sync_newer_gui_config_to_core_at(
     base_dir: &Path,
     core_config_path: &Path,
@@ -1423,6 +1433,18 @@ fn write_gui_config_to_path_inner(config: &GuiConfigFile, config_path: &Path, re
     write_gui_config_to_path_unlocked(config, config_path, record_software_write)
 }
 
+pub(crate) fn patch_gui_api_keys(config: &GuiConfigFile, root: &mut toml_edit::Table) {
+    use toml_edit::{Array, InlineTable, Item, Value as TVal};
+    let mut api_keys = Array::new();
+    for e in &config.api_keys {
+        let mut t = InlineTable::new();
+        t.insert("key", TVal::from(e.key.as_str()));
+        t.insert("remark", TVal::from(e.remark.as_str()));
+        api_keys.push(TVal::InlineTable(t));
+    }
+    set_codex_table_item(root, "api-keys", Item::Value(TVal::Array(api_keys)));
+}
+
 fn write_gui_config_to_path_unlocked(config: &GuiConfigFile, config_path: &Path, record_software_write: bool) -> Result<(), String> {
     use toml_edit::{value, Array, DocumentMut as Document, InlineTable, Item, Value as TVal};
     validate_gui_config(config)?;
@@ -1507,14 +1529,7 @@ fn write_gui_config_to_path_unlocked(config: &GuiConfigFile, config_path: &Path,
     ] {
         if let Some(v) = opt { set_codex_table_item(root, k, value(v)); } else { root.remove(k); }
     }
-    let mut api_keys = Array::new();
-    for e in &config.api_keys {
-        let mut t = InlineTable::new();
-        t.insert("key", TVal::from(e.key.as_str()));
-        t.insert("remark", TVal::from(e.remark.as_str()));
-        api_keys.push(TVal::InlineTable(t));
-    }
-    set_codex_table_item(root, "api-keys", Item::Value(TVal::Array(api_keys)));
+    patch_gui_api_keys(config, root);
     let mirrors: Array = config.custom_download_mirrors.iter().map(String::as_str).collect();
     set_codex_table_item(root, "custom-download-mirrors", Item::Value(TVal::Array(mirrors)));
     set_codex_table_item(root, "active-custom-download-mirror", value(config.active_custom_download_mirror.as_str()));

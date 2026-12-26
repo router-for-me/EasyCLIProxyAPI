@@ -865,6 +865,52 @@ fn yaml_edit_runtime_patch_updates_existing_real_core_config() {
 }
 
 #[test]
+fn api_key_updates_replace_the_entire_sequence_and_preserve_neighbors() {
+    for indent in ["  ", ""] {
+        for separator in ["", "\n", "# divider\n", "\n# divider\n\n", "   \n", "  # inner\n"] {
+            for eol in ["\n", "\r\n"] {
+                let input = format!("host: localhost\napi-keys: # active\n{indent}- old-a\n{separator}{indent}- old-b\n\n# Next section\n  # port details\nport: 8317\nother:\n  - keep\n").replace('\n', eol);
+                for keys in [vec!["new".to_string()], vec![]] {
+                    let output = patch_core_api_keys_yaml(&input, &keys).unwrap();
+                    assert_eq!(parse_settings(&output).api_keys, keys, "{input:?}");
+                    assert!(!output.contains("old-"), "{output:?}");
+                    assert_contains_all(&output, &["# Next section", "# port details"]);
+                    let mut expected = parse_yaml("host: localhost\nport: 8317\nother: [keep]");
+                    if !keys.is_empty() { expected["api-keys"] = parse_yaml("[new]"); }
+                    assert_eq!(parse_yaml(&output), expected);
+                    assert_eq!(patch_core_api_keys_yaml(&output, &keys).unwrap(), output);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn api_key_edits_respect_yaml_key_identity_and_collection_style() {
+    for input in [
+        "\"api-keys\":\n  - old\nport: 8317\n",
+        "api-keys : [old]\nport: 8317\n",
+        "api-keys: [\n  old,\n  older\n]\nport: 8317\n",
+        "api-keys:extra: keep\napi-keys: [old]\nport: 8317\n",
+        "api-keys:extra: keep\nport: 8317\n",
+        "{api-keys: [old], port: 8317}\n",
+        "api-keys: [old]\n",
+        "access:\n  'api-keys': [old, older]\nport: 8317\n",
+        "access:\n  api-keys:\n    - old\n# divider\n    - older\nport: 8317\n",
+    ] {
+        for keys in [vec!["new".to_string()], vec![]] {
+            let mut expected = parse_yaml(input);
+            let output = patch_core_api_keys_yaml(input, &keys).unwrap();
+            let values = serde_norway::to_value(&keys).unwrap();
+            if expected.get("access").is_some() { expected["access"]["api-keys"] = values; }
+            else if keys.is_empty() { expected.as_mapping_mut().unwrap().remove("api-keys"); }
+            else { expected["api-keys"] = values; }
+            assert_eq!(parse_yaml(&output), expected, "{input}");
+        }
+    }
+}
+
+#[test]
 fn runtime_api_key_patch_replaces_indentationless_core_sequence() {
     let rendered = patch_core_api_keys_yaml("host: 0.0.0.0\nport: 8317\nauth-dir: /tmp/oauth\napi-keys:\n- '123456'\ndebug: false\n", &[DEFAULT_API_KEY.into()]).unwrap();
     assert_eq!(parse_settings(&rendered).api_keys, vec![DEFAULT_API_KEY]);
@@ -1435,6 +1481,51 @@ fn manual_toml_edit_with_utf8_bom_and_single_field_allow_lan_edits_are_preserved
     set_file_mtime(&core_path, SystemTime::now() - Duration::from_secs(30));
     fs::write(&gui_path, "port = 8317\nallow-lan = false\nauth-dir = \"../oauth\"\nmanagement-secret-key = \"123456\"\n").unwrap();
     assert_reload("127.0.0.1", false);
+}
+
+#[test]
+fn client_key_import_preserves_unquoted_scalars_and_rejects_malformed_entries() {
+    let root = TestDir::new("client-key-scalars");
+    let gui = root.join(GUI_CONFIG_FILE);
+    let core = root.join(CORE_CONFIG_FILE);
+    for prefix in ["", "config-version: 8\naccess:\n  "] {
+        let input = format!("{prefix}api-keys: [123456, '0099', 001234, TRUE, 1e3, mixed-key]\n");
+        write_file(&core, &input);
+        let expected = ["123456", "0099", "001234", "TRUE", "1e3", "mixed-key"];
+        let keys = newer_core_api_keys_at(&gui, &core).unwrap().unwrap();
+        assert_eq!(keys, expected);
+        update_core_config_meta_cache(&core, &input);
+        assert_eq!(read_core_config_settings_at(&core).unwrap().api_keys, expected);
+        let saved = patch_core_api_keys_yaml(&input, &keys).unwrap();
+        assert_eq!(parse_settings(&saved).api_keys, expected);
+        write_file(&core, &format!("{prefix}api-keys: [[invalid]]\n"));
+        assert!(newer_core_api_keys_at(&gui, &core).is_err());
+    }
+}
+
+#[test]
+fn startup_imports_only_explicit_keys_from_newer_yaml() {
+    let root = TestDir::new("startup-api-keys");
+    let gui = root.join(GUI_CONFIG_FILE);
+    let core = root.join(CORE_CONFIG_FILE);
+    write_file(&gui, "api-keys = []\n");
+    set_file_mtime(&gui, SystemTime::now() - Duration::from_secs(60));
+    for yaml in [
+        "api-keys:\n  - first\n\n# divider\n  - second\n",
+        "config-version: 8\naccess: {api-keys: [first, second]}\n",
+    ] {
+        write_file(&core, yaml);
+        assert_eq!(newer_core_api_keys_at(&gui, &core).unwrap().unwrap(), ["first", "second"]);
+    }
+    write_file(&core, "access: {api-keys: []}\n");
+    assert_eq!(newer_core_api_keys_at(&gui, &core).unwrap(), Some(vec![]));
+    write_file(&core, "port: 8317\n");
+    assert_eq!(newer_core_api_keys_at(&gui, &core).unwrap(), None);
+    write_file(&core, "api-keys: [\n");
+    assert!(newer_core_api_keys_at(&gui, &core).is_err());
+    write_file(&core, "api-keys: [revoked]\n");
+    set_file_mtime(&core, SystemTime::now() - Duration::from_secs(120));
+    assert_eq!(newer_core_api_keys_at(&gui, &core).unwrap(), None);
 }
 
 #[test]

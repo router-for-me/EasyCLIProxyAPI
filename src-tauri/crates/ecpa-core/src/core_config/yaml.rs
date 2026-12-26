@@ -223,8 +223,34 @@ fn cached_meta_if_fresh(config_path: &Path, metadata: &fs::Metadata) -> Option<A
     (*cached_stamp == stamp).then(|| Arc::clone(meta))
 }
 
+// Client keys are opaque strings. Re-read implicit YAML numbers and booleans as
+// text so that their spelling survives import, including leading zeros and case.
+fn parse_settings_document(content: &str) -> Result<Value, String> {
+    let mut document = parse_yaml(content, "Failed to parse kernel configuration")?;
+    let nested = document.get("access").and_then(|v| v.get("api-keys")).is_some();
+    let section = if nested { &mut document["access"] } else { &mut document };
+    let Some(keys) = section.get_mut("api-keys").and_then(Value::as_sequence_mut) else {
+        return Ok(document);
+    };
+    if keys.iter().any(|key| matches!(key, Value::Number(_) | Value::Bool(_))) {
+        let (_file, root) = parse_yaml_edit_root(content)?;
+        let parent = if nested {
+            root.get("access").and_then(|n| n.as_mapping().cloned()).ok_or("Invalid access section")?
+        } else { root };
+        let raw = parent.get("api-keys").and_then(|n| n.as_sequence().cloned()).ok_or("Invalid client key list")?;
+        for (index, key) in keys.iter_mut().enumerate() {
+            if matches!(key, Value::Number(_) | Value::Bool(_)) {
+                let text = raw.get(index).and_then(|n| n.as_scalar().map(|s| s.as_string()))
+                    .ok_or_else(|| format!("Invalid client key at index {index}"))?;
+                *key = Value::String(text);
+            }
+        }
+    }
+    Ok(document)
+}
+
 pub(crate) fn update_core_config_meta_cache(path: &Path, content: &str) {
-    let (Ok(metadata), Ok(document)) = (fs::metadata(path), serde_norway::from_str::<Value>(content)) else {
+    let (Ok(metadata), Ok(document)) = (fs::metadata(path), parse_settings_document(content)) else {
         invalidate_core_config_meta_cache_if_matches(path);
         return;
     };
@@ -256,7 +282,7 @@ pub fn read_core_config_meta_at(config_path: &Path) -> Result<Arc<CoreConfigMeta
     }
     let _config_guard = lock_core_config_file()?;
     let metadata = fs::metadata(config_path).ok();
-    let (_, document) = read_core_config_document_at(config_path)?;
+    let document = parse_settings_document(&read_text(config_path, "kernel configuration")?)?;
     let meta = Arc::new(CoreConfigMeta::from_document(&document));
     if let Some(metadata) = metadata.filter(fs::Metadata::is_file) {
         let stamp = CoreConfigFileStamp::from_metadata(config_path, &metadata);
@@ -1259,20 +1285,18 @@ pub fn patch_core_api_keys_yaml(content: &str, api_keys: &[String]) -> Result<St
         })
         .map(|u| u.unwrap_or_else(|| content.to_string()));
     }
-    let has_legacy = ["api-key-entries", "api-keys"]
-        .iter()
-        .any(|k| nested_yaml_value(root, &["auth", "providers", "config-api-key", k]).is_some());
-    let content = if has_legacy {
-        let file = content.parse::<yaml_edit::YamlFile>().map_err(|e| format!("Failed to parse kernel configuration: {e}"))?;
-        let doc = file.document().ok_or("Kernel configuration has no YAML document")?;
-        clear_legacy_api_key_paths(&doc);
-        file.to_string()
-    } else {
-        content.to_string()
-    };
-    let updated = replace_top_level_yaml_block(&content, "api-keys", &render_core_api_keys_yaml(api_keys)?);
-    parse_yaml(&updated, "Failed to validate updated kernel configuration")?;
-    Ok(updated)
+    let mut expected = parsed.clone();
+    set_core_api_keys(&mut expected, api_keys.to_vec())?;
+    // Keep the template's insertion point only when it produces exactly the intended document.
+    if !api_keys.is_empty() && !root.contains_key("api-keys") {
+        let mut block = render_core_api_keys_yaml(api_keys)?;
+        if content.contains("\r\n") { block = block.replace('\n', "\r\n"); }
+        let candidate = replace_top_level_yaml_block(content, "api-keys", &block);
+        if serde_norway::from_str::<Value>(&candidate).ok().as_ref() == Some(&expected) {
+            return Ok(candidate);
+        }
+    }
+    render_yaml_value_changes_with_deletions(content, &parsed, &expected)
 }
 
 pub fn render_core_api_keys_yaml(api_keys: &[String]) -> Result<String, String> {
@@ -1352,12 +1376,6 @@ pub fn replace_yaml_range(content: &str, start: usize, end: usize, block: &str) 
     }
     result.push_str(&content[end..]);
     result
-}
-
-pub fn clear_legacy_api_key_paths(document: &yaml_edit::Document) {
-    use yaml_edit::path::YamlPath;
-    let _ = document.try_remove_path("auth.providers.config-api-key.api-key-entries");
-    let _ = document.try_remove_path("auth.providers.config-api-key.api-keys");
 }
 
 #[cfg(test)]
@@ -1500,7 +1518,11 @@ pub fn extract_api_key_value(value: &Value) -> Option<Result<String, String>> {
         let s = s.trim();
         return (!s.is_empty()).then(|| Ok(s.to_string()));
     }
-    let mapping = value.as_mapping()?;
+    if let Value::Number(n) = value { return Some(Ok(n.to_string())); }
+    if let Value::Bool(b) = value { return Some(Ok(b.to_string())); }
+    let Some(mapping) = value.as_mapping() else {
+        return Some(Err("Invalid authentication key entry".to_string()));
+    };
     for key in ["api-key", "apiKey", "key", "Key"] {
         if let Some(s) = yaml_mapping_value(mapping, key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             return Some(Ok(s.to_string()));
@@ -1518,16 +1540,18 @@ pub fn extract_core_management_secret_key(root: &Mapping) -> Result<Option<Strin
     value.as_str().map(|s| Some(s.trim().to_string())).ok_or_else(|| "remote-management.secret-key must be a string".to_string())
 }
 
-#[cfg(test)]
 pub fn set_core_api_keys(document: &mut Value, api_keys: Vec<String>) -> Result<(), String> {
     let root = document.as_mapping_mut().ok_or(ROOT_MAPPING_ERR)?;
-    root.insert(yaml_key("api-keys"), Value::Sequence(api_keys.into_iter().map(Value::String).collect()));
+    if api_keys.is_empty() {
+        root.remove("api-keys");
+    } else {
+        root.insert(yaml_key("api-keys"), Value::Sequence(api_keys.into_iter().map(Value::String).collect()));
+    }
     remove_legacy_api_keys(root);
     Ok(())
 }
 
-#[cfg(test)]
-pub fn remove_legacy_api_keys(root: &mut Mapping) {
+fn remove_legacy_api_keys(root: &mut Mapping) {
     if let Some(provider) = yaml_mapping_value_mut(root, "auth")
         .and_then(Value::as_mapping_mut)
         .and_then(|m| yaml_mapping_value_mut(m, "providers"))
