@@ -2497,7 +2497,7 @@ pub(crate) fn find_windows_squirrel_claude_executable(root: &Path) -> Option<Pat
 pub(crate) fn extract_windows_squirrel_claude_version(executable: &Path) -> Option<String> {
     let parent = executable.parent()?;
     if let Some(pn) = parent.file_name().and_then(|v| v.to_str()) {
-        if pn.len() > 4 && pn[..4].eq_ignore_ascii_case("app-") {
+        if pn.len() > 4 && pn.as_bytes()[..4].eq_ignore_ascii_case(b"app-") {
             if let Some(v) = normalize_detected_agent_version(&pn[4..]) { return Some(v); }
         }
     }
@@ -2677,7 +2677,7 @@ pub(crate) fn inspect_claude_code_model_mappings_from_value(root: &Value) -> Opt
 
 pub(crate) fn strip_claude_code_context_suffix(value: &str) -> &str {
     let mut v = value.trim();
-    while v.len() >= 4 && v[v.len() - 4..].eq_ignore_ascii_case("[1m]") {
+    while v.len() >= 4 && v.as_bytes()[v.len() - 4..].eq_ignore_ascii_case(b"[1m]") {
         v = v[..v.len() - 4].trim_end();
     }
     v
