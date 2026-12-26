@@ -14,7 +14,8 @@ import {
   inferQuotaWindowDefinition,
   matchesModelScope,
   MONTH_SECONDS,
-  parseTimelineBounds,
+  credentialHistoryBounds,
+  formatWindowTimeRange,
   WEEK_SECONDS,
   type QuotaWindowUsageEntry,
 } from '../src/services/credentialWindowUsage';
@@ -257,12 +258,23 @@ describe('credential window quota usage & forecast', () => {
     expect(formatInlineWindowUsage({ cost: 2.2, tokens: 52_700_000, requests: 12 })).toBe('$2.20 / 52.7M');
   });
 
+  it('prefers exact history timestamps and displays single-request histories', () => {
+    const timeline = [{ hour: '2026-04-01-14-00', requests: 2, success: 2, failure: 0, canceled: 0, tokens: 100 }];
+    const firstSeenMs = new Date(2026, 3, 1, 14, 3, 12, 123).getTime();
+    const lastSeenMs = firstSeenMs + 65000;
+    expect(credentialHistoryBounds({ timeline, firstSeenMs, lastSeenMs })).toEqual({ firstSeenMs, lastSeenMs });
+    expect(credentialHistoryBounds({ timeline, firstSeenMs: null, lastSeenMs: null }))
+      .toEqual({ firstSeenMs: null, lastSeenMs: null });
+    expect(formatWindowTimeRange(firstSeenMs, firstSeenMs, 'en-US')).toContain('14:03');
+  });
+
   it('parses both 30-minute and legacy hourly timeline buckets into history bounds', () => {
     const point = (hour: string) => ({
       hour,
       requests: 1,
       success: 1,
       failure: 0,
+      canceled: 0,
       tokens: 100,
       inputTokens: 60,
       outputTokens: 40,
@@ -272,6 +284,7 @@ describe('credential window quota usage & forecast', () => {
       models: [],
     });
 
+    const parseTimelineBounds = (timeline: ReturnType<typeof point>[]) => credentialHistoryBounds({ timeline });
     const halfHourBounds = parseTimelineBounds([point('2026-04-01-14-00'), point('2026-04-01-15-30')]);
     expect(halfHourBounds).toEqual({
       firstSeenMs: new Date(2026, 3, 1, 14, 0, 0).getTime(),

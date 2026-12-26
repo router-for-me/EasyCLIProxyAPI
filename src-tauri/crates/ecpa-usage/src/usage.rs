@@ -251,6 +251,7 @@ pub(crate) struct UsageQuery {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UsageOverview {
+    first_seen_ms: Option<i64>, last_seen_ms: Option<i64>,
     total_requests: u64, success_count: u64, failure_count: u64, canceled_count: u64, success_rate: f64,
     input_tokens: u64, output_tokens: u64, reasoning_tokens: u64, cache_read_tokens: u64, cache_creation_tokens: u64, total_tokens: u64,
     rpm: f64, tpm: f64, tps: f64, tps_sample_count: u64, average_latency_ms: f64, cache_hit_rate: f64,

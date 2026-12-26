@@ -272,8 +272,9 @@ export const formatInlineWindowUsage = (metrics: { cost: number; tokens: number;
 
 const RANGE_DT_OPTS: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false };
 export function formatWindowTimeRange(fromMs: number | null | undefined, toMs: number | null | undefined, locale: string): string {
-  if (!fromMs || !toMs || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return '—';
+  if (!fromMs || !toMs || !Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs > toMs) return '—';
   const fmt = getDateTimeFormat(locale, RANGE_DT_OPTS);
+  if (fromMs === toMs) return fmt.format(fromMs);
   return `${fmt.format(fromMs)} — ${fmt.format(toMs)}`;
 }
 
@@ -326,7 +327,9 @@ const historyCache = new Map<string, CacheEntry<CredentialHistoryUsageSummary | 
 const rangeCache = new Map<string, CacheEntry<WindowUsageMetrics | null>>();
 export function clearCredentialWindowUsageCache(): void { historyCache.clear(); rangeCache.clear(); }
 
-export function parseTimelineBounds(timeline: UsageOverview['timeline']): { firstSeenMs: number | null; lastSeenMs: number | null } {
+export function credentialHistoryBounds({ firstSeenMs, lastSeenMs, timeline }: Pick<UsageOverview, 'firstSeenMs' | 'lastSeenMs' | 'timeline'>): { firstSeenMs: number | null; lastSeenMs: number | null } {
+  if (firstSeenMs !== undefined && lastSeenMs !== undefined) return { firstSeenMs, lastSeenMs };
+  // Older servers expose only the timeline buckets.
   if (!Array.isArray(timeline) || !timeline.length) return { firstSeenMs: null, lastSeenMs: null };
   const parseBucket = (hour: string, end: boolean): number | null => {
     const m = hour.trim().match(/^(\d{4})-(\d{2})-(\d{2})-(\d{2})(?:-(\d{2}))?$/);
@@ -369,7 +372,7 @@ export function loadCredentialHistoryUsage(file: AuthFile, force = false): Promi
       if (selectedTargetRevision() !== revision) return null;
       const ov = await getUsageOverview({ query: { upstream: `auth:${authIndex}` } });
       if (!ov || typeof ov.totalRequests !== 'number') return null;
-      const bounds = parseTimelineBounds(ov.timeline);
+      const bounds = credentialHistoryBounds(ov);
       return {
         authIndex, totalRequests: ov.totalRequests, successCount: ov.successCount, failureCount: ov.failureCount,
         totalTokens: ov.totalTokens, estimatedCost: ov.estimatedCost, pricedRequests: ov.pricedRequests,

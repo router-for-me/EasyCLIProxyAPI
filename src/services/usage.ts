@@ -28,6 +28,7 @@ export type UsageCategory = { key: string; label: string; requests: number; fail
 export type UsageAnalysis = { models: UsageCategory[]; providers: UsageCategory[]; sources: UsageCategory[]; apiKeys: UsageCategory[]; upstreams?: (UsageCategory & { provider: string })[] };
 export type TimelinePoint = UsageTimelinePoint;
 export type UsageOverview = {
+  firstSeenMs?: number | null; lastSeenMs?: number | null;
   totalRequests: number; successCount: number; failureCount: number; canceledCount: number; successRate: number;
   inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheCreationTokens: number; totalTokens: number;
   rpm: number; tpm: number; tps: number; tpsSampleCount: number; averageLatencyMs: number; cacheHitRate: number;

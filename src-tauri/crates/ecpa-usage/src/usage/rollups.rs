@@ -321,6 +321,7 @@ impl OverviewAcc {
         let (estimated_cost, priced_requests) = sum_usage_cost_indexed(&finalize_cost_groups(self.cost_groups), load_model_price_index(connection)?.as_ref());
         let timeline = self.timeline.into_values().map(|mut p| { p.models.sort_by(|l, r| r.tokens.cmp(&l.tokens).then_with(|| l.key.cmp(&r.key))); p }).collect();
         let mut ov = UsageOverview {
+            first_seen_ms: self.min_ts, last_seen_ms: self.max_ts,
             total_requests: self.total_requests, success_count: self.success_count, failure_count: self.failure_count, canceled_count: self.canceled_count,
             input_tokens: self.input_tokens, output_tokens: self.output_tokens, reasoning_tokens: self.reasoning_tokens,
             cache_read_tokens: self.cache_read_tokens, cache_creation_tokens: self.cache_creation_tokens, total_tokens: self.total_tokens,
