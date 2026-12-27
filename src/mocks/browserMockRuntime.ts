@@ -975,7 +975,7 @@ export function createBrowserMockRuntime(
         omitted: 0,
       };
       case 'set_app_locale': case 'open_external_url': case 'open_oauth_url': case 'resolve_windows_close_request':
-      case 'open_auth_files_directory': case 'open_core_logs_directory': case 'open_custom_themes_directory':
+      case 'open_auth_files_directory': case 'open_core_config_directory': case 'open_core_logs_directory': case 'open_custom_themes_directory':
       case 'set_window_material': case 'restart_agent_app': case 'restart_codex_app': case 'restart_opencode_app':
       case 'restart_codex_cli_daemon': case 'check_codex_oauth_login': case 'restore_codex_official_config':
       case 'create_agent_config_backup': case 'restore_agent_config_backup': case 'save_usage_events_export':

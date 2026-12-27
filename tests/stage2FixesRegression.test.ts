@@ -289,7 +289,7 @@ describe('Stage 2 review 4 cleanup', () => {
     expect(root['--config-count-bg']).toBe('var(--theme-soft-surface, #ffffff)');
     expect(root['--config-key-index-bg']).toBe('var(--theme-soft-surface, #ffffff)');
     expect(root['--usage-trend-grid-stroke']).toBe('var(--color-border-default)');
-    expect(root['--switch-track-bg']).toBe('var(--color-border-subtle)');
+    expect(root['--switch-track-bg']).toBe('var(--color-border-default)');
   });
 
   it('uses the shared button appearance path and keeps the copy layout selector minimal', () => {

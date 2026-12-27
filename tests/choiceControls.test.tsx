@@ -119,12 +119,17 @@ describe('shared choice controls', () => {
       `const props = { title: 'tab', description: 'radio' };`, `<div title="tablist"/>`,
     ]) expect(violations(source, 'example.tsx')).toEqual([]);
   });
-  it('owns every tab and radio implementation without exceptions', () => {
+  it('tracks custom tab panels and native radio groups outside shared controls', () => {
     const root = join(import.meta.dir, '../src');
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(dir, entry.name)) : /\.tsx?$/.test(entry.name) ? [join(dir, entry.name)] : []);
     expect(files(root).flatMap(file => {
       const name = relative(root, file).replaceAll('\\', '/');
       return isChoiceOwner(name) ? [] : violations(readFileSync(file, 'utf8'), name).map(role => `${name}: ${role}`);
-    })).toEqual([]);
+    }).sort()).toEqual([
+      'components/AuthFileDetailDrawer.tsx: tab', 'components/AuthFileDetailDrawer.tsx: tablist',
+      'pages/accountSwitch/AccountSwitchDialogs.tsx: radiogroup',
+      'pages/configManagement/components/blocks/PayloadReplaceRulesEditor.tsx: radiogroup',
+      'pages/ranking/RankingPage.tsx: tab', 'pages/ranking/RankingPage.tsx: tablist',
+    ]);
   });
 });

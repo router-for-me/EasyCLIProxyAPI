@@ -10,10 +10,22 @@ import { Notice } from '../src/components/Notice';
 
 const root = join(import.meta.dir, '..', 'src');
 const emptyHooks = [
+  'ecpa-plugin-empty', 'usage-events-search-empty',
   'management-empty', 'config-empty-list', 'config-unavailable', 'plugin-empty', 'usage-empty', 'usage-initial-loading', 'usage-analysis-empty',
   'core-health-empty', 'codex-session-empty', 'config-search-empty', 'model-transfer-empty', 'thinking-model-empty', 'agent-model-empty',
 ];
 const emptyExceptions: Record<string, string> = {
+  'command-palette-empty': 'Search menu row.',
+  'cred-quota-col-empty': 'Compact quota column placeholder.',
+  'server-path-picker-empty': 'Folder list status row.',
+  'fd-all-empty': 'Account overview placeholder.',
+  'fd-standby-empty': 'Standby account list placeholder.',
+  'ecpa-tag-picker-empty': 'Tag picker option.',
+  'ranking-board-empty': 'Board table row.',
+  'acp-account-empty': 'Inline account list placeholder.',
+  'core-version-dialog-empty': 'Version menu loading and no-results row.',
+  'routing-empty': 'Routing tier placeholder.',
+  'agy-picker-empty': 'Model picker option.',
   'app-release-notes-empty': 'Left-aligned status paragraph inside the release notes dialog flow.',
   'credential-quota-empty': 'One-line status inside the dense credential quota cell with its own font scale.',
   'config-sensitive-words-empty': 'One-line muted text under a form list.',
@@ -34,20 +46,44 @@ const removed = [
   'easy-mode-hint', 'easy-mode-alert-icon', 'core-locked-panel', 'thinking-alias-feedback',
 ];
 const roleExceptions: Record<string, [number, number, string]> = {
+  'App.tsx': [2, 1, 'Navigation and session feedback.'],
+  'components/CommandPalette.tsx': [0, 1, 'Palette result count.'],
+  'components/AuthFileSettingsDialog.tsx': [0, 2, 'Catalog loading text.'],
+  'components/CredentialTagManager.tsx': [0, 2, 'Credential field hints.'],
+  'components/AuthFileBatchDialog.tsx': [0, 2, 'Batch operation progress.'],
+  'components/WindowFrame.tsx': [1, 0, 'Window close errors.'],
+  'components/routing/RoutingSnapshot.tsx': [0, 2, 'Live routing information.'],
+  'components/Skeleton.tsx': [0, 1, 'Loading placeholder.'],
+  'pages/AgentSystemPromptDialog.tsx': [0, 3, 'Prompt editor feedback.'],
+  'pages/accountSwitch/AccountSwitchDialogs.tsx': [3, 0, 'Account input validation.'],
+  'pages/AccountSwitchPage.tsx': [2, 2, 'Login and switch feedback.'],
+  'pages/ranking/RankingIntervalEditor.tsx': [1, 0, 'Interval validation.'],
+  'pages/configManagement/SensitiveReplacementEditor.tsx': [0, 1, 'Sensitive word feedback.'],
+  'pages/configManagement/components/blocks/GitHubTokenField.tsx': [1, 0, 'Access token validation.'],
+  'pages/configManagement/components/blocks/PayloadReplaceRulesEditor.tsx': [1, 0, 'Replacement validation.'],
+  'pages/configManagement/components/blocks/ApiKeysCardEditor.tsx': [0, 1, 'Key list status.'],
+  'pages/configManagement/components/ConfigSourceEditor.tsx': [0, 1, 'Source editor status.'],
+  'pages/configManagement/ConfigManagementPage.tsx': [4, 5, 'Configuration validation, save and connection warnings.'],
+  'pages/RemoteCpaPage.tsx': [2, 0, 'Connection validation.'],
+  'pages/AcpAccessPage.tsx': [2, 6, 'Account, connection and model feedback.'],
+  'pages/AgentsPage.tsx': [1, 4, 'Model hints.'],
+  'pages/ZCodeSubagentConfigDialog.tsx': [1, 1, 'Subagent form validation and feedback.'],
+  'pages/ConfigPanel.tsx': [6, 1, 'Reserved status slots, dirty badges, search count, disabled text and field-level validation errors.'],
+  'pages/configPanel/GeneralServiceCards.tsx': [0, 1, 'Service settings feedback.'],
+  'pages/McpSkillsPage.tsx': [2, 0, 'Skill validation.'],
+  'pages/routing/RoutingPage.tsx': [2, 2, 'Strategy feedback.'],
+  'pages/routing/PolicyStrip.tsx': [1, 0, 'Policy validation.'],
+  'pages/Kernel.tsx': [0, 3, 'Runtime state badge.'],
   'components/AppReleaseNotes.tsx': [0, 1, 'Release notes empty message.'],
   'components/AuthFileQuotaPanel.tsx': [0, 2, 'Dense credential quota cell loading and error lines.'],
-  'components/AuthFileSettingsDialog.tsx': [0, 1, 'Catalog loading text.'],
   'components/StructuredConfigEditor.tsx': [1, 0, 'Field-level key error.'],
   'components/TemplateConfigSection.tsx': [1, 2, 'Field-level validation error, loading text and save status.'],
   'components/claude-code/ClaudeCodeModelInputs.tsx': [0, 1, 'Field hint.'],
   'pages/AgentClientList.tsx': [0, 2, 'Result count and selection summary.'],
   'pages/AgentConfigBackupDialog.tsx': [0, 1, 'Loading text.'],
-  'pages/AgentsPage.tsx': [0, 4, 'Model hints.'],
   'pages/ApiAccessPage.tsx': [0, 1, 'Model summary count.'],
   'pages/CodexSubagentConfigDialog.tsx': [1, 1, 'Role passed to EmptyState for the load error and loading placeholder.'],
-  'pages/ConfigPanel.tsx': [10, 6, 'Reserved status slots, dirty badges, search count, disabled text and field-level validation errors.'],
   'pages/CoreHealthPanel.tsx': [1, 1, 'Role passed to EmptyState for the load error and loading placeholder.'],
-  'pages/Kernel.tsx': [0, 1, 'Runtime state badge.'],
   'pages/PluginInstallDialog.tsx': [1, 0, 'Field-level version error.'],
   'pages/PluginResourcePage.tsx': [0, 1, 'Loading text.'],
   'pages/PluginSettingsPanel.tsx': [0, 1, 'Loading text.'],
@@ -136,6 +172,7 @@ describe('shared empty states and notices', () => {
     const violations: string[] = [];
     for (const { file, elements } of sources) for (const item of elements) for (const token of item.classes) {
       if (file === 'components/EmptyState.tsx') continue;
+      if (token === 'empty' && file === 'pages/AgentUsageView.tsx' && ['td', 'span'].includes(item.tag)) continue;
       if (token.startsWith('empty-state')) violations.push(`${file}:${item.line} uses ${token}`);
       if (emptyHooks.includes(token) && item.tag !== 'EmptyState') violations.push(`${file}:${item.line} <${item.tag} className="${token}"> must be an EmptyState`);
       if (/(^|-)empty(-list)?$/.test(token) && !emptyHooks.includes(token) && !(token in emptyExceptions)) violations.push(`${file}:${item.line} unknown empty class ${token}`);

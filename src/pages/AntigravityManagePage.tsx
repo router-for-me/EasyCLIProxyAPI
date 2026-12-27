@@ -13,7 +13,7 @@ import { EmptyState } from '../components/EmptyState';
 import { Notice } from '../components/Notice';
 import { SearchInput } from '../components/SearchInput';
 import { SegmentedControl } from '../components/SegmentedControl';
-import { SelectMenu, type SelectMenuOption } from '../components/SelectMenu';
+import { Select } from '../components/Select';
 import { Switch } from '../components/Switch';
 import { Tabs, type TabItem } from '../components/Tabs';
 import { useI18n } from '../i18n';
@@ -441,7 +441,7 @@ const DiagnosticsPanel = memo(function DiagnosticsPanel({
                 <div className="agy-patch-pills">
                   {entry.orchestratorOnly ? <Badge size="sm" tone="warning">{t('badgeOrchestratorOnly')}</Badge> : null}
                   {entry.supportsThinking ? <Badge size="sm" tone="info">{`Thinking (${entry.effort})`}</Badge> : null}
-                  {entry.supportsImages ? <Badge size="sm" tone="accent">Vision</Badge> : null}
+                  {entry.supportsImages ? <Badge size="sm" tone="accent">{t('imagesToggle')}</Badge> : null}
                 </div>
               </td>
             </>
@@ -576,7 +576,7 @@ const AddModelsDialog = memo(function AddModelsDialog({
     () => filtered.reduce((n, m) => n + (selectedIds.has(m.id) ? 1 : 0), 0),
     [filtered, selectedIds],
   );
-  const cpaKeyOptions: SelectMenuOption[] = useMemo(
+  const cpaKeyOptions = useMemo(
     () => (status?.cpa.availableKeys ?? []).map((k) => ({ value: k.key, label: k.remark ? `${k.remark} (${k.masked})` : k.masked })),
     [status?.cpa.availableKeys],
   );
@@ -673,7 +673,9 @@ const AddModelsDialog = memo(function AddModelsDialog({
                 <input type="text" className="agy-input agy-input-mono is-readonly" value={status.cpa.baseUrl} readOnly />
               </Field>
               <Field as="div" label={t('cpaKeyLabel')}>
-                <SelectMenu className="agy-select-menu" value={status.cpa.selectedApiKey} options={cpaKeyOptions} ariaLabel={t('cpaKeyLabel')} disabled={anyBusy} onChange={handleCpaKeyChange} />
+                <Select className="agy-select-menu" value={status.cpa.selectedApiKey} aria-label={t('cpaKeyLabel')} disabled={anyBusy} onChange={(event) => handleCpaKeyChange(event.target.value)}>
+                  {cpaKeyOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </Select>
               </Field>
             </>
           ) : (
@@ -764,7 +766,7 @@ const EditModelDialog = memo(function EditModelDialog({
   const [error, setError] = useState<string | null>(null);
   const [orchError, setOrchError] = useState<string | null>(null);
 
-  const wireModeOptions: SelectMenuOption[] = useMemo(
+  const wireModeOptions = useMemo(
     () => WIRE_MODES.map((value) => ({ value, label: t(WIRE_KEYS[value]) })),
     [t],
   );
@@ -832,7 +834,9 @@ const EditModelDialog = memo(function EditModelDialog({
             {error ? <small className="agy-field-error">{error}</small> : null}
           </Field>
           <Field as="div" label={t('wireModeLabel')}>
-            <SelectMenu className="agy-select-menu" value={wireMode} options={wireModeOptions} ariaLabel={t('wireModeLabel')} onChange={(v) => setWireMode(v as WireMode)} />
+            <Select className="agy-select-menu" value={wireMode} aria-label={t('wireModeLabel')} onChange={(event) => setWireMode(event.target.value as WireMode)}>
+              {wireModeOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </Select>
           </Field>
         </div>
         <Field label={t('orchestratorContextLabel')}>

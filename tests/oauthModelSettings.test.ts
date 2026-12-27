@@ -71,6 +71,13 @@ describe('OAuth model settings scopes', () => {
     expect(globalRules).toEqual({ codex: ['next'], meta: [], 'Future-Plugin': ['CaseSensitive-*'] });
   });
 
+  it('allows the first exclusion after the kernel returns a null provider map', async () => {
+    const { api, writes } = createApi();
+    api.get = async () => null;
+    await saveOAuthProviderExclusions('codex', ['first'], api);
+    expect(writes).toEqual([{ path: '/config/oauth/excluded-models', body: { codex: ['first'] } }]);
+  });
+
   it('only defaults missing config nodes and releases the write queue after errors', async () => {
     const { api, writes } = createApi();
     const get = api.get;

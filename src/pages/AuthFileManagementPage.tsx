@@ -149,7 +149,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
   const plugins = usePluginList();
 
   const shownName = privacy.credentialName;
-  const shownNameFor = (name: string) => privacy.text(name, authFileIdentities(files.find((f) => fileName(f) === name) ?? {}));
+  const shownNameFor = (name: string) => privacy.credentialName(files.find((f) => fileName(f) === name) ?? { name });
   const oauthModels = oauthModal?.settings?.models ?? [];
   const oauthExcludedRules = useMemo(() => normalizeOAuthExcludedRules((oauthModal?.rulesText ?? '').split(/\r?\n/)), [oauthModal?.rulesText]);
   const excludedOauthModelCount = oauthModels.length - openOAuthModelNames(oauthModels, oauthExcludedRules).size;
@@ -503,7 +503,7 @@ export function AuthFileManagementPage({ initialProvider, initialStatusFilter, o
                 const priority = parseAuthFilePriority(file.priority) ?? 0;
                 const identities = authFileIdentities(file);
                 const identity = privacy.text(readString(file, 'email', 'project_id', 'label'), identities);
-                const displayName = privacy.text(name, identities);
+                const displayName = privacy.credentialName(file, identities);
                 const quota = quotas[key] ?? idleQuota();
                 const quotaProvider = quotaProviderForFile(file);
                 const metadata = providerKey(file) === 'codex' ? resolveCodexMetadata(file) : undefined;

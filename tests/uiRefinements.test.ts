@@ -13,7 +13,7 @@ const home = readStyle('pages/HomeDashboard.css');
 const quota = readStyle('pages/QuotaPage.css');
 const pills = readStyle('components/ProviderPillStrip.css');
 const clients = readStyle('pages/AgentClientList.css');
-const responsiveUsage = readStyle('styles/responsive-shell-usage.css');
+const usage = readStyle('styles/usage-page.css');
 const declarations = (sheet: postcss.Root, selector: string, property: string, reducedMotion = false) => {
   const values: string[] = [];
   sheet.walkRules(rule => {
@@ -82,11 +82,11 @@ describe('shared UI refinements', () => {
   });
 
   it('keeps dashboard spacing compact without larger responsive overrides', () => {
-    expect(declarations(home, '.home-page.home-dashboard', 'gap')).toEqual(['16px']);
-    expect(declarations(home, '.home-top-grid', 'gap')).toEqual(['16px']);
+    expect(declarations(home, '.home-page.home-dashboard', 'gap')).toEqual(['14px']);
+    expect(declarations(home, '.home-top-grid', 'gap')).toEqual(['14px']);
     const panels = '.home-dashboard .home-top-grid > :is(.control-panel, .home-access-panel)';
-    expect(declarations(home, panels, 'padding')).toEqual(['18px 20px']);
-    expect(declarations(home, panels, 'gap')).toEqual(['14px']);
+    expect(declarations(home, panels, 'padding')).toEqual(['16px 18px', '14px']);
+    expect(declarations(home, panels, 'gap')).toEqual(['12px']);
     expect(declarations(home, '.home-dashboard .control-panel .panel-detail-row', 'padding')).toEqual(['8px 0']);
   });
 
@@ -124,8 +124,11 @@ describe('shared UI refinements', () => {
     expect(declarations(clients, `${button}:focus-visible`, 'outline-offset')).toEqual(['-3px']);
   });
 
-  it('prevents live routing stat grid from shrinking under constrained flex heights', () => {
-    expect(declarations(responsiveUsage, '.usage-live-routing-layout > .usage-stat-grid', 'flex')).toEqual(['none']);
+  it('keeps overview stats full-width and adapts the grid for narrow screens', () => {
+    expect(declarations(usage, '.usage-stat-grid', 'grid-column')).toEqual(['1 / -1']);
+    expect(declarations(usage, '.usage-stat-grid', 'grid-template-columns')).toEqual(expect.arrayContaining([
+      'repeat(6, minmax(0, 1fr))', 'repeat(3, minmax(0, 1fr))', 'repeat(2, minmax(0, 1fr))',
+    ]));
   });
 
   it('groups optional empty-state actions without adding an empty action row', () => {

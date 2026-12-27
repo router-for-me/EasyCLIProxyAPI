@@ -51,10 +51,14 @@ export const authFileName = (file: AuthFileRecord) =>
   readString(file, 'name') || translate(getCurrentLocale(), 'authFiles.unnamed');
 
 /** Account identifiers that privacy mode masks wherever this credential is shown. */
-export const authFileIdentities = (file: AuthFileRecord): string[] =>
-  [...new Set(['email', 'account', 'account_id', 'project_id', 'projectId']
+export const authFileIdentities = (file: AuthFileRecord): string[] => {
+  const values = ['email', 'account', 'account_id', 'project_id', 'projectId']
     .map((key) => readString(file, key).trim())
-    .filter(Boolean))];
+    .filter(Boolean);
+  const label = readString(file, 'label').trim();
+  if (/^\S*@\S*$/u.test(label) && !label.includes('://')) values.push(label);
+  return [...new Set(values)];
+};
 
 /**
  * Present credentials in the same order used by routing: higher explicit

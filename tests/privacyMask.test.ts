@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { maskEmail, maskIdentifier, maskSensitiveText } from '../src/services/privacyMask';
+import { maskCredentialFileName, maskEmail, maskIdentifier, maskSensitiveText } from '../src/services/privacyMask';
 import { authFileIdentities } from '../src/services/authFiles';
 
 test('masks emails while keeping enough shape to tell accounts apart', () => {
@@ -13,6 +13,15 @@ test('masks opaque identifiers without revealing their middle', () => {
   expect(maskIdentifier('abcd')).toBe('***');
   expect(maskIdentifier('svc@my-project.iam.gserviceaccount.com')).toBe('s***@m***.com');
   expect(maskIdentifier('')).toBe('');
+});
+
+test('masks provider filename accounts even if the credential list omits account_id', () => {
+  const ids = authFileIdentities({ email: 'alice.ab.smith@example.com', provider: 'codex', name: 'codex-ab.json' });
+  expect(maskCredentialFileName('codex-ab.json', 'codex', ids)).toBe('codex-***.json');
+  expect(maskCredentialFileName('Codex-💡crew.JSON', 'codex', [])).toBe('Codex-💡***w.JSON');
+  expect(maskCredentialFileName('codex-alice_example_com.json', 'codex', ['alice@example.com'])).toBe('codex-al***@e***.com.json');
+  expect(maskCredentialFileName('team.json', 'codex', ids)).toBe('team.json');
+  expect(maskSensitiveText('team ab', ids)).toBe('team ab');
 });
 
 test('handles leading or trailing @ identifiers without infinite recursion', () => {
@@ -96,4 +105,22 @@ test('collects the account identifiers of a credential record', () => {
   expect(authFileIdentities({ name: 'x.json', email: ' alice@example.com ', project_id: 'proj-1', label: 'Work' }))
     .toEqual(['alice@example.com', 'proj-1']);
   expect(authFileIdentities({ name: 'x.json' })).toEqual([]);
+});
+
+test('protects whole addresses and proxy credentials before matching embedded identifiers', () => {
+  for (const id of ['ab', 'smith', 'example']) {
+    expect(maskSensitiveText('alice.ab.smith@example.com', [id])).toBe('al***@e***.com');
+  }
+  expect(maskSensitiveText('alice.a@b.example.com', ['a@b'])).toBe('al***@b***.com');
+  expect(maskSensitiveText('alice.a@b.example.com', ['a@b.example.com'])).toBe('al***@b***.com');
+  expect(maskSensitiveText('https://user:example!@[::1]:8080', ['@'])).toBe('https://***@[::1]:8080');
+  expect(maskSensitiveText('socks5://alice@example.com:secret@localhost:9090', ['alice'])).toBe('socks5://***@localhost:9090');
+  expect(maskSensitiveText('http://proxy.local/path?contact=alice@example.com')).toBe('http://proxy.local/path?contact=al***@e***.com');
+});
+
+test('treats account-like labels as identities without hiding ordinary labels', () => {
+  const ids = authFileIdentities({ label: '@abc💡', account_id: 'x' });
+  expect(maskSensitiveText('Contact @abc💡', ids)).toBe('Contact @***💡');
+  expect(maskSensitiveText('alice@corp.com', ['@corp', 'alice@'])).toBe('al***@c***.com');
+  expect(authFileIdentities({ label: 'Work group' })).toEqual([]);
 });

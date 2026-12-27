@@ -1,7 +1,8 @@
 import { getPrivacyMode, savePrivacyMode, PrivacyPreferences } from './services/privacyPreferences';
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { hasBackend } from './services/platform';
-import { maskIdentifier, maskSensitiveText } from './services/privacyMask';
+import { maskCredentialFileName, maskIdentifier, maskSensitiveText } from './services/privacyMask';
+import { readString } from './services/managementApi';
 import { authFileIdentities, authFileName, type AuthFileRecord } from './services/authFiles';
 
 const preferences = new PrivacyPreferences(() => window.localStorage);
@@ -33,7 +34,9 @@ export function usePrivacyMask() {
     enabled ? maskSensitiveText(value, identities) : value, [enabled]);
   const identifier = useCallback((value: string) =>
     enabled ? maskIdentifier(value) : value, [enabled]);
-  const credentialName = useCallback((file: AuthFileRecord) =>
-    text(authFileName(file), authFileIdentities(file)), [text]);
+  const credentialName = useCallback((file: AuthFileRecord, identities?: readonly string[]) => {
+    const name = authFileName(file);
+    return enabled ? maskCredentialFileName(name, readString(file, 'provider', 'type'), identities ?? authFileIdentities(file)) : name;
+  }, [enabled]);
   return useMemo(() => ({ enabled, text, identifier, credentialName }), [enabled, text, identifier, credentialName]);
 }

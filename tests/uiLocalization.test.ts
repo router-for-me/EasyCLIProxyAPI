@@ -9,7 +9,7 @@ const technicalText = new Set([
   'EasyCLIProxyAPI',
   'WebSocket',
   'Fast',
-  'HTTP',
+  'HTTP', 'HTTPS', 'POST', '/v1/chat/completions', 'Ctrl+S', 'allow-remote', 'secret-key', 's',
   'auto',
   'excluded_models',
   'headers',
@@ -20,7 +20,7 @@ const technicalText = new Set([
   'LiteLLM',
 ]);
 const technicalPlaceholders = new Set([
-  '1h',
+  '1h', 'ghp_…', 'metadata.description', 'https://api.github.com/repos/owner/repo/releases/', 'http://127.0.0.1:8317',
   'sk-...',
   'gpt-5.6-terra',
   'https://...',

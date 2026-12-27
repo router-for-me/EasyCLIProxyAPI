@@ -93,6 +93,7 @@ const messages = {
   "accountSwitch.addDialog.tab.cpa": ["CPA 凭证导入", "CPA OAuth Import", "CPA OAuth Import", "CPA OAuth Import", "Importar do CPA", "CPA 凭证导入"],
   "accountSwitch.addDialog.tab.json": ["JSON 导入", "JSON Import", "JSON Import", "JSON Import", "Importar JSON", "JSON 导入"],
   "accountSwitch.addDialog.localHint": ["读取本机 {platform} 客户端当前活跃的官方登录态并加密保存至独立账本。", "Read the currently active official login from {platform} on this machine and store it encrypted in your local vault.", "Read the currently active official login from {platform} on this machine and store it encrypted in your local vault.", "Read the currently active official login from {platform} on this machine and store it encrypted in your local vault.", "Lê o login oficial ativo de {platform} nesta máquina e salva criptografado no cofre local.", "读取本机 {platform} 客户端当前活跃的官方登录态并加密保存至独立账本。"],
+  "accountSwitch.addDialog.directOauth": ["官方 OAuth（直连）", "Official OAuth (Direct)", "公式 OAuth（直接接続）", "Официальный OAuth (напрямую)", "OAuth oficial (direto)"],
   "accountSwitch.addDialog.oauthStart": ["启动官方登录", "Start Official Sign-In", "Start Official Sign-In", "Start Official Sign-In", "Iniciar login oficial", "启动官方登录"],
   "accountSwitch.addDialog.oauthOpenBrowser": ["在浏览器打开授权链接", "Open Authorization URL", "Open Authorization URL", "Open Authorization URL", "Abrir URL de autorização", "在浏览器打开授权链接"],
   "accountSwitch.addDialog.oauthCopyCode": ["复制验证码", "Copy Code", "Copy Code", "Copy Code", "Copiar código", "复制验证码"],

@@ -18,7 +18,7 @@
   position: fixed; top: 50%; left: calc(var(--app-sidebar-width) - 1px); z-index: var(--z-sidebar-toggle, 45);
   display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 44px; padding: 0;
   border: 1px solid color-mix(in srgb, var(--color-border-strong) 82%, transparent); border-left: 0;
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border-radius: var(--radius-none) var(--radius-md) var(--radius-md) var(--radius-none);
   background: var(--sidebar-bg); color: color-mix(in srgb, var(--sidebar-text-strong) 56%, transparent);
   box-shadow: var(--shadow-sm); cursor: pointer; transform: translateY(-50%);
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, width 150ms var(--sidebar-ease-out), left 180ms var(--sidebar-ease-out);
@@ -51,7 +51,7 @@
   display: flex; flex-direction: column; gap: 2px; min-width: 184px;
   max-width: min(264px, calc(100vw - var(--app-sidebar-width) - 24px));
   max-height: calc(100vh - 24px); overflow-y: auto; padding: 5px;
-  border: 1px solid var(--sidebar-popover-edge); border-radius: var(--radius-lg, 10px);
+  border: 1px solid var(--sidebar-popover-edge); border-radius: var(--radius-lg);
   background: var(--sidebar-popover-bg); color: var(--sidebar-text-strong);
   box-shadow: var(--sidebar-popover-shadow); transform-origin: top left;
   animation: sidebar-flyout-in 140ms var(--sidebar-ease-out);

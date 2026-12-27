@@ -199,7 +199,7 @@ export function AddAccountDialog({
               <p className="as-dialog-hint">{t('accountSwitch.addDialog.oauthUnsupported', { platform: status.displayName })}</p>
             ) : !oauthSession ? (
               <div className="as-oauth-start-box">
-                <p className="as-dialog-hint">{status.displayName} · Official OAuth (Direct)</p>
+                <p className="as-dialog-hint">{status.displayName} · {t('accountSwitch.addDialog.directOauth')}</p>
                 <BusyButton
                   busy={busy}
                   spinnerSize={15}

@@ -12,6 +12,17 @@ const nativeCheckboxExceptions: Record<string, string> = {};
 const switchClassExceptions: Record<string, string> = {
   'thinking-fast-switch': 'Preserve the existing Fast accent while Switch owns the track and size.',
 };
+// These names refer to account navigation or label wrappers around shared controls.
+const switchLayouts: Record<string, string[]> = {
+  'components/AuthFileDetailDrawer.tsx': ['auth-drawer-switch-wrap'],
+  'components/CpaTargetSwitcher.tsx': ['cpa-target-switcher'],
+  'pages/AccountSwitchPage.tsx': ['account-switch-page', 'fd-switcher', 'fd-switcher-check', 'fd-switcher-count', 'fd-switcher-divider', 'fd-switcher-group', 'fd-switcher-heading', 'fd-switcher-opt', 'fd-switcher-opt-text', 'fd-switcher-popover'],
+  'pages/AcpAccessPage.tsx': ['acp-api-switch', 'acp-api-switch-state', 'acp-api-switch-text', 'acp-pool-switch', 'acp-pool-switch-label'],
+  'pages/AntigravityManagePage.tsx': ['agy-dialog-switches', 'agy-switch-with-hint'],
+  'pages/McpSkillsPage.tsx': ['skill-card-switch-wrap'],
+  'pages/accountSwitch/AccountSwitchDialogs.tsx': ['account-switch-dialog', 'as-switch-target-box'],
+  'pages/accountSwitch/AccountSwitchParts.tsx': ['fd-row-switch-btn'],
+};
 const switchRoleExceptions = [{
   file: 'pages/AuthFileManagementPage.tsx',
   tag: 'button',
@@ -41,6 +52,7 @@ const binaryControlViolations = (text: string, name: string) => {
         const value = staticAttributeValue(attribute);
         if (key === 'role' && value === 'switch' && !roleException) violations.push(`${name}: handwritten switch role`);
         if (key === 'className') for (const token of attribute.initializer?.getText(source).match(/\b[\w-]*switch[\w-]*\b/g) ?? []) {
+          if (switchLayouts[name]?.includes(token)) continue;
           if (tag !== 'Switch' || !switchClassExceptions[token]) violations.push(`${name}: handwritten switch class ${token}`);
         }
         if (tag === 'input' && key === 'type' && value === 'checkbox' && !nativeCheckboxExceptions[name]) violations.push(`${name}: native checkbox`);

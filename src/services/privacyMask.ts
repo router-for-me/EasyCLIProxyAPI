@@ -2,7 +2,7 @@
 
 const MASK = '***';
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-const URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/@]+@/g;
+const URL_USERINFO_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#]+@/g;
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : undefined;
 const characters = (value: string) => segmenter && /[^\x00-\x7f]/.test(value)
   ? Array.from(segmenter.segment(value), ({ segment }) => segment)
@@ -38,6 +38,16 @@ export function maskIdentifier(value: string): string {
   return maskOpaqueIdentifier(value);
 }
 
+// The credential list can omit an account ID that is still part of the filename.
+// Only infer an identifier for display, never for matching text in other fields.
+export function maskCredentialFileName(name: string, provider: string, identities: readonly string[]): string {
+  const masked = maskSensitiveText(name, identities);
+  const prefix = provider.trim().toLowerCase();
+  if (masked !== name || !prefix || !name.toLowerCase().startsWith(prefix + '-') || !/\.json$/i.test(name)) return masked;
+  const account = name.slice(prefix.length + 1, -5);
+  return name.slice(0, prefix.length + 1) + maskIdentifier(account) + name.slice(-5);
+}
+
 const identityVariants = (identity: string) => {
   const value = identity.trim();
   if (!value) return [];
@@ -60,7 +70,8 @@ export function maskSensitiveText(text: string, identities: readonly string[] = 
       entries.push({ variant, replacement });
     }
   }
-  let masked = text;
+  // Hide userinfo before a known identity can split a URL at its @ sign.
+  let masked = text.replace(URL_USERINFO_PATTERN, (_, scheme: string) => scheme + MASK + '@');
   if (entries.length > 0) {
     entries.sort((a, b) => b.variant.length - a.variant.length);
     const replacements = new Map<string, string>();
@@ -72,10 +83,28 @@ export function maskSensitiveText(text: string, identities: readonly string[] = 
       if (!replacements.has(key)) replacements.set(key, replacement);
     }
     const pattern = new RegExp([...variants].map(escapeRegExp).join('|'), 'giu');
+    // Leave parts of a larger email intact until the complete address is masked.
+    const addresses = [...masked.matchAll(EMAIL_PATTERN)];
+    let addressIndex = 0;
     masked = masked.replace(pattern, (match, offset: number) => {
+      while (addressIndex < addresses.length && addresses[addressIndex].index + addresses[addressIndex][0].length <= offset) {
+        addressIndex++;
+      }
+      const address = addresses[addressIndex];
+      if (address && address.index < offset + match.length) {
+        const prefix = masked.slice(address.index, offset);
+        const suffix = masked.slice(offset + match.length, address.index + address[0].length);
+        // A complete identity can be embedded in a credential filename. Other
+        // partial matches must leave the full email for the final pass.
+        if (!match.includes('@') || match.endsWith('@')
+          || (prefix && !prefix.endsWith('-'))
+          || (suffix && !suffix.startsWith('-') && !/^\.json$/i.test(suffix))) return match;
+        addressIndex++;
+      }
       if (match.length < 3) {
-        const before = text.slice(0, offset);
-        const after = text.slice(offset + match.length);
+        const before = masked.slice(0, offset);
+        const after = masked.slice(offset + match.length);
+        if (match === '@' && before.endsWith('://***')) return match;
         // Match whole short identifiers without breaking the email masking pass below.
         if (/[\p{L}\p{M}\p{N}@]$/u.test(before) || /^[\p{L}\p{M}\p{N}@]/u.test(after)) return match;
         if (!match.includes('@') && /@[\w.-]*$/.test(before)) return match;
@@ -83,5 +112,5 @@ export function maskSensitiveText(text: string, identities: readonly string[] = 
       return replacements.get(match.toLowerCase()) ?? MASK;
     });
   }
-  return masked.replace(URL_USERINFO_PATTERN, `$1${MASK}@`).replace(EMAIL_PATTERN, maskEmail);
+  return masked.replace(EMAIL_PATTERN, maskEmail);
 }

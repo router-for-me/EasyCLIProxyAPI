@@ -88,9 +88,8 @@
 .agy-input.is-invalid { border-color: var(--color-danger); }
 .agy-input-mono { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 12.5px; }
 .agy-field-error { color: var(--color-danger-text); font-size: 12px; line-height: 1.4; }
-.agy-select-menu { width: 100%; }
-.agy-select-menu .select-menu-trigger {
-  width: 100%; height: 36px; min-height: 36px; grid-template-columns: minmax(0, 1fr) 16px; border-color: var(--border-primary);
+.agy-select-menu.select-control {
+  width: 100%; height: 36px; min-height: 36px; border-color: var(--border-primary);
   background: var(--bg-primary);
 }
 .agy-add-dialog-body { gap: 14px; padding: 4px 0; }

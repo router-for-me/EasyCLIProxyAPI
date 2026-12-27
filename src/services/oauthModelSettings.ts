@@ -32,6 +32,7 @@ const exclusionWrites = new WeakMap<OAuthModelSettingsApi, Promise<void>>();
 async function readExclusions(api: OAuthModelSettingsApi): Promise<Record<string, unknown>> {
   try {
     const value = await api.get(exclusionsPath);
+    if (value === null) return {};
     if (!isRecord(value)) throw new Error('Invalid OAuth exclusion configuration');
     return value;
   } catch (error) {

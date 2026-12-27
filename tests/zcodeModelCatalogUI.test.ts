@@ -90,52 +90,23 @@ describe("ZCode model catalog editing", () => {
     expect(editor.activeLevels()).toEqual(["high"]);
   });
 
-  it("serializes and parses an explicit empty reasoning array without restoring defaults", () => {
-    const parser = catalogSource.slice(
-      catalogSource.indexOf("fn parse_zcode_rule_reasoning("),
-      catalogSource.indexOf("fn build_zcode_rule_object(")
-    );
-    expect(parser).toContain(".and_then(Value::as_array)");
-    expect(parser).not.toContain(".filter(|v| !v.is_empty())");
-    const builder = catalogSource.slice(
-      catalogSource.indexOf("fn build_zcode_rule_object("),
-      catalogSource.indexOf("fn zcode_editor_snapshot(")
-    );
-    expect(builder).toContain('rl.insert("values".into(), serde_json::json!(config.reasoning_levels))');
-    expect(builder).not.toContain("if !config.reasoning_levels.is_empty()");
-    expect(builder).not.toContain('option_specs.insert("reasoningLevel".into(), Value::Null)');
+  it("normalizes empty reasoning lists before writing a manual rule", () => {
+    const builder = catalogSource.slice(catalogSource.indexOf("fn build_zcode_rule_object("), catalogSource.indexOf("fn extract_managed_rules("));
+    expect(builder).toContain("sanitize_reasoning_levels(&config.reasoning_levels)");
+    expect(builder).toMatch(/if levels\.is_empty\(\) && config\.is_manual \{\s*levels = ZCODE_MANUAL_REASONING_LEVELS_FALLBACK/);
+    expect(builder).toContain('specs.remove("reasoningLevel")');
+    expect(builder).toContain('rl.insert("values".into(), json!(levels))');
   });
 
-  it("preserves explicit manual context windows before inference on apply and reload", () => {
-    const apply = configurationSource.slice(configurationSource.indexOf("let effective_cw = match option.context_window"));
-    expect(apply).toMatch(/Some\(500_000\) \| None => manual\s*\.and_then\(\|rule\| rule.pointer\("\/config\/properties\/contextWindow"\)\)\s*\.and_then\(serde_json::Value::as_u64\)\s*\.or\(inferred_cw\)\s*\.or\(option.context_window\)/);
-    const manualSnapshot = catalogSource.slice(
-      catalogSource.indexOf("let configuration = if let Some(manual_rule)"),
-      catalogSource.indexOf("} else if let Some(prov_rule)")
-    );
-    expect(manualSnapshot).toContain("let effective_cw = cw.or(default_config.context_window);");
+  it("prioritizes saved context windows over inferred defaults on apply and reload", () => {
+    expect(configurationSource).toMatch(/Some\(500_000\) \| None => manual\.and_then\([^\n]+\/config\/properties\/contextWindow[^\n]+\s*\.or\(inferred_cw\)\.or\(option.context_window\)/);
+    expect(catalogSource).toContain('p.get("contextWindow")).and_then(Value::as_u64).or_else(|| fallback.and_then(|d| d.context_window))');
   });
 
-  it("requires reasoning-specific rejection evidence for calibration", () => {
-    const predicate = usageSource.slice(
-      usageSource.indexOf("let is_effort_failure ="),
-      usageSource.indexOf("if is_effort_failure {")
-    );
-    expect(predicate).toContain("failure_status == Some(400) || failure_status == Some(422)");
-    expect(predicate).toContain("mentions_reasoning && rejects_parameter");
-    const mentionsReasoning = predicate.match(/let mentions_reasoning = ([\s\S]*?);/)?.[1];
-    const rejectsParameter = predicate.match(/let rejects_parameter = ([\s\S]*?);/)?.[1];
-    expect(mentionsReasoning).toBeDefined();
-    expect(rejectsParameter).toBeDefined();
-    const evaluate = (expression: string, body: string) => new Function(
-      "lower", `return ${expression.replaceAll(".contains(", ".includes(")};`
-    )(body.toLowerCase()) as boolean;
-    const isRejection = (body: string) => evaluate(mentionsReasoning!, body) && evaluate(rejectsParameter!, body);
-    for (const body of ["unsupported image format", "invalid API key", "reasoning request exceeded quota", "thinking timed out"]) {
-      expect(isRejection(body)).toBe(false);
-    }
-    for (const body of ["unsupported reasoning", "unsupported effort", "thinking not supported", "invalid thought parameter", "Invalid reasoning_effort: xhigh"]) {
-      expect(isRejection(body)).toBe(true);
-    }
+  it("keeps catalog reasoning choices independent of usage failures", () => {
+    expect(usageSource).not.toContain("is_effort_failure");
+    expect(catalogSource).not.toContain("usage_events");
+    expect(configurationSource).not.toContain("usage_events");
+    expect(catalogSource).toContain("reasoning_levels: if inferred_rl.is_empty() { option.reasoning_levels.clone() } else { inferred_rl }");
   });
 });

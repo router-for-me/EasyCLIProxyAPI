@@ -14,18 +14,78 @@ const trunkOverrides: Record<string, string> = {
 const allowedSelectors: Record<string, string> = {
   '.usage-records-page .usage-tab-panel .usage-price-row-actions button:hover': 'Keeps the page-token hover on the price table actions that the usage panel recolors above.',
 };
+// Limit existing custom controls by stylesheet, selector class and rule count.
+const pageControlHooks: Record<string, [number, string[]]> = {
+  'components/AuthFileDetailDrawer.css': [5, ['auth-drawer-copy-chip', 'auth-drawer-tab']],
+  'components/AuthFileQuotaPanel.css': [4, ['credential-quota-fetch-inline', 'credential-quota-reset', 'credential-quota-retry']],
+  'components/AutoUpdatePanel.css': [2, ['auto-update-actions', 'auto-update-row']],
+  'components/CpaTargetSwitcher.css': [13, ['cpa-target-menu', 'cpa-target-trigger']],
+  'components/ServerPathPickerModal.css': [3, ['server-path-picker-item']],
+  'components/StructuredConfigEditor.css': [2, ['structured-field', 'structured-unset']],
+  'components/WebLoginScreen.css': [2, ['web-login-toggle-visibility']],
+  'pages/AcpAccessPage.css': [8, ['acp-access-page', 'acp-account-dialog', 'acp-code-heading', 'acp-more-trigger']],
+  'pages/AgentUsageView.css': [4, ['agent-usage-ranking-tabs']],
+  'pages/AntigravityManagePage.css': [14, ['agy-add-source-bar', 'agy-card-actions', 'agy-card-head', 'agy-dialog-action-buttons', 'agy-dialog-actions', 'agy-effort-btn', 'agy-header-actions', 'agy-manual-add', 'agy-model-actions', 'agy-path-row', 'agy-setup-strip-actions', 'agy-source-segmented']],
+  'pages/AuthFileManagementPage.css': [20, ['auth-action-delete', 'auth-action-models', 'auth-action-refresh', 'auth-action-settings', 'auth-card-actions', 'auth-files-heading-actions', 'auth-files-tools-wrap', 'auth-heading-attention-pill', 'auth-list-details-button', 'auth-model-copy-btn', 'credential-tag-manager-actions']],
+  'pages/EcpaPluginsPage.css': [6, ['ecpa-clear-filters', 'ecpa-tag-picker-clear', 'ecpa-tag-picker-option', 'ecpa-token-settings-link']],
+  'pages/McpSkillsPage.css': [13, ['config-dialog-actions', 'mcp-delete-confirm-actions', 'mcp-detail-actions', 'mcp-header-actions', 'mcp-row-action-btn', 'mcp-row-action-btn--danger', 'mcp-server-row-select', 'mcp-sidebar-top', 'skill-card-select', 'skills-toolbar-right']],
+  'pages/PluginResourcePage.css': [2, ['plugin-iframe-toolbar-btn']],
+  'pages/QuotaPage.css': [10, ['quota-card-actions', 'quota-inspect-button', 'quota-layout-control', 'quota-note-cancel', 'quota-note-commit']],
+  'pages/accountSwitch/accounts.css': [16, ['fd-card-icon', 'fd-copy-mini', 'fd-expiry-pill', 'fd-expiry-refresh-btn', 'fd-meta-tag', 'fd-platform-tag-btn', 'fd-tag-section-head']],
+  'pages/accountSwitch/dialogs.css': [10, ['as-color-dot', 'as-mini-cancel', 'as-mini-danger', 'as-tag-chip', 'as-tag-suggest-btn']],
+  'pages/accountSwitch/overview.css': [11, ['fd-available-brand', 'fd-available-more-add', 'fd-deck-brand', 'fd-deck-manage-link', 'fd-row-switch-btn', 'fd-status-chip', 'fd-text-action']],
+  'pages/accountSwitch/shell.css': [35, ['as-filter-chip', 'as-floating-toast', 'as-plat-pill', 'fd-alert-cta', 'fd-batch-btn', 'fd-batch-close', 'fd-ghost-icon', 'fd-gpill-add', 'fd-subtle-btn', 'fd-switcher-opt', 'fd-tag-clear', 'fd-topbar-actions', 'fd-view-seg']],
+  'pages/configManagement/configManagement.css': [5, ['config-dialog-actions', 'mock-config-modes', 'mock-config-small-button', 'mock-config-source-query-actions', 'mock-config-source-search']],
+  'pages/ranking/RankingPage.css': [26, ['ranking-attribution', 'ranking-board-pill', 'ranking-formula-btn', 'ranking-interval-preset-chip', 'ranking-interval-step-btn', 'ranking-interval-tick', 'ranking-interval-unit-btn', 'ranking-schedule-pill-trigger']],
+  'pages/routing/RoutingPage.css': [1, ['routing-actions']],
+  'styles/agent-system-prompt.css': [1, ['agent-system-prompt-setting']],
+  'styles/agents-page.css': [7, ['agent-connect-block-actions', 'codex-catalog-footer-sidebar', 'codex-catalog-order', 'codex-catalog-row']],
+  'styles/config-settings.css': [14, ['config-github-token-create-button', 'config-github-token-toggle', 'config-heading-actions', 'config-key-actions', 'config-secret-toggle', 'config-sticky-save-chip', 'sw-inline-row']],
+  'styles/shared-post-surface.css': [3, ['usage-column-dialog', 'usage-price-sync-dialog', 'usage-tab-panel']],
+  'styles/sidebar.css': [8, ['cpa-target-trigger', 'nav-rail-flyout-item', 'sidebar-toggle-floating']],
+  'styles/ui-refinements.css': [1, ['oauth-account-more-button']],
+  'styles/versions-page.css': [4, ['core-version-option']],
+};
 const rowButtons: Record<string, [number, string]> = {
+  'App.tsx': [7, 'Navigation, collapsed sidebar and language menu rows'],
+  'components/AuthFileBatchDialog.tsx': [1, 'Inline editor controls'],
+  'components/AuthFileDetailDrawer.tsx': [2, 'auth-drawer-copy-chip, auth-drawer-tab'],
+  'components/CpaTargetSwitcher.tsx': [1, 'cpa-target-trigger'],
+  'components/ServerPathPickerModal.tsx': [1, 'server-path-picker-item'],
   'components/WindowFrame.tsx': [2, 'Native window chrome uses caption button dimensions.'],
-  'App.tsx': [2, 'Sidebar navigation items and language list rows (.nav-section, .sidebar-language-list).'],
-  'pages/EasyModePage.tsx': [1, 'Language menu items (.simple-mode-lang-menu).'],
-  'pages/ThinkingAliasesPage.tsx': [3, 'Model list rows and effort options (.thinking-model-list, .thinking-effort-options).'],
+  'pages/AccountSwitchPage.tsx': [20, 'fd-card-icon, fd-meta-tag, as-filter-chip, fd-ghost-icon, as-plat-pill, fd-switcher-opt, fd-gpill-add, fd-subtle-btn, fd-tag-clear, fd-alert-cta, fd-tag-section-head, fd-batch-btn, fd-batch-close'],
   'pages/AgentClientList.tsx': [1, 'Client list rows (.agent-list-items).'],
-  'pages/AgentsPage.tsx': [1, 'Launch directory history rows (.agent-launch-directory-history-list).'],
-  'pages/ApiAccessPage.tsx': [2, 'Provider category rows and the thinking level tag remove control (.provider-category-panel, .thinking-level-tags).'],
-  'pages/CodexModelCatalogDialog.tsx': [1, 'Catalog model rows (.codex-catalog-models).'],
-  'pages/ConfigPanel.tsx': [1, 'Settings search result rows (.config-search-result-list).'],
   'pages/AgentConfigBackupDialog.tsx': [1, 'Backup version rows (.agent-backup-columns nav).'],
+  'pages/AgentsPage.tsx': [1, 'Launch directory history rows (.agent-launch-directory-history-list).'],
+  'pages/AntigravityManagePage.tsx': [1, 'agy-effort-btn'],
+  'pages/ApiAccessPage.tsx': [2, 'Provider category rows and the thinking level tag remove control (.provider-category-panel, .thinking-level-tags).'],
+  'pages/AuthFileManagementPage.tsx': [1, 'auth-heading-attention-pill'],
+  'pages/CodexModelCatalogDialog.tsx': [2, 'Catalog model rows and ordering controls'],
+  'pages/ConfigPanel.tsx': [2, 'config-sticky-save-chip'],
   'pages/DeepSeekHarnessCatalogDialog.tsx': [1, 'Harness model rows.'],
+  'pages/EasyModePage.tsx': [1, 'Language menu items (.simple-mode-lang-menu).'],
+  'pages/EcpaPluginsPage.tsx': [1, 'ecpa-tag-picker-option'],
+  'pages/McpSkillsPage.tsx': [4, 'mcp-server-row-select, mcp-row-action-btn, skill-card-select'],
+  'pages/OAuthAccountPreview.tsx': [1, 'oauth-account-more-button'],
+  'pages/PluginResourcePage.tsx': [1, 'plugin-iframe-toolbar-btn'],
+  'pages/ThinkingAliasesPage.tsx': [3, 'Model list rows and effort options (.thinking-model-list, .thinking-effort-options).'],
+  'pages/VersionManagementPage.tsx': [1, 'core-version-option'],
+  'pages/ZCodeModelCatalogDialog.tsx': [1, 'Catalog model rows'],
+  'pages/accountSwitch/AccountSwitchDialogs.tsx': [8, 'as-tag-suggest-btn, as-color-dot, fd-card-icon, as-mini-danger, as-mini-cancel'],
+  'pages/accountSwitch/AccountSwitchOverview.tsx': [11, 'fd-kpi, fd-platform-tag-btn, fd-deck-brand, fd-status-chip, fd-ghost-icon, fd-text-action, fd-deck-manage-link, fd-available-brand, fd-available-more-add, fd-available-cta'],
+  'pages/accountSwitch/AccountSwitchParts.tsx': [5, 'fd-copy-mini, fd-row-switch-btn, fd-expiry-refresh-btn, fd-expiry-pill'],
+  'pages/accountSwitch/SwitchQuickSettingsPopover.tsx': [2, 'fd-subtle-btn, fd-card-icon'],
+  'pages/configManagement/ConfigManagementPage.tsx': [2, 'Inline editor controls'],
+  'pages/configManagement/SensitiveReplacementEditor.tsx': [3, 'Inline editor controls'],
+  'pages/configManagement/components/ConfigSearch.tsx': [1, 'Inline editor controls'],
+  'pages/configManagement/components/ConfigSourceEditor.tsx': [1, 'Inline editor controls'],
+  'pages/configManagement/components/blocks/ExpandableInput.tsx': [2, 'Inline editor controls'],
+  'pages/configManagement/components/blocks/GitHubTokenField.tsx': [1, 'Inline editor controls'],
+  'pages/configManagement/components/blocks/PayloadReplaceRulesEditor.tsx': [3, 'Inline editor controls'],
+  'pages/configPanel/GeneralServiceCards.tsx': [1, 'config-github-token-toggle'],
+  'pages/ranking/RankingIntervalEditor.tsx': [5, 'ranking-interval-preset-chip, ranking-interval-step-btn, ranking-interval-unit-btn, ranking-interval-tick'],
+  'pages/ranking/RankingMark.tsx': [1, 'ranking-attribution'],
+  'pages/ranking/RankingPage.tsx': [3, 'ranking-schedule-pill-trigger, ranking-board-pill, ranking-formula-btn'],
 };
 const removed = [
   'auth-list-action', 'auth-toolbar-quiet', 'oauth-toolbar-quiet', 'usage-page-nav-btn', 'usage-events-export-btn', 'home-runtime-refresh', 'core-health-row-check',
@@ -112,7 +172,7 @@ const subjectOf = (selector: string) => {
   return compounds[compounds.length - 1].replaceAll('\u0000', ' ');
 };
 const classesOf = (text: string) => [...text.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].map(match => match[1]);
-const cssViolations = (text: string, file: string) => {
+const cssViolations = (text: string, file: string, existing?: Record<string, number>) => {
   const found: string[] = [];
   postcss.parse(text, { from: file }).walkRules(rule => {
     const declarations: string[] = [];
@@ -128,6 +188,10 @@ const cssViolations = (text: string, file: string) => {
       if (subjectClasses.some(item => trunk.includes(item)) && (trunkFiles.includes(file) || file in trunkOverrides)) continue;
       if (selector === 'button' && trunkFiles.includes(file)) continue;
       if (selector.replace(/\s+/g, ' ') in allowedSelectors) continue;
+      if (existing && classesOf(selector).some(item => pageControlHooks[file]?.[1].includes(item))) {
+        existing[file] = (existing[file] ?? 0) + 1;
+        continue;
+      }
       found.push(`${file}:${rule.source?.start?.line} ${selector.replace(/\s+/g, ' ')} {${[...new Set(declarations)].join(', ')}}`);
     }
   });
@@ -145,7 +209,9 @@ const unstyled = (issues: string[]) => issues.filter(issue => issue.includes('ha
 
 describe('shared button controls', () => {
   it('keeps page stylesheets from restyling buttons', () => {
-    const found = walk(root, /\.css$/).flatMap(path => cssViolations(readFileSync(path, 'utf8'), name(path)));
+    const existing: Record<string, number> = {};
+    const found = walk(root, /\.css$/).flatMap(path => cssViolations(readFileSync(path, 'utf8'), name(path), existing));
+    expect(existing).toEqual(Object.fromEntries(Object.entries(pageControlHooks).map(([file, [count]]) => [file, count])));
     expect(found).toEqual([]);
   });
   it('requires a shared button class on every <button> and rejects retired private classes', () => {

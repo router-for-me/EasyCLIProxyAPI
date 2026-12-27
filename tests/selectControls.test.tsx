@@ -8,6 +8,8 @@ import { SelectMenu } from '../src/components/SelectMenu';
 
 const popupRoles = ['listbox', 'combobox'];
 const popupOwners = [
+  'components/CommandPalette.tsx', 'components/ServerPathPickerModal.tsx', 'pages/AccountSwitchPage.tsx',
+  'pages/configManagement/components/ConfigSearch.tsx', 'pages/ZCodeModelCatalogDialog.tsx', 'pages/VersionManagementPage.tsx',
   'components/SelectMenu.tsx', 'components/AgentModelPicker.tsx', 'pages/ThinkingAliasesPage.tsx',
   'App.tsx', 'pages/EasyModePage.tsx', 'pages/CodexModelCatalogDialog.tsx', 'pages/DeepSeekHarnessCatalogDialog.tsx',
 ];

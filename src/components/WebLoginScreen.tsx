@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, KeyRound, Lock, LogOut } from 'lucide-react';
+import { Checkbox } from './Checkbox';
 import appLogo from '../assets/logo.jpg';
 import { useI18n } from '../i18n';
 import type { MessageKey } from '../i18n/resources';
@@ -7,6 +8,14 @@ import { isWebUi, useWebAuthStatus, webAuth } from '../services/platform';
 import { Dialog } from './Dialog';
 import { Notice } from './Notice';
 import './WebLoginScreen.css';
+
+function authErrorMessage(cause: unknown, t: ReturnType<typeof useI18n>['t']): string {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (message === 'Invalid password') return t('ui.webLogin.invalidPassword');
+  if (message === 'Current password is incorrect') return t('ui.webLogin.incorrectCurrent');
+  const cooldown = /^Too many failed login attempts\. Try again in (\d+) seconds\.$/.exec(message);
+  return cooldown ? t('ui.webLogin.retryAfter', { seconds: cooldown[1] }) : message;
+}
 
 export function WebLoginScreen({ version }: { version?: string }) {
   const { t } = useI18n();
@@ -24,7 +33,7 @@ export function WebLoginScreen({ version }: { version?: string }) {
       await webAuth.login(password, remember);
       setPassword('');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(authErrorMessage(cause, t));
     } finally {
       setSubmitting(false);
     }
@@ -55,7 +64,7 @@ export function WebLoginScreen({ version }: { version?: string }) {
             </span>
           </label>
           <label className="web-login-remember">
-            <input type="checkbox" checked={remember} disabled={submitting} onChange={(e) => setRemember(e.currentTarget.checked)} />
+            <Checkbox checked={remember} disabled={submitting} onChange={(e) => setRemember(e.currentTarget.checked)} />
             <span>{t('ui.webLogin.rememberMe')}</span>
           </label>
           <button type="submit" className="primary-button web-login-submit" disabled={submitting}>
@@ -108,7 +117,7 @@ export function WebAccountControls({ isRailMode = false, railTooltipHandlers }: 
       setSuccess(t('ui.webLogin.updated'));
       setFields({ current: '', next: '', confirm: '' });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(authErrorMessage(cause, t));
     } finally {
       setSaving(false);
     }

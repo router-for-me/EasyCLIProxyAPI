@@ -192,7 +192,7 @@ export function AuthFileDetailDrawer({
 
   const rawName = authFileName(file);
   const identities = authFileIdentities(file);
-  const displayName = privacy.text(rawName, identities);
+  const displayName = privacy.credentialName(file, identities);
   const identity = privacy.text(readString(file, 'email', 'project_id', 'label'), identities);
   const note = privacy.text(readString(file, 'note'), identities);
   const disabled = readBoolean(file, 'disabled');

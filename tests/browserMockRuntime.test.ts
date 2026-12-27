@@ -71,11 +71,11 @@ describe('browser mock runtime', () => {
   });
 
   test('offers a long failed request for the expanded error preview', async () => {
-    const page = await createBrowserMockRuntime('running').invoke('get_usage_events', { query: { page_size: 6 } }) as {
+    const page = await createBrowserMockRuntime('running').invoke('get_usage_events', { query: { failed: true, page_size: 6 } }) as {
       items: Array<{ failed: boolean; failure_body: string }>;
     };
-    expect(page.items[5].failed).toBe(true);
-    expect(page.items[5].failure_body.length).toBeGreaterThan(300);
+    expect(page.items.every(item => item.failed)).toBe(true);
+    expect(page.items.some(item => item.failure_body.length > 300)).toBe(true);
   });
 
   test('empty scenario exposes empty credentials, providers and usage after installing the core', async () => {
@@ -195,8 +195,17 @@ describe('browser mock runtime', () => {
   test('uses normalized ratios for percentage-based usage metrics', async () => {
     const runtime = createBrowserMockRuntime('running');
     const overview = await runtime.invoke('get_usage_overview') as { successRate: number; cacheHitRate: number };
-    expect(overview.successRate).toBeCloseTo(15 / 17 * 100);
-    expect(overview.cacheHitRate).toBeCloseTo(3840 / 42561);
+    const { items, total } = await runtime.invoke('get_usage_events', { query: { page_size: 1000 } }) as {
+      total: number; items: Array<{ failed: boolean; canceled: boolean; tokens: { input_tokens: number; cache_read_tokens: number } }>;
+    };
+    expect(items).toHaveLength(total);
+    const completed = items.filter(item => !item.canceled);
+    expect(completed.length).toBeLessThan(total);
+    expect(overview.successRate).toBeCloseTo(completed.filter(item => !item.failed).length / completed.length * 100);
+    const input = items.reduce((sum, item) => sum + item.tokens.input_tokens, 0);
+    const cached = items.reduce((sum, item) => sum + item.tokens.cache_read_tokens, 0);
+    expect(cached).toBeGreaterThan(0);
+    expect(overview.cacheHitRate).toBeCloseTo(cached / input, 6);
   });
 
   test('provides an explicit error scenario', async () => {

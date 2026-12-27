@@ -98,6 +98,7 @@ function reviewConfigChanges(baseline: string, draft: string) {
 type DiffPart = { value: string; added?: boolean; removed?: boolean };
 
 function YamlDiffView({ before, after }: { before: string; after: string }) {
+  const { t } = useI18n();
   const [parts, setParts] = useState<DiffPart[] | null>(null);
   useEffect(() => {
     let active = true;
@@ -109,7 +110,7 @@ function YamlDiffView({ before, after }: { before: string; after: string }) {
 
   if (!parts) return null;
   return (
-    <pre className="mock-config-diff" aria-label="YAML diff">
+    <pre className="mock-config-diff" aria-label={t('config.yamlDiff')}>
       {parts.flatMap((part, partIndex) =>
         part.value.replace(/\n$/, '').split('\n').map((line, lineIndex) => (
           <span key={`${partIndex}-${lineIndex}`} data-change={part.added ? 'added' : part.removed ? 'removed' : 'unchanged'}>
