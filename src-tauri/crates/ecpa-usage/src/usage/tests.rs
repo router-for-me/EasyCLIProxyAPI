@@ -4,7 +4,7 @@ use serde_json::json;
 struct TempDir(PathBuf);
 impl TempDir {
     fn new(name: &str) -> Self {
-        let p = std::env::temp_dir().join(format!("cpa-gui-usage-{name}-{}-{}", std::process::id(), unique_file_stamp()));
+        let p = ecpa_core::unique_test_temp_path(&format!("cpa-gui-usage-{name}"));
         fs::create_dir_all(&p).unwrap();
         Self(p)
     }

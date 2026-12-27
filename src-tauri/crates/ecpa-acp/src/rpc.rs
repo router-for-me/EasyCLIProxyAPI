@@ -6,8 +6,14 @@ use std::process::{Command, Stdio};
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
 use std::time::{Duration, Instant};
 
+pub(super) const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
+
 fn request_timeout(method: &str) -> Duration {
-    Duration::from_secs(match method { "authenticate" => 300, "session/prompt" => 600, _ => 30 })
+    match method {
+        "authenticate" => Duration::from_secs(300),
+        "session/prompt" => PROMPT_TIMEOUT,
+        _ => Duration::from_secs(30),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -256,7 +262,7 @@ impl Client {
     }
 
     pub(super) fn agent_prompt<F: FnMut(Value)>(&mut self, params: Value, cancel: &Arc<AtomicBool>, waits_for_tools: bool, update: F) -> Result<Value, RpcFailure> {
-        let timeout = if waits_for_tools { Duration::from_secs(720) } else { request_timeout("session/prompt") };
+        let timeout = if waits_for_tools { PROMPT_TIMEOUT + Duration::from_secs(120) } else { request_timeout("session/prompt") };
         self.call_with_timeout("session/prompt", params, cancel, timeout, update)
     }
 

@@ -1654,3 +1654,59 @@ fn acp_prompt_rules_do_not_depend_on_devin_rules() {
     let rules = core_antigravity_prompt_rules_from_value(&parse_yaml(yaml)).unwrap();
     assert_eq!(rules.patterns, vec![("first".into(), "".into())]);
 }
+
+#[test]
+fn client_key_import_handles_legacy_fields_mappings_and_aliases() {
+    for prefix in ["api-keys", "access:\n  api-keys", "auth:\n  providers:\n    config-api-key:\n      api-keys",
+        "auth:\n  providers:\n    config-api-key:\n      api-key-entries"] {
+        let yaml = format!("other: &id 0xFF\n{prefix}: [TRUE, 1e3, &k 1234, *k, *id, {{api-key: FALSE}}, {{key: 0xBB}}, null]\n");
+        let doc = parse_settings_document(&yaml).unwrap();
+        assert_eq!(core_config_settings_from_value(&doc).unwrap().api_keys, ["TRUE", "1e3", "1234", "1234", "0xFF", "FALSE", "0xBB"]);
+        assert_eq!(doc["other"].as_u64(), Some(255));
+    }
+}
+
+#[test]
+fn client_key_import_requires_explicit_empty_sequence_to_clear_authentication() {
+    let root = TestDir::new("client-key-reload");
+    let path = root.join(CORE_CONFIG_FILE);
+    let gui = GuiConfigFile { api_keys: vec![GuiApiKeyEntry { key: "keep-me".into(), remark: "remark".into() }], ..Default::default() };
+    for keys in ["", " # pending", " null", " ~", " ['']", " [null, ' ']", "\n    -"] {
+        let input = format!("config-version: 8\naccess:\n  api-keys:{keys}\n  other: true\n");
+        write_file(&path, &input);
+        assert!(!read_core_config_settings_at(&path).unwrap().api_keys_configured, "{input}");
+        assert_eq!(reload_core_config_at(&path, &gui).unwrap().api_keys, ["keep-me"]);
+        let restored = fs::read_to_string(&path).unwrap();
+        assert_eq!(parse_yaml(&restored)["access"]["other"].as_bool(), Some(true));
+        assert_eq!(parse_settings(&restored).api_keys, ["keep-me"]);
+    }
+    for (keys, expected) in [(" []", vec![]), ("\n    - next\n    -", vec!["next"])] {
+        let input = format!("access:\n  api-keys:{keys}\n");
+        write_file(&path, &input);
+        let settings = reload_core_config_at(&path, &gui).unwrap();
+        assert!(settings.api_keys_configured);
+        assert_eq!(settings.api_keys, expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
+    let invalid = "access: {api-keys: [{missing: key}]}\n";
+    write_file(&path, invalid);
+    assert!(reload_core_config_at(&path, &gui).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+}
+
+#[test]
+fn live_reload_migrates_provider_records_to_effective_client_keys() {
+    let root = TestDir::new("client-key-conversion");
+    let path = root.join(CORE_CONFIG_FILE);
+    for field in ["api-keys", "api-key-entries"] {
+        let input = format!("config-version: 8\nauth:\n  providers:\n    config-api-key:\n      keep: true\n      {field}: [TRUE, 1e3, 0xFF]\n");
+        write_file(&path, &input);
+        let settings = reload_core_config_at(&path, &GuiConfigFile::default()).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let doc = parse_yaml(&saved);
+        assert_eq!(doc["access"]["api-keys"], serde_norway::to_value(["TRUE", "1e3", "0xFF"]).unwrap());
+        assert_eq!(doc["auth"]["providers"]["config-api-key"], parse_yaml("{keep: true}"));
+        assert_eq!(settings.api_keys, ["TRUE", "1e3", "0xFF"]);
+        assert_eq!(patch_core_api_keys_yaml(&saved, &settings.api_keys).unwrap(), saved);
+    }
+}

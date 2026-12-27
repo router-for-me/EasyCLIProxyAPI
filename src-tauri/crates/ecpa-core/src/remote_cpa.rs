@@ -374,7 +374,7 @@ fn switch_usage_collector(app: &crate::runtime::AppHandle) {
 }
 
 fn parse_yaml_doc(content: &str) -> Result<serde_norway::Value, String> {
-    serde_norway::from_str(content).map_err(|_| "Invalid CPA YAML".to_string())
+    crate::parse_settings_document(content).map_err(|_| "Invalid CPA YAML".to_string())
 }
 
 fn remote_settings_view(document: &serde_norway::Value, active_key: Option<&str>) -> Result<crate::CoreConfigView, String> {

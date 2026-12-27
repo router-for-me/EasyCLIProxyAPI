@@ -340,9 +340,7 @@ pub fn merge_core_config_yaml(template: &str, current: Option<&str>, config: &Gu
         }
     };
     let mut startup_config = config.clone();
-    let current_doc = current
-        .map(|c| serde_norway::from_str::<Value>(c).map_err(|e| format!("Failed to parse kernel configuration: {e}")))
-        .transpose()?;
+    let current_doc = current.map(parse_settings_document).transpose()?;
     if let Some(doc) = current_doc.as_ref() {
         startup_config.disable_cooling = core_config_settings_from_value(doc)?.disable_cooling;
         if let Some(val) = doc.as_mapping().and_then(|r| {
@@ -864,13 +862,9 @@ pub fn sync_gui_config_to_core_config_at(
     if !core_config_path.is_file() { return Ok(None); }
     let content = fs::read_to_string(core_config_path)
         .map_err(|e| format!("Failed to read kernel configuration {}: {e}", path_to_string(core_config_path)))?;
-    let before = core_config_settings_from_value(
-        &serde_norway::from_str::<Value>(&content).map_err(|e| format!("Failed to parse kernel configuration: {e}"))?,
-    )?;
+    let before = core_config_settings_from_value(&parse_settings_document(&content)?)?;
     let updated = patch_core_yaml_from_gui_config(&content, config)?;
-    let after = core_config_settings_from_value(
-        &serde_norway::from_str::<Value>(&updated).map_err(|e| format!("Failed to parse updated kernel configuration: {e}"))?,
-    )?;
+    let after = core_config_settings_from_value(&parse_settings_document(&updated)?)?;
     write_core_config_if_changed(core_config_path, &updated)?;
     Ok(Some(((before.host, before.port), (after.host, after.port))))
 }
@@ -1000,7 +994,7 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
                 config.host = core.host.clone();
                 if presence.allow_lan.is_none() { config.allow_lan = !is_loopback_host(&config.host); }
             }
-            if presence.api_keys.is_none() && should_import_core_api_keys(had_existing, &core.api_keys) {
+            if presence.api_keys.is_none() && core.api_keys_configured && should_import_core_api_keys(had_existing, &core.api_keys) {
                 config.api_keys = merge_core_api_keys_with_gui_metadata(&config.api_keys, &core.api_keys, None);
                 imported_api_keys = true;
             }

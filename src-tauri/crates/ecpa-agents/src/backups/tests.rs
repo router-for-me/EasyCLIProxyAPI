@@ -659,12 +659,16 @@ fn linked_configuration_and_backup_directories_are_rejected() {
     link_directory(&outside.0, link);
     assert!(create_backup("codex", &home.0).is_err() && home.template(AgentClient::Codex).is_err());
     assert_eq!(fs::read_to_string(outside.0.join("config.toml")).unwrap(), "custom='outside'");
-    fs::remove_dir(link).unwrap();
+    #[cfg(unix)]
+    let unlink = |path: &Path| fs::remove_file(path).unwrap();
+    #[cfg(windows)]
+    let unlink = |path: &Path| fs::remove_dir(path).unwrap();
+    unlink(link);
     let data = agent_data_directory(&paths).unwrap();
     fs::create_dir_all(&data).unwrap();
     link_directory(&outside.0, &data.join("backups"));
     assert!(create_backup("codex", &home.0).is_err() && list_backups("codex", &home.0).is_err() && delete_backup("codex", &home.0, "1").is_err());
-    fs::remove_dir(data.join("backups")).unwrap();
+    unlink(&data.join("backups"));
 }
 
 #[tokio::test]

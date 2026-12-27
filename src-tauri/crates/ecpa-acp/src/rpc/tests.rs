@@ -325,3 +325,10 @@ fn pre_cancelled_request_is_not_sent() {
     assert_eq!(client.next_id, 0);
     assert!(client.child.try_wait().unwrap().is_some());
 }
+
+#[test]
+fn only_prompt_requests_use_the_long_generation_deadline() {
+    assert_eq!(request_timeout("session/prompt"), Duration::from_secs(600));
+    assert_eq!(request_timeout("authenticate"), Duration::from_secs(300));
+    assert_eq!(request_timeout("session/new"), Duration::from_secs(30));
+}

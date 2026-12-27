@@ -4,9 +4,10 @@ cd "$(dirname "$0")/.."
 : "${CPA_V8_TEST_CORE:?Set CPA_V8_TEST_CORE to an installed CPA v8 executable}"
 export CPA_V8_TEST_CORE
 build=$(mktemp)
-root=$(mktemp -d /tmp/cpa-rp-proof.XXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/cpa-rp-proof.XXXXXX")
+root=$(cd "$root" && pwd -P)
 trap 'rm -f "$build"; rm -rf "$root"' EXIT
-cargo test --manifest-path src-tauri/Cargo.toml --bin cpa-gui --no-run --message-format=json-render-diagnostics >"$build"
+cargo test --manifest-path src-tauri/Cargo.toml --locked -p ecpa-reverse-proxy --lib --no-run --message-format=json-render-diagnostics >"$build"
 binary=$(python3 -c 'import json,sys
 for line in open(sys.argv[1]):
     try: item=json.loads(line)

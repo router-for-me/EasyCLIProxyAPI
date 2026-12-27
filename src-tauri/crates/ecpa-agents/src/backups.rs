@@ -62,6 +62,8 @@ pub(crate) fn agent_data_directory(paths: &[PathBuf]) -> Result<PathBuf, String>
     #[cfg(test)]
     {
         let temp = std::env::temp_dir();
+        #[cfg(target_os = "macos")]
+        let temp = fs::canonicalize(&temp).unwrap_or(temp);
         let relative = paths.first().ok_or("No configuration path")?
             .strip_prefix(&temp).map_err(|_| "Test configuration must be in the temporary directory")?;
         let dir = temp.join(relative.components().next().ok_or("Test directory is missing")?.as_os_str());

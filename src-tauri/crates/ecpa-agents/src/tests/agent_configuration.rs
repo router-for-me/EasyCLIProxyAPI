@@ -1101,7 +1101,17 @@ fn zcode_catalog_preserves_explicit_context_and_reasoning_settings() {
                 assert_eq!(cfg.reasoning_map.as_deref(), Some("native-map"));
             }
             let saved = save_zcode_editor(&home, &models, ZCodeCatalogEditorSaveRequest { models: snapshot.models, model_order: snapshot.model_order }).unwrap();
-            assert_eq!(saved.models[0].configuration.reasoning_levels, expected_levels);
+            let persisted = read_json(&path);
+            let spec = &zcode_rule(&persisted, section, "custom-model")["config"]["optionSpecs"];
+            if !expected_levels.is_empty() {
+                assert_eq!(saved.models[0].configuration.reasoning_levels, expected_levels);
+                assert_eq!(spec["reasoningLevel"]["values"], json!(expected_levels));
+            } else if section == "manualProviderModelRules" {
+                assert_eq!(spec["reasoningLevel"]["values"], json!(crate::zcode::ZCODE_MANUAL_REASONING_LEVELS_FALLBACK));
+            } else {
+                assert!(spec.get("reasoningLevel").is_none());
+                assert_eq!(saved.models[0].configuration.reasoning_levels, models[0].reasoning_levels);
+            }
             assert_eq!(saved.models[0].configuration.context_window, Some(500_000));
         }
     }
@@ -1782,7 +1792,7 @@ fn thinking_alias_prefers_codex_api_key_model_over_same_named_oauth_definition()
     assert_eq!((sources[0].source.model.as_str(), sources[0].source.kind.as_str()), ("gpt-5.6-luna", "codex-api"));
     assert!(matches!(sources[0].location, ThinkingAliasSourceLocation::ConfigModel { section: "codex-api-key", .. }));
     let rendered = add_model_alias_to_yaml(input, &sources[0], "gpt-5.6-luna-xhigh", "xhigh", false).unwrap();
-    assert!(rendered.contains("alias: gpt-5.6-luna-xhigh"), "{rendered}");
+    assert_eq!(serde_norway::from_str::<Value>(&rendered).unwrap()["codex-api-key"][0]["models"][1]["alias"], "gpt-5.6-luna-xhigh");
     assert!(!rendered.contains("oauth-model-alias"), "{rendered}");
 }
 

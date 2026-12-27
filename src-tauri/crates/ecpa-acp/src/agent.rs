@@ -408,7 +408,7 @@ impl Sessions {
         let mut turn = live.turn.lock().map_err(|_| "Agent session unavailable".to_owned())?;
         let result = (|| {
             let (mut text, mut calls, mut arg_bytes) = (String::new(), Vec::new(), 0_usize);
-            let deadline = Instant::now() + Duration::from_secs(150);
+            let deadline = Instant::now() + rpc::PROMPT_TIMEOUT;
             loop {
                 if disconnected.load(Ordering::Acquire) || live.cancel.load(Ordering::Acquire) {
                     return Err("ACP API client disconnected or request cancelled".to_owned().into());

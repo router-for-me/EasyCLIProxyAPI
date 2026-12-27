@@ -183,7 +183,6 @@ pub mod launch_support {
         read_agent_version, resolve_codex_cli, resolve_codex_cli_in_directories,
         windows_batch_command_arguments, windows_batch_executable_argument,
     };
-    #[cfg(any(target_os = "linux", test))]
     pub use crate::linux_discovery::{is_safe_linux_package_id, resolve_linux_wrapper_targets};
     pub use crate::linux_discovery::sanitize_host_command_environment;
     pub use crate::stepcode::find_stepcode_desktop_executable;

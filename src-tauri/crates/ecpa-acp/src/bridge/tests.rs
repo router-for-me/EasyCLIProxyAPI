@@ -1089,6 +1089,12 @@ fn fake_official_server() {
                 if prompt == "scoped-delta" { assert_eq!(prompt_count, 2); }
                 if prompt.contains("scoped-divergent") || prompt.contains("scoped-other-key") { assert_eq!(prompt_count, 1); }
                 if prompt == "account-route" { emit_text(&acct()); emit_done(id); continue; }
+                if prompt == "slow-response" {
+                    std::thread::sleep(Duration::from_secs(152));
+                    emit_text("slow reply");
+                    emit_done(id);
+                    continue;
+                }
                 if prompt == "short-wait" { std::thread::sleep(Duration::from_millis(250)); emit_text(&acct()); emit_done(id); continue; }
                 if prompt == "proxy-echo" {
                     let proxy = std::env::var("ECPA_ACP_TEST_PROXY").unwrap_or_default();
@@ -1620,6 +1626,16 @@ async fn http_image_capability_and_agent_continuation_work_in_both_modes() {
 }
 
 #[tokio::test]
+#[ignore = "takes over 150 seconds"]
+async fn native_responses_waits_past_the_old_collection_deadline() {
+    let mut srv = TestServer::start("fake-image-cli", PromptProfile::Append, spawn_fake).await;
+    srv.http = http_client(180);
+    let reply = srv.post_json("/v1/responses", &json!({"model":"acp/test-model","input":"slow-response"})).await;
+    assert_eq!(reply["output"][0]["content"][0]["text"], "slow reply");
+    srv.shutdown().await;
+}
+
+#[tokio::test]
 async fn native_responses_reuses_only_explicit_live_context_and_emits_sse() {
     let srv = TestServer::start("fake-image-cli", PromptProfile::Append, spawn_fake).await;
     let create = |input| json!({"model":"acp/test-model","input":input,"instructions":"stay concise"});
@@ -2114,6 +2130,9 @@ impl LiveCpaHarness {
             "oauth":{"auth-dir":dir.join("auth")},"logging":{"to-file":false}
         });
         cfg.as_object_mut().unwrap().extend(extra_config.as_object().unwrap().clone());
+        if let Some(plugin) = cfg.pointer_mut("/plugins/configs/ecpa-acp-responses") {
+            plugin["bridge_profile"] = json!(dir);
+        }
         let mut doc: serde_norway::Value = serde_norway::to_value(cfg).unwrap();
         patch_provider(&mut doc, Some(provider_entry(&upstream, &bkey, &available, true).unwrap())).unwrap();
         let config = dir.join("config.yaml");
@@ -2376,7 +2395,7 @@ async fn real_cpa_native_profile(policy: PromptProfile) {
     let cli = if policy == PromptProfile::Append { "fake-image-cli" } else { "fake-context-cli" };
     let mut harness = LiveCpaHarness::start(
         "acp-native-cpa", core, cli.into(), plugins_dir.clone(), models(), policy, spawn_fake,
-        json!({"access":{"api-keys":[KEY,"different-caller"]},"requests":{"retry":3},"streaming":{"bootstrap-retries":3},"plugins":{"enabled":true,"dir":plugins_dir,"configs":{"ecpa-acp-responses":{"enabled":true,"bridge_profile":plugins_dir}}}}),
+        json!({"access":{"api-keys":[KEY,"different-caller"]},"requests":{"retry":3},"streaming":{"bootstrap-retries":3},"plugins":{"enabled":true,"dir":plugins_dir,"configs":{"ecpa-acp-responses":{"enabled":true}}}}),
         &["--local-model"],
     ).await;
     let http = http_client(5);

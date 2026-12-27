@@ -2161,7 +2161,10 @@ pub(crate) fn build_zcode_agent_config(
             m == ZCODE_CPA_REASONING_MAP || m == "reasoningLevel == \"none\" ? {\"thinking\": {\"type\": \"disabled\"}} : {\"thinking\": {\"type\": \"adaptive\"}, \"output_config\": {\"effort\": reasoningLevel}}"
         });
         if !reasoning.is_empty() {
-            if generated || !specs.contains_key("reasoningLevel") {
+            let invalid_manual = manual.is_some() && !specs.get("reasoningLevel")
+                .and_then(|r| r.get("values")?.as_array())
+                .is_some_and(|v| v.iter().any(|s| s.as_str().is_some_and(|s| !s.trim().is_empty())));
+            if generated || invalid_manual || !specs.contains_key("reasoningLevel") {
                 specs.insert("reasoningLevel".into(), json!({ "values": reasoning, "map": ZCODE_CPA_REASONING_MAP }));
             }
         } else if generated {

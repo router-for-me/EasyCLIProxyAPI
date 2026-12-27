@@ -20,7 +20,7 @@ cleanup_failed_image() {
   if devices="$(hdiutil info -plist | python3 -c '
 import os, plistlib, sys
 output = os.path.realpath(sys.argv[1])
-for image in plistlib.load(sys.stdin.buffer).get("images", []):
+for image in plistlib.loads(sys.stdin.buffer.read()).get("images", []):
     if os.path.realpath(image.get("image-path", "")) == output:
         for entity in image.get("system-entities", []):
             if entity.get("mount-point") and entity.get("dev-entry"):

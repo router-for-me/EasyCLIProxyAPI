@@ -38,8 +38,30 @@ fn codex_entry(src: &str, alias: &str, effort: Option<&str>) -> ThinkingAliasEnt
         provider: "Codex OAuth".into(), kind: "codex-oauth".into(), oauth_channel: Some("codex".into()),
     }
 }
-fn assert_contains(rendered: &str, needles: &[&str]) { for n in needles { assert!(rendered.contains(n), "missing `{n}` in:\n{rendered}"); } }
-fn assert_not_contains(rendered: &str, needles: &[&str]) { for n in needles { assert!(!rendered.contains(n), "unexpected `{n}` in:\n{rendered}"); } }
+fn has_yaml_field(doc: &serde_norway::Value, key: &str, expected: &str) -> bool {
+    match doc {
+        serde_norway::Value::Mapping(map) =>
+            map.get(key).is_some_and(|v| expected.is_empty() || v == &yaml_doc(expected))
+                || map.values().any(|v| has_yaml_field(v, key, expected)),
+        serde_norway::Value::Sequence(items) => items.iter().any(|v| has_yaml_field(v, key, expected)),
+        _ => false,
+    }
+}
+
+fn contains_fragment(rendered: &str, needle: &str) -> bool {
+    match needle.split_once(':') {
+        Some((key, value)) => has_yaml_field(&yaml_doc(rendered), key, value.trim()),
+        None => rendered.contains(needle),
+    }
+}
+
+fn assert_contains(rendered: &str, needles: &[&str]) {
+    for n in needles { assert!(contains_fragment(rendered, n), "missing `{n}` in:\n{rendered}"); }
+}
+
+fn assert_not_contains(rendered: &str, needles: &[&str]) {
+    for n in needles { assert!(!contains_fragment(rendered, n), "unexpected `{n}` in:\n{rendered}"); }
+}
 
 struct OAuthProviderTestServer {
     config: GuiConfigFile,
@@ -229,7 +251,7 @@ fn thinking_alias_uses_source_native_override_parameters() {
     ] {
         let alias = format!("{model}-{effort}");
         let rendered = add_model_alias_to_yaml("{}\n", &test_oauth_thinking_source(channel, model), &alias, effort, false).unwrap();
-        for p in expected { assert!(rendered.contains(p), "{channel}: missing {p}\n{rendered}"); }
+        for p in expected { assert!(contains_fragment(&rendered, p), "{channel}: missing {p}\n{rendered}"); }
         assert_eq!(thinking_aliases_from_yaml(&rendered).unwrap()[0].effort.as_deref(), Some(effort));
         assert!(!remove_thinking_alias_from_yaml(&rendered, &alias).unwrap().contains(&alias), "{channel}");
     }

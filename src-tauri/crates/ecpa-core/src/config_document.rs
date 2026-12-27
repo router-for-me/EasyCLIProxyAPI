@@ -144,7 +144,7 @@ fn read_remarks(app: &crate::runtime::AppHandle, state: &RemoteCpaState, target:
 }
 
 fn parse_settings(yaml: &str) -> Result<crate::CoreConfigSettings, String> {
-    crate::core_config_settings_from_value(&serde_norway::from_str(yaml).map_err(|_| "Invalid configuration YAML")?)
+    crate::core_config_settings_from_value(&crate::parse_settings_document(yaml).map_err(|_| "Invalid configuration YAML")?)
 }
 
 fn validated_remark_updates<'a>(keys: &[String], updates: &'a [KeyRemark]) -> Result<Vec<&'a KeyRemark>, String> {
@@ -270,12 +270,25 @@ fn sync_local_gui_after_write(
     sync_failed
 }
 
+// An ambiguous edit must not reach the running kernel, even when saving
+// directly through the management API (which can reload before the watcher).
+fn validate_client_key_change(before: &str, after: &str) -> Result<(), DocumentError> {
+    let document = crate::parse_settings_document(after).map_err(|_| DocumentError::Rejected)?;
+    if crate::client_keys_need_conversion(&document) || (parse_settings(before).is_ok_and(|s| !s.api_keys.is_empty())
+        && !crate::core_config_settings_from_value(&document).is_ok_and(|s| s.api_keys_configured))
+    {
+        return Err(DocumentError::Rejected);
+    }
+    Ok(())
+}
+
 fn apply_local_fallback_write(config_path: &Path, etag: &str, yaml: &str) -> Result<(String, crate::CoreConfigSettings, bool, Option<String>, bool), DocumentError> {
     let _file_guard = crate::lock_core_config_file().map_err(|_| DocumentError::Unavailable)?;
     if !config_path.is_file() { return Err(DocumentError::Unavailable); }
     let before_yaml = std::fs::read_to_string(config_path).map_err(|_| DocumentError::Unavailable)?;
     if local_file_etag(&before_yaml) != etag { return Err(DocumentError::Conflict); }
     let changed = before_yaml != yaml;
+    if changed { validate_client_key_change(&before_yaml, yaml)?; }
     let settings = parse_settings(yaml).map_err(|_| DocumentError::Rejected)?;
     let (restart_required, key_override) = if changed { local_fallback_changes(&before_yaml, yaml)? } else { (false, None) };
     validate_local_management_key_policy(key_override.as_deref(), settings.management_secret_key.as_deref())?;
@@ -348,6 +361,7 @@ pub(crate) async fn save_cpa_config_document(
     let current_etag = before.etag.as_deref().ok_or(DocumentError::ReadOnly)?;
     if current_etag != etag { return Err(DocumentError::Conflict); }
     let changed = before.yaml != yaml;
+    if changed { validate_client_key_change(&before.yaml, &yaml)?; }
     let (restart_required, key_override) = if changed && local { local_changes(&before.yaml, &yaml)? } else { (false, None) };
     if local { validate_local_management_key_policy(key_override.as_deref(), None)?; }
     let (mut sync_failed, mut readback_changed) = (false, false);
@@ -504,5 +518,16 @@ mod tests {
         assert_eq!((recovered.source, recovered.etag.as_deref()), (DocumentSource::ManagementApi, Some(strong.as_str())));
         assert!(recovered.yaml.contains("allow-remote: true"));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn config_document_requires_explicit_key_removal() {
+        let before = "access: {api-keys: [existing]}";
+        for next in ["server: {}", "auth: {providers: {config-api-key: {api-keys: [legacy]}}}", "access: {api-keys: null}", "access: {api-keys: ['']}"] {
+            assert!(matches!(validate_client_key_change(before, next), Err(DocumentError::Rejected)));
+        }
+        for next in ["access: {api-keys: []}", "access: {api-keys: [new-key]}"] {
+            assert!(validate_client_key_change(before, next).is_ok());
+        }
     }
 }

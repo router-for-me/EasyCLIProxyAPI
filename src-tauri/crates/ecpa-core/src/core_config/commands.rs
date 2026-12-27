@@ -55,7 +55,11 @@ fn mutate_core_api_keys(
     mutate: impl FnOnce(&mut Vec<String>) -> Result<Option<GuiApiKeyEntry>, String>,
 ) -> Result<CoreConfigView, String> {
     let mut settings = current_core_config_settings(gui_config_state)?;
+    if !settings.api_keys_configured {
+        settings.api_keys = gui_api_key_values(&gui_config_state.snapshot()?.api_keys);
+    }
     let added = mutate(&mut settings.api_keys)?;
+    settings.api_keys_configured = true;
     patch_core_api_keys(&settings.api_keys)?;
     let config = match added {
         Some(entry) => gui_config_state.sync_core_settings_with_api_key(&settings, Some(entry))?,

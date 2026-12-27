@@ -649,7 +649,8 @@ impl ReverseProxyManagerState {
     fn fail_start(&self, error: String) -> Result<ReverseProxyState, String> {
         eprintln!("Reverse proxy failed: {error}");
         let mut guard = self.lock_inner()?;
-        guard.clear_runtime();
+        // Validation can fail before replacing the listener, or after it was restored.
+        if !guard.running { guard.clear_runtime(); }
         guard.error = Some(error.clone());
         Err(error)
     }

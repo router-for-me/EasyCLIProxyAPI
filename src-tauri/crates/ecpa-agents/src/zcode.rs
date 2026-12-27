@@ -401,8 +401,13 @@ pub(crate) fn save_zcode_editor(
 
     let requested_ids: HashSet<&str> = request.models.iter().map(|m| m.id.as_str()).collect();
     let enabled_ids: Vec<String> = request.models.iter().filter(|m| m.enabled).map(|m| m.id.clone()).collect();
-    pcfg.insert("personalModelIds".into(), json!(enabled_ids));
-    pcfg.insert("modelOrder".into(), json!(request.model_order));
+    // A partial catalog refresh must retain models outside the edited selection.
+    for (field, mut ids) in [("personalModelIds", enabled_ids.clone()), ("modelOrder", request.model_order.clone())] {
+        for id in str_list(pcfg.get(field)) {
+            if !requested_ids.contains(id.as_str()) && !ids.contains(&id) { ids.push(id); }
+        }
+        pcfg.insert(field.into(), json!(ids));
+    }
     match managed_idx {
         Some(idx) => rules[idx] = managed,
         None => rules.push(managed),
@@ -411,7 +416,7 @@ pub(crate) fn save_zcode_editor(
     if !enabled_ids.is_empty()
         && config.get("defaultModelSelection").is_some_and(|sel| {
             is_managed_rule(sel)
-                && sel.get("modelId").and_then(Value::as_str).is_some_and(|id| !enabled_ids.iter().any(|e| e == id))
+                && sel.get("modelId").and_then(Value::as_str).is_some_and(|id| requested_ids.contains(id) && !enabled_ids.iter().any(|e| e == id))
         })
     {
         let next = request.model_order.iter().find(|id| enabled_ids.contains(id)).unwrap_or(&enabled_ids[0]);

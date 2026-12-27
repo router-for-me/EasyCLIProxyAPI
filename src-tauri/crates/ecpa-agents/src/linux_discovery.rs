@@ -108,7 +108,6 @@ pub(crate) fn linux_desktop_appimage_directories(home: &Path) -> Vec<PathBuf> {
         .into_iter().map(|rel| home.join(rel)).collect()
 }
 
-#[cfg(any(target_os = "linux", test))]
 pub fn is_safe_linux_package_id(value: &str) -> bool {
     !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\', '\0'])
         && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -417,7 +416,6 @@ fn is_linux_browser_or_webapp_launcher(command: &str) -> bool {
     ) || base.ends_with("-webapp")
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn is_linux_system_helper_executable(path: &Path) -> bool {
     let ps = path.to_string_lossy();
     if ["/dev/", "/proc/", "/sys/", "/etc/", "/run/"].iter().any(|p| ps.starts_with(p)) { return true; }
@@ -437,13 +435,11 @@ fn is_linux_system_helper_executable(path: &Path) -> bool {
       || lower.strip_prefix("python").is_some_and(|s| s.is_empty() || s.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn is_safe_relative_wrapper_suffix(suffix: &str) -> bool {
     !suffix.is_empty() && !suffix.contains(['$', '{', '}', '(', ')', '*', '?', ';', '|', '&', '<', '>', '`', '\0'])
         && Path::new(suffix).components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn parse_linux_shell_wrapper_targets(script_path: &Path) -> Vec<PathBuf> {
     let Ok(meta) = fs::metadata(script_path) else { return Vec::new() };
     if !meta.is_file() || meta.len() == 0 || meta.len() > 32 * 1024 { return Vec::new(); }
@@ -499,7 +495,6 @@ fn parse_linux_shell_wrapper_targets(script_path: &Path) -> Vec<PathBuf> {
 }
 
 /// Follows small POSIX `#!` wrapper scripts (up to 3 hops, never executing them).
-#[cfg(any(target_os = "linux", test))]
 pub fn resolve_linux_wrapper_targets(executable: &Path) -> Vec<PathBuf> {
     let start = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
     let (mut visited, mut frontier, mut targets) = (vec![start.clone()], vec![start], Vec::new());

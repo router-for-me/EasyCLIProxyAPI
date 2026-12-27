@@ -251,7 +251,10 @@ pub fn core_base_dir() -> Result<PathBuf, String> {
 #[doc(hidden)]
 pub fn unique_test_temp_path(prefix: &str) -> PathBuf {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
+    let temp = std::env::temp_dir();
+    #[cfg(target_os = "macos")]
+    let temp = fs::canonicalize(&temp).unwrap_or(temp);
+    temp.join(format!(
         "{prefix}-{}-{}-{}",
         std::process::id(),
         SystemTime::now()

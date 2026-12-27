@@ -323,9 +323,11 @@ fn desktop_routes_repair_managed_aliases_on_excluded_providers() {
         let initial = "codex-api-key:\n  - api-key: old-key\n    models: [{name: model-a}]\n";
         let configured = sync(initial, &mappings, &[]).unwrap();
         for excluded in ["*", "claude-*"] {
-            let blocked = configured.replacen("api-key: old-key", &format!("api-key: old-key\n    excluded-models: ['{excluded}']"), 1);
-            assert!(sync(&blocked, &mappings, &[]).is_err());
-            let input = format!("{blocked}  - api-key: active-key\n    models: [{{name: model-a}}]\n");
+            let mut blocked = yaml_json(&configured);
+            blocked["codex-api-key"][0]["excluded-models"] = json!([excluded]);
+            assert!(sync(&serde_norway::to_string(&blocked).unwrap(), &mappings, &[]).is_err());
+            blocked["codex-api-key"].as_array_mut().unwrap().push(json!({"api-key":"active-key","models":[{"name":"model-a"}]}));
+            let input = serde_norway::to_string(&blocked).unwrap();
             let repaired = sync(&input, &mappings, &[]).unwrap();
             let after = yaml_json(&repaired);
             assert_eq!((&after["codex-api-key"][0]["excluded-models"], &after["codex-api-key"][0]["models"]), (&json!([excluded]), &json!([{"name": "model-a"}])));
@@ -339,8 +341,10 @@ fn desktop_routes_repair_managed_aliases_on_excluded_providers() {
 fn desktop_routes_move_from_disabled_provider_to_enabled_source() {
     let (models, mappings) = (tm(&["grok-4.6"]), all("grok-4.6"));
     let configured = sync("openai-compatibility:\n  - name: disabled-provider\n    models: [{name: grok-4.6}]\n", &mappings, &models).unwrap();
-    let disabled = configured.replacen("name: disabled-provider", "name: disabled-provider\n    disabled: true", 1);
-    let restored = sync(&format!("{disabled}codex-api-key:\n  - models: [{{name: grok-4.6}}]\n"), &mappings, &models).unwrap();
+    let mut disabled = yaml_json(&configured);
+    disabled["openai-compatibility"][0]["disabled"] = json!(true);
+    disabled["codex-api-key"] = json!([{"models":[{"name":"grok-4.6"}]}]);
+    let restored = sync(&serde_norway::to_string(&disabled).unwrap(), &mappings, &models).unwrap();
     let after = yaml_json(&restored);
     assert_eq!(after["openai-compatibility"][0]["disabled"], true);
     assert_eq!(after["openai-compatibility"][0]["models"], json!([{"name": "grok-4.6"}]));

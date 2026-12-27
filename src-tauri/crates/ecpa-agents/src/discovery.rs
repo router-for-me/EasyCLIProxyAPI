@@ -1457,7 +1457,6 @@ pub(crate) fn find_linux_opencode_desktop_application_in_roots(
     find_linux_desktop_spec_in_roots(home, exec_dirs, &LINUX_OPENCODE_SPEC, &[], data_dirs, appimage_dirs, Path::is_file)
 }
 
-#[cfg(any(target_os = "linux", test))]
 pub(crate) fn tokenize_linux_desktop_exec(value: &str) -> Vec<String> {
     let (mut tokens, mut cur, mut quote, mut esc) = (Vec::new(), String::new(), None, false);
     for ch in value.chars() {

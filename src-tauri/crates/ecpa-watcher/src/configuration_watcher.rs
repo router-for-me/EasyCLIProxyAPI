@@ -1,9 +1,9 @@
 use ecpa_core::{
-    consume_software_write, core_config_settings_from_value, core_install_dir, emit_core_status,
+    consume_software_write, reload_core_config_at, core_install_dir, emit_core_status,
     gui_config_path, normalized_config_path, parse_gui_config_host_presence, path_to_string,
     reconcile_gui_host_and_allow_lan, strip_utf8_bom, sync_gui_config_to_core_config_at,
     validate_gui_config, write_gui_config_to_path, AgentConfigStatusCache,
-    ConfigFilesChangedPayload, CoreConfigSettings, CoreProcessState, GuiConfigFile,
+    ConfigFilesChangedPayload, CoreProcessState, GuiConfigFile,
     GuiConfigState, CONFIG_FILES_CHANGED_EVENT, CORE_CONFIG_FILE,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -98,14 +98,6 @@ fn reload_gui_config(path: &Path, prev: Option<&GuiConfigFile>) -> Result<(GuiCo
     Ok((config, reconciled))
 }
 
-fn reload_core_config(path: &Path) -> Result<CoreConfigSettings, String> {
-    let content = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read kernel configuration {}: {e}", path_to_string(path)))?;
-    let doc = serde_norway::from_str::<serde_norway::Value>(&content)
-        .map_err(|e| format!("Failed to parse kernel configuration: {e}"))?;
-    core_config_settings_from_value(&doc)
-}
-
 fn handle_configuration_file_changes(
     app: &ecpa_core::runtime::AppHandle,
     changed_paths: Vec<PathBuf>,
@@ -125,7 +117,9 @@ fn handle_configuration_file_changes(
         if consume_software_write(&tracked) {
             continue;
         }
-        wait_for_config_file_stability(&tracked);
+        if !tracked.ends_with(CORE_CONFIG_FILE) {
+            wait_for_config_file_stability(&tracked);
+        }
         tracked_changes.retain(|existing| !paths_refer_to_same_file(existing, &tracked));
         tracked_changes.push(tracked);
     }
@@ -164,7 +158,7 @@ fn handle_configuration_file_changes(
                 break;
             }
             if is_same(&core_path, tracked_path) {
-                let settings = match reload_core_config(tracked_path) {
+                let settings = match gui_state.snapshot().and_then(|gui| reload_core_config_at(tracked_path, &gui)) {
                     Ok(s) => s,
                     Err(err) => { errors.push(err); invalid_core = true; continue; }
                 };
@@ -374,7 +368,10 @@ pub fn start_configuration_file_watcher(app: ecpa_core::runtime::AppHandle) -> R
         while receiver.recv().is_ok() {
             let deadline = Instant::now() + Duration::from_secs(2);
             while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-                if receiver.recv_timeout(remaining.min(Duration::from_millis(500))).is_err() {
+                // The kernel also watches this file. Check its client keys before
+                // the slower batch refresh used for unrelated configuration files.
+                let kernel_edit = pending.lock().is_ok_and(|p| p.0.paths.iter().any(|path| path.ends_with(CORE_CONFIG_FILE)));
+                if kernel_edit || receiver.recv_timeout(remaining.min(Duration::from_millis(500))).is_err() {
                     break;
                 }
             }

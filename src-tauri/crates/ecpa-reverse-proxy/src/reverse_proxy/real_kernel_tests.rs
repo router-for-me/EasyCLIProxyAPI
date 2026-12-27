@@ -372,10 +372,32 @@ async fn real_kernel_messages_chain() {
             assert_eq!(read_saved_proxy_config_for_test().unwrap(), Some(config.clone()));
         }
 
-        let overlap = tokio::net::TcpListener::bind(("127.0.0.2", config.listen_port)).await.unwrap();
-        let error = manager.save_and_apply(ReverseProxyConfig { listen_host: "0.0.0.0".into(), ..config.clone() }, None).await.unwrap_err();
-        assert!(error.contains("Failed to bind listener"));
-        assert_proxy_serves(&manager, &config, &url, Some(&error)).await;
+        // Some systems only assign 127.0.0.1 to the loopback interface.
+        let overlap = match tokio::net::TcpListener::bind(("127.0.0.2", config.listen_port)).await {
+            Ok(listener) => listener,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+                probe.connect("192.0.2.1:80").unwrap();
+                tokio::net::TcpListener::bind((probe.local_addr().unwrap().ip(), config.listen_port)).await.unwrap()
+            }
+            Err(e) => panic!("failed to reserve overlapping address: {e}"),
+        };
+        let wildcard = ReverseProxyConfig { listen_host: "0.0.0.0".into(), ..config.clone() };
+        match manager.save_and_apply(wildcard.clone(), None).await {
+            #[cfg(target_os = "macos")]
+            Ok(_) => {
+                // BSD permits a wildcard listener alongside a more specific address.
+                assert_proxy_serves(&manager, &wildcard, &url, None).await;
+                manager.save_and_apply(config.clone(), None).await.unwrap();
+                assert_proxy_serves(&manager, &config, &url, None).await;
+            }
+            #[cfg(not(target_os = "macos"))]
+            Ok(_) => panic!("expected a bind conflict"),
+            Err(error) => {
+                assert!(error.contains("Failed to bind listener"));
+                assert_proxy_serves(&manager, &config, &url, Some(&error)).await;
+            }
+        }
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), good_document);
         drop(overlap);
 
@@ -385,15 +407,16 @@ async fn real_kernel_messages_chain() {
         #[cfg(unix)]
         for same_port in [false, true] {
             use std::os::unix::fs::PermissionsExt;
-            let perms = std::fs::metadata(&directory).unwrap().permissions();
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let gui_path = ecpa_core::core_config::gui_config_path().unwrap();
+            let perms = std::fs::metadata(&gui_path).unwrap().permissions();
+            std::fs::set_permissions(&gui_path, std::fs::Permissions::from_mode(0o400)).unwrap();
             let candidate = if same_port {
                 ReverseProxyConfig { listen_host: "0.0.0.0".into(), ..replacement.clone() }
             } else {
                 ReverseProxyConfig { listen_port: free_port(), ..replacement.clone() }
             };
             let result = manager.save_and_apply(candidate.clone(), None).await;
-            std::fs::set_permissions(&directory, perms).unwrap();
+            std::fs::set_permissions(&gui_path, perms).unwrap();
             let error = result.unwrap_err();
             assert!(error.contains("write configuration"), "{error}");
             assert_proxy_serves(&manager, &config, &url, Some(&error)).await;
