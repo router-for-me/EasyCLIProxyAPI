@@ -12,9 +12,9 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
-pub(crate) const SUPPORTED_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1"];
-pub(crate) const SUPPORTED_MACOS_ARM64_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1", "2.42.0"];
-pub(crate) const SUPPORTED_MACOS_X64_VERSIONS: &[&str] = &["2.36.0", "2.37.0", "2.38.0", "2.39.0"];
+pub(crate) const SUPPORTED_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1", "2.43.0", "2.43.1"];
+pub(crate) const SUPPORTED_MACOS_ARM64_VERSIONS: &[&str] = &["2.35.1", "2.35.2", "2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.41.1", "2.42.0", "2.43.0", "2.43.1"];
+pub(crate) const SUPPORTED_MACOS_X64_VERSIONS: &[&str] = &["2.36.0", "2.37.0", "2.38.0", "2.39.0", "2.43.0", "2.43.1"];
 
 const IMAGE_BASE: u64 = 0x10000_0000;
 // Preserves exact native string lengths (except fallback `.gemini` 7 -> `.ecpa-ag` 8):
@@ -55,6 +55,13 @@ static RENDERER_SORT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 static RENDERER_EXEC_RESOLVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"else x=(?P<e1>[A-Za-z_$][\w$]*)\(n,y\),x=\{planner:x!==(?P<unspec>[A-Za-z_$][\w$]*\.Model\.UNSPECIFIED)\?x:(?P<e2>[A-Za-z_$][\w$]*)\(p,y\),executor:(?P<e3>[A-Za-z_$][\w$]*)\(q,z\),defaultPlanner:A,defaultExecutor:B\}"#,
+    )
+    .expect("valid regex")
+});
+// In 2.43 the full model list is t. C holds only the filtered executor candidates.
+static RENDERER_EXEC_RESOLVE_243_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(let A=(?P<filter>[\w$]+)\(t,"orchestrator",u\),C=(?P<exec_filter>[\w$]+)\(t,"executor",u\),[^;]+;if\(n==="default"\)var y=\{[^{}]+\};else y=(?P<e1>[\w$]+)\(n,A\),y=\{planner:y!==[\w$]+\.Model\.UNSPECIFIED\?y:(?P<e2>[\w$]+)\(p,A\),executor:)(?P<e3>[\w$]+)\(q,C\),defaultPlanner:z,defaultExecutor:B\}"#,
     )
     .expect("valid regex")
 });
@@ -173,6 +180,7 @@ impl X64Binary for Pe64Image {
 struct MachOX64Image {
     bytes: Vec<u8>,
     text_filesz: usize,
+    data_const: Option<(Range<usize>, usize)>,
 }
 
 impl MachOX64Image {
@@ -186,25 +194,78 @@ impl MachOX64Image {
         let end = off.saturating_add(sizeofcmds);
         if end > bytes.len() { return Err("Truncated Mach-O load commands".into()); }
         let mut text_filesz = None;
+        let mut data_const = None;
         for _ in 0..ncmds {
             if off + 8 > end { return Err("Truncated Mach-O load command header".into()); }
             let (cmd, cmdsize) = (u32_le(&bytes, off), u32_le(&bytes, off + 4) as usize);
             if cmdsize < 8 || off + cmdsize > end { return Err("Invalid Mach-O load command size".into()); }
-            if cmd == 0x19 && cmdsize >= 72 {
-                let segname = &bytes[off + 8..off + 24];
-                if segname.starts_with(b"__TEXT\0") {
-                    let (vmaddr, fileoff, filesize) = (u64_le(&bytes, off + 24), u64_le(&bytes, off + 40), u64_le(&bytes, off + 48));
-                    if vmaddr != IMAGE_BASE || fileoff != 0 {
-                        return Err("Expected Mach-O __TEXT to map file offset zero at 0x100000000".into());
+            if cmd == 0x19 {
+                if cmdsize < 72 { return Err("Truncated Mach-O segment".into()); }
+                let segment = &bytes[off..off + cmdsize];
+                let name = &segment[8..24];
+                let text = name.starts_with(b"__TEXT\0");
+                if text || name.starts_with(b"__DATA_CONST\0") {
+                    let vmaddr = u64_le(segment, 24);
+                    let fileoff = u64_le(segment, 40) as usize;
+                    let size = u64_le(segment, 48) as usize;
+                    if vmaddr < IMAGE_BASE || size as u64 > u64_le(segment, 32)
+                        || fileoff.checked_add(size).is_none_or(|end| end > bytes.len())
+                    {
+                        return Err("Invalid Mach-O segment bounds".into());
                     }
-                    text_filesz = Some((filesize as usize).min(bytes.len()));
-                    break;
+                    let start = (vmaddr - IMAGE_BASE) as usize;
+                    if text {
+                        if start != 0 || fileoff != 0 || text_filesz.is_some() {
+                            return Err("Invalid Mach-O __TEXT mapping".into());
+                        }
+                        text_filesz = Some(size);
+                    } else {
+                        let end = start.checked_add(size).ok_or("Mach-O segment overflow")?;
+                        if data_const.replace((start..end, fileoff)).is_some() {
+                            return Err("Duplicate Mach-O __DATA_CONST".into());
+                        }
+                    }
                 }
             }
             off += cmdsize;
         }
         let text_filesz = text_filesz.ok_or_else(|| "Expected a Mach-O __TEXT segment".to_string())?;
-        Ok(Self { bytes, text_filesz })
+        if data_const.as_ref().is_some_and(|(range, offset)| range.start < text_filesz || *offset < text_filesz) {
+            return Err("Overlapping Mach-O patch segments".into());
+        }
+        Ok(Self { bytes, text_filesz, data_const })
+    }
+
+    fn file_range(&self, rva: u32, size: usize) -> Result<Range<usize>, String> {
+        let start = rva as usize;
+        let end = start.checked_add(size).ok_or("Mach-O range overflow")?;
+        if end <= self.text_filesz { return Ok(start..end); }
+        if let Some((range, fileoff)) = &self.data_const {
+            if start >= range.start && end <= range.end {
+                let offset = fileoff + (start - range.start);
+                return Ok(offset..offset + size);
+            }
+        }
+        Err(format!("Mach-O range {rva:#x}+{size:#x} is outside patchable segments"))
+    }
+
+    fn validate_unwind_padding_243(&self) -> Result<(), String> {
+        // The final compressed unwind page must end before the storage literals.
+        if self.text_filesz != 0x9caa000 {
+            return Err("Unexpected macOS x64 2.43 __TEXT size".into());
+        }
+        let base = 0x9c9efc4;
+        for (offset, words) in [
+            (0, &[1u32, 28, 18, 100, 1, 104, 8][..]),
+            (176, &[0x49abab0, 0x9dd8, 0x3470, 0x4a0954c, 0, 0x3dd8]),
+            (0x9dd8, &[3, (802 << 16) | 12, 3220]),
+        ] {
+            let bytes = self.read_rva(base + offset, words.len() * 4)?;
+            if words.iter().enumerate().any(|(i, &word)| u32_le(bytes, i * 4) != word) {
+                return Err("Unexpected macOS x64 2.43 unwind layout".into());
+            }
+        }
+        Ok(())
     }
 
     fn into_bytes(self) -> Vec<u8> { self.bytes }
@@ -213,16 +274,11 @@ impl MachOX64Image {
 impl X64Binary for MachOX64Image {
     fn image_base(&self) -> u64 { IMAGE_BASE }
     fn read_rva(&self, rva: u32, size: usize) -> Result<&[u8], String> {
-        let start = rva as usize;
-        let end = start.checked_add(size).ok_or_else(|| "Mach-O range overflow".to_string())?;
-        if end > self.text_filesz { return Err(format!("Mach-O range {rva:#x}+{size:#x} is outside __TEXT")); }
-        Ok(&self.bytes[start..end])
+        Ok(&self.bytes[self.file_range(rva, size)?])
     }
     fn write_rva(&mut self, rva: u32, data: &[u8]) -> Result<(), String> {
-        let start = rva as usize;
-        let end = start.checked_add(data.len()).ok_or_else(|| "Mach-O range overflow".to_string())?;
-        if end > self.text_filesz { return Err(format!("Mach-O range {rva:#x}+{} is outside __TEXT", data.len())); }
-        self.bytes[start..end].copy_from_slice(data);
+        let range = self.file_range(rva, data.len())?;
+        self.bytes[range].copy_from_slice(data);
         Ok(())
     }
 }
@@ -503,6 +559,62 @@ const MACOS_X64_2_39: X64Layout = X64Layout {
     ],
 };
 
+const WINDOWS_X64_2_43: X64Layout = X64Layout {
+    cave_rva: 0x400, lit_count: 5, originals: [0x4e661c6, 0x4e04d72, 0x4f16f08, 0x4edcb7e, 0x4f15fab],
+    cap_seq_rva: 0x1af3ade, cap_rva: 0x1af3aed,
+    loads: &[
+        X64Lea(0x255ac51, hex(b"488d056eb59002"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x255ac7b, hex(b"488d0544b59002"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x255acbf, hex(b"488d0d00b59002"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x255ae5b, hex(b"488d1549b19b02"), Lit::Uni, "authclient.NewAuthClient"),
+        X64Lea(0x106b386, hex(b"488d1539aedf03"), Lit::Acc, "authstore.pluginFallbackPath"),
+        X64Lea(0x106b886, hex(b"488d1539a9df03"), Lit::Acc, "authstore.geminiAPIKeyFallbackPath"),
+        X64Lea(0x106cf51, hex(b"488d156e92df03"), Lit::Acc, "authstore.scopeFilePath"),
+        X64Lea(0x1345031, hex(b"488d158e11b203"), Lit::Acc, "sandboxproxy.defaultNeedsAuthCachePath"),
+        X64Lea(0x24b161a, hex(b"488d1551379502"), Lit::Fb, "codeassistclient.DefaultKeyringMarkerPath"),
+        X64Lea(0x2506e85, hex(b"488d15e6de8f02"), Lit::Fb, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+        X64Lea(0x25124c7, hex(b"488d15a4288f02"), Lit::Fb, "codeassistclient.DefaultTokenFilePath"),
+        X64Lea(0x106afd9, hex(b"488d1d28bfea03"), Lit::Pl, "authstore.keychainAvailable"),
+    ],
+    length_loads: &[
+        X64Len(0x24b160e, &LEN_12_B0, 8, "codeassistclient.DefaultKeyringMarkerPath"),
+        X64Len(0x2506e79, &LEN_12_80, 8, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+        X64Len(0x25124be, &LEN_9_40, 5, "codeassistclient.DefaultTokenFilePath"),
+    ],
+    pointers: &[
+        X64Ptr(0x58a0ec0, Lit::Pl, "authstore.newUnscopedPluginAuthStore"),
+        X64Ptr(0x58a0ed0, Lit::Byok, "authstore.NewGeminiAPIKeyStore"),
+    ],
+};
+
+const MACOS_X64_2_43: X64Layout = X64Layout {
+    cave_rva: 0x9ca9a40, lit_count: 5, originals: [0x4a9e076, 0x4a3ccc2, 0x4b4de2b, 0x4b14269, 0x4b4cece],
+    cap_seq_rva: 0x188eefe, cap_rva: 0x188ef0d,
+    loads: &[
+        X64Lea(0x22e4ed1, hex(b"488d059e917b02"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x22e4efb, hex(b"488d0574917b02"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x22e4f3f, hex(b"488d0d30917b02"), Lit::Acc, "authclient.NewAuthClient"),
+        X64Lea(0x22e50db, hex(b"488d15ec7d8602"), Lit::Uni, "authclient.NewAuthClient"),
+        X64Lea(0xe84b66, hex(b"488d150995c103"), Lit::Acc, "authstore.pluginFallbackPath"),
+        X64Lea(0xe85066, hex(b"488d150990c103"), Lit::Acc, "authstore.geminiAPIKeyFallbackPath"),
+        X64Lea(0xe86731, hex(b"488d153e79c103"), Lit::Acc, "authstore.scopeFilePath"),
+        X64Lea(0x115e0b1, hex(b"488d15beff9303"), Lit::Acc, "sandboxproxy.defaultNeedsAuthCachePath"),
+        X64Lea(0x223b8e1, hex(b"488d15da138002"), Lit::Fb, "codeassistclient.DefaultKeyringMarkerPath"),
+        X64Lea(0x229110b, hex(b"488d15b0bb7a02"), Lit::Fb, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+        X64Lea(0x229c747, hex(b"488d1574057a02"), Lit::Fb, "codeassistclient.DefaultTokenFilePath"),
+        X64Lea(0xe847b9, hex(b"488d1d6b96cc03"), Lit::Pl, "authstore.keychainAvailable"),
+    ],
+    length_loads: &[
+        X64Len(0x223b8d8, &LEN_9_70, 5, "codeassistclient.DefaultKeyringMarkerPath"),
+        X64Len(0x2291102, &LEN_9_40, 5, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+        X64Len(0x229c73e, &LEN_9_40, 5, "codeassistclient.DefaultTokenFilePath"),
+    ],
+    pointers: &[
+        X64Ptr(0x9cbae10, Lit::Pl, "authstore.newUnscopedPluginAuthStore"),
+        X64Ptr(0x9cbae20, Lit::Byok, "authstore.NewGeminiAPIKeyStore"),
+    ],
+};
+
 fn patch_x64_login_image<B: X64Binary>(image: &mut B, layout: &X64Layout) -> Result<(), String> {
     let block_len = LITERAL_END_OFFSETS[layout.lit_count - 1];
     let block = &STORAGE_LITERALS[..block_len];
@@ -716,6 +828,28 @@ const MACOS_2_42: MacLayout = MacLayout {
     ],
 };
 
+const MACOS_2_43: MacLayout = MacLayout {
+    cave_offset: 0x9279200, lit_count: 5, natives: [0x410f9bb, 0x40ae8a6, 0x41be71e, 0x4185575, 0x41bd846], cap_offset: 0x1646680,
+    loads: &[
+        MacLoad(0x1f14ab4, hex(b"c00f01f000ec2691610180d2"), 0, Lit::Acc, None),
+        MacLoad(0x1f14ad0, hex(b"c00f01f000ec2691610180d2"), 0, Lit::Acc, None),
+        MacLoad(0x1f14b00, hex(b"c20f01f042ec2691630180d2"), 2, Lit::Acc, None),
+        MacLoad(0x1f14c18, hex(b"481501b008192191690280d2"), 8, Lit::Uni, None),
+        MacLoad(0xda3b14, hex(b"639b019063ec2691640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xda3ff4, hex(b"639b019063ec2691640180d2"), 3, Lit::Acc, None),
+        MacLoad(0xda5468, hex(b"439b01d063ec2691640180d2"), 3, Lit::Acc, None),
+        MacLoad(0x102b528, hex(b"2387019063ec2691640180d2"), 3, Lit::Acc, None),
+        MacLoad(0x1e81b14, hex(b"651101b0a5982291e60b40b2"), 5, Lit::Fb, Some(6)),
+        MacLoad(0x1ec78dc, hex(b"250f01f0a5982291e60b40b2"), 5, Lit::Fb, Some(6)),
+        MacLoad(0x1ed1898, hex(b"e30e01b063982291e40b40b2"), 3, Lit::Fb, Some(4)),
+        MacLoad(0xda3764, hex(b"c1a001f021781c91620280d2"), 1, Lit::Pl, None),
+    ],
+    pointers: &[
+        MacPtr(0x928df30, Lit::Pl),
+        MacPtr(0x928df40, Lit::Byok),
+    ],
+};
+
 fn encode_arm64_adrp_add(ins_off: usize, target_off: usize, reg: u32) -> Result<[u8; 8], String> {
     let target_addr = IMAGE_BASE + target_off as u64;
     let delta = ((target_addr >> 12) as i64) - (((IMAGE_BASE + ins_off as u64) >> 12) as i64);
@@ -740,6 +874,7 @@ fn patch_macos_arm64_bytes(bytes: &mut [u8], version: &str) -> Result<(), String
         "2.39.0" => &MACOS_2_39,
         "2.41.1" => &MACOS_2_41_1,
         "2.42.0" => &MACOS_2_42,
+        "2.43.0" | "2.43.1" => &MACOS_2_43,
         other => return Err(format!("Unsupported macOS ARM64 language server version: {other}")),
     };
     let block_len = LITERAL_END_OFFSETS[layout.lit_count - 1];
@@ -815,6 +950,19 @@ pub(crate) fn patch_renderer_source(source: &str) -> Result<String, String> {
             }
         });
         if mapped {
+            patched = format!("{ECPA_MAP_EXECUTOR_HELPER}\n{next}");
+        }
+    }
+
+    if RENDERER_EXEC_RESOLVE_243_RE.find_iter(&patched).count() == 1 {
+        let next = RENDERER_EXEC_RESOLVE_243_RE.replace(&patched, |caps: &Captures<'_>| {
+            if caps["filter"] == caps["exec_filter"] && caps["e1"] == caps["e2"] && caps["e1"] == caps["e3"] {
+                format!("{}ecpaMapExecutor({}(q,C),t),defaultPlanner:z,defaultExecutor:ecpaMapExecutor(B,t)}}", &caps[1], &caps["e3"])
+            } else {
+                caps[0].to_string()
+            }
+        });
+        if next != patched {
             patched = format!("{ECPA_MAP_EXECUTOR_HELPER}\n{next}");
         }
     }
@@ -929,6 +1077,7 @@ pub(crate) fn patch_language_server(binary_path: &Path, version: &str, is_window
             "2.38.0" => &WINDOWS_X64_2_38,
             "2.39.0" => &WINDOWS_X64_2_39,
             "2.41.1" => &WINDOWS_X64_2_41_1,
+            "2.43.0" | "2.43.1" => &WINDOWS_X64_2_43,
             other => return Err(format!("Unsupported Windows x64 language server version: {other}")),
         };
         let mut pe = Pe64Image::parse(bytes)?;
@@ -942,9 +1091,13 @@ pub(crate) fn patch_language_server(binary_path: &Path, version: &str, is_window
             "2.37.0" => &MACOS_X64_2_37,
             "2.38.0" => &MACOS_X64_2_38,
             "2.39.0" => &MACOS_X64_2_39,
+            "2.43.0" | "2.43.1" => &MACOS_X64_2_43,
             other => return Err(format!("Unsupported macOS x64 language server version: {other}")),
         };
         let mut macho = MachOX64Image::parse(bytes)?;
+        if matches!(version, "2.43.0" | "2.43.1") {
+            macho.validate_unwind_padding_243()?;
+        }
         patch_x64_login_image(&mut macho, layout)?;
         patch_x64_cap_image(&mut macho, layout.cap_seq_rva, layout.cap_rva)?;
         bytes = macho.into_bytes();
@@ -961,13 +1114,91 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arm64_2_42_loads_reference_the_expected_storage_names() {
-        let layout = &MACOS_2_42;
-        for &MacLoad(offset, original, register, literal, _) in layout.loads {
-            let target = layout.natives[literal as usize];
-            let encoded = encode_arm64_adrp_add(offset, target, register).unwrap();
-            assert_eq!(encoded, original[..8], "unexpected target at {offset:#x}");
+    fn arm64_loads_reference_the_expected_storage_names() {
+        for layout in [&MACOS_2_42, &MACOS_2_43] {
+            for &MacLoad(offset, original, register, literal, _) in layout.loads {
+                let target = layout.natives[literal as usize];
+                let encoded = encode_arm64_adrp_add(offset, target, register).unwrap();
+                assert_eq!(encoded, original[..8], "unexpected target at {offset:#x}");
+            }
         }
+    }
+
+    #[test]
+    fn arm64_243_rejects_old_storage_and_patches_verified_image() {
+        let layout = &MACOS_2_43;
+        let mut bytes = vec![0; 0x928e000];
+        bytes[..8].copy_from_slice(&ARM64_MACHO_MAGIC);
+        assert_eq!(patch_macos_arm64_bytes(&mut bytes, "2.43.1").unwrap_err(),
+            "Unexpected native credential storage name");
+        for (offset, name) in layout.natives.into_iter().zip(NATIVE_LITERALS) {
+            bytes[offset..offset + name.len()].copy_from_slice(name);
+        }
+        for load in layout.loads {
+            bytes[load.0..load.0 + 12].copy_from_slice(&load.1);
+        }
+        for &MacPtr(offset, literal) in layout.pointers {
+            let idx = literal as usize;
+            bytes[offset..offset + 8].copy_from_slice(&(IMAGE_BASE + layout.natives[idx] as u64).to_le_bytes());
+            bytes[offset + 8..offset + 16].copy_from_slice(&(NATIVE_LITERALS[idx].len() as u64).to_le_bytes());
+        }
+        bytes[0x1646680..0x1646698].copy_from_slice(&MACOS_CAP_CODE);
+        patch_macos_arm64_bytes(&mut bytes, "2.43.1").unwrap();
+        assert_eq!(&bytes[0x9279200..0x9279200 + STORAGE_LITERALS.len()], STORAGE_LITERALS);
+        assert_eq!(u64_le(&bytes, 0x928df30), IMAGE_BASE + 0x9279200 + 21);
+        assert_eq!(u64_le(&bytes, 0x928df40), IMAGE_BASE + 0x9279200 + 41);
+        assert_eq!(bytes[0x1646694..0x1646698], ARM64_NOP);
+    }
+
+    #[test]
+    fn x64_243_loads_reference_the_expected_storage_names() {
+        for layout in [&WINDOWS_X64_2_43, &MACOS_X64_2_43] {
+            assert_eq!(layout.loads.len(), 12);
+            for load in layout.loads {
+                let disp = i32::from_le_bytes(load.1[3..].try_into().unwrap());
+                let target = i64::from(load.0) + 7 + i64::from(disp);
+                assert_eq!(target, i64::from(layout.originals[load.2 as usize]), "{}", load.3);
+            }
+            assert_eq!(layout.cap_rva, layout.cap_seq_rva + 15);
+        }
+    }
+
+    #[test]
+    fn intel_243_maps_data_const_and_validates_unwind_padding() {
+        let mut bytes = vec![0; 0x9cac000];
+        bytes[..8].copy_from_slice(&X64_MACHO_MAGIC);
+        bytes[16..20].copy_from_slice(&2u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&144u32.to_le_bytes());
+        for (off, name, rva, file, size) in [
+            (32, "__TEXT", 0, 0u64, 0x9caa000u64),
+            (104, "__DATA_CONST", 0x9cba000, 0x9caa000, 0x2000),
+        ] {
+            bytes[off..off + 4].copy_from_slice(&0x19u32.to_le_bytes());
+            bytes[off + 4..off + 8].copy_from_slice(&72u32.to_le_bytes());
+            bytes[off + 8..off + 8 + name.len()].copy_from_slice(name.as_bytes());
+            for (i, value) in [IMAGE_BASE + rva, size, file, size].into_iter().enumerate() {
+                let field = off + 24 + i * 8;
+                bytes[field..field + 8].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut image = MachOX64Image::parse(bytes).unwrap();
+        assert!(image.validate_unwind_padding_243().is_err());
+        for (offset, words) in [
+            (0x9c9efc4, &[1u32, 28, 18, 100, 1, 104, 8][..]),
+            (0x9c9f074, &[0x49abab0, 0x9dd8, 0x3470, 0x4a0954c, 0, 0x3dd8]),
+            (0x9ca8d9c, &[3, 0x0322000c, 3220]),
+        ] {
+            for (i, word) in words.iter().enumerate() {
+                image.write_rva(offset + i as u32 * 4, &word.to_le_bytes()).unwrap();
+            }
+        }
+        image.validate_unwind_padding_243().unwrap();
+        image.write_rva(0x9cbae10, &[42; 8]).unwrap();
+        assert_eq!(&image.bytes[0x9caae10..0x9caae18], &[42; 8]);
+        assert!(image.read_rva(0x9ca9fff, 2).is_err());
+        assert!(image.write_rva(0x9cbbfff, &[0; 2]).is_err());
+        image.bytes[104 + 24..104 + 32].copy_from_slice(&IMAGE_BASE.to_le_bytes());
+        assert!(MachOX64Image::parse(image.bytes).is_err());
     }
 
     fn build_synthetic_pe64(total_size: usize, with_cert: bool) -> Vec<u8> {
@@ -1112,6 +1343,16 @@ mod tests {
         assert_eq!(u64_le(&patched, ptr_rva), image_base + 0x400 + 41);
         assert_eq!(&patched[len_rva as usize + 5..len_rva as usize + 9], &8u32.to_le_bytes());
         assert_eq!(&patched[seq_rva as usize + 0x0f..seq_rva as usize + 0x12], &X64_CAP_REPLACEMENT);
+    }
+
+    #[test]
+    fn renderer_243_maps_execution_models_using_the_full_list() {
+        let source = r#"d.has(f.modelId.replace(re,""));let A=pick(t,"orchestrator",u),C=pick(t,"executor",u),z=first(A),B=first(C);if(n==="default")var y={planner:J.Model.UNSPECIFIED,executor:J.Model.UNSPECIFIED,defaultPlanner:z,defaultExecutor:B};else y=resolve(n,A),y={planner:y!==J.Model.UNSPECIFIED?y:resolve(p,A),executor:resolve(q,C),defaultPlanner:z,defaultExecutor:B}"#;
+        let patched = patch_renderer_source(source).unwrap();
+        assert_eq!(patched.matches("function ecpaMapExecutor").count(), 1);
+        assert!(patched.contains("executor:ecpaMapExecutor(resolve(q,C),t),defaultPlanner:z,defaultExecutor:ecpaMapExecutor(B,t)"));
+        let other = source.replace("C=pick(t,", "C=pick(other,");
+        assert!(!patch_renderer_source(&other).unwrap().contains("ecpaMapExecutor"));
     }
 
     #[test]

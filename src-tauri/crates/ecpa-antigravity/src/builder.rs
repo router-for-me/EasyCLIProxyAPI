@@ -99,6 +99,8 @@ const WINDOWS_VERIFIED_VERSIONS: &[(&str, &str, &str, &str)] = &[
     ("2.37.0", "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f", "777e6d1cce5c93a9802d6dd47d708e330bbe1526cbc0b6a57db2b3cc0bf3023c", WINDOWS_UNPACKED_HASH_235_238),
     ("2.38.0", "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192", "4faa9277c25164c81036012c6aa1c8ebfa49e1aa482f51a0ba64cd5ef0bf9fd4", WINDOWS_UNPACKED_HASH_235_238),
     ("2.39.0", "5648860bfb7c4ed5fca02c94a1f5bc3b373efd906c9b91f11eeab5b605610677", "967e455eb334c50c37c213663dd805c78ddbf530f46c47c3ab16931541927f7c", WINDOWS_UNPACKED_HASH_239),
+    ("2.43.0", "817d08c3ddaf271b6f024dab73c15f6f2b05b65a6e88f840603c5c2a3b3b850f", "549edf224263ae64d0fda3c66f7d27357f207b6260d9d6e023fc3400e584f3d8", WINDOWS_UNPACKED_HASH_239),
+    ("2.43.1", "8f9bc53c9069bb8d97568f45016224e7e7b937028272543bd6f58c816e7703d2", "4983d9bda866057ad119e6635f268eeb1f0a6fa26d7155a703d3ca7b58152674", WINDOWS_UNPACKED_HASH_239),
 ];
 const MACOS_HELPER_VARIANTS: &[(&str, &str)] = &[
     ("", ""),
@@ -329,12 +331,33 @@ pub(crate) fn inspect_source(source: &Path) -> (SourceInspection, BuildTarget) {
     (result, target)
 }
 
-fn windows_optional_bins(version: &str) -> &'static [&'static str] {
-    if semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(2, 40, 0)) {
-        &["agy-desktop-helper.exe", "agy-desktop-rtc.exe"]
-    } else {
-        &[]
+fn windows_helpers(version: &str) -> &'static [(&'static str, Option<&'static str>)] {
+    const HELPER: &str = "agy-desktop-helper.exe";
+    const RTC: &str = "agy-desktop-rtc.exe";
+    match version {
+        "2.43.0" => &[
+            (HELPER, Some("830e349647c91280e3c629270dd2661a3c51e15529b9cf990e364a6f7a5a213d")),
+            (RTC, Some("485c6cb25257235e9305fa66def3d935202f64dd381008cafba5c8a6720cc90f")),
+        ],
+        "2.43.1" => &[
+            (HELPER, Some("03a842cb322b1fc4bce86f4a4621644d63c59152b5295457a716d21d0c21bc47")),
+            (RTC, Some("a846b5226fbb09066b84f00fdc4c87e31ddfc09184171d0029042fd833862db7")),
+        ],
+        _ if semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(2, 40, 0)) => {
+            &[(HELPER, None), (RTC, None)]
+        }
+        _ => &[],
     }
+}
+
+fn verify_windows_helpers(bin: &Path, helpers: &[(&str, Option<&str>)]) -> Result<(), String> {
+    for &(name, expected) in helpers {
+        let Some(hash) = expected else { continue; };
+        let path = bin.join(name);
+        if !path.is_file() { return Err(format!("Missing Windows desktop helper: {name}")); }
+        if sha256_file(&path)? != hash { return Err(format!("Windows {name} SHA-256 mismatch")); }
+    }
+    Ok(())
 }
 
 // Unknown releases have no pinned digest. Keep the directory checks for every release.
@@ -359,8 +382,9 @@ fn verify_windows_source(source: &Path, version: &str) -> Result<bool, String> {
     if !key_bins.iter().any(|name| name == "language_server.exe") {
         return Err("Missing resources\\bin\\language_server.exe".into());
     }
-    let optional = windows_optional_bins(version);
-    key_bins.retain(|name| name != "language_server.exe" && !optional.contains(&name.as_str()));
+    let helpers = windows_helpers(version);
+    verify_windows_helpers(&resources.join("bin"), helpers)?;
+    key_bins.retain(|name| name != "language_server.exe" && !helpers.iter().any(|(helper, _)| name == helper));
     if !key_bins.is_empty() {
         key_bins.sort();
         return Err(format!("resources\\bin contains unexpected executable files: {key_bins:?}"));
@@ -749,9 +773,9 @@ fn build_isolated_copy(is_win: bool, args: &BuildIsolatedCopyArgs<'_>) -> Result
             fs::create_dir_all(resources.join("bin")).ctx("Failed to create staged resources/bin")?;
             let srv = resources.join("bin/language_server.exe");
             fs::copy(&original_server, &srv).ctx("Failed to copy language_server.exe to staging")?;
-            for name in windows_optional_bins(&source_version) {
+            for &(name, expected) in windows_helpers(&source_version) {
                 let helper = original_resources.join("bin").join(name);
-                if helper.is_file() {
+                if expected.is_some() || helper.is_file() {
                     fs::copy(&helper, resources.join("bin").join(name)).path_ctx("copy desktop helper", &helper)?;
                 }
             }

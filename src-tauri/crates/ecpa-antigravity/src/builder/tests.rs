@@ -573,6 +573,11 @@ fn version_floor_allows_unlisted_releases_and_keeps_architecture_minimums() {
     assert_eq!(candidate_layout("2.36.5", intel).unwrap(), "2.36.0");
     assert_eq!(candidate_layout("2.41.1", standard).unwrap(), "2.41.1");
     assert_eq!(candidate_layout("2.41.1", intel).unwrap(), "2.39.0");
+    for target in [BuildTarget::Windows, BuildTarget::Mac(MacArch::Arm64), BuildTarget::Mac(MacArch::X64)] {
+        for version in ["2.43.0", "2.43.1"] {
+            assert_eq!(candidate_layout(version, target.layouts()).unwrap(), version);
+        }
+    }
     for version in ["2.40.1", "2.100.0", "3.0.0"] {
         assert!(candidate_layout(version, standard).is_ok());
         assert!(candidate_layout(version, intel).is_ok());
@@ -603,4 +608,28 @@ fn windows_unlisted_release_still_checks_source_files() {
     fs::remove_file(resources.join("bin/language_server.exe")).unwrap();
     assert!(verify_windows_source(&root, "2.41.1").is_err());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn windows_243_requires_both_matching_desktop_helpers() {
+    let bin = ecpa_core::unique_test_temp_path("agy-helper-check");
+    fs::create_dir_all(&bin).unwrap();
+    let helpers = windows_helpers("2.43.1");
+    assert_ne!(helpers, windows_helpers("2.43.0"));
+    for version in ["2.43.0", "2.43.1"] {
+        let files = windows_helpers(version);
+        assert_eq!(files.len(), 2);
+        for &(name, digest) in files {
+            assert_eq!(digest.unwrap().len(), 64);
+            let entry = [(name, digest)];
+            assert!(verify_windows_helpers(&bin, &entry).unwrap_err().contains("Missing"));
+            let path = bin.join(name);
+            fs::write(&path, version).unwrap();
+            assert!(verify_windows_helpers(&bin, &entry).unwrap_err().contains("SHA-256 mismatch"));
+            verify_windows_helpers(&bin, &[(name, Some(&sha256_file(&path).unwrap()))]).unwrap();
+            fs::remove_file(path).unwrap();
+        }
+    }
+    verify_windows_helpers(&bin, windows_helpers("2.41.1")).unwrap();
+    fs::remove_dir_all(bin).unwrap();
 }
