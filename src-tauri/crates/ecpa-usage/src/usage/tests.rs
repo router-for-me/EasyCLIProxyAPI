@@ -1,14 +1,14 @@
 use super::*;
 use serde_json::json;
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 impl TempDir {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let p = ecpa_core::unique_test_temp_path(&format!("cpa-gui-usage-{name}"));
         fs::create_dir_all(&p).unwrap();
         Self(p)
     }
-    fn path(&self) -> &Path { &self.0 }
+    pub(super) fn path(&self) -> &Path { &self.0 }
 }
 impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
@@ -255,9 +255,9 @@ async fn redis_usage_queue_and_subscription_behavior() {
     });
     let cfg = GuiConfigFile { port, management_secret_key: "secret".into(), ..Default::default() };
     let mut source = RedisUsageQueueSource::default();
-    let first = source.pull(&cfg).await.unwrap();
+    let first = source.pull(&cfg, &CancellationToken::new()).await.unwrap();
     assert_eq!((first.source.as_str(), first.messages.is_empty()), ("redis_pull:queue", true));
-    let second = source.pull(&cfg).await.unwrap();
+    let second = source.pull(&cfg, &CancellationToken::new()).await.unwrap();
     assert_eq!((second.source.as_str(), second.messages), ("redis_pull:queue", vec![legacy_msg.to_string()]));
     server.await.unwrap();
 
@@ -405,7 +405,8 @@ async fn selected_instance_pulls_into_its_own_persistent_database() {
     for inst in [&first, &second, &first] {
         let root = database_root(base.clone(), Some(inst));
         initialize_usage_storage_at(&root).unwrap();
-        collect_external_batch(&root, inst, &gui).await.unwrap();
+        let app = collector_test_app();
+        Collector::new(&app, &CancellationToken::new(), &root).collect_external_batch(inst, &gui).await.unwrap();
     }
     fixture.await.unwrap();
     {
@@ -1330,8 +1331,8 @@ fn pricing_uses_original_model_then_manual_fallback_without_prefix_guessing() {
     assert!((ov.estimated_cost - total).abs() < 1e-9 && (pr.total_cost - total).abs() < 1e-9);
 }
 
-#[test]
-fn session_id_and_parent_session_id_persistence_and_migration() {
+#[tokio::test]
+async fn session_id_and_parent_session_id_persistence_and_migration() {
     for (sid, psid, exp_sid, exp_psid) in [
         (None, None, "", ""),
         (Some(json!(null)), Some(json!("  ")), "", ""),
@@ -1379,7 +1380,9 @@ fn session_id_and_parent_session_id_persistence_and_migration() {
         "parent_session_id": "550e8400-e29b-41d4-a716-446655440000",
         "tokens": {"input_tokens": 50, "output_tokens": 10, "total_tokens": 60}
     }).to_string();
-    let outcome = persist_raw_usage_messages_from_source(db.root(), "redis_subscribe:usage", vec![root_msg, sub_msg], &GuiConfigFile::default()).unwrap();
+    let app = collector_test_app();
+    let outcome = Collector::new(&app, &CancellationToken::new(), db.root())
+        .save("redis_subscribe:usage", vec![root_msg, sub_msg], &GuiConfigFile::default()).await.unwrap();
     assert_eq!(outcome.inserted, 2);
 
     let page = load_usage_events(db.conn(), &UsageQuery::default(), &GuiConfigFile::default()).unwrap();
@@ -1533,4 +1536,645 @@ fn pricing_query_filter_unused_bundled_consistency_and_case_insensitive_upsert()
     assert_eq!(nested_count, 1);
     let reloaded = load_model_prices(db.conn()).unwrap();
     assert_eq!(reloaded["Custom-Case-Model"].prompt, 4.0);
+}
+
+#[tokio::test]
+async fn backfill_retries_while_the_same_subscription_keeps_saving_live_events() {
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}};
+    async fn authenticated(listener: &TcpListener, cmd: &[u8]) -> TcpStream {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut auth = [0; 26];
+        stream.read_exact(&mut auth).await.unwrap();
+        stream.write_all(b"+OK\r\n").await.unwrap();
+        let mut bytes = vec![0; cmd.len()];
+        stream.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, cmd);
+        stream
+    }
+    let db = TestUsageDb::temp("retry-with-live-subscription");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = crate::runtime::AppHandle::mock();
+    app.manage(GuiConfigState::new(GuiConfigFile { port, management_secret_key: "secret".into(), ..Default::default() }));
+    app.manage(UsageCollectorState::default());
+    let token = CancellationToken::new();
+    let server = async {
+        let mut live = authenticated(&listener, b"*2\r\n$9\r\nSUBSCRIBE\r\n$5\r\nusage\r\n").await;
+        live.write_all(b"*3\r\n$9\r\nsubscribe\r\n$5\r\nusage\r\n:1\r\n").await.unwrap();
+        let pop = b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n";
+        authenticated(&listener, pop).await.write_all(b"-ERR temporarily unavailable\r\n").await.unwrap();
+        let (mut http, _) = listener.accept().await.unwrap();
+        let mut request = [0; 2048];
+        let n = http.read(&mut request).await.unwrap();
+        assert!(request[..n].starts_with(b"GET "));
+        http.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        let event = |id: &str| json!({
+            "request_id":id, "timestamp":Local::now().to_rfc3339(), "model":"test",
+            "provider":"test", "tokens":{"input_tokens":1, "total_tokens":1}
+        }).to_string();
+        let first = event("live");
+        live.write_all(format!("*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n{first}\r\n", first.len()).as_bytes()).await.unwrap();
+        let mut retry = authenticated(&listener, pop).await;
+        assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 1);
+        // The second pop is deliberately held until a new live message is durable.
+        let concurrent = event("concurrent");
+        live.write_all(format!("*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n{concurrent}\r\n", concurrent.len()).as_bytes()).await.unwrap();
+        while db.scalar::<i64>("SELECT COUNT(*) FROM usage_events") < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let queued = event("queued");
+        retry.write_all(format!("*1\r\n${}\r\n{queued}\r\n", queued.len()).as_bytes()).await.unwrap();
+        while db.scalar::<i64>("SELECT COUNT(*) FROM usage_events") < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        token.cancel();
+    };
+    let probes = std::cell::Cell::new(0);
+    let collect = collect_local(&app, &token, db.root(), |_, _| {
+        probes.set(probes.get() + 1);
+        if probes.get() == 1 { CoreAvailability::Ready } else { CoreAvailability::Recovering }
+    });
+    tokio::time::timeout(Duration::from_secs(10), crate::remote_cpa::AGENT_ORIGIN.scope(
+        format!("http://127.0.0.1:{port}"), async { tokio::join!(collect, server); },
+    )).await.unwrap_or_else(|_| panic!("timeout: {:?}, {:?}", app.state::<UsageCollectorState>().status().map(|s| s.message), fs::read_to_string(db.root().join("collector.log"))));
+    assert_eq!(probes.get(), 1);
+    let log = fs::read_to_string(db.root().join("collector.log")).unwrap();
+    assert!(log.contains("Queue import failed") && log.contains("fetched 1 queued records"));
+    assert!(!log.contains("secret"));
+}
+
+#[tokio::test]
+async fn inbox_write_failure_retries_the_received_batch_once_storage_recovers() {
+    let db = TestUsageDb::temp("collector-inbox-retry");
+    db.conn().execute_batch("CREATE TRIGGER fail_inbox BEFORE INSERT ON usage_inbox
+        BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END;").unwrap();
+    let cfg = GuiConfigFile::default();
+    let token = CancellationToken::new();
+    let app = collector_test_app();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let message = json!({
+        "request_id":"retry", "timestamp":Local::now().to_rfc3339(), "model":"test",
+        "provider":"test", "tokens":{"input_tokens":1, "total_tokens":1}
+    }).to_string();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let connect = UsageSubscription::connect(listener.local_addr().unwrap().port(), "secret");
+    let accept = async {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        peer.read_exact(&mut [0; 26]).await.unwrap();
+        peer.write_all(b"+OK\r\n").await.unwrap();
+        peer.read_exact(&mut [0; 30]).await.unwrap();
+        peer.write_all(b"*3\r\n$9\r\nsubscribe\r\n$5\r\nusage\r\n:1\r\n").await.unwrap();
+        peer
+    };
+    let (live, mut peer) = tokio::join!(connect, accept);
+    collector.sub = Some(live.unwrap());
+    let save = collector.save("redis_pull:usage", vec![message], &cfg);
+    let restore = async {
+        acknowledge_unsubscribe(&mut peer).await;
+        assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+        assert_eq!(app.state::<UsageCollectorState>().status().unwrap().state, "error");
+        assert!(fs::read_to_string(db.root().join("collector.log")).unwrap().contains("Inbox write failed"));
+        assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), 0);
+        // Switching targets must not discard the batch while storage recovers.
+        token.cancel();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        db.conn().execute_batch("DROP TRIGGER fail_inbox").unwrap();
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(save, restore)
+    }).await.unwrap();
+    assert_eq!(outcome.unwrap().inserted, 1);
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 1);
+}
+
+fn collector_test_app() -> crate::runtime::AppHandle {
+    let app = crate::runtime::AppHandle::mock();
+    app.manage(UsageCollectorState::default());
+    app
+}
+
+#[test]
+fn activity_follows_startup_preference_and_survives_temporary_probe_failures() {
+    let mut cfg = GuiConfigFile { usage_statistics_enabled: false, ..Default::default() };
+    for availability in [CoreAvailability::Ready, CoreAvailability::Recovering] {
+        cfg.usage_statistics_disabled = None;
+        assert!(protect_collection(&cfg, availability, None));
+        assert!(!protect_collection(&cfg, availability, Some(false)));
+        cfg.usage_statistics_disabled = Some(true);
+        assert!(protect_collection(&cfg, availability, Some(true)));
+        assert!(!protect_collection(&cfg, availability, None));
+    }
+    assert!(!protect_collection(&GuiConfigFile::default(), CoreAvailability::Stopped, Some(true)));
+}
+
+#[tokio::test]
+async fn remote_inbox_failure_reuses_the_popped_batch_without_a_second_request() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let db = TestUsageDb::temp("remote-write-retry");
+    db.conn().execute_batch("CREATE TRIGGER fail_remote BEFORE INSERT ON usage_inbox
+        BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END;").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = crate::remote_cpa::Target::new(&format!("http://{}", listener.local_addr().unwrap()), "fixture-key").unwrap();
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let config = GuiConfigFile::default();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let serve_once = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        drop(listener);
+        let mut request = [0; 2048];
+        let n = socket.read(&mut request).await.unwrap();
+        assert!(request[..n].starts_with(b"GET /v8/management/observability/usage/queue?count=500 "));
+        let body = r#"[{"request_id":"remote-retry","model":"test","tokens":{"total_tokens":5}}]"#;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        while app.state::<UsageCollectorState>().status().unwrap().state != "error" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        db.conn().execute_batch("DROP TRIGGER fail_remote").unwrap();
+    };
+    let (saved, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(collector.collect_external_batch(&target, &config), serve_once)
+    }).await.unwrap();
+    assert_eq!(saved.unwrap().0.inserted, 1);
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events WHERE request_id='remote-retry'"), 1);
+}
+
+#[tokio::test]
+async fn full_pops_reuse_the_queue_socket_until_the_backlog_is_drained() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let server = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut auth = [0; 26];
+        socket.read_exact(&mut auth).await.unwrap();
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        for count in [4, 4, 1] {
+            let pop = b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n";
+            let mut command = [0; 32];
+            socket.read_exact(&mut command[..pop.len()]).await.unwrap();
+            assert_eq!(&command[..pop.len()], pop);
+            let reply = format!("*{count}\r\n{}", "$2\r\n{}\r\n".repeat(count));
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+    };
+    let drain = async {
+        let mut source = RedisUsageQueueSource::default();
+        let mut count = 0;
+        loop {
+            let batch = source.pull(&config, &CancellationToken::new()).await.unwrap();
+            count += batch.messages.len();
+            if !batch.full() { break; }
+        }
+        assert_eq!(count, 9);
+        assert!(source.connection.is_none());
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, drain); }).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancellation_after_pop_still_persists_the_response() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let db = TestUsageDb::temp("cancel-during-pop");
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let mut source = RedisUsageQueueSource::default();
+    let server = async {
+        let live = accept_usage_subscription(&listener).await;
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 26]).await.unwrap();
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        let pop = b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n";
+        let mut buf = [0; 32];
+        socket.read_exact(&mut buf[..pop.len()]).await.unwrap();
+        assert_eq!(&buf[..pop.len()], pop);
+        token.cancel();
+        tokio::task::yield_now().await;
+        let msg = r#"{"request_id":"in-flight","model":"test","tokens":{"total_tokens":1}}"#;
+        socket.write_all(format!("*1\r\n${}\r\n{msg}\r\n", msg.len()).as_bytes()).await.unwrap();
+        live
+    };
+    let client = async {
+        collector.sub = Some(UsageSubscription::connect(config.port, "secret").await.unwrap());
+        collector.backfill(&config, &mut source).await
+    };
+    let (result, _live) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(client, server)
+    }).await.unwrap();
+    assert!(!result.unwrap());
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events WHERE request_id='in-flight'"), 1);
+}
+
+#[test]
+fn inbox_recovers_after_repeated_storage_failures_and_concurrent_drains() {
+    let mut db = TestUsageDb::temp("retry-concurrent-drain");
+    let event = json!({"request_id":"valid","model":"test","tokens":{"total_tokens":5}});
+    enqueue_usage_queue_items(db.conn_mut(), "test", vec![event; 100]).unwrap();
+    db.conn().execute_batch("CREATE TRIGGER fail_event BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+    for _ in 0..6 {
+        assert!(process_usage_inbox(db.conn_mut(), &GuiConfigFile::default()).is_err());
+    }
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox WHERE status='pending'"), 100);
+    db.conn().execute_batch("DROP TRIGGER fail_event").unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let root = db.root();
+    let drain = || {
+        let mut conn = open_usage_database_at(root).unwrap();
+        barrier.wait();
+        process_usage_inbox(&mut conn, &GuiConfigFile::default()).unwrap().inserted
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(drain);
+        assert_eq!(drain() + other.join().unwrap(), 100);
+    });
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 100);
+}
+
+#[tokio::test]
+async fn idle_subscription_survives_slow_queue_import() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let db = TestUsageDb::temp("slow-import");
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let server = async {
+        let live = accept_usage_subscription(&listener).await;
+        let (mut queue, _) = listener.accept().await.unwrap();
+        queue.read_exact(&mut [0; 26]).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        queue.write_all(b"+OK\r\n").await.unwrap();
+        queue.read_exact(&mut [0; b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n".len()]).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        queue.write_all(b"*0\r\n").await.unwrap();
+        live
+    };
+    let client = async {
+        collector.sub = Some(UsageSubscription::connect(cfg.port, "secret").await.unwrap());
+        collector.backfill(&cfg, &mut RedisUsageQueueSource::default()).await.unwrap();
+        assert!(collector.sub.is_some());
+    };
+    tokio::time::timeout(Duration::from_secs(16), async { tokio::join!(server, client); }).await.unwrap();
+}
+
+#[test]
+fn collector_switch_serializes_only_the_same_instance_and_shutdown_drains_workers() {
+    let state = UsageCollectorState::default();
+    let (token, done) = state.start().unwrap();
+    let local = state.slot(None);
+    let _guard = local.try_lock().unwrap();
+    state.stop();
+    assert!(token.is_cancelled());
+    assert!(state.slot(None).try_lock().is_err());
+    assert!(state.slot(Some("remote".into())).try_lock().is_ok());
+    let (next, finished) = state.start().unwrap();
+    std::thread::scope(|scope| {
+        let shutdown = scope.spawn(|| state.shutdown());
+        while !next.is_cancelled() { std::thread::yield_now(); }
+        drop(finished);
+        assert!(!shutdown.is_finished());
+        drop(done);
+        shutdown.join().unwrap();
+    });
+}
+
+#[tokio::test]
+async fn import_counts_full_pops_before_an_empty_reply() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let db = TestUsageDb::temp("import-totals");
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let server = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 26]).await.unwrap();
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        let msg = r#"{"request_id":"queued","model":"test","tokens":{"total_tokens":1}}"#;
+        for count in [4, 4, 0] {
+            socket.read_exact(&mut [0; b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n".len()]).await.unwrap();
+            let rows = format!("${}\r\n{msg}\r\n", msg.len()).repeat(count);
+            socket.write_all(format!("*{count}\r\n{rows}").as_bytes()).await.unwrap();
+        }
+    };
+    let drain = async {
+        let mut source = RedisUsageQueueSource::default();
+        while collector.backfill(&config, &mut source).await.unwrap() {}
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, drain); }).await.unwrap();
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 8);
+    assert!(fs::read_to_string(db.root().join("collector.log")).unwrap().contains("fetched 8 queued records, saved 8"));
+}
+
+
+async fn accept_usage_subscription(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut live, _) = listener.accept().await.unwrap();
+    live.read_exact(&mut [0; 26]).await.unwrap();
+    live.write_all(b"+OK\r\n").await.unwrap();
+    live.read_exact(&mut [0; 30]).await.unwrap();
+    live.write_all(b"*3\r\n$9\r\nsubscribe\r\n$5\r\nusage\r\n:1\r\n").await.unwrap();
+    live
+}
+
+#[tokio::test]
+async fn empty_import_does_not_hide_a_live_storage_failure() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let db = TestUsageDb::temp("live-error");
+    db.conn().execute_batch("CREATE TRIGGER fail_event BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'storage failure'); END;").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let server = async {
+        let mut live = accept_usage_subscription(&listener).await;
+        let (mut queue, _) = listener.accept().await.unwrap();
+        queue.read_exact(&mut [0; 26]).await.unwrap();
+        queue.write_all(b"+OK\r\n").await.unwrap();
+        queue.read_exact(&mut [0; b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n".len()]).await.unwrap();
+        let msg = r#"{"request_id":"live","model":"test","tokens":{"total_tokens":1}}"#;
+        let large = json!({"model":"test","request_id":"second","padding":"a".repeat(64000),"tokens":{"total_tokens":1}}).to_string();
+        live.write_all(format!("*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n{msg}\r\n*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n", msg.len(), large.len()).as_bytes()).await.unwrap();
+        while app.state::<UsageCollectorState>().status().unwrap().state != "error" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        live.write_all(format!("{large}\r\n").as_bytes()).await.unwrap();
+        acknowledge_unsubscribe(&mut live).await;
+        queue.write_all(b"*0\r\n").await.unwrap();
+    };
+    let client = async {
+        collector.sub = Some(UsageSubscription::connect(cfg.port, "secret").await.unwrap());
+        collector.backfill(&cfg, &mut RedisUsageQueueSource::default()).await
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client, server) }).await.unwrap();
+    assert!(result.is_err());
+    assert_eq!(app.state::<UsageCollectorState>().status().unwrap().state, "error");
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox WHERE status='pending'"), 2);
+}
+
+#[tokio::test]
+async fn initialization_retries_until_storage_is_available() {
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut attempts = 0;
+    assert!(wait_for_storage(&app, &token, || {
+        attempts += 1;
+        if attempts == 1 { Err("database locked".into()) } else { Ok(()) }
+    }).await);
+    assert_eq!(attempts, 2);
+    token.cancel();
+    assert!(!wait_for_storage(&app, &token, || panic!("cancelled initialization")).await);
+}
+
+async fn accept_usage_pop(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await.unwrap();
+    socket.read_exact(&mut [0; 26]).await.unwrap();
+    socket.write_all(b"+OK\r\n").await.unwrap();
+    read_pop_command(&mut socket).await;
+    socket
+}
+
+async fn read_pop_command(socket: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+    let pop = b"*3\r\n$4\r\nLPOP\r\n$5\r\nusage\r\n$1\r\n4\r\n";
+    let mut bytes = [0; 32];
+    socket.read_exact(&mut bytes[..pop.len()]).await.unwrap();
+    assert_eq!(&bytes[..pop.len()], pop);
+}
+
+fn queue_reply(count: usize) -> String {
+    let msg = r#"{"request_id":"queued","model":"test","tokens":{"total_tokens":1}}"#;
+    format!("*{count}\r\n{}", format!("${}\r\n{msg}\r\n", msg.len()).repeat(count))
+}
+
+#[tokio::test]
+async fn slow_queue_frame_with_regular_progress_has_no_total_read_deadline() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let server = async {
+        let mut socket = accept_usage_pop(&listener).await;
+        socket.write_all(b"*4\r\n").await.unwrap();
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            socket.write_all(b"$2\r\n{}\r\n").await.unwrap();
+        }
+    };
+    let client = async {
+        let mut source = RedisUsageQueueSource::default();
+        assert_eq!(source.pull(&config, &CancellationToken::new()).await.unwrap().messages.len(), 4);
+    };
+    tokio::time::timeout(Duration::from_secs(18), async { tokio::join!(server, client); }).await.unwrap();
+}
+
+#[tokio::test]
+async fn completed_pop_is_durable_before_a_stalled_or_failed_second_command() {
+    use tokio::io::AsyncWriteExt;
+    for disconnect in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+        let db = TestUsageDb::temp("stalled-pop");
+        let app = collector_test_app();
+        let token = CancellationToken::new();
+        let mut collector = Collector::new(&app, &token, db.root());
+        let server = async {
+            let mut socket = accept_usage_pop(&listener).await;
+            socket.write_all(queue_reply(4).as_bytes()).await.unwrap();
+            read_pop_command(&mut socket).await;
+            assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), 4);
+            if !disconnect {
+                token.cancel();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                socket.write_all(b"*0\r\n").await.unwrap();
+            }
+        };
+        let drain = async {
+            let mut source = RedisUsageQueueSource::default();
+            loop {
+                let result = collector.backfill(&config, &mut source).await;
+                if !matches!(result, Ok(true)) { break result; }
+            }
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, drain) }).await.unwrap();
+        assert_eq!(result.is_err(), disconnect);
+        assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 4);
+    }
+}
+
+#[tokio::test]
+async fn import_counts_queued_rows_when_live_flush_consumes_the_shared_inbox() {
+    use tokio::io::AsyncWriteExt;
+    let db = TestUsageDb::temp("live-error");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let server = async {
+        let mut live = accept_usage_subscription(&listener).await;
+        let mut queue = accept_usage_pop(&listener).await;
+        let msg = r#"{"request_id":"live","model":"test","tokens":{"total_tokens":1}}"#;
+        queue.write_all(queue_reply(4).as_bytes()).await.unwrap();
+        read_pop_command(&mut queue).await;
+        live.write_all(format!("*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n{msg}\r\n",msg.len()).as_bytes()).await.unwrap();
+        while db.scalar::<i64>("SELECT COUNT(*) FROM usage_events") < 5 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        queue.write_all(b"*0\r\n").await.unwrap();
+    };
+    let client = async {
+        collector.sub = Some(UsageSubscription::connect(cfg.port, "secret").await.unwrap());
+        collector.backfill(&cfg, &mut RedisUsageQueueSource::default()).await
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(client, server) }).await.unwrap();
+    result.unwrap();
+    let log = fs::read_to_string(db.root().join("collector.log")).unwrap();
+    assert!(log.contains("fetched 4 queued records, saved 4"), "{log}");
+}
+
+async fn acknowledge_unsubscribe(peer: &mut tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let cmd = b"*2\r\n$11\r\nUNSUBSCRIBE\r\n$5\r\nusage\r\n";
+    let mut bytes = vec![0; cmd.len()];
+    peer.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(bytes, cmd);
+    peer.write_all(b"*3\r\n$11\r\nunsubscribe\r\n$5\r\nusage\r\n:0\r\n").await.unwrap();
+}
+
+#[tokio::test]
+async fn import_log_counts_admissions_before_event_processing_fails() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile {
+        port: listener.local_addr().unwrap().port(),
+        management_secret_key: "secret".into(),
+        ..Default::default()
+    };
+    let db = TestUsageDb::temp("log");
+    db.conn().execute_batch("CREATE TRIGGER fail_event BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'storage failure'); END;").unwrap();
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut c = Collector::new(&app, &token, db.root());
+    let server = async {
+        let mut socket = accept_usage_pop(&listener).await;
+        socket.write_all(queue_reply(2).as_bytes()).await.unwrap();
+    };
+    let mut source = RedisUsageQueueSource::default();
+    let ((), result) = tokio::join!(server, c.backfill(&cfg, &mut source));
+    assert!(result.is_err());
+    c.finish_import();
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), 2);
+    let log = fs::read_to_string(db.root().join("collector.log")).unwrap_or_default();
+    assert!(log.contains("saved 2 to inbox"), "log={log:?}");
+}
+#[tokio::test]
+async fn cancellation_between_subscribe_and_ack_still_drains_delivered_messages() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let db = TestUsageDb::temp("cancel-before-ack");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let app = collector_test_app();
+    app.manage(GuiConfigState::new(cfg));
+    let token = CancellationToken::new();
+    let server = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 26]).await.unwrap();
+        socket.write_all(b"+OK\r\n").await.unwrap();
+        socket.read_exact(&mut [0; 30]).await.unwrap();
+        token.cancel();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let msg = r#"{"request_id":"subscribe-race","model":"test","tokens":{"total_tokens":1}}"#;
+        socket.write_all(format!("*3\r\n$9\r\nsubscribe\r\n$5\r\nusage\r\n:1\r\n*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n{msg}\r\n", msg.len()).as_bytes()).await.unwrap();
+        acknowledge_unsubscribe(&mut socket).await;
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, collect_local(&app, &token, db.root(), |_, _| CoreAvailability::Ready));
+    }).await.unwrap();
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox WHERE raw_message LIKE '%subscribe-race%'"), 1);
+}
+
+#[tokio::test]
+async fn failed_flush_keeps_the_unconfirmed_pop_error() {
+    use tokio::io::AsyncWriteExt;
+    let db = TestUsageDb::temp("combined-errors");
+    db.conn().execute_batch("CREATE TRIGGER fail_event BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'storage failure'); END;").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let server = async {
+        let mut socket = accept_usage_pop(&listener).await;
+        socket.write_all(queue_reply(4).as_bytes()).await.unwrap();
+        read_pop_command(&mut socket).await;
+    };
+    let mut source = RedisUsageQueueSource::default();
+    let ((), result) = tokio::join!(server, collector.backfill(&cfg, &mut source));
+    let err = result.unwrap_err();
+    assert!(err.contains("could not be confirmed") && err.contains("storage failure"), "{err}");
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), 4);
+}
+
+#[tokio::test]
+async fn queue_socket_is_read_while_live_inbox_write_retries() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let db = TestUsageDb::temp("parallel-read");
+    db.conn().execute_batch("CREATE TRIGGER fail_inbox BEFORE INSERT ON usage_inbox BEGIN SELECT RAISE(ABORT,'storage failure'); END;").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let server = async {
+        let mut live = accept_usage_subscription(&listener).await;
+        let mut queue = accept_usage_pop(&listener).await;
+        let msg = r#"{"request_id":"live","model":"test","tokens":{"total_tokens":1}}"#;
+        live.write_all(format!("*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n${}\r\n{msg}\r\n", msg.len()).as_bytes()).await.unwrap();
+        acknowledge_unsubscribe(&mut live).await;
+        queue.write_all(queue_reply(1).as_bytes()).await.unwrap();
+        // A short batch closes the socket. Only then let the live write proceed.
+        assert_eq!(queue.read(&mut [0; 1]).await.unwrap(), 0);
+        db.conn().execute_batch("DROP TRIGGER fail_inbox").unwrap();
+    };
+    let client = async {
+        collector.sub = Some(UsageSubscription::connect(cfg.port, "secret").await.unwrap());
+        collector.backfill(&cfg, &mut RedisUsageQueueSource::default()).await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, client); }).await.unwrap();
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 2);
+}
+
+#[tokio::test]
+async fn flush_keeps_both_event_and_unsubscribe_write_errors() {
+    use tokio::io::AsyncWriteExt;
+    let mut db = TestUsageDb::temp("flush-errors");
+    enqueue_usage_raw_messages(db.conn_mut(), "test", &[r#"{"request_id":"first","model":"test","tokens":{"total_tokens":1}}"#.into()]).unwrap();
+    db.conn().execute_batch("
+        CREATE TRIGGER fail_event BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT,'event failure'); END;
+        CREATE TRIGGER fail_inbox BEFORE INSERT ON usage_inbox BEGIN SELECT RAISE(ABORT,'inbox failure'); END;
+    ").unwrap();
+    let app = collector_test_app();
+    app.state::<UsageCollectorState>().shutdown.cancel();
+    let token = CancellationToken::new();
+    let mut collector = Collector::new(&app, &token, db.root());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = async {
+        let mut socket = accept_usage_subscription(&listener).await;
+        socket.write_all(b"*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n$2\r\n{}\r\n").await.unwrap();
+        acknowledge_unsubscribe(&mut socket).await;
+    };
+    let client = async {
+        collector.sub = Some(UsageSubscription::connect(listener.local_addr().unwrap().port(), "secret").await.unwrap());
+        collector.flush(&GuiConfigFile::default()).await.err().unwrap()
+    };
+    let ((), err) = tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(server, client) }).await.unwrap();
+    assert!(err.contains("event failure") && err.contains("inbox failure"), "{err}");
 }

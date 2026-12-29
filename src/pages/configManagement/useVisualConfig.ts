@@ -575,6 +575,7 @@ function validTrustedProxy(raw: string): boolean {
 export function getVisualConfigValidationErrors(
   values: VisualConfigValues,
   dirtyFields?: ReadonlySet<string>,
+  requireRetention = false,
 ): VisualConfigValidationErrors {
   const serviceType = values.discoveryServiceType.trim();
   const errors: VisualConfigValidationErrors = {
@@ -586,7 +587,9 @@ export function getVisualConfigValidationErrors(
     port: getIntRangeError(values.port, 1, 65535, 'port_range'),
     errorLogsMaxFiles: getNonNegativeIntegerError(values.errorLogsMaxFiles),
     logsMaxTotalSizeMb: getNonNegativeIntegerError(values.logsMaxTotalSizeMb),
-    redisUsageQueueRetentionSeconds: getIntRangeError(values.redisUsageQueueRetentionSeconds, 1, 3600, 'integer_range_1_3600'),
+    redisUsageQueueRetentionSeconds: requireRetention && !values.redisUsageQueueRetentionSeconds.trim()
+      ? 'integer_range_1_3600'
+      : getIntRangeError(values.redisUsageQueueRetentionSeconds, 1, 3600, 'integer_range_1_3600'),
     requestRetry: getNonNegativeIntegerError(values.requestRetry),
     maxRetryCredentials: getIntegerError(values.maxRetryCredentials),
     maxRetryInterval: getIntegerError(values.maxRetryInterval),
@@ -961,7 +964,7 @@ function parsePayloadReplaceRules(raw: unknown, document: YamlDocument): Payload
   });
 }
 
-function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
+export function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
   const document = parseDocument(yamlContent);
   if (document.errors.length > 0) throw new Error(document.errors[0]?.message ?? 'Invalid YAML');
   if (document.contents !== null && !isMap(document.contents)) throw new Error('The YAML document root must be a mapping.');
@@ -998,7 +1001,11 @@ function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
   }
 
   for (const { key, path, kind, defaultBool } of STANDALONE_CORE_FIELDS) {
-    values[key] = readCoreField(readPathFromRecord(parsed, path), kind, defaultBool);
+    const raw = readPathFromRecord(parsed, path);
+    // Display the kernel default without rewriting an unchanged YAML scalar.
+    values[key] = key === 'redisUsageQueueRetentionSeconds' && raw === 0
+      ? '60'
+      : readCoreField(raw, kind, defaultBool);
   }
   for (const { parent, fields } of GROUPED_CORE_FIELDS) {
     const rec = asRecord(readPathFromRecord(parsed, parent));
@@ -1556,11 +1563,11 @@ function visualConfigReducer(state: VisualConfigState, action: VisualConfigActio
   }
 }
 
-export function useVisualConfig(initialYaml: string) {
+export function useVisualConfig(initialYaml: string, requireRetention = false) {
   const [state, dispatch] = useReducer(visualConfigReducer, initialYaml, createInitialVisualConfigState);
   const { visualValues, baselineValues, baselineYaml, visualParseError, dirtyFields, rebasedPayload } = state;
   const visualDirty = dirtyFields.size > 0;
-  const visualValidationErrors = useMemo(() => getVisualConfigValidationErrors(visualValues, dirtyFields), [visualValues, dirtyFields]);
+  const visualValidationErrors = useMemo(() => getVisualConfigValidationErrors(visualValues, dirtyFields, requireRetention), [visualValues, dirtyFields, requireRetention]);
   const visualHasPayloadValidationErrors = useMemo(
     () =>
       visualValues.payloadReplaceRules.some((r) => Boolean(getPayloadReplaceValidationError(r))) ||

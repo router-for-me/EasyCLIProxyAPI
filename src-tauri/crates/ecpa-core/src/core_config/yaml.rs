@@ -199,6 +199,7 @@ pub struct CoreConfigMeta {
     pub tls: CoreTlsSettings,
     pub tls_result: Result<CoreTlsSettings, String>,
     pub settings: Result<CoreConfigSettings, String>,
+    pub(crate) usage_retention_configured: bool,
     pub antigravity_prompt_rules: Result<CoreAntigravityPromptRules, String>,
 }
 
@@ -209,7 +210,8 @@ impl CoreConfigMeta {
         let settings = core_config_settings_from_value(document);
         let (host, port) = settings.as_ref().map_or_else(|_| ("127.0.0.1".to_string(), 8317), |s| (s.host.clone(), s.port));
         let antigravity_prompt_rules = core_antigravity_prompt_rules_from_value(document);
-        Self { host, port, tls, tls_result, settings, antigravity_prompt_rules }
+        let usage_retention_configured = document.as_mapping().and_then(usage_retention_value).is_some();
+        Self { host, port, tls, tls_result, settings, usage_retention_configured, antigravity_prompt_rules }
     }
 }
 
@@ -301,21 +303,39 @@ impl<'de> serde::de::Visitor<'de> for ClientKeyReader<'_> {
     }
 }
 
+// Managed YAML must carry a concrete value: an omitted field falls back to the
+// running kernel's own default, which can differ from the saved GUI preference.
+pub(crate) fn restore_usage_retention(content: &str, saved: u32) -> Result<Option<String>, String> {
+    patch_core_yaml_document(content, |doc| {
+        let root = root_mapping(doc, ROOT_MAPPING_ERR)?;
+        if usage_retention_value(root).is_some() { return Ok(false); }
+        set_core_yaml_schema_value(doc, &["redis-usage-queue-retention-seconds"],
+            &["observability", "usage", "redis-usage-queue-retention-seconds"], Value::from(saved))
+    })
+}
+
 pub fn reload_core_config_at(path: &Path, gui: &GuiConfigFile) -> Result<CoreConfigSettings, String> {
+    restore_managed_settings(path, gui, true)
+}
+
+fn restore_managed_settings(path: &Path, gui: &GuiConfigFile, restore_keys: bool) -> Result<CoreConfigSettings, String> {
     let _guard = lock_core_config_file()?;
     let content = read_text(path, "kernel configuration")?;
     let document = parse_settings_document(&content)?;
     let settings = core_config_settings_from_value(&document)?;
-    let keys = if !settings.api_keys_configured && !gui.api_keys.is_empty() {
-        gui_api_key_values(&gui.api_keys)
-    } else if client_keys_need_conversion(&document) && settings.api_keys_configured {
-        settings.api_keys.clone()
+    let mut updated = if restore_keys && !settings.api_keys_configured && !gui.api_keys.is_empty() {
+        patch_core_api_keys_yaml(&content, &gui_api_key_values(&gui.api_keys))?
+    } else if restore_keys && client_keys_need_conversion(&document) && settings.api_keys_configured {
+        patch_core_api_keys_yaml(&content, &settings.api_keys)?
     } else {
-        return Ok(settings);
+        content.clone()
     };
-    let updated = patch_core_api_keys_yaml(&content, &keys)?;
+    if let Some(patched) = restore_usage_retention(&updated, gui.redis_usage_queue_retention_seconds)? {
+        updated = patched;
+    }
+    if updated == content { return Ok(settings); }
     if read_text(path, "kernel configuration")? != content {
-        return Err("Kernel configuration changed while restoring client keys".into());
+        return Err("Kernel configuration changed while restoring managed settings".into());
     }
     write_core_config_if_changed(path, &updated)?;
     core_config_settings_from_value(&parse_settings_document(&updated)?)
@@ -398,7 +418,9 @@ pub fn current_core_config_settings_at(
         if let Err(error) = sync_newer_gui_config_to_core_at(base_dir, config_path, gui_config_state) {
             eprintln!("Failed to sync newer GUI configuration before reading kernel settings: {error}");
         }
-        read_core_config_settings_at(config_path)
+        let meta = read_core_config_meta_at(config_path)?;
+        if meta.usage_retention_configured { return meta.settings.clone(); }
+        restore_managed_settings(config_path, &gui_config_state.snapshot()?, false)
     } else {
         Ok(CoreConfigSettings::from(&gui_config_state.snapshot()?))
     }
@@ -1485,7 +1507,21 @@ pub fn read_core_config_document_at(config_path: &Path) -> Result<(PathBuf, Valu
     Ok((config_path.to_path_buf(), parse_yaml(&content, "Failed to parse kernel configuration")?))
 }
 
+fn usage_retention_value(root: &Mapping) -> Option<&Value> {
+    nested_yaml_value(root, &["observability", "usage", "redis-usage-queue-retention-seconds"])
+        .or_else(|| nested_yaml_value(root, &["redis-usage-queue-retention-seconds"]))
+}
+
 pub fn core_config_settings_from_value(document: &Value) -> Result<CoreConfigSettings, String> {
+    settings_with_retention_default(document, DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS)
+}
+
+// A remote instance applies its own default when the YAML omits the field or uses zero.
+pub(crate) fn remote_settings_from_value(document: &Value) -> Result<CoreConfigSettings, String> {
+    settings_with_retention_default(document, 60)
+}
+
+fn settings_with_retention_default(document: &Value, retention_default: u32) -> Result<CoreConfigSettings, String> {
     let root = root_mapping(document, ROOT_MAPPING_ERR)?;
     let get = |a: &[&str], b: &[&str]| nested_yaml_value(root, a).or_else(|| nested_yaml_value(root, b));
     let get1 = |p: &[&str]| nested_yaml_value(root, p);
@@ -1512,9 +1548,9 @@ pub fn core_config_settings_from_value(document: &Value) -> Result<CoreConfigSet
         .unwrap_or(8317);
     let auth_dir_val = get(&["oauth", "auth-dir"], &["auth-dir"]);
     let redis_ret = parse_u32(
-        get(&["observability", "usage", "redis-usage-queue-retention-seconds"], &["redis-usage-queue-retention-seconds"]),
+        usage_retention_value(root),
         "redis-usage-queue-retention-seconds",
-        DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS,
+        retention_default,
     )?;
     let declared_api_keys = extract_core_api_keys(root)?;
     let api_keys: Vec<String> = declared_api_keys.iter().filter(|k| !is_example_core_api_key(k)).cloned().collect();
@@ -1534,7 +1570,7 @@ pub fn core_config_settings_from_value(document: &Value) -> Result<CoreConfigSet
         logs_max_total_size_mb: parse_u32(get(&["observability", "logs", "logs-max-total-size-mb"], &["logs-max-total-size-mb"]), "logs-max-total-size-mb", DEFAULT_LOGS_MAX_TOTAL_SIZE_MB)?,
         error_logs_max_files: parse_u32(get(&["observability", "logs", "error-logs-max-files"], &["error-logs-max-files"]), "error-logs-max-files", DEFAULT_ERROR_LOGS_MAX_FILES)?,
         usage_statistics_enabled: parse_bool(get(&["observability", "usage", "usage-statistics-enabled"], &["usage-statistics-enabled"]), "usage-statistics-enabled", false)?,
-        redis_usage_queue_retention_seconds: if redis_ret == 0 { DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS } else { redis_ret.min(3600) },
+        redis_usage_queue_retention_seconds: if redis_ret == 0 { 60 } else { redis_ret.min(3600) },
         request_log: parse_bool(get(&["observability", "logs", "request-log"], &["request-log"]), "request-log", false)?,
         plugins_enabled: parse_bool(get1(&["plugins", "enabled"]), "plugins.enabled", true)?,
         routing_strategy: parse_str(get1(&["routing", "strategy"]), "routing.strategy", "round-robin")?,

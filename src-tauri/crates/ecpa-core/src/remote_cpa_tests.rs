@@ -211,6 +211,10 @@ async fn settings_form_sends_only_changed_field_and_checks_readback() {
     let state = RemoteCpaState::from_path(Some(path));
     let fixture = tokio::spawn(async move {
         for (method, route, body, status, expected) in [
+            ("GET", "config", r#"{"config-version":8}"#, "200 OK", ""),
+            ("PUT", "config/observability/usage/redis-usage-queue-retention-seconds", "{}", "200 OK", "3600"),
+            ("GET", "config/observability/usage/redis-usage-queue-retention-seconds", "3600", "200 OK", ""),
+            ("GET", "config", r#"{"config-version":8,"observability":{"usage":{"redis-usage-queue-retention-seconds":3600}}}"#, "200 OK", ""),
             ("GET", "config", r#"{"config-version":8,"routing":{"strategy":"round-robin"}}"#, "200 OK", ""),
             ("PUT", "config/routing/strategy", "{}", "200 OK", r#""fill-first""#),
             ("GET", "config/routing/strategy", r#""fill-first""#, "200 OK", ""),
@@ -225,6 +229,11 @@ async fn settings_form_sends_only_changed_field_and_checks_readback() {
             send_etag(&mut tcp, status, body).await;
         }
     });
+    let mut logging = serde_json::to_value(remote_settings_view(&parse_yaml_doc("config-version: 8").unwrap(), None).unwrap()).unwrap();
+    let expected = logging.clone();
+    logging["redisUsageQueueRetentionSeconds"] = json!(3600);
+    let result = remote_settings_operation(&state, 0, "save_core_logging_settings", json!({"settings": logging, "expected": expected})).await.unwrap();
+    assert_eq!(result["redisUsageQueueRetentionSeconds"], 3600);
     let result = remote_settings_operation(&state, 0, "set_core_routing_strategy", json!({"strategy":"fill-first","expected":{"routingStrategy":"round-robin"}})).await.unwrap();
     assert_eq!(result["routingStrategy"], "fill-first");
     let retry = json!({"settings":{"disableCooling":false,"requestRetry":3,"maxRetryCredentials":0,"maxRetryInterval":20,"streamingBootstrapRetries":0},"expected":{"requestRetry":2,"maxRetryInterval":20,"disableCooling":false,"maxRetryCredentials":0,"streamingBootstrapRetries":0}});
@@ -432,4 +441,17 @@ async fn pinned_cpa_accepts_reads_and_conditional_updates_only_on_selected_insta
     assert_eq!(check_target(&Target::new(&origin, "incorrect-test-key").unwrap()).await.unwrap_err(), RemoteError::NotAuthorized);
     assert_eq!(target.send(Method::GET, KEYS_PATH, None).await.unwrap().status(), StatusCode::OK);
     assert!(core.0.try_wait().unwrap().is_none(), "CPA still belongs to the fixture owner");
+}
+
+#[test]
+fn remote_usage_retention_follows_the_server_default() {
+    for (yaml, expected) in [
+        ("config-version: 8", 60),
+        ("observability: {usage: {redis-usage-queue-retention-seconds: 0}}", 60),
+        ("redis-usage-queue-retention-seconds: 600", 600),
+        ("observability: {usage: {redis-usage-queue-retention-seconds: 3600}}", 3600),
+    ] {
+        let view = remote_settings_view(&parse_yaml_doc(yaml).unwrap(), None).unwrap();
+        assert_eq!(serde_json::to_value(view).unwrap()["redisUsageQueueRetentionSeconds"], expected);
+    }
 }

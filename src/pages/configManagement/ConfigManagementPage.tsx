@@ -133,6 +133,8 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
   const title = appText('app.nav.configManagement');
   const [document, setDocument] = useState<ConfigDocument | null>(null);
   const saved = document?.yaml ?? '';
+  const requireRetention = useMemo(() => !remote && !preview && Boolean(saved) &&
+    parseDocument(saved).hasIn(['observability', 'usage', 'redis-usage-queue-retention-seconds']), [remote, preview, saved]);
   const [source, setSource] = useState('');
   const [mode, setMode] = useState<ConfigEditorMode>('visual');
   const [section, setSection] = useState<ConfigTabId>('common');
@@ -154,7 +156,7 @@ export default function ConfigManagementPage({ revision, remote, preview, reconn
   const {
     visualValues, visualDirty, visualDirtyFields, visualParseError, visualValidationErrors,
     visualHasPayloadValidationErrors, loadVisualValuesFromYaml, applyVisualChangesToYaml, setVisualValues,
-  } = useVisualConfig('');
+  } = useVisualConfig('', requireRetention);
 
   const dirty = (!offline && (source !== saved || visualDirty)) || remarkDraft.size > 0;
   const readOnly = !document?.etag || busy || offline || restartRequired || requestError === 'restartRequired';

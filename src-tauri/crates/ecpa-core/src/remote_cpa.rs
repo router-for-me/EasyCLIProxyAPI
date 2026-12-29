@@ -378,7 +378,7 @@ fn parse_yaml_doc(content: &str) -> Result<serde_norway::Value, String> {
 }
 
 fn remote_settings_view(document: &serde_norway::Value, active_key: Option<&str>) -> Result<crate::CoreConfigView, String> {
-    let settings = crate::core_config_settings_from_value(document)?;
+    let settings = crate::core_config::remote_settings_from_value(document)?;
     let mut gui = crate::GuiConfigFile::default();
     crate::apply_core_settings_to_gui_config(&mut gui, &settings);
     gui.proxy_url = settings.proxy_url.clone();
@@ -670,7 +670,7 @@ async fn remote_settings_operation(state: &RemoteCpaState, revision: u32, operat
     }
     let (content, etag) = settings_snapshot(&target).await?;
     let mut document = parse_yaml_doc(&content)?;
-    let settings = core_config_settings_from_value(&document)?;
+    let settings = crate::core_config::remote_settings_from_value(&document)?;
     if active_remote_key.as_deref().is_some_and(|k| settings.api_keys.iter().any(|c| c == k)) {
         return Err("Management credential cannot be a client key".into());
     }

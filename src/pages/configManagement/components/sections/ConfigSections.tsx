@@ -231,7 +231,7 @@ const NETWORK_BOTTOM_SPECS: readonly FieldSpec[] = [
 const LOGGING_NUM_SPECS: readonly FieldSpec[] = [
   { kind: 'text', key: 'logsMaxTotalSizeMb', size: 'sm', type: 'number', placeholder: '0', label: V('sections.system.logs_max_size'), err: 'logsMaxTotalSizeMb' },
   { kind: 'text', key: 'errorLogsMaxFiles', size: 'sm', type: 'number', placeholder: '10', label: V('sections.system.error_logs_max_files'), err: 'errorLogsMaxFiles' },
-  { kind: 'text', key: 'redisUsageQueueRetentionSeconds', size: 'sm', type: 'number', min: 1, max: 3600, placeholder: '60', label: V('sections.system.redis_usage_retention'), desc: V('sections.system.redis_usage_retention_hint'), err: 'redisUsageQueueRetentionSeconds' },
+  { kind: 'text', key: 'redisUsageQueueRetentionSeconds', size: 'sm', type: 'number', min: 1, max: 3600, label: V('sections.system.redis_usage_retention'), desc: V('sections.system.redis_usage_retention_hint'), err: 'redisUsageQueueRetentionSeconds' },
 ];
 
 const OAUTH_GROUPS: readonly { title: string; specs: readonly FieldSpec[] }[] = [

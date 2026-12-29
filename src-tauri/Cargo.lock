@@ -1723,6 +1723,8 @@ dependencies = [
  "ecpa-macros",
  "ecpa-runtime",
  "flate2",
+ "objc2",
+ "objc2-foundation",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

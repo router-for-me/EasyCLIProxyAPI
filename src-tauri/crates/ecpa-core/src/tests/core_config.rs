@@ -32,6 +32,19 @@ fn assert_contains_all(haystack: &str, needles: &[&str]) {
 }
 
 #[test]
+fn usage_queue_defaults_to_one_hour_and_preserves_saved_retention() {
+    for (input, expected) in [("", 3600), ("redis-usage-queue-retention-seconds = 60", 60),
+        ("redis-usage-queue-retention-seconds = 600", 600)] {
+        let config: GuiConfigFile = toml::from_str(input).unwrap();
+        let merged = merge_core_config_yaml(
+            "config-version: 8\nobservability:\n  usage:\n    redis-usage-queue-retention-seconds: 60\n",
+            None, &config,
+        ).unwrap();
+        assert_eq!(parse_yaml(&merged)["observability"]["usage"]["redis-usage-queue-retention-seconds"], Yaml::from(expected));
+    }
+}
+
+#[test]
 fn plugins_default_to_enabled_and_preserve_explicit_disable() {
     for (input, enabled) in [("", true), ("plugins-enabled = true", true), ("plugins-enabled = false", false)] {
         let config: GuiConfigFile = toml::from_str(input).unwrap();
@@ -106,7 +119,7 @@ fn core_config_view_exposes_api_key_metadata_for_the_webview() {
         ("logsMaxTotalSizeMb", serde_json::json!(0)),
         ("errorLogsMaxFiles", serde_json::json!(10)),
         ("usageStatisticsEnabled", serde_json::json!(true)),
-        ("redisUsageQueueRetentionSeconds", serde_json::json!(60)),
+        ("redisUsageQueueRetentionSeconds", serde_json::json!(3600)),
         ("requestLog", serde_json::json!(false)),
     ] {
         assert_eq!(view[k], v, "{k}");
@@ -940,7 +953,7 @@ fn core_config_reads_logging_settings_and_applies_defaults() {
     let d = parse_settings("{}");
     assert!(!d.debug && !d.commercial_mode && !d.logging_to_file && !d.usage_statistics_enabled && !d.request_log);
     assert_eq!((d.logs_max_total_size_mb, d.error_logs_max_files, d.redis_usage_queue_retention_seconds), (DEFAULT_LOGS_MAX_TOTAL_SIZE_MB, DEFAULT_ERROR_LOGS_MAX_FILES, DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS));
-    assert_eq!(parse_settings("redis-usage-queue-retention-seconds: 0\n").redis_usage_queue_retention_seconds, DEFAULT_REDIS_USAGE_QUEUE_RETENTION_SECONDS);
+    assert_eq!(parse_settings("redis-usage-queue-retention-seconds: 0\n").redis_usage_queue_retention_seconds, 60);
 }
 
 #[test]
@@ -1315,7 +1328,7 @@ fn startup_merge_without_current_config_uses_gui_defaults() {
     assert!(merged.contains("# Template"));
     let d = parse_yaml(&merged);
     assert_eq!((&d["host"], &d["port"], &d["debug"], &d["api-keys"][0], &d["plugins"]["enabled"], &d["routing"]["strategy"], &d["commercial-mode"]), (&Yaml::from("127.0.0.1"), &Yaml::from(8317), &Yaml::from(false), &Yaml::from(DEFAULT_API_KEY), &Yaml::from(true), &Yaml::from("round-robin"), &Yaml::from(false)));
-    assert_eq!((&d["logging-to-file"], &d["logs-max-total-size-mb"], &d["error-logs-max-files"], &d["usage-statistics-enabled"], &d["redis-usage-queue-retention-seconds"], &d["request-log"], &d["remote-management"]["secret-key"]), (&Yaml::from(false), &Yaml::from(0), &Yaml::from(10), &Yaml::from(true), &Yaml::from(60), &Yaml::from(false), &Yaml::from(cfg.management_secret_key.as_str())));
+    assert_eq!((&d["logging-to-file"], &d["logs-max-total-size-mb"], &d["error-logs-max-files"], &d["usage-statistics-enabled"], &d["redis-usage-queue-retention-seconds"], &d["request-log"], &d["remote-management"]["secret-key"]), (&Yaml::from(false), &Yaml::from(0), &Yaml::from(10), &Yaml::from(true), &Yaml::from(3600), &Yaml::from(false), &Yaml::from(cfg.management_secret_key.as_str())));
 }
 
 #[test]
@@ -1681,7 +1694,7 @@ fn client_key_import_requires_explicit_empty_sequence_to_clear_authentication() 
         assert_eq!(parse_settings(&restored).api_keys, ["keep-me"]);
     }
     for (keys, expected) in [(" []", vec![]), ("\n    - next\n    -", vec!["next"])] {
-        let input = format!("access:\n  api-keys:{keys}\n");
+        let input = format!("access:\n  api-keys:{keys}\nobservability:\n  usage:\n    redis-usage-queue-retention-seconds: 600\n");
         write_file(&path, &input);
         let settings = reload_core_config_at(&path, &gui).unwrap();
         assert!(settings.api_keys_configured);
@@ -1709,4 +1722,44 @@ fn live_reload_migrates_provider_records_to_effective_client_keys() {
         assert_eq!(settings.api_keys, ["TRUE", "1e3", "0xFF"]);
         assert_eq!(patch_core_api_keys_yaml(&saved, &settings.api_keys).unwrap(), saved);
     }
+}
+
+#[test]
+fn newer_yaml_without_usage_retention_preserves_saved_gui_setting() {
+    let root = TestDir::new("usage-retention-preserve");
+    let install = root.join("cpa-core");
+    let gui = root.join(GUI_CONFIG_FILE);
+    let cfg = GuiConfigFile { redis_usage_queue_retention_seconds: 600, ..Default::default() };
+    write_gui_config_to_path(&cfg, &gui).unwrap();
+    set_file_mtime(&gui, SystemTime::now() - Duration::from_secs(60));
+    write_file(&install.join(CORE_CONFIG_FILE), "config-version: 8\nserver: {port: 8317}\n");
+    let loaded = load_or_create_gui_config_at(&root.0, &install).unwrap();
+    assert_eq!(loaded.redis_usage_queue_retention_seconds, 600);
+}
+
+#[test]
+fn live_reload_preserves_retention_in_both_directions() {
+    let root = TestDir::new("retention-hot-reload");
+    let yaml = root.join("cpa-core").join(CORE_CONFIG_FILE);
+    let gui = root.join(GUI_CONFIG_FILE);
+    let config = GuiConfigFile { redis_usage_queue_retention_seconds: 600, ..Default::default() };
+    write_file(&yaml, "config-version: 8\nserver: {port: 8317}\naccess: {api-keys: [test]}\n");
+    assert_eq!(reload_core_config_at(&yaml, &config).unwrap().redis_usage_queue_retention_seconds, 600);
+    assert_eq!(parse_yaml(&fs::read_to_string(&yaml).unwrap())["observability"]["usage"]["redis-usage-queue-retention-seconds"], Yaml::from(600));
+    let state = GuiConfigState::new(GuiConfigFile::default());
+    set_file_mtime(&yaml, SystemTime::now() - Duration::from_secs(60));
+    write_file(&gui, "port = 8317\n");
+    sync_newer_gui_config_to_core_at(&root.0, &yaml, &state).unwrap();
+    assert_eq!(state.snapshot().unwrap().redis_usage_queue_retention_seconds, 600);
+    assert_eq!(read_core_config_settings_at(&yaml).unwrap().redis_usage_queue_retention_seconds, 600);
+}
+
+#[test]
+fn explicit_zero_retention_uses_the_running_kernel_default() {
+    let root = TestDir::new("retention-zero");
+    let yaml = root.join("cpa-core").join(CORE_CONFIG_FILE);
+    let state = GuiConfigState::new(GuiConfigFile::default());
+    write_file(&yaml, "config-version: 8\nobservability:\n  usage:\n    redis-usage-queue-retention-seconds: 0\n");
+    assert_eq!(reload_core_config_at(&yaml, &state.snapshot().unwrap()).unwrap().redis_usage_queue_retention_seconds, 60);
+    assert_eq!(current_core_config_settings_at(&root.0, &yaml, &state).unwrap().redis_usage_queue_retention_seconds, 60);
 }

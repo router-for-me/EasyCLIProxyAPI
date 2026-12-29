@@ -1,4 +1,5 @@
 mod client_agent;
+mod collector;
 mod pricing;
 mod resp;
 mod rollups;
@@ -22,7 +23,7 @@ use std::{
     fs,
     future::Future,
     path::{Component, Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{mpsc, Arc, LazyLock, Mutex, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio_util::sync::CancellationToken;
@@ -33,8 +34,9 @@ pub use self::pricing::{
     resolve_agent_usage_price, ModelCapabilities, ModelPrice,
 };
 use self::{
+    collector::{Backfill, CollectorMonitor},
     pricing::*,
-    resp::{pull_usage_queue, UsageSubscription},
+    resp::{pull_usage_queue, PullError, UsageSubscription},
     rollups::*,
     token::{normalize as normalize_keeper_tokens, ClampedTokenFields, TokenBreakdownValues, TokenQuality, TokenValues as KeeperTokenValues},
 };
@@ -55,9 +57,8 @@ const USAGE_UPDATED_EVENT: &str = "usage-records-updated";
 const USAGE_SCHEMA_VERSION: u8 = 1;
 const USAGE_DATABASE_SCHEMA_VERSION: i64 = 9;
 const MAX_USAGE_FAILURE_BODY_CHARS: usize = 2_000;
-const USAGE_QUEUE_BATCH_SIZE: usize = 10_000;
+const USAGE_QUEUE_BATCH_SIZE: usize = resp::SAFE_POP_COUNT;
 const USAGE_INBOX_PROCESS_LIMIT: usize = 500;
-const USAGE_INBOX_MAX_ATTEMPTS: i64 = 5;
 const USAGE_SUBSCRIBE_RETRY_SECONDS: u64 = 30;
 const USAGE_SUBSCRIBE_BATCH_MAX_MESSAGES: usize = 100;
 const USAGE_SUBSCRIBE_BATCH_WINDOW_MS: u64 = 250;
@@ -76,7 +77,6 @@ const TPS_MIN_GENERATION_MS: i64 = 100;
 const USAGE_DISPLAY_MODEL_SQL: &str = "COALESCE(NULLIF(TRIM(alias), ''), NULLIF(TRIM(model), ''), 'unknown')";
 const USAGE_UPSTREAM_SQL: &str = "CASE WHEN TRIM(auth_index) != '' THEN 'auth:' || TRIM(auth_index) ELSE 'provider:' || TRIM(provider) END";
 
-static COLLECTOR_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static USAGE_QUERY_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static USAGE_PHYSICAL_VACUUM_COOLDOWNS: LazyLock<Mutex<HashMap<PathBuf, (Instant, u64)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 #[cfg(test)]
@@ -169,21 +169,27 @@ fn set_metadata(connection: &Connection, key: &str, value: &str, context: &str) 
         .map(|_| ()).map_err(db_err(context))
 }
 
-pub struct UsageCollectorState { inner: Mutex<UsageCollectorInner> }
-struct UsageCollectorInner { token: Option<CancellationToken>, statuses: HashMap<Option<String>, UsageCollectorStatus> }
-impl Default for UsageCollectorState {
-    fn default() -> Self { Self { inner: Mutex::new(UsageCollectorInner { token: None, statuses: HashMap::new() }) } }
+#[derive(Default)]
+pub struct UsageCollectorState {
+    inner: Mutex<UsageCollectorInner>,
+    shutdown: CancellationToken,
+    shutdown_wait: Mutex<()>,
+}
+#[derive(Default)]
+struct UsageCollectorInner {
+    token: Option<CancellationToken>,
+    shutting_down: bool,
+    statuses: HashMap<Option<String>, UsageCollectorStatus>,
+    slots: HashMap<Option<String>, Weak<tokio::sync::Mutex<()>>>,
+    workers: Vec<mpsc::Receiver<()>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UsageDatabaseLayout { Empty, LegacyV2, CurrentV3 }
 #[derive(Debug)]
-struct UsageInboxRow { id: i64, source: String, raw_message: String, attempt_count: i64 }
+struct UsageInboxRow { id: i64, source: String, raw_message: String }
 #[derive(Clone, Copy, Default)]
 struct UsagePersistOutcome { inserted: usize, deleted: u64 }
-impl UsagePersistOutcome {
-    fn add(&mut self, o: Self) { self.inserted = self.inserted.saturating_add(o.inserted); self.deleted = self.deleted.saturating_add(o.deleted); }
-}
 
 #[derive(Debug, Eq, PartialEq)]
 struct UsageMigrationSnapshot {
@@ -296,15 +302,48 @@ struct UsageSqlFilter { clause: String, params: Vec<SqlValue> }
 
 impl UsageCollectorState {
     fn key() -> Option<String> { usage_target().map(|t| t.usage_id()) }
-    fn start(&self) -> Option<CancellationToken> {
+    fn start(&self) -> Option<(CancellationToken, mpsc::Sender<()>)> {
         let mut inner = self.inner.lock().ok()?;
-        if inner.token.is_some() { return None; }
+        if inner.shutting_down || inner.token.is_some() { return None; }
         let token = CancellationToken::new();
         inner.token = Some(token.clone());
-        Some(token)
+        let (done, worker) = mpsc::channel();
+        inner.workers.retain(|w| matches!(w.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        inner.workers.push(worker);
+        Some((token, done))
+    }
+    fn slot(&self, key: Option<String>) -> Arc<tokio::sync::Mutex<()>> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.slots.retain(|_, slot| slot.strong_count() != 0);
+        if let Some(slot) = inner.slots.get(&key).and_then(Weak::upgrade) { return slot; }
+        let slot = Arc::new(tokio::sync::Mutex::new(()));
+        inner.slots.insert(key, Arc::downgrade(&slot));
+        slot
+    }
+    fn shutdown(&self) {
+        let _wait = self.shutdown_wait.lock().unwrap_or_else(|e| e.into_inner());
+        let workers = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.shutting_down = true;
+            self.shutdown.cancel();
+            if let Some(token) = inner.token.take() { token.cancel(); }
+            std::mem::take(&mut inner.workers)
+        };
+        // Workers stop taking new work on cancellation. Keep the runtime alive
+        // until outstanding destructive reads and final inbox writes finish.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for worker in workers {
+            if matches!(worker.recv_timeout(deadline.saturating_duration_since(Instant::now())), Err(mpsc::RecvTimeoutError::Timeout)) {
+                eprintln!("Usage shutdown deadline reached with outstanding work");
+                break;
+            }
+        }
     }
     fn stop(&self) {
-        if let Ok(mut inner) = self.inner.lock() { if let Some(t) = inner.token.take() { t.cancel(); } }
+        if let Ok(mut inner) = self.inner.lock() {
+            if inner.shutting_down { return; }
+            if let Some(t) = inner.token.take() { t.cancel(); }
+        }
     }
     fn set_status(&self, status: UsageCollectorStatus) {
         if let Ok(mut inner) = self.inner.lock() { inner.statuses.insert(Self::key(), status); }
@@ -901,24 +940,40 @@ fn sorted_json_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 #[derive(Default)]
-struct RedisUsageQueueSource { selected_key: Option<&'static str> }
-struct RawUsageQueueBatch { source: String, messages: Vec<String> }
+struct RedisUsageQueueSource { selected_key: Option<&'static str>, connection: Option<UsageSubscription> }
+struct RawUsageQueueBatch { source: String, messages: Vec<String>, more: bool }
+
+impl RawUsageQueueBatch {
+    fn full(&self) -> bool { self.more }
+}
+
+fn combine_import_errors(primary: String, secondary: Option<String>) -> String {
+    match secondary {
+        Some(other) => format!("{primary}. Additional storage error: {other}"),
+        None => primary,
+    }
+}
 
 impl RedisUsageQueueSource {
-    async fn pull(&mut self, config: &GuiConfigFile) -> Result<RawUsageQueueBatch, String> {
-        if let Some(key) = self.selected_key { return Self::pull_key(config, key).await; }
-        match Self::pull_key(config, USAGE_QUEUE_KEY).await {
+    async fn read_batch(&mut self, config: &GuiConfigFile, token: &CancellationToken, first: bool) -> Result<RawUsageQueueBatch, String> {
+        if first { pull_usage_queue_with_fallback(self, config, token).await }
+        else { self.pull(config, token).await.map_err(PullError::message) }
+    }
+
+    async fn pull(&mut self, config: &GuiConfigFile, token: &CancellationToken) -> Result<RawUsageQueueBatch, PullError> {
+        if let Some(key) = self.selected_key { return self.pull_key(config, token, key).await; }
+        match self.pull_key(config, token, USAGE_QUEUE_KEY).await {
             Ok(b) => { self.selected_key = Some(USAGE_QUEUE_KEY); Ok(b) }
-            Err(e) if redis_pull_can_try_legacy_queue(&e) => match Self::pull_key(config, LEGACY_USAGE_QUEUE_KEY).await {
+            Err(PullError::Unavailable(e)) if redis_pull_can_try_legacy_queue(&e) => match self.pull_key(config, token, LEGACY_USAGE_QUEUE_KEY).await {
                 Ok(b) => { self.selected_key = Some(LEGACY_USAGE_QUEUE_KEY); Ok(b) }
-                Err(le) => Err(format!("Failed to fetch Redis usage queue (usage: {e}; queue: {le})")),
+                Err(le) => Err(le),
             },
             Err(e) => Err(e),
         }
     }
-    async fn pull_key(config: &GuiConfigFile, key: &'static str) -> Result<RawUsageQueueBatch, String> {
-        let messages = pull_usage_queue(config.port, &config.management_secret_key, key, USAGE_QUEUE_BATCH_SIZE).await?;
-        Ok(RawUsageQueueBatch { source: format!("redis_pull:{key}"), messages })
+    async fn pull_key(&mut self, config: &GuiConfigFile, token: &CancellationToken, key: &'static str) -> Result<RawUsageQueueBatch, PullError> {
+        let messages = pull_usage_queue(&mut self.connection, config.port, &config.management_secret_key, key, token).await?;
+        Ok(RawUsageQueueBatch { source: format!("redis_pull:{key}"), more: messages.len() == USAGE_QUEUE_BATCH_SIZE, messages })
     }
 }
 
@@ -927,19 +982,38 @@ fn redis_pull_can_try_legacy_queue(error: &str) -> bool {
     lower.contains("unsupported channel") || lower.contains("unsupported queue")
 }
 
+async fn wait_for_storage(app: &crate::runtime::AppHandle, token: &CancellationToken, mut init: impl FnMut() -> Result<(), String>) -> bool {
+    let mut retry = 1;
+    while !token.is_cancelled() {
+        match init() {
+            Ok(()) => return true,
+            Err(error) => backoff_error(app, token, &mut retry, error).await,
+        }
+    }
+    false
+}
+
 pub fn start_usage_collector(app: crate::runtime::AppHandle) {
-    let Some(token) = app.state::<UsageCollectorState>().start() else { return };
+    let Some((token, done)) = app.state::<UsageCollectorState>().start() else { return };
     crate::runtime::async_runtime::spawn_blocking(move || {
         crate::runtime::async_runtime::block_on(async move {
-            let _serial = COLLECTOR_SLOT.lock().await;
-            if token.is_cancelled() { return; }
-            let target = match app.state::<crate::remote_cpa::RemoteCpaState>().usage_target(None).await {
-                Ok(t) => t,
-                Err(e) => return set_collector_error(&app, e),
+            let _completion = done;
+            let remote = app.state::<crate::remote_cpa::RemoteCpaState>();
+            let target = tokio::select! {
+                _ = token.cancelled() => return,
+                result = remote.usage_target(None) => match result {
+                    Ok(t) => t,
+                    Err(e) => return set_collector_error(&app, e),
+                }
+            };
+            let slot = app.state::<UsageCollectorState>().slot(target.as_ref().map(|t| t.usage_id()));
+            let _serial = tokio::select! {
+                _ = token.cancelled() => return,
+                guard = slot.lock() => guard,
             };
             if token.is_cancelled() { return; }
             USAGE_TARGET.scope(target.clone(), async move {
-                if let Err(e) = initialize_usage_storage() { return set_collector_error(&app, e); }
+                if !wait_for_storage(&app, &token, initialize_usage_storage).await { return; }
                 let state = app.state::<UsageCollectorState>();
                 state.set_status(UsageCollectorStatus::waiting());
                 state.set_total_records(total_usage_records().unwrap_or(0));
@@ -950,50 +1024,282 @@ pub fn start_usage_collector(app: crate::runtime::AppHandle) {
 }
 
 pub(crate) fn switch_collector(app: &crate::runtime::AppHandle) {
-    stop_usage_collector(app);
+    app.state::<UsageCollectorState>().stop();
     start_usage_collector(app.clone());
     if let Some(hooks) = app.try_state::<crate::runtime::RegisteredRankingHooks>() { hooks.0.wake_sync(app); }
 }
-pub(crate) fn stop_usage_collector(app: &crate::runtime::AppHandle) { app.state::<UsageCollectorState>().stop(); }
+pub(crate) fn stop_usage_collector(app: &crate::runtime::AppHandle) { app.state::<UsageCollectorState>().shutdown(); }
 
-async fn collect_external_batch(root: &Path, target: &crate::remote_cpa::Target, config: &GuiConfigFile) -> Result<(UsagePersistOutcome, u64), String> {
-    let batch = target.request(reqwest::Method::GET, "observability/usage/queue").map_err(|_| "Invalid usage endpoint")?
-        .query(&[("count", USAGE_INBOX_PROCESS_LIMIT)]).send().await.map_err(|_| "Cannot reach selected CPA")?
-        .error_for_status().map_err(|e| format!("Usage queue: HTTP {:?}", e.status()))?
-        .json::<Vec<Value>>().await.map_err(|_| "Invalid usage queue response")?;
-    let delay = if batch.len() >= USAGE_INBOX_PROCESS_LIMIT { 0 } else if batch.is_empty() { 3 } else { 1 };
-    Ok((persist_queue_items_from_source(root, HTTP_USAGE_QUEUE_SOURCE, batch, config)?, delay))
+struct Collector<'a> {
+    app: &'a crate::runtime::AppHandle,
+    token: &'a CancellationToken,
+    root: &'a Path,
+    monitor: CollectorMonitor<'a>,
+    sub: Option<UsageSubscription>,
+    fetched: usize,
+    saved: usize,
+}
+
+impl<'a> Collector<'a> {
+    fn new(app: &'a crate::runtime::AppHandle, token: &'a CancellationToken, root: &'a Path) -> Self {
+        Self { app, token, root, monitor: CollectorMonitor::new(root), sub: None, fetched: 0, saved: 0 }
+    }
+
+    fn finish_import(&mut self) {
+        if self.fetched > 0 {
+            self.monitor.log(&format!("Queue import fetched {} queued records, saved {} to inbox", self.fetched, self.saved));
+            self.fetched = 0;
+            self.saved = 0;
+        }
+    }
+
+    async fn close_subscription(&mut self) -> Vec<String> {
+        let Some(sub) = self.sub.take() else { return Vec::new() };
+        let (messages, confirmed) = sub.finish().await;
+        if !confirmed { self.monitor.log("Live subscription ended without unsubscribe confirmation"); }
+        messages
+    }
+
+    // Switching targets cancels reads, not writes to the old target's inbox.
+    async fn enqueue(&mut self, src: &str, raw: Vec<String>) -> Result<usize, String> {
+        let shutdown = self.app.state::<UsageCollectorState>().shutdown.clone();
+        let mut pending = vec![(src, raw)];
+        let mut delay = 1;
+        let mut final_attempt = 0;
+        let mut admitted = 0;
+        while let Some((source, messages)) = pending.last_mut() {
+            let result = with_usage_database_at(self.root, |c| enqueue_usage_raw_messages(c, source, messages));
+            let error = match result {
+                Ok(n) => {
+                    if pending.len() == 1 { admitted = n; }
+                    pending.pop();
+                    continue;
+                }
+                Err(error) => error,
+            };
+            set_collector_error(self.app, error.clone());
+            let buffered = self.close_subscription().await;
+            if !buffered.is_empty() { pending.push(("redis_subscribe:usage", buffered)); }
+            let count: usize = pending.iter().map(|(_, rows)| rows.len()).sum();
+            if shutdown.is_cancelled() {
+                if final_attempt >= 3 {
+                    self.monitor.log(&format!("Storage unavailable at shutdown, {count} messages unsaved"));
+                    return Err(error);
+                }
+                final_attempt += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            } else {
+                self.monitor.log(&format!("Inbox write failed, retaining {count} messages for retry in {delay}s"));
+                wait_or_cancel(&shutdown, delay).await;
+                delay = (delay * 2).min(10);
+            }
+        }
+        Ok(admitted)
+    }
+
+    async fn flush(&mut self, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
+        let result = with_usage_database_at(self.root, |c| process_usage_inbox(c, cfg));
+        if let Err(error) = &result {
+            set_collector_error(self.app, error.clone());
+            let buffered = self.close_subscription().await;
+            if !buffered.is_empty() {
+                if let Err(write) = self.enqueue("redis_subscribe:usage", buffered).await {
+                    let combined = combine_import_errors(error.clone(), Some(write));
+                    set_collector_error(self.app, combined.clone());
+                    return Err(combined);
+                }
+            }
+        }
+        result
+    }
+
+    async fn save(&mut self, src: &str, raw: Vec<String>, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
+        self.enqueue(src, raw).await?;
+        self.flush(cfg).await
+    }
+
+    async fn collect_external_batch(&mut self, target: &crate::remote_cpa::Target, config: &GuiConfigFile) -> Result<(UsagePersistOutcome, u64), String> {
+        let batch = target.request(reqwest::Method::GET, "observability/usage/queue").map_err(|_| "Invalid usage endpoint")?
+            .query(&[("count", USAGE_INBOX_PROCESS_LIMIT)]).send().await.map_err(|_| "Cannot reach selected CPA")?
+            .error_for_status().map_err(|e| format!("Usage queue: HTTP {:?}", e.status()))?
+            .json::<Vec<Value>>().await.map_err(|_| "Invalid usage queue response")?;
+        let delay = if batch.len() >= USAGE_INBOX_PROCESS_LIMIT { 0 } else if batch.is_empty() { 3 } else { 1 };
+        let raw = batch.into_iter().map(|value| value.to_string()).collect();
+        Ok((self.save(HTTP_USAGE_QUEUE_SOURCE, raw, config).await?, delay))
+    }
+
+    // Keep the destructive pull alive across live reads, disconnects and cancellation.
+    // Only next_message may be interrupted: its parser belongs to the socket.
+    async fn next_pull(&mut self, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource, first: bool, polling: bool) -> Result<RawUsageQueueBatch, String> {
+        if self.sub.is_none() {
+            return rq.read_batch(config, self.token, first).await;
+        }
+        // The socket must keep draining even while a live write waits for SQLite.
+        // Always join the task before reusing the connection or leaving this worker.
+        let mut source = std::mem::take(rq);
+        let cfg = config.clone();
+        let token = self.token.clone();
+        let origin = crate::remote_cpa::AGENT_ORIGIN.try_with(Clone::clone).ok();
+        let mut pull = tokio::spawn(async move {
+            let read = source.read_batch(&cfg, &token, first);
+            let result = match origin {
+                Some(url) => crate::remote_cpa::AGENT_ORIGIN.scope(url, read).await,
+                None => read.await,
+            };
+            (source, result)
+        });
+        let mut live_error = None;
+        let batch = loop {
+            let Some(active) = self.sub.as_mut() else { break pull.await };
+            tokio::select! {
+                result = &mut pull => break result,
+                _ = self.token.cancelled() => {
+                    let buffered = self.close_subscription().await;
+                    if !buffered.is_empty() {
+                        if let Err(e) = self.enqueue("redis_subscribe:usage", buffered).await { live_error = Some(e); }
+                    }
+                }
+                message = active.next_message() => match message {
+                    Ok(raw) => {
+                        let mut messages = vec![raw];
+                        messages.extend(active.buffered_messages());
+                        match self.save("redis_subscribe:usage", messages, config).await {
+                            Ok(outcome) => publish_collected_records(self.app, outcome, "Collected live usage during queue import"),
+                            Err(e) => live_error = Some(e),
+                        }
+                    }
+                    Err(_) => {
+                        self.monitor.log("Live subscription disconnected during queue import");
+                        self.sub = None;
+                    }
+                }
+            }
+        };
+        let result = match batch {
+            Ok((source, result)) => { *rq = source; result }
+            Err(_) => Err("Usage queue pop could not be confirmed: reader stopped".into()),
+        };
+        let batch = match result {
+            Ok(batch) => batch,
+            Err(error) => return Err(combine_import_errors(error, live_error)),
+        };
+        if let Some(e) = live_error {
+            let mut batch = batch;
+            if let Err(stage) = self.stage_queue_batch(&mut batch, polling).await {
+                return Err(combine_import_errors(e, Some(stage)));
+            }
+            return Err(e);
+        }
+        Ok(batch)
+    }
+
+    async fn stage_queue_batch(&mut self, batch: &mut RawUsageQueueBatch, polling: bool) -> Result<usize, String> {
+        let count = batch.messages.len();
+        if count == 0 { return Ok(0); }
+        let admitted = self.enqueue(&batch.source, std::mem::take(&mut batch.messages)).await?;
+        if !polling {
+            self.fetched += count;
+            self.saved += admitted;
+        }
+        Ok(admitted)
+    }
+
+    // Each completed pop is durable before the next command. Process the inbox
+    // and notify the UI once per group, including when a later command fails.
+    async fn import_queue(&mut self, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource, polling: bool) -> Result<(bool, usize), String> {
+        let mut batch = self.next_pull(config, rq, true, polling).await?;
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let (mut count, mut bytes, mut admitted) = (0, 0, 0);
+        let mut error = None;
+        loop {
+            count += batch.messages.len();
+            bytes += batch.messages.iter().map(String::len).sum::<usize>();
+            admitted += self.stage_queue_batch(&mut batch, polling).await?;
+            if !batch.full() || batch.source == HTTP_USAGE_QUEUE_SOURCE || count >= 128 || bytes >= 1024 * 1024
+                || Instant::now() >= deadline || self.token.is_cancelled() { break; }
+            match self.next_pull(config, rq, false, polling).await {
+                Ok(next) => batch = next,
+                Err(e) => { error = Some(e); break; }
+            }
+        }
+        let outcome = if count == 0 { UsagePersistOutcome::default() } else {
+            match self.flush(config).await {
+                Ok(outcome) => outcome,
+                Err(flush) => return Err(match error {
+                    Some(pull) => combine_import_errors(pull, Some(flush)),
+                    None => flush,
+                }),
+            }
+        };
+        if let Some(e) = error {
+            self.app.state::<UsageCollectorState>().apply_record_changes(outcome.inserted, outcome.deleted);
+            if outcome.inserted > 0 { emit_usage_updated(self.app, Local::now().to_rfc3339()); }
+            self.monitor.log(&format!("Queue import interrupted after {count} records"));
+            return Err(e);
+        }
+        let msg = if polling {
+            let label = collector_source_label(&batch.source);
+            if count == 0 { format!("Collecting usage records ({label})") }
+            else { format!("{label} saved {admitted} records to inbox") }
+        } else {
+            format!("Queue import fetched {} queued records, saved {} to inbox", self.fetched, self.saved)
+        };
+        if !batch.full() && !polling { self.finish_import(); }
+        publish_collected_records(self.app, outcome, &msg);
+        Ok((batch.full(), count))
+    }
+
+    async fn backfill(&mut self, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource) -> Result<bool, String> {
+        self.import_queue(config, rq, false).await.map(|(more, _)| more)
+    }
+}
+
+impl Drop for Collector<'_> {
+    fn drop(&mut self) { self.finish_import(); }
 }
 
 async fn collect_external(app: &crate::runtime::AppHandle, target: &crate::remote_cpa::Target, token: CancellationToken) {
     let root = match usage_root_dir() { Ok(r) => r, Err(e) => return set_collector_error(app, e) };
+    let mut collector = Collector::new(app, &token, &root);
     let config = GuiConfigFile::default();
     let (mut housekeeping, mut check_enabled, mut enabled) = (tokio::time::Instant::now(), tokio::time::Instant::now(), true);
     while !token.is_cancelled() {
+        collector.monitor.tick();
         let res: Result<u64, String> = async {
             if tokio::time::Instant::now() >= housekeeping {
                 let rec = with_usage_database_at(&root, |c| { let o = process_usage_inbox(c, &config)?; cleanup_usage_inbox(c, Local::now())?; Ok(o) })?;
-                if rec.inserted > 0 { publish_collected_records(app, rec, "Recovered queued events"); }
+                if rec.inserted > 0 || rec.deleted > 0 {
+                    publish_collected_records(app, rec, "Recovered queued events");
+                    return Ok(0);
+                }
                 housekeeping = tokio::time::Instant::now() + Duration::from_secs(3600);
             }
             if tokio::time::Instant::now() >= check_enabled {
-                let resp = target.request(reqwest::Method::GET, "config/observability/usage/usage-statistics-enabled").map_err(|_| "Invalid usage endpoint")?
-                    .send().await.map_err(|_| "Cannot reach selected CPA")?;
-                enabled = if resp.status() == reqwest::StatusCode::NOT_FOUND {
-                    if resp.json::<Value>().await.ok().is_some_and(|b| b["error"] == "not_found") { false }
-                    else { return Err("Usage settings API unavailable on this CPA".into()); }
-                } else {
-                    resp.error_for_status().map_err(|e| format!("Usage settings: HTTP {:?}", e.status()))?.json::<bool>().await.map_err(|_| "Invalid usage setting")?
+                let check = async {
+                    let resp = target.request(reqwest::Method::GET, "config/observability/usage/usage-statistics-enabled").map_err(|_| "Invalid usage endpoint")?
+                        .send().await.map_err(|_| "Cannot reach selected CPA")?;
+                    let enabled = if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                        if resp.json::<Value>().await.ok().is_some_and(|b| b["error"] == "not_found") { false }
+                        else { return Err("Usage settings API unavailable on this CPA".into()); }
+                    } else {
+                        resp.error_for_status().map_err(|e| format!("Usage settings: HTTP {:?}", e.status()))?.json::<bool>().await.map_err(|_| "Invalid usage setting")?
+                    };
+                    Ok::<_, String>(enabled)
                 };
+                enabled = tokio::select! {
+                    _ = token.cancelled() => return Ok(0),
+                    result = check => result?,
+                };
+                collector.monitor.collecting(enabled);
                 check_enabled = tokio::time::Instant::now() + Duration::from_secs(10);
             }
             if !enabled { set_collector_status(app, "disabled", "Usage statistics disabled on selected CPA", None); return Ok(3); }
             if token.is_cancelled() { return Ok(0); }
-            let (outcome, delay) = collect_external_batch(&root, target, &config).await?;
+            let (outcome, delay) = collector.collect_external_batch(target, &config).await?;
             if !token.is_cancelled() { publish_collected_records(app, outcome, "Collecting from selected CPA"); }
             Ok(delay)
         }.await;
-        let delay = res.unwrap_or_else(|e| { if !token.is_cancelled() { set_collector_error(app, e); } 5 });
+        let delay = res.unwrap_or_else(|e| { housekeeping = tokio::time::Instant::now(); if !token.is_cancelled() { set_collector_error(app, e); } 5 });
         wait_or_cancel(&token, delay).await;
     }
 }
@@ -1006,100 +1312,204 @@ async fn backoff_error(app: &crate::runtime::AppHandle, token: &CancellationToke
 
 async fn usage_collector_loop(app: crate::runtime::AppHandle, token: CancellationToken) {
     let root = match usage_root_dir() { Ok(r) => r, Err(e) => return set_collector_error(&app, e) };
-    let (mut retry, mut sub, mut sub_cfg, mut redis_q) = (1_u64, None::<UsageSubscription>, None::<(u16, String)>, RedisUsageQueueSource::default());
+    collect_local(&app, &token, &root, |port, previous| {
+        let ps = app.state::<CoreProcessState>();
+        match current_core_status(Some(ps.inner()), Some(port)) {
+            Ok(s) if s.ready => CoreAvailability::Ready,
+            Ok(s) if s.running || s.starting => CoreAvailability::Recovering,
+            // A missed port probe also suppresses discovery of untracked processes.
+            Ok(_) if previous == CoreAvailability::Stopped || current_core_status(Some(ps.inner()), None).is_ok_and(|s| !s.running && !s.starting) => CoreAvailability::Stopped,
+            _ => CoreAvailability::Recovering,
+        }
+    }).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoreAvailability { Stopped, Recovering, Ready }
+
+fn protect_collection(config: &GuiConfigFile, core: CoreAvailability, enabled: Option<bool>) -> bool {
+    enabled.unwrap_or(config.usage_statistics_disabled != Some(true)) && core != CoreAvailability::Stopped
+}
+
+async fn collect_local(
+    app: &crate::runtime::AppHandle, token: &CancellationToken, root: &Path, probe: impl Fn(u16, CoreAvailability) -> CoreAvailability,
+) {
+    let mut collector = Collector::new(app, token, root);
+    let mut polling_failed = false;
+    let mut backfill = Backfill::default();
+    let (mut retry, mut sub_cfg, mut redis_q) = (1_u64, None::<(u16, String)>, RedisUsageQueueSource::default());
     let now = tokio::time::Instant::now();
     let (mut sub_retry_at, mut cleanup_at, mut recovery_at, mut core_at) = (now, now + Duration::from_secs(3600), now, now);
-    let (mut core_ready, mut idle_polls) = (false, 0_u32);
-    let reset_sub = |sub: &mut Option<UsageSubscription>, cfg: &mut Option<(u16, String)>, rq: &mut RedisUsageQueueSource, at: &mut tokio::time::Instant| {
-        *sub = None; *cfg = None; *rq = RedisUsageQueueSource::default(); *at = tokio::time::Instant::now();
-    };
+    let (mut activity_at, mut enabled) = (now, None);
+    let (mut core, mut idle_polls) = (CoreAvailability::Stopped, 0_u32);
 
     while !token.is_cancelled() {
+        collector.monitor.tick();
         let config = match app.state::<GuiConfigState>().snapshot() {
             Ok(c) => c,
-            Err(e) => { backoff_error(&app, &token, &mut retry, e).await; continue; }
+            Err(e) => { backoff_error(app, token, &mut retry, e).await; continue; }
         };
-        if sub_cfg.as_ref().is_some_and(|(p, s)| *p != config.port || s != &config.management_secret_key) {
-            reset_sub(&mut sub, &mut sub_cfg, &mut redis_q, &mut sub_retry_at);
+        if !sub_cfg.as_ref().is_some_and(|(p, s)| *p == config.port && s == &config.management_secret_key) {
+            if sub_cfg.is_some() { collector.finish_import(); collector.monitor.log("Usage connection configuration changed"); }
+            let buffered = collector.close_subscription().await;
+            if !buffered.is_empty() { collector.enqueue("redis_subscribe:usage", buffered).await.ok(); }
+            redis_q = RedisUsageQueueSource::default();
+            sub_retry_at = tokio::time::Instant::now();
+            core_at = tokio::time::Instant::now();
+            polling_failed = false;
+            activity_at = core_at;
+            sub_cfg = Some((config.port, config.management_secret_key.clone()));
         }
+        if collector.sub.is_none() && tokio::time::Instant::now() >= core_at {
+            let next = probe(config.port, core);
+            if core != next {
+                collector.monitor.log(match next {
+                    CoreAvailability::Ready => "Core ready for usage collection",
+                    CoreAvailability::Recovering => "Core probe failed, waiting to reconnect",
+                    CoreAvailability::Stopped => "Core stopped",
+                });
+            }
+            core = next;
+            core_at = tokio::time::Instant::now() + Duration::from_secs(if core == CoreAvailability::Ready { 10 } else { 2 });
+        }
+        if cfg!(target_os = "macos") && core != CoreAvailability::Stopped && tokio::time::Instant::now() >= activity_at {
+            enabled = ecpa_core::core_config::cached_core_config_meta().ok()
+                .and_then(|meta| meta.settings.as_ref().ok().map(|s| s.usage_statistics_enabled));
+            activity_at = tokio::time::Instant::now() + Duration::from_secs(2);
+        }
+        collector.monitor.collecting(protect_collection(&config, core, enabled));
         if tokio::time::Instant::now() >= cleanup_at {
-            if let Err(e) = with_usage_database_at(&root, |c| cleanup_usage_inbox(c, Local::now())) { eprintln!("Failed to clean up usage records inbox: {e}"); }
+            if let Err(e) = with_usage_database_at(root, |c| cleanup_usage_inbox(c, Local::now())) { eprintln!("Failed to clean up usage records inbox: {e}"); }
             cleanup_at = tokio::time::Instant::now() + Duration::from_secs(3600);
         }
         if tokio::time::Instant::now() >= recovery_at {
-            match with_usage_database_at(&root, |c| process_usage_inbox(c, &config)) {
+            match collector.flush(&config).await {
                 Ok(o) if o.inserted > 0 || o.deleted > 0 => {
                     let at = Local::now().to_rfc3339();
                     app.state::<UsageCollectorState>().apply_record_changes(o.inserted, o.deleted);
-                    set_collector_status(&app, "collecting", &format!("Restored {} pending records", o.inserted), Some(at.clone()));
-                    emit_usage_updated(&app, at);
-                    retry = 1; continue;
+                    set_collector_status(app, "collecting", &format!("Restored {} pending records", o.inserted), Some(at.clone()));
+                    emit_usage_updated(app, at);
+                    retry = 1;
+                    if collector.sub.is_none() { continue; }
                 }
                 Ok(_) => recovery_at = tokio::time::Instant::now() + Duration::from_secs(2),
-                Err(e) => { backoff_error(&app, &token, &mut retry, e).await; continue; }
-            }
-        }
-        if tokio::time::Instant::now() >= core_at {
-            let ps = app.state::<CoreProcessState>();
-            core_ready = current_core_status(Some(ps.inner()), Some(config.port)).map(|s| s.ready).unwrap_or(false);
-            core_at = tokio::time::Instant::now() + Duration::from_secs(if core_ready { 10 } else { 2 });
-        }
-        if !core_ready {
-            reset_sub(&mut sub, &mut sub_cfg, &mut redis_q, &mut sub_retry_at);
-            set_collector_status(&app, "waiting-core", "Waiting for kernel to become ready", None);
-            retry = 1; wait_or_cancel(&token, 1).await; continue;
-        }
-        if sub.is_none() && tokio::time::Instant::now() >= sub_retry_at {
-            match UsageSubscription::connect(config.port, &config.management_secret_key).await {
-                Ok(next) => {
-                    sub = Some(next); sub_cfg = Some((config.port, config.management_secret_key.clone()));
-                    set_collector_status(&app, "collecting", "Connected to CPA usage live subscription", None);
-                    match backfill_usage_queue(&root, &config, &mut redis_q).await {
-                        Ok(o) => { publish_collected_records(&app, o, &format!("Live subscription connected; imported {} queued records", o.inserted)); retry = 1; }
-                        Err(e) => set_collector_status(&app, "collecting", &format!("Live subscription connected, but historical queue import failed: {e}"), None),
-                    }
+                Err(e) => {
+                    core_at = tokio::time::Instant::now();
+                    backoff_error(app, token, &mut retry, e).await;
                     continue;
                 }
+            }
+        }
+        if collector.sub.is_none() && core != CoreAvailability::Ready {
+            redis_q = RedisUsageQueueSource::default();
+            sub_retry_at = tokio::time::Instant::now();
+            set_collector_status(app, "waiting-core", "Waiting for kernel to become ready", None);
+            retry = 1; wait_or_cancel(token, 1).await; continue;
+        }
+        if collector.sub.is_none() && tokio::time::Instant::now() >= sub_retry_at {
+            let connected = tokio::select! {
+                _ = token.cancelled() => break,
+                result = UsageSubscription::connect_authenticated(config.port, &config.management_secret_key) => result,
+            };
+            let connected = match connected {
+                Ok(mut sub) => match sub.subscribe(token).await {
+                    Ok(true) => Ok(sub),
+                    Ok(false) => { collector.sub = Some(sub); break; }
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            };
+            match connected {
+                Ok(next) => {
+                    collector.sub = Some(next);
+                    set_collector_status(app, "collecting", "Connected to CPA usage live subscription", None);
+                    collector.monitor.log("Live subscription connected");
+                    backfill = Backfill::connected();
+                    if token.is_cancelled() { break; }
+                }
                 Err(e) => {
+                    collector.monitor.log("Subscription connection failed, using queue polling");
                     sub_retry_at = tokio::time::Instant::now() + Duration::from_secs(USAGE_SUBSCRIBE_RETRY_SECONDS);
-                    set_collector_status(&app, "collecting", &format!("Collecting in HTTP compatibility mode; live subscription unavailable: {e}"), None);
+                    set_collector_status(app, "collecting", &format!("Collecting in HTTP compatibility mode; live subscription unavailable: {e}"), None);
                 }
             }
         }
-        if let Some(active) = sub.as_mut() {
-            let batch = receive_subscription_batch(active, &token, Duration::from_secs(2), Duration::from_millis(USAGE_SUBSCRIBE_BATCH_WINDOW_MS), USAGE_SUBSCRIBE_BATCH_MAX_MESSAGES).await;
-            if !batch.messages.is_empty() {
-                match persist_raw_usage_messages_from_source(&root, "redis_subscribe:usage", batch.messages, &config) {
-                    Ok(o) => { publish_collected_records(&app, o, &format!("Live subscription saved {} new records", o.inserted)); retry = 1; }
-                    Err(e) => backoff_error(&app, &token, &mut retry, e).await,
+        if collector.sub.is_some() && backfill.due() {
+            match collector.backfill(&config, &mut redis_q).await {
+                Ok(full) => {
+                    polling_failed = false;
+                    backfill.succeeded(full);
+                    retry = 1;
+                    if full && collector.sub.is_some() { continue; }
+                }
+                Err(e) => {
+                    collector.finish_import();
+                    if e.contains("Usage queue pop could not be confirmed") {
+                        collector.monitor.log("Usage queue pop could not be confirmed during import");
+                    }
+                    recovery_at = tokio::time::Instant::now();
+                    if collector.sub.is_some() && !token.is_cancelled() {
+                        let delay = backfill.failed();
+                        collector.monitor.log(&format!("Queue import failed, retrying in {delay}s"));
+                        set_collector_status(app, "collecting", &format!("Historical queue import failed, retrying in {delay}s: {e}"), None);
+                    } else {
+                        collector.monitor.log("Queue import interrupted");
+                        set_collector_error(app, e);
+                    }
                 }
             }
-            if batch.cancelled { return; }
-            if let Some(e) = batch.disconnect_error {
-                sub = None; sub_cfg = None; sub_retry_at = tokio::time::Instant::now() + Duration::from_secs(USAGE_SUBSCRIBE_RETRY_SECONDS);
-                set_collector_status(&app, "collecting", &format!("Live subscription disconnected; switched to HTTP compatibility mode: {e}"), None);
-            } else {
-                if !batch.received_any { set_collector_status(&app, "collecting", "Collecting from CPA usage live subscription", None); retry = 1; }
+            if collector.sub.is_none() {
+                collector.finish_import();
+                core_at = tokio::time::Instant::now();
+                sub_retry_at = core_at + Duration::from_secs(USAGE_SUBSCRIBE_RETRY_SECONDS);
                 continue;
             }
         }
-        match pull_usage_queue_with_fallback(&mut redis_q, &config).await {
-            Ok(b) if b.messages.is_empty() => {
-                set_collector_status(&app, "collecting", &format!("Collecting usage records ({})", collector_source_label(&b.source)), None);
-                retry = 1; idle_polls = idle_polls.saturating_add(1);
-                wait_or_cancel(&token, idle_poll_seconds(idle_polls)).await;
-            }
-            Ok(b) => {
-                idle_polls = 0;
-                let label = collector_source_label(&b.source);
-                match persist_raw_usage_messages_from_source(&root, &b.source, b.messages, &config) {
-                    Ok(o) => { publish_collected_records(&app, o, &format!("{label} saved {} new records", o.inserted)); retry = 1; }
-                    Err(e) => backoff_error(&app, &token, &mut retry, e).await,
+        if let Some(active) = collector.sub.as_mut() {
+            let batch = receive_subscription_batch(active, token, Duration::from_secs(2), Duration::from_millis(USAGE_SUBSCRIBE_BATCH_WINDOW_MS), USAGE_SUBSCRIBE_BATCH_MAX_MESSAGES).await;
+            if !batch.messages.is_empty() {
+                match collector.save("redis_subscribe:usage", batch.messages, &config).await {
+                    Ok(o) => { publish_collected_records(app, o, &format!("Live subscription saved {} new records", o.inserted)); retry = 1; }
+                    Err(e) => { recovery_at = tokio::time::Instant::now(); backoff_error(app, token, &mut retry, e).await; }
                 }
             }
-            Err(e) => backoff_error(&app, &token, &mut retry, e).await,
+            if batch.cancelled || token.is_cancelled() { break; }
+            if collector.sub.is_none() {
+                collector.finish_import();
+                core_at = tokio::time::Instant::now();
+                continue;
+            }
+            if let Some(e) = batch.disconnect_error {
+                collector.monitor.log("Live subscription disconnected, switching to queue polling");
+                core_at = tokio::time::Instant::now();
+                collector.sub = None; sub_retry_at = tokio::time::Instant::now() + Duration::from_secs(USAGE_SUBSCRIBE_RETRY_SECONDS);
+                set_collector_status(app, "collecting", &format!("Live subscription disconnected; switched to HTTP compatibility mode: {e}"), None);
+            } else {
+                if !batch.received_any { set_collector_status(app, "collecting", "Collecting from CPA usage live subscription", None); retry = 1; }
+                continue;
+            }
+        }
+        if token.is_cancelled() { break; }
+        let polled = collector.import_queue(&config, &mut redis_q, true).await;
+        if polled.is_err() != polling_failed {
+            polling_failed = polled.is_err();
+            collector.monitor.log(if polling_failed { "Queue polling failed" } else { "Queue polling recovered" });
+        }
+        match polled {
+            Ok((_, 0)) => {
+                retry = 1;
+                idle_polls = idle_polls.saturating_add(1);
+                wait_or_cancel(token, idle_poll_seconds(idle_polls)).await;
+            }
+            Ok(_) => { idle_polls = 0; retry = 1; }
+            Err(e) => {
+                recovery_at = tokio::time::Instant::now();
+                backoff_error(app, token, &mut retry, e).await;
+            }
         }
     }
+    let buffered = collector.close_subscription().await;
+    if !buffered.is_empty() { let _ = collector.enqueue("redis_subscribe:usage", buffered).await; }
 }
 
 struct SubscriptionBatch { messages: Vec<String>, received_any: bool, disconnect_error: Option<String>, cancelled: bool }
@@ -1124,27 +1534,6 @@ async fn receive_subscription_batch(
         match next { Ok(Ok(p)) => messages.push(p), Ok(Err(e)) => { disc = Some(e); break; } Err(_) => break }
     }
     SubscriptionBatch { messages, received_any: true, disconnect_error: disc, cancelled: canc }
-}
-
-async fn backfill_usage_queue(root: &Path, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource) -> Result<UsagePersistOutcome, String> {
-    let (mut outcome, mut use_http) = (UsagePersistOutcome::default(), false);
-    loop {
-        let (source, messages) = if use_http {
-            (HTTP_USAGE_QUEUE_SOURCE.into(), fetch_usage_queue_raw(config).await?)
-        } else {
-            match rq.pull(config).await {
-                Ok(b) => (b.source, b.messages),
-                Err(re) => {
-                    use_http = true;
-                    (HTTP_USAGE_QUEUE_SOURCE.into(), fetch_usage_queue_raw(config).await.map_err(|he| format!("Failed to import queue (Redis: {re}; HTTP: {he})"))?)
-                }
-            }
-        };
-        let n = messages.len();
-        if n == 0 { return Ok(outcome); }
-        outcome.add(persist_raw_usage_messages_from_source(root, &source, messages, config)?);
-        if n < USAGE_QUEUE_BATCH_SIZE { return Ok(outcome); }
-    }
 }
 
 fn publish_collected_records(app: &crate::runtime::AppHandle, o: UsagePersistOutcome, msg: &str) {
@@ -1172,7 +1561,7 @@ async fn wait_or_cancel(token: &CancellationToken, seconds: u64) {
 
 async fn fetch_usage_queue(config: &GuiConfigFile) -> Result<Vec<Value>, String> {
     let resp = management_http_client()?.get(management_endpoint(config, "observability/usage/queue")?)
-        .header("Authorization", management_authorization(config)?).query(&[("count", USAGE_QUEUE_BATCH_SIZE)])
+        .header("Authorization", management_authorization(config)?).query(&[("count", USAGE_INBOX_PROCESS_LIMIT)])
         .send().await.map_err(|e| format_management_request_error("Failed to read CPA usage records queue", &e))?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| format_management_request_error("Failed to read CPA usage records response", &e))?;
@@ -1184,10 +1573,12 @@ async fn fetch_usage_queue_raw(config: &GuiConfigFile) -> Result<Vec<String>, St
     fetch_usage_queue(config).await?.into_iter().map(|i| serde_json::to_string(&i).map_err(|e| format!("Failed to serialize CPA usage records: {e}"))).collect()
 }
 
-async fn pull_usage_queue_with_fallback(rq: &mut RedisUsageQueueSource, config: &GuiConfigFile) -> Result<RawUsageQueueBatch, String> {
-    match rq.pull(config).await {
-        Ok(b) => Ok(b),
-        Err(re) => fetch_usage_queue_raw(config).await.map(|messages| RawUsageQueueBatch { source: HTTP_USAGE_QUEUE_SOURCE.into(), messages })
+async fn pull_usage_queue_with_fallback(rq: &mut RedisUsageQueueSource, config: &GuiConfigFile, token: &CancellationToken) -> Result<RawUsageQueueBatch, String> {
+    match rq.pull(config, token).await {
+        Ok(batch) => Ok(batch),
+        Err(e @ PullError::Uncertain(_)) => Err(e.message()),
+        Err(e) if token.is_cancelled() => Err(e.message()),
+        Err(PullError::Unavailable(re)) => fetch_usage_queue_raw(config).await.map(|messages| RawUsageQueueBatch { source: HTTP_USAGE_QUEUE_SOURCE.into(), more: messages.len() >= USAGE_INBOX_PROCESS_LIMIT, messages })
             .map_err(|he| format!("Failed to read CPA usage records (Redis: {re}; HTTP: {he})")),
     }
 }
@@ -1209,16 +1600,16 @@ fn persist_queue_items_from_source(root: &Path, src: &str, items: Vec<Value>, cf
 }
 fn enqueue_usage_queue_items(conn: &mut Connection, src: &str, items: Vec<Value>) -> Result<usize, String> {
     let msgs = items.into_iter().map(|i| serde_json::to_string(&i).map_err(|e| format!("Failed to serialize CPA usage records: {e}"))).collect::<Result<Vec<_>, _>>()?;
-    enqueue_usage_raw_messages(conn, src, msgs)
+    enqueue_usage_raw_messages(conn, src, &msgs)
 }
-fn enqueue_usage_raw_messages(conn: &mut Connection, src: &str, msgs: Vec<String>) -> Result<usize, String> {
-    let msgs: Vec<_> = msgs.into_iter().filter(|m| !is_ignorable_usage_message(m)).collect();
+fn enqueue_usage_raw_messages(conn: &mut Connection, src: &str, msgs: &[String]) -> Result<usize, String> {
+    let at = Local::now().to_rfc3339();
+    let msgs: Vec<_> = msgs.iter().filter(|m| !is_ignorable_usage_message(m)).collect();
     if msgs.is_empty() { return Ok(0); }
     let tx = conn.transaction().map_err(db_err("Failed to begin SQLite usage records inbox transaction"))?;
     let mut stmt = tx.prepare_cached("INSERT INTO usage_inbox (source, message_hash, raw_message, status, attempt_count, received_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?4, ?4)").map_err(db_err("Failed to prepare SQLite usage records inbox write"))?;
-    let at = Local::now().to_rfc3339();
     let mut ins = 0_usize;
-    for raw in msgs { ins = ins.saturating_add(stmt.execute(params![src, hash_text(&raw), raw, at]).map_err(db_err("Failed to write SQLite usage records inbox"))?); }
+    for raw in msgs { ins = ins.saturating_add(stmt.execute(params![src, hash_text(raw), raw, at]).map_err(db_err("Failed to write SQLite usage records inbox"))?); }
     drop(stmt);
     tx.commit().map_err(db_err("Failed to commit SQLite usage records inbox"))?;
     Ok(ins)
@@ -1232,15 +1623,19 @@ fn is_ignorable_usage_message(raw: &str) -> bool {
     o.len() == 1 && (o.get("refresh").and_then(Value::as_bool) == Some(true) || o.get("support_refresh").and_then(Value::as_bool) == Some(true))
 }
 
-fn persist_raw_usage_messages_from_source(root: &Path, src: &str, raw: Vec<String>, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
-    with_usage_database_at(root, |c| { enqueue_usage_raw_messages(c, src, raw)?; process_usage_inbox(c, cfg) })
-}
-
 fn process_usage_inbox(conn: &mut Connection, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
+    // Claim the rows under the same write lock as the event inserts. Other producers
+    // may also drain this inbox and distinct events can legitimately share a request ID.
+    if !conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_inbox WHERE status IN ('pending', 'process_failed'))", [], |r| r.get::<_, bool>(0))
+        .map_err(db_err("Failed to check SQLite usage inbox"))? {
+        return Ok(UsagePersistOutcome::default());
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err("Failed to begin SQLite inbox processing transaction"))?;
     let rows = query_vec(
-        conn, "SELECT id, source, raw_message, attempt_count FROM usage_inbox WHERE status IN ('pending', 'process_failed') AND attempt_count < ?1 ORDER BY id ASC LIMIT ?2",
-        params![USAGE_INBOX_MAX_ATTEMPTS, USAGE_INBOX_PROCESS_LIMIT.min(i64::MAX as usize) as i64], "Failed to read SQLite usage records inbox",
-        |r| Ok(UsageInboxRow { id: r.get(0)?, source: r.get(1)?, raw_message: r.get(2)?, attempt_count: r.get(3)? }),
+        &tx, "SELECT id, source, raw_message FROM usage_inbox WHERE status IN ('pending', 'process_failed') ORDER BY id ASC LIMIT ?1",
+        params![USAGE_INBOX_PROCESS_LIMIT as i64], "Failed to read SQLite usage records inbox",
+        |r| Ok(UsageInboxRow { id: r.get(0)?, source: r.get(1)?, raw_message: r.get(2)? }),
     )?;
     if rows.is_empty() { return Ok(UsagePersistOutcome::default()); }
     let (mut valid, mut records) = (Vec::with_capacity(rows.len()), Vec::with_capacity(rows.len()));
@@ -1248,39 +1643,25 @@ fn process_usage_inbox(conn: &mut Connection, cfg: &GuiConfigFile) -> Result<Usa
         match serde_json::from_str::<Value>(&row.raw_message).map_err(|e| format!("Failed to parse inbox JSON: {e}")).and_then(|v| normalize_usage_record(v, cfg)) {
             Ok(mut rec) => { rec.collector_source = row.source.clone(); valid.push(row); records.push(rec); }
             Err(err) => {
-                conn.execute("UPDATE usage_inbox SET status = 'decode_failed', attempt_count = attempt_count + 1, last_error = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3",
+                tx.execute("UPDATE usage_inbox SET status = 'decode_failed', attempt_count = attempt_count + 1, last_error = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3",
                     params![bounded_usage_inbox_error(&err), Local::now().to_rfc3339(), row.id]).map_err(db_err("Error marking SQLite usage records inbox decode failure"))?;
             }
         }
     }
-    if records.is_empty() { return Ok(UsagePersistOutcome { inserted: 0, deleted: enforce_usage_database_limit(conn)? }); }
-    let res = (|| -> Result<usize, String> {
-        let tx = conn.transaction().map_err(db_err("Failed to begin SQLite inbox processing transaction"))?;
+    // A storage failure rolls back the batch and leaves it eligible for recovery.
+    let inserted = if records.is_empty() { 0 } else {
         let ins = insert_usage_records_in_transaction(&tx, &records)?;
         let at = Local::now().to_rfc3339();
         let mut upd = tx.prepare_cached("UPDATE usage_inbox SET status = 'processed', attempt_count = attempt_count + 1, last_error = '', usage_event_key = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3").map_err(db_err("Failed to mark SQLite usage records inbox as processed"))?;
         for (row, rec) in valid.iter().zip(records.iter()) { upd.execute(params![rec.id, at, row.id]).map_err(db_err("Failed to mark SQLite usage records inbox as processed"))?; }
         drop(upd);
-        tx.commit().map_err(db_err("Failed to commit SQLite inbox processing transaction"))?;
-        Ok(ins)
-    })();
-    match res {
-        Ok(inserted) => {
-            if conn.query_row("SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1", params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0)).optional().ok().flatten().is_some_and(|id| id >= 0) {
-                let _ = sync_usage_rollups(conn);
-            }
-            Ok(UsagePersistOutcome { inserted, deleted: enforce_usage_database_limit(conn)? })
-        }
-        Err(err) => {
-            let (now, bounded) = (Local::now().to_rfc3339(), bounded_usage_inbox_error(&err));
-            let mut stmt = conn.prepare_cached("UPDATE usage_inbox SET status = ?1, attempt_count = ?2, last_error = ?3, processed_at = CASE WHEN ?1 = 'discarded' THEN ?4 ELSE NULL END, updated_at = ?4 WHERE id = ?5").map_err(db_err("Error marking SQLite usage records inbox processing failure"))?;
-            for row in &valid {
-                let next = row.attempt_count.saturating_add(1);
-                stmt.execute(params![if next >= USAGE_INBOX_MAX_ATTEMPTS { "discarded" } else { "process_failed" }, next, bounded, now, row.id]).map_err(db_err("Error marking SQLite usage records inbox processing failure"))?;
-            }
-            Err(err)
-        }
+        ins
+    };
+    tx.commit().map_err(db_err("Failed to commit SQLite inbox processing transaction"))?;
+    if conn.query_row("SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1", params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0)).optional().ok().flatten().is_some_and(|id| id >= 0) {
+        let _ = sync_usage_rollups(conn);
     }
+    Ok(UsagePersistOutcome { inserted, deleted: enforce_usage_database_limit(conn)? })
 }
 
 fn bounded_usage_inbox_error(error: &str) -> String { error.chars().take(1_000).collect() }

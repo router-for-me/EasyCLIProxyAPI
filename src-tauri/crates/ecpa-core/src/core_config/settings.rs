@@ -879,6 +879,13 @@ pub fn newer_core_api_keys_at(gui_path: &Path, core_path: &Path) -> Result<Optio
     Ok(settings.api_keys_configured.then_some(settings.api_keys))
 }
 
+pub fn existing_usage_retention(core_path: &Path, previous: &GuiConfigFile) -> u32 {
+    read_core_config_meta_at(core_path).ok()
+        .filter(|meta| meta.usage_retention_configured)
+        .and_then(|meta| meta.settings.as_ref().ok().map(|s| s.redis_usage_queue_retention_seconds))
+        .unwrap_or(previous.redis_usage_queue_retention_seconds)
+}
+
 pub fn sync_newer_gui_config_to_core_at(
     base_dir: &Path,
     core_config_path: &Path,
@@ -895,6 +902,9 @@ pub fn sync_newer_gui_config_to_core_at(
         return Ok(());
     };
     let previous = gui_config_state.snapshot()?;
+    if presence.redis_usage_queue_retention_seconds.is_none() {
+        config.redis_usage_queue_retention_seconds = existing_usage_retention(core_config_path, &previous);
+    }
     let reconciled = reconcile_gui_host_and_allow_lan(&mut config, presence.host.is_some(), presence.allow_lan.is_some(), Some(&previous.host));
     config.proxy_url = if !config.proxy_override && config.proxy_url == previous.proxy_url {
         previous.proxy_url.clone()
@@ -957,10 +967,16 @@ pub fn load_or_create_gui_config_with_bootstrap_at(
     let saved_secret = presence.management_secret_key.as_deref();
     let core_config_path = install_dir.join(CORE_CONFIG_FILE);
     let core_is_newer = file_modified_time(&core_config_path).zip(file_modified_time(&config_path)).is_some_and(|(c, g)| c > g);
-    let existing_core = read_core_config_settings_at(&core_config_path).ok();
+    let existing_meta = read_core_config_meta_at(&core_config_path).ok();
+    let existing_core = existing_meta.as_ref().and_then(|meta| meta.settings.clone().ok());
     if core_is_newer && !parse_failed {
         if let Some(core) = existing_core.as_ref() {
             apply_core_settings_to_gui_config(&mut config, core);
+            if existing_meta.as_ref().is_some_and(|meta| !meta.usage_retention_configured) {
+                if let Some(saved) = presence.redis_usage_queue_retention_seconds {
+                    config.redis_usage_queue_retention_seconds = saved;
+                }
+            }
             apply_external_core_proxy_override(&mut config, core)?;
             changed = true;
         }

@@ -351,6 +351,11 @@ pub(crate) async fn save_cpa_config_document(
 ) -> Result<SaveResult, DocumentError> {
     let mut selection = state.selection.lock().await;
     check_revision(&selection, revision).map_err(|_| DocumentError::TargetChanged)?;
+    let yaml = if selection.is_local() {
+        let gui = app.state::<GuiConfigState>().snapshot().map_err(|_| DocumentError::Unavailable)?;
+        crate::core_config::restore_usage_retention(&yaml, gui.redis_usage_queue_retention_seconds)
+            .map_err(|_| DocumentError::Rejected)?.unwrap_or(yaml)
+    } else { yaml };
     if is_local_file_etag(&etag) {
         return save_local_yaml_fallback(&app, &mut selection, revision, &etag, yaml, &remarks).await;
     }

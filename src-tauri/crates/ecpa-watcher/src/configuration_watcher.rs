@@ -1,6 +1,6 @@
 use ecpa_core::{
     consume_software_write, reload_core_config_at, core_install_dir, emit_core_status,
-    gui_config_path, normalized_config_path, parse_gui_config_host_presence, path_to_string,
+    gui_config_path, normalized_config_path, parse_gui_config_presence, path_to_string,
     reconcile_gui_host_and_allow_lan, strip_utf8_bom, sync_gui_config_to_core_config_at,
     validate_gui_config, write_gui_config_to_path, AgentConfigStatusCache,
     ConfigFilesChangedPayload, CoreProcessState, GuiConfigFile,
@@ -86,7 +86,13 @@ fn reload_gui_config(path: &Path, prev: Option<&GuiConfigFile>) -> Result<(GuiCo
     let content = strip_utf8_bom(&raw);
     let mut config = toml::from_str::<GuiConfigFile>(content)
         .map_err(|e| format!("Failed to parse GUI configuration: {e}"))?;
-    let (has_host, has_allow_lan) = parse_gui_config_host_presence(content)?;
+    let (has_host, has_allow_lan, has_retention) = parse_gui_config_presence(content)?;
+    if !has_retention {
+        if let Some(previous) = prev {
+            config.redis_usage_queue_retention_seconds = ecpa_core::existing_usage_retention(
+                &core_install_dir()?.join(CORE_CONFIG_FILE), previous);
+        }
+    }
     let reconciled = reconcile_gui_host_and_allow_lan(
         &mut config,
         has_host,

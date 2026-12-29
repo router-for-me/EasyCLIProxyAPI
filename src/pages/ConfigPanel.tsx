@@ -62,7 +62,7 @@ type NetDraftState = { port: string; host: string; sessionAffinity: boolean; ses
 type ReverseProxyFieldError = Partial<Record<'listenHost' | 'listenPort' | 'targetPort' | 'certPath' | 'keyPath', string>>;
 
 const DEFAULT_NET_DRAFT: NetDraftState = { port: '8317', host: '127.0.0.1', sessionAffinity: false, sessionTtl: '', disableCooling: true, requestRetry: '3', maxRetryCredentials: '0', maxRetryInterval: '30', streamingBootstrapRetries: '0' };
-const DEFAULT_LOG_DRAFT: LoggingDraftState = { debug: false, commercialMode: false, loggingToFile: false, logsMaxTotalSize: '0', errorLogsMaxFiles: '10', usageStatistics: true, redisUsageRetention: '60' };
+const DEFAULT_LOG_DRAFT: LoggingDraftState = { debug: false, commercialMode: false, loggingToFile: false, logsMaxTotalSize: '0', errorLogsMaxFiles: '10', usageStatistics: true, redisUsageRetention: '3600' };
 const DEFAULT_REVERSE_PROXY_DRAFT: ReverseProxyConfig = { enabled: false, listenHost: '0.0.0.0', listenPort: 443, targetPort: 8317, certPath: '', keyPath: '' };
 const ROUTING_OPTIONS = [
   { value: 'round-robin', labelKey: 'config.routing.roundRobin' },
