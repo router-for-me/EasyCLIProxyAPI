@@ -94,8 +94,8 @@ impl UsageSubscription {
     pub(super) async fn next_message(&mut self) -> Result<String, String> {
         loop {
             let frame = self.receive_frame(false).await?;
-            if let Some(payload) = subscription_payload(&frame) { return Ok(payload); }
             if let RespValue::Error(e) = frame { return Err(format!("CPA usage subscription returned an error: {e}")); }
+            if let Some(payload) = subscription_payload(frame) { return Ok(payload); }
         }
     }
 
@@ -118,7 +118,7 @@ impl UsageSubscription {
         let mut messages = Vec::new();
         while let Ok(Some(frame)) = self.parser.step(&mut self.read_buf) {
             self.parser = StreamParser::new(SUBSCRIPTION_LIMITS);
-            if let Some(payload) = subscription_payload(&frame) { messages.push(payload); }
+            if let Some(payload) = subscription_payload(frame) { messages.push(payload); }
         }
         messages
     }
@@ -134,8 +134,8 @@ impl UsageSubscription {
                 let Ok(frame) = self.receive_frame(false).await else { break };
                 if matches!(&frame, RespValue::Array(Some(v)) if v.len() >= 2
                     && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("unsubscribe"))
-                    && v[1].text().as_deref() == Some(USAGE_CHANNEL)) { return true; }
-                if let Some(raw) = subscription_payload(&frame) {
+                    && v[1].text() == Some(USAGE_CHANNEL)) { return true; }
+                if let Some(raw) = subscription_payload(frame) {
                     bytes += raw.len();
                     messages.push(raw);
                 }
@@ -224,8 +224,12 @@ impl RespValue {
     fn kind(&self) -> &'static str {
         match self { Self::Simple(_) => "simple string", Self::Error(_) => "error", Self::Integer(_) => "integer", Self::Bulk(_) => "bulk string", Self::Array(_) => "array" }
     }
-    fn text(&self) -> Option<String> {
-        match self { Self::Simple(v) | Self::Error(v) => Some(v.clone()), Self::Bulk(Some(v)) => std::str::from_utf8(v).ok().map(str::to_string), Self::Integer(v) => Some(v.to_string()), _ => None }
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Simple(v) | Self::Error(v) => Some(v),
+            Self::Bulk(Some(v)) => std::str::from_utf8(v).ok(),
+            _ => None,
+        }
     }
     fn into_text(self) -> Option<String> {
         match self { Self::Simple(v) | Self::Error(v) => Some(v), Self::Bulk(Some(v)) => String::from_utf8(v).ok(), Self::Integer(v) => Some(v.to_string()), _ => None }
@@ -361,13 +365,13 @@ fn parse_resp_length(value: &[u8]) -> Result<i64, String> {
 
 fn is_subscription_ack(value: &RespValue) -> bool {
     matches!(value, RespValue::Array(Some(v)) if v.len() >= 2
-        && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("subscribe")) && v[1].text().as_deref() == Some(USAGE_CHANNEL))
+        && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("subscribe")) && v[1].text() == Some(USAGE_CHANNEL))
 }
 
-fn subscription_payload(value: &RespValue) -> Option<String> {
+fn subscription_payload(value: RespValue) -> Option<String> {
     let RespValue::Array(Some(v)) = value else { return None; };
-    (v.len() >= 3 && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("message")) && v[1].text().as_deref() == Some(USAGE_CHANNEL))
-        .then(|| v[2].text())?
+    (v.len() >= 3 && v[0].text().is_some_and(|s| s.eq_ignore_ascii_case("message")) && v[1].text() == Some(USAGE_CHANNEL))
+        .then(|| v.into_iter().nth(2)?.into_text())?
 }
 
 #[cfg(test)]
@@ -401,7 +405,7 @@ mod tests {
         frame.resize(frame.len() + MAX_BULK_BYTES, b'a');
         frame.extend_from_slice(b"\r\n");
         let (value, _) = parse_slice(&frame, SUBSCRIPTION_LIMITS).unwrap().unwrap();
-        assert_eq!(subscription_payload(&value).unwrap().len(), MAX_BULK_BYTES);
+        assert_eq!(subscription_payload(value).unwrap().len(), MAX_BULK_BYTES);
         assert!(parse_slice(format!("${}\r\n", MAX_BULK_BYTES + 1).as_bytes(), SUBSCRIPTION_LIMITS).is_err());
     }
 
@@ -409,7 +413,7 @@ mod tests {
     fn parses_valid_rejects_oversized_and_streams_chunked_arrays() {
         let input = b"*3\r\n$7\r\nmessage\r\n$5\r\nusage\r\n$16\r\n{\"request_id\":1}\r\n";
         let (val, consumed) = parse_slice(input, SUBSCRIPTION_LIMITS).unwrap().unwrap();
-        assert_eq!((consumed, subscription_payload(&val).as_deref()), (input.len(), Some("{\"request_id\":1}")));
+        assert_eq!((consumed, subscription_payload(val).as_deref()), (input.len(), Some("{\"request_id\":1}")));
         assert!(parse_slice(b"*17\r\n", SUBSCRIPTION_LIMITS).unwrap_err().contains("RESP array exceeds the size limit"));
 
         let count = 2_000;

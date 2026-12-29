@@ -647,7 +647,7 @@ fn repairs_legacy_claude_input_and_removes_unknown_records() {
 fn masking_upstreams_keys_sources_and_notes() {
     assert_eq!((mask_api_key("123456").as_str(), mask_api_key("sk-1234567890").as_str()), ("12••••", "sk-1••••7890"));
     assert_eq!((api_key_category_label("Production".into(), "12••••".into()).as_str(), api_key_category_label(String::new(), "123456".into()).as_str()), ("Production", "12••••"));
-    assert_eq!(record_local_hour(&sample_record("id", "2026-07-17T20:30:00+08:00", "model")).len(), "2026-07-17-20".len());
+    assert_eq!(record_time_fields(&sample_record("id", "2026-07-17T20:30:00+08:00", "model")).1.len(), "2026-07-17-20".len());
 
     // Source display prefers remark, masks secret fallbacks, and masks conflicting record remarks
     let secret = "sk-1234567890abcdefghijklmnopqrstuvwxyz";
@@ -2177,4 +2177,83 @@ async fn flush_keeps_both_event_and_unsubscribe_write_errors() {
     };
     let ((), err) = tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(server, client) }).await.unwrap();
     assert!(err.contains("event failure") && err.contains("inbox failure"), "{err}");
+}
+
+#[tokio::test]
+async fn saved_batch_survives_skipped_event_insert_without_replaying_the_inbox() {
+    let db = TestUsageDb::temp("saved-batch-rollback");
+    let app = collector_test_app();
+    let token = CancellationToken::new();
+    let cfg = GuiConfigFile::default();
+    let mut collector = Collector::new(&app, &token, db.root());
+    db.conn().execute_batch("CREATE TRIGGER skip_event BEFORE INSERT ON usage_events
+        WHEN NEW.model = 'second' BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+    let raw = ["first", "second"].map(|model| json!({"request_id":"same", "model":model}).to_string());
+    assert!(collector.save("test", raw.to_vec(), &cfg).await.is_err());
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 0);
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox WHERE status='pending' AND attempt_count=0"), 2);
+    db.conn().execute_batch("DROP TRIGGER skip_event").unwrap();
+    assert_eq!(collector.flush(&cfg).await.unwrap().inserted, 2);
+    assert_eq!(collector.flush(&cfg).await.unwrap().inserted, 0);
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), 2);
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(DISTINCT model) FROM usage_events"), 2);
+}
+
+#[test]
+fn skipped_inbox_insert_rolls_back_the_whole_pop() {
+    let mut db = TestUsageDb::temp("skipped-inbox");
+    db.conn().execute_batch("CREATE TRIGGER skip_inbox BEFORE INSERT ON usage_inbox
+        WHEN NEW.raw_message LIKE '%second%' BEGIN SELECT RAISE(IGNORE); END;").unwrap();
+    let raw = ["first", "second"].map(|id| json!({"request_id":id}).to_string());
+    assert!(enqueue_usage_raw_messages(db.conn_mut(), "test", &raw).is_err());
+    assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_inbox"), 0);
+    db.conn().execute_batch("DROP TRIGGER skip_inbox").unwrap();
+    assert_eq!(enqueue_usage_raw_messages(db.conn_mut(), "test", &raw).unwrap(), 2);
+}
+
+#[test]
+fn inbox_merges_retry_and_pending_rows_in_order_across_batches() {
+    let mut db = TestUsageDb::temp("mixed-inbox");
+    let cfg = GuiConfigFile::default();
+    let raw: Vec<_> = (0..=USAGE_INBOX_PROCESS_LIMIT)
+        .map(|i| json!({"request_id":i.to_string(), "model":"test"}).to_string()).collect();
+    enqueue_usage_raw_messages(db.conn_mut(), "test", &raw).unwrap();
+    db.conn().execute_batch("UPDATE usage_inbox SET status='process_failed' WHERE id % 2 = 1").unwrap();
+    assert_eq!(process_usage_inbox(db.conn_mut(), &cfg).unwrap().inserted, USAGE_INBOX_PROCESS_LIMIT);
+    assert_eq!(process_usage_inbox(db.conn_mut(), &cfg).unwrap().inserted, 1);
+    let ids = query_vec(db.conn(), "SELECT request_id FROM usage_events ORDER BY id", [], "read events", |r| r.get::<_, String>(0)).unwrap();
+    assert!(ids.iter().enumerate().all(|(i, id)| *id == i.to_string()));
+}
+
+#[tokio::test]
+#[ignore = "Run explicitly with cargo test -p ecpa-usage measure_local_queue_drain -- --ignored --nocapture"]
+async fn measure_local_queue_drain() {
+    use tokio::io::AsyncWriteExt;
+    for _ in 0..5 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = GuiConfigFile { port: listener.local_addr().unwrap().port(), management_secret_key: "secret".into(), ..Default::default() };
+        let db = TestUsageDb::temp("queue-benchmark");
+        let app = collector_test_app();
+        let token = CancellationToken::new();
+        let mut collector = Collector::new(&app, &token, db.root());
+        let reply = queue_reply(4);
+        let server = async {
+            let _live = accept_usage_subscription(&listener).await;
+            let mut socket = accept_usage_pop(&listener).await;
+            for _ in 0..2500 {
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                read_pop_command(&mut socket).await;
+            }
+            socket.write_all(b"*0\r\n").await.unwrap();
+        };
+        let client = async {
+            collector.sub = Some(UsageSubscription::connect(cfg.port, "secret").await.unwrap());
+            let mut source = RedisUsageQueueSource::default();
+            while collector.backfill(&cfg, &mut source).await.unwrap() {}
+        };
+        let start = Instant::now();
+        tokio::join!(server, client);
+        eprintln!("drain {:?}", start.elapsed());
+        assert_eq!(db.scalar::<i64>("SELECT COUNT(*) FROM usage_events"), 10000);
+    }
 }

@@ -186,8 +186,6 @@ struct UsageCollectorInner {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UsageDatabaseLayout { Empty, LegacyV2, CurrentV3 }
-#[derive(Debug)]
-struct UsageInboxRow { id: i64, source: String, raw_message: String }
 #[derive(Clone, Copy, Default)]
 struct UsagePersistOutcome { inserted: usize, deleted: u64 }
 
@@ -1062,21 +1060,18 @@ impl<'a> Collector<'a> {
 
     // Switching targets cancels reads, not writes to the old target's inbox.
     async fn enqueue(&mut self, src: &str, raw: Vec<String>) -> Result<usize, String> {
+        match with_usage_database_at(self.root, |c| enqueue_usage_raw_messages(c, src, &raw)) {
+            Ok(n) => Ok(n),
+            Err(error) => self.retry_enqueue(src, raw, error).await,
+        }
+    }
+
+    async fn retry_enqueue(&mut self, src: &str, raw: Vec<String>, mut error: String) -> Result<usize, String> {
         let shutdown = self.app.state::<UsageCollectorState>().shutdown.clone();
         let mut pending = vec![(src, raw)];
         let mut delay = 1;
         let mut final_attempt = 0;
-        let mut admitted = 0;
-        while let Some((source, messages)) = pending.last_mut() {
-            let result = with_usage_database_at(self.root, |c| enqueue_usage_raw_messages(c, source, messages));
-            let error = match result {
-                Ok(n) => {
-                    if pending.len() == 1 { admitted = n; }
-                    pending.pop();
-                    continue;
-                }
-                Err(error) => error,
-            };
+        loop {
             set_collector_error(self.app, error.clone());
             let buffered = self.close_subscription().await;
             if !buffered.is_empty() { pending.push(("redis_subscribe:usage", buffered)); }
@@ -1093,12 +1088,22 @@ impl<'a> Collector<'a> {
                 wait_or_cancel(&shutdown, delay).await;
                 delay = (delay * 2).min(10);
             }
+            while let Some((source, messages)) = pending.last() {
+                match with_usage_database_at(self.root, |c| enqueue_usage_raw_messages(c, source, messages)) {
+                    Ok(n) if pending.len() == 1 => return Ok(n),
+                    Ok(_) => { pending.pop(); }
+                    Err(next) => { error = next; break; }
+                }
+            }
         }
-        Ok(admitted)
     }
 
     async fn flush(&mut self, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
         let result = with_usage_database_at(self.root, |c| process_usage_inbox(c, cfg));
+        self.finish_flush(result).await
+    }
+
+    async fn finish_flush(&mut self, result: Result<UsagePersistOutcome, String>) -> Result<UsagePersistOutcome, String> {
         if let Err(error) = &result {
             set_collector_error(self.app, error.clone());
             let buffered = self.close_subscription().await;
@@ -1114,8 +1119,18 @@ impl<'a> Collector<'a> {
     }
 
     async fn save(&mut self, src: &str, raw: Vec<String>, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
-        self.enqueue(src, raw).await?;
-        self.flush(cfg).await
+        // Reuse the connection, but keep the inbox commit independent of processing.
+        // Only an admission failure may replay the raw messages.
+        match with_usage_database_at(self.root, |c| {
+            enqueue_usage_raw_messages(c, src, &raw)?;
+            Ok(process_usage_inbox(c, cfg))
+        }) {
+            Ok(result) => self.finish_flush(result).await,
+            Err(error) => {
+                self.retry_enqueue(src, raw, error).await?;
+                self.flush(cfg).await
+            }
+        }
     }
 
     async fn collect_external_batch(&mut self, target: &crate::remote_cpa::Target, config: &GuiConfigFile) -> Result<(UsagePersistOutcome, u64), String> {
@@ -1130,14 +1145,14 @@ impl<'a> Collector<'a> {
 
     // Keep the destructive pull alive across live reads, disconnects and cancellation.
     // Only next_message may be interrupted: its parser belongs to the socket.
-    async fn next_pull(&mut self, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource, first: bool, polling: bool) -> Result<RawUsageQueueBatch, String> {
+    async fn next_pull(&mut self, config: &GuiConfigFile, snapshot: &mut Option<Arc<GuiConfigFile>>, rq: &mut RedisUsageQueueSource, first: bool, polling: bool) -> Result<RawUsageQueueBatch, String> {
         if self.sub.is_none() {
             return rq.read_batch(config, self.token, first).await;
         }
         // The socket must keep draining even while a live write waits for SQLite.
         // Always join the task before reusing the connection or leaving this worker.
         let mut source = std::mem::take(rq);
-        let cfg = config.clone();
+        let cfg = Arc::clone(snapshot.get_or_insert_with(|| Arc::new(config.clone())));
         let token = self.token.clone();
         let origin = crate::remote_cpa::AGENT_ORIGIN.try_with(Clone::clone).ok();
         let mut pull = tokio::spawn(async move {
@@ -1207,7 +1222,9 @@ impl<'a> Collector<'a> {
     // Each completed pop is durable before the next command. Process the inbox
     // and notify the UI once per group, including when a later command fails.
     async fn import_queue(&mut self, config: &GuiConfigFile, rq: &mut RedisUsageQueueSource, polling: bool) -> Result<(bool, usize), String> {
-        let mut batch = self.next_pull(config, rq, true, polling).await?;
+        // Share one snapshot across all reader tasks in this group.
+        let mut snapshot = None;
+        let mut batch = self.next_pull(config, &mut snapshot, rq, true, polling).await?;
         let deadline = Instant::now() + Duration::from_millis(50);
         let (mut count, mut bytes, mut admitted) = (0, 0, 0);
         let mut error = None;
@@ -1215,9 +1232,9 @@ impl<'a> Collector<'a> {
             count += batch.messages.len();
             bytes += batch.messages.iter().map(String::len).sum::<usize>();
             admitted += self.stage_queue_batch(&mut batch, polling).await?;
-            if !batch.full() || batch.source == HTTP_USAGE_QUEUE_SOURCE || count >= 128 || bytes >= 1024 * 1024
+            if !batch.full() || batch.source == HTTP_USAGE_QUEUE_SOURCE || count >= USAGE_INBOX_PROCESS_LIMIT || bytes >= 1024 * 1024
                 || Instant::now() >= deadline || self.token.is_cancelled() { break; }
-            match self.next_pull(config, rq, false, polling).await {
+            match self.next_pull(config, &mut snapshot, rq, false, polling).await {
                 Ok(next) => batch = next,
                 Err(e) => { error = Some(e); break; }
             }
@@ -1603,13 +1620,18 @@ fn enqueue_usage_queue_items(conn: &mut Connection, src: &str, items: Vec<Value>
     enqueue_usage_raw_messages(conn, src, &msgs)
 }
 fn enqueue_usage_raw_messages(conn: &mut Connection, src: &str, msgs: &[String]) -> Result<usize, String> {
-    let at = Local::now().to_rfc3339();
-    let msgs: Vec<_> = msgs.iter().filter(|m| !is_ignorable_usage_message(m)).collect();
+    let msgs: Vec<_> = msgs.iter().filter(|m| !is_ignorable_usage_message(m))
+        .map(|raw| (raw, hash_text(raw))).collect();
     if msgs.is_empty() { return Ok(0); }
+    let at = Local::now().to_rfc3339();
     let tx = conn.transaction().map_err(db_err("Failed to begin SQLite usage records inbox transaction"))?;
     let mut stmt = tx.prepare_cached("INSERT INTO usage_inbox (source, message_hash, raw_message, status, attempt_count, received_at, created_at, updated_at) VALUES (?1, ?2, ?3, 'pending', 0, ?4, ?4, ?4)").map_err(db_err("Failed to prepare SQLite usage records inbox write"))?;
     let mut ins = 0_usize;
-    for raw in msgs { ins = ins.saturating_add(stmt.execute(params![src, hash_text(raw), raw, at]).map_err(db_err("Failed to write SQLite usage records inbox"))?); }
+    for (raw, hash) in msgs {
+        let n = stmt.execute(params![src, hash, raw, at]).map_err(db_err("Failed to write SQLite usage records inbox"))?;
+        if n != 1 { return Err("SQLite skipped a usage inbox write".into()); }
+        ins += n;
+    }
     drop(stmt);
     tx.commit().map_err(db_err("Failed to commit SQLite usage records inbox"))?;
     Ok(ins)
@@ -1624,39 +1646,59 @@ fn is_ignorable_usage_message(raw: &str) -> bool {
 }
 
 fn process_usage_inbox(conn: &mut Connection, cfg: &GuiConfigFile) -> Result<UsagePersistOutcome, String> {
-    // Claim the rows under the same write lock as the event inserts. Other producers
-    // may also drain this inbox and distinct events can legitimately share a request ID.
-    if !conn.query_row("SELECT EXISTS(SELECT 1 FROM usage_inbox WHERE status IN ('pending', 'process_failed'))", [], |r| r.get::<_, bool>(0))
-        .map_err(db_err("Failed to check SQLite usage inbox"))? {
-        return Ok(UsagePersistOutcome::default());
-    }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(db_err("Failed to begin SQLite inbox processing transaction"))?;
-    let rows = query_vec(
-        &tx, "SELECT id, source, raw_message FROM usage_inbox WHERE status IN ('pending', 'process_failed') ORDER BY id ASC LIMIT ?1",
-        params![USAGE_INBOX_PROCESS_LIMIT as i64], "Failed to read SQLite usage records inbox",
-        |r| Ok(UsageInboxRow { id: r.get(0)?, source: r.get(1)?, raw_message: r.get(2)? }),
-    )?;
-    if rows.is_empty() { return Ok(UsagePersistOutcome::default()); }
-    let (mut valid, mut records) = (Vec::with_capacity(rows.len()), Vec::with_capacity(rows.len()));
-    for row in rows {
-        match serde_json::from_str::<Value>(&row.raw_message).map_err(|e| format!("Failed to parse inbox JSON: {e}")).and_then(|v| normalize_usage_record(v, cfg)) {
-            Ok(mut rec) => { rec.collector_source = row.source.clone(); valid.push(row); records.push(rec); }
-            Err(err) => {
-                tx.execute("UPDATE usage_inbox SET status = 'decode_failed', attempt_count = attempt_count + 1, last_error = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3",
-                    params![bounded_usage_inbox_error(&err), Local::now().to_rfc3339(), row.id]).map_err(db_err("Error marking SQLite usage records inbox decode failure"))?;
+    // Decode directly from SQLite's read buffer before taking the writer lock.
+    // Inbox rows are immutable except for their processing state.
+    let mut records = Vec::new();
+    let mut ids = Vec::new();
+    let mut failures = Vec::new();
+    {
+        // Merge two ordered index scans without sorting message bodies in a temporary table.
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, source, raw_message FROM usage_inbox WHERE status = 'pending'
+             UNION ALL
+             SELECT id, source, raw_message FROM usage_inbox WHERE status = 'process_failed'
+             ORDER BY id LIMIT ?1"
+        ).map_err(db_err("Failed to prepare SQLite usage inbox read"))?;
+        let read_error = "Failed to read SQLite usage records inbox";
+        let mut rows = stmt.query([USAGE_INBOX_PROCESS_LIMIT as i64]).map_err(db_err(read_error))?;
+        while let Some(row) = rows.next().map_err(db_err(read_error))? {
+            let id: i64 = row.get(0).map_err(db_err(read_error))?;
+            let raw = row.get_ref(2).map_err(db_err(read_error))?.as_str().map_err(|e| format!("{read_error}: {e}"))?;
+            match serde_json::from_str(raw).map_err(|e| format!("Failed to parse inbox JSON: {e}"))
+                .and_then(|value| normalize_usage_record(value, cfg)) {
+                Ok(mut record) => {
+                    record.collector_source = row.get(1).map_err(db_err(read_error))?;
+                    ids.push(id);
+                    records.push(record);
+                }
+                Err(error) => failures.push((id, bounded_usage_inbox_error(&error))),
             }
         }
     }
-    // A storage failure rolls back the batch and leaves it eligible for recovery.
-    let inserted = if records.is_empty() { 0 } else {
-        let ins = insert_usage_records_in_transaction(&tx, &records)?;
-        let at = Local::now().to_rfc3339();
-        let mut upd = tx.prepare_cached("UPDATE usage_inbox SET status = 'processed', attempt_count = attempt_count + 1, last_error = '', usage_event_key = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3").map_err(db_err("Failed to mark SQLite usage records inbox as processed"))?;
-        for (row, rec) in valid.iter().zip(records.iter()) { upd.execute(params![rec.id, at, row.id]).map_err(db_err("Failed to mark SQLite usage records inbox as processed"))?; }
-        drop(upd);
-        ins
-    };
+    if records.is_empty() && failures.is_empty() { return Ok(UsagePersistOutcome::default()); }
+
+    // A concurrent drain may have committed during decoding. Claim by inbox ID,
+    // never by request ID, and roll the claims back if any event insert fails.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_err("Failed to begin SQLite inbox processing transaction"))?;
+    let at = Local::now().to_rfc3339();
+    for (id, error) in failures {
+        tx.execute("UPDATE usage_inbox SET status = 'decode_failed', attempt_count = attempt_count + 1, last_error = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3 AND status IN ('pending', 'process_failed')",
+            params![error, at, id]).map_err(db_err("Error marking SQLite usage records inbox decode failure"))?;
+    }
+    if !records.is_empty() {
+        let mut upd = tx.prepare_cached("UPDATE usage_inbox SET status = 'processed', attempt_count = attempt_count + 1, last_error = '', usage_event_key = ?1, processed_at = ?2, updated_at = ?2 WHERE id = ?3 AND status IN ('pending', 'process_failed')").map_err(db_err("Failed to mark SQLite usage records inbox as processed"))?;
+        let mut claimed = 0;
+        for (i, id) in ids.into_iter().enumerate() {
+            if upd.execute(params![records[i].id, at, id]).map_err(db_err("Failed to mark SQLite usage records inbox as processed"))? == 1 {
+                if claimed != i { records.swap(claimed, i); }
+                claimed += 1;
+            }
+        }
+        records.truncate(claimed);
+    }
+    let inserted = insert_usage_records_in_transaction(&tx, &records)?;
+    if inserted != records.len() { return Err("SQLite skipped a usage event insert".into()); }
     tx.commit().map_err(db_err("Failed to commit SQLite inbox processing transaction"))?;
     if conn.query_row("SELECT last_usage_event_id FROM usage_aggregation_checkpoints WHERE name = ?1", params![ROLLUP_CHECKPOINT_NAME], |r| r.get::<_, i64>(0)).optional().ok().flatten().is_some_and(|id| id >= 0) {
         let _ = sync_usage_rollups(conn);
@@ -1692,8 +1734,9 @@ fn insert_usage_records_in_transaction(tx: &Transaction<'_>, records: &[UsageRec
     for r in records {
         let group = [r.api_group_key.as_str(), r.api_key_hash.as_str(), r.provider.as_str(), r.endpoint.as_str()].into_iter().find(|s| !s.trim().is_empty()).unwrap_or("unknown");
         let src = if r.collector_source.trim().is_empty() { "legacy_json" } else { r.collector_source.as_str() };
+        let (timestamp_ms, local_hour) = record_time_fields(r);
         inserted = inserted.saturating_add(stmt.execute(params![
-            r.id, r.timestamp, record_timestamp_millis(r), record_local_hour(r), to_sql_i64(r.latency_ms), r.ttft_ms.map(to_sql_i64),
+            r.id, r.timestamp, timestamp_ms, local_hour, to_sql_i64(r.latency_ms), r.ttft_ms.map(to_sql_i64),
             r.source, r.auth_index, r.failed, r.provider, r.model, r.alias, r.reasoning_effort, r.service_tier, r.response_service_tier,
             r.executor_type, r.endpoint, r.auth_type, r.api_key_hash, r.api_key_display, r.api_key_remark, r.request_id, group,
             (!r.alias.trim().is_empty()).then_some(r.alias.as_str()), r.client_ip, r.x_forwarded_for, r.user_agent, r.generate,
@@ -2152,10 +2195,12 @@ pub(crate) fn usage_root_dir() -> Result<PathBuf, String> { Ok(database_root(cor
 pub fn database_root(root: PathBuf, target: Option<&crate::remote_cpa::Target>) -> PathBuf { match target { Some(t) => root.join("instances").join(t.usage_id()), None => root } }
 pub fn usage_database_path() -> Result<PathBuf, String> { Ok(usage_root_dir()?.join(USAGE_DATABASE_FILE)) }
 
-fn record_local_hour(r: &UsageRecord) -> String {
-    DateTime::parse_from_rfc3339(&r.timestamp).ok().map(|t| t.with_timezone(&Local)).unwrap_or_else(Local::now).format("%Y-%m-%d-%H").to_string()
+fn record_time_fields(r: &UsageRecord) -> (i64, String) {
+    let parsed = DateTime::parse_from_rfc3339(&r.timestamp).ok();
+    let millis = parsed.map_or(0, |t| t.timestamp_millis());
+    let local = parsed.map(|t| t.with_timezone(&Local)).unwrap_or_else(Local::now);
+    (millis, local.format("%Y-%m-%d-%H").to_string())
 }
-fn record_timestamp_millis(r: &UsageRecord) -> i64 { parse_timestamp_millis(&r.timestamp).unwrap_or(0) }
 fn parse_timestamp_millis(v: &str) -> Option<i64> { DateTime::parse_from_rfc3339(v).ok().map(|t| t.timestamp_millis()) }
 fn to_sql_i64(v: u64) -> i64 { v.min(i64::MAX as u64) as i64 }
 fn from_sql_i64(v: i64) -> u64 { v.max(0) as u64 }
