@@ -14,11 +14,17 @@ retaining its session for the next explicit show. Window-activity synchronizatio
 cannot reshow an unowned plugin. The main UI reloads; its in-memory frontend state
 is not restored.
 
-Session, display, DPI, restore and focus notifications coalesce into a physical
-client-bounds refresh, not an unconditional replacement. `GetClientRect` avoids
-applying stale RDP logical scaling; WebView2 also receives a parent-position
-notification to refresh monitor information. Zero-sized/minimized clients defer
-recovery until restore. Healthy tray/focus cycles never mark the browser dead.
+The main WebView fills the physical client area on every resize and DPI change
+(#847). Both the initial and replacement views use explicit physical bounds.
+Reading `GetClientRect` avoids converting through two potentially different
+scale factors for the window and its child. Plugin views keep their own placement.
+
+The 250 ms recovery check runs separately from live resizing. It compares the
+actual host bounds with the current client rectangle. Ending a move or resize,
+changing displays or DPI, and switching sessions force a refresh even if the
+host already matches. WebView2 also receives a parent-position notification
+to refresh monitor information. Zero-sized/minimized clients defer recovery
+until restore. Healthy tray/focus cycles never mark the browser dead.
 
 Recovery attempts are at least five seconds apart, with at most three attempts in
 a rolling minute. There is no polling/retry loop: a subsequent restore/session
@@ -35,10 +41,8 @@ Old show completions, bounds and hide requests cannot affect a newer owner.
 Run from the repository root:
 
 ```sh
-cargo test --offline --manifest-path src-tauri/Cargo.toml --bin cpa-gui webview_recovery
-cargo test --offline --manifest-path src-tauri/Cargo.toml --bin cpa-gui plugin_webview
-cargo test --offline --manifest-path src-tauri/Cargo.toml --bin cpa-gui physical_window_size_uses_display_scale
-PATH="/usr/lib/llvm-18/bin:$PATH" cargo xwin check --offline --manifest-path src-tauri/Cargo.toml --bin cpa-gui --target x86_64-pc-windows-msvc
+cargo test --offline --manifest-path src-tauri/Cargo.toml -p ecpa-desktop --lib
+cargo xwin check --offline --manifest-path src-tauri/Cargo.toml -p ecpa-desktop --tests --target x86_64-pc-windows-msvc
 ```
 
 The last command needs the installed Windows Rust target, cached xwin SDK/CRT,
@@ -78,6 +82,12 @@ also written to stderr when a console/debug launch exposes it.
    identify the failed operation rather than restarting the app or core.
 5. Quit normally, including while recovery is queued or the window is hidden.
    Confirm no replacement after shutdown begins and no app/core respawn.
+6. At 125% scaling on a 2560 × 1440 virtual display, open Usage Stats → Usage
+   → Overview. Drag the right edge back and forth between approximately 1407
+   and 1449 physical pixels wide at a fixed height of 865 pixels. Return to
+   the starting width and release. Check the window controls, sidebar footer
+   and rightmost statistics card during and after the drag. Repeat after
+   minimizing and restoring, switching displays, and replacing the main view.
 
 Native RDP/COM execution is unavailable on the Linux verification host. Event
 delivery for the reported normal browser teardown, physical DPI transitions,

@@ -7,14 +7,15 @@ struct Decision {
     queued: bool,
     stopped: bool,
     bounds_dirty: bool,
-    last_size: Option<tauri::PhysicalSize<u32>>,
     plugin_exit_pid: Option<u32>,
     attempts: Vec<Duration>,
 }
 
 impl Decision {
-    fn queue(&mut self) -> bool {
-        if self.stopped || self.queued { return false; }
+    fn queue(&mut self, force_bounds: bool) -> bool {
+        if self.stopped { return false; }
+        self.bounds_dirty |= force_bounds;
+        if self.queued { return false; }
         self.queued = true;
         true
     }
@@ -38,14 +39,15 @@ impl Decision {
         true
     }
 
-    fn should_sync_bounds(&mut self, size: tauri::PhysicalSize<u32>, replaced: bool) -> bool {
-        if !replaced && !self.bounds_dirty && self.last_size == Some(size) {
-            return false;
-        }
-        self.last_size = Some(size);
-        self.bounds_dirty = false;
-        true
-    }
+    fn can_resize(&self) -> bool { !self.dead && !self.stopped }
+}
+
+fn main_bounds(size: tauri::PhysicalSize<u32>) -> tauri::Rect {
+    tauri::Rect { position: tauri::PhysicalPosition::new(0, 0).into(), size: size.into() }
+}
+
+fn bounds_match(actual: Option<tauri::Rect>, target: tauri::Rect) -> bool {
+    actual.is_some_and(|r| r.position == target.position && r.size == target.size)
 }
 
 fn client_size(width: i32, height: i32, minimized: bool) -> Option<tauri::PhysicalSize<u32>> {
@@ -80,7 +82,7 @@ mod native {
             WindowsAndMessaging::{
                 DestroyWindow, GetClientRect, GetParent, IsWindow, SetWindowPos, HWND_BOTTOM,
                 SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-                WM_NCDESTROY, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
+                WM_EXITSIZEMOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
             },
         },
     };
@@ -115,6 +117,9 @@ mod native {
 
     pub(crate) fn install(window: &tauri::WebviewWindow) -> io::Result<()> {
         let app = window.app_handle();
+        // Use one physical client rectangle for both axes, even while the parent
+        // and child report different scale factors during a display transition.
+        window.as_ref().set_auto_resize(false).map_err(io::Error::other)?;
         app.manage(State { inner: Mutex::new(Inner::default()), started: Instant::now() });
         let hwnd = window.hwnd().map_err(io::Error::other)?.0 as HWND;
         let data = Box::into_raw(Box::new(app.clone()));
@@ -128,7 +133,7 @@ mod native {
             }
         }
         observe(app);
-        request_bounds_refresh(app);
+        resize(&window.as_ref().window(), true);
         Ok(())
     }
 
@@ -143,7 +148,7 @@ mod native {
             } else if is_minimized_resize_message(msg, wp) {
                 crate::window_activity::sync(app);
                 return Some(0);
-            } else if matches!(msg, WM_WTSSESSION_CHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE) {
+            } else if matches!(msg, WM_EXITSIZEMOVE | WM_WTSSESSION_CHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE) {
                 request_bounds_refresh(app);
             }
             None
@@ -194,16 +199,42 @@ mod native {
         }) { diagnostic!("Main WebView observer dispatch failed: {error}"); }
     }
 
+    fn current_client_size(window: &tauri::Window) -> Result<Option<tauri::PhysicalSize<u32>>, Box<dyn std::error::Error>> {
+        let mut rect = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetClientRect(window.hwnd()?.0 as HWND, &mut rect) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(client_size(rect.right - rect.left, rect.bottom - rect.top, window.is_minimized()?))
+    }
+
+    fn resize_main_view(window: &tauri::Window) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(size) = current_client_size(window)? else { return Ok(()); };
+        let view = window.get_webview("main").ok_or("Main WebView unavailable")?;
+        view.set_bounds(main_bounds(size))?;
+        Ok(())
+    }
+
+    pub(crate) fn resize(window: &tauri::Window, force_refresh: bool) {
+        let app = window.app_handle();
+        let Some(state) = app.try_state::<State>() else { return; };
+        // A resize can arrive during controller replacement. Release the lock
+        // before any window or controller call.
+        let can_resize = state.lock().decision.can_resize();
+        if can_resize {
+            if let Err(error) = resize_main_view(window) {
+                diagnostic!("Main WebView resize failed: {error}");
+                return request_bounds_refresh(app);
+            }
+        }
+        request_inner(app, force_refresh);
+    }
+
     pub(crate) fn request(app: &tauri::AppHandle) { request_inner(app, false); }
-    pub(crate) fn request_bounds_refresh(app: &tauri::AppHandle) { request_inner(app, true); }
+    fn request_bounds_refresh(app: &tauri::AppHandle) { request_inner(app, true); }
 
     fn request_inner(app: &tauri::AppHandle, dirty: bool) {
         let Some(state) = app.try_state::<State>() else { return; };
-        {
-            let mut inner = state.lock();
-            if dirty { inner.decision.bounds_dirty = true; }
-            if !inner.decision.queue() { return; }
-        }
+        if !state.lock().decision.queue(dirty) { return; }
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -232,21 +263,14 @@ mod native {
                 state.lock().decision.plugin_exit_pid = None;
             }
             let window = app.get_window("main").ok_or("Main native window unavailable")?;
-            let mut rect = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if unsafe { GetClientRect(window.hwnd()?.0 as HWND, &mut rect) } == 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            let Some(size) = client_size(rect.right - rect.left, rect.bottom - rect.top, window.is_minimized()?) else {
-                return Ok(());
-            };
-            let (replace, dead_rate_limited, sync_bounds, token, initial_host, generation) = {
+            let Some(size) = current_client_size(&window)? else { return Ok(()); };
+            let (replace, dead_rate_limited, token, initial_host, generation) = {
                 let mut inner = state.lock();
                 let replace = inner.decision.begin(state.started.elapsed());
                 let dead_rate_limited = !replace && inner.decision.dead;
-                let sync_bounds = replace || inner.decision.should_sync_bounds(size, false);
                 let token = if replace { inner.token.take() } else { None };
                 let initial_host = if replace { inner.initial_host } else { None };
-                (replace, dead_rate_limited, sync_bounds, token, initial_host, inner.decision.generation)
+                (replace, dead_rate_limited, token, initial_host, inner.decision.generation)
             };
             if replace {
                 if let Some(view) = app.get_webview("main") {
@@ -278,14 +302,12 @@ mod native {
                 let config = app.config().app.windows.iter().find(|c| c.label == "main")
                     .ok_or("Main WebView configuration unavailable")?;
                 let view = window.add_child(
-                    tauri::webview::WebviewBuilder::from_config(config).auto_resize().focused(false),
+                    tauri::webview::WebviewBuilder::from_config(config).focused(false),
                     tauri::PhysicalPosition::new(0, 0), size,
                 )?;
                 let stopped_now = {
                     let mut inner = state.lock();
                     inner.decision.dead = false;
-                    inner.decision.last_size = Some(size);
-                    inner.decision.bounds_dirty = false;
                     inner.decision.stopped
                 };
                 if stopped_now { return Ok(()); }
@@ -294,10 +316,18 @@ mod native {
                 diagnostic!("Main WebView replaced: generation={generation}, client={}x{}", size.width, size.height);
             } else if dead_rate_limited {
                 diagnostic!("Main WebView recovery rate-limited; retry via restore/session change after cooldown (maximum 3 attempts/minute)");
+                return Ok(());
             }
-            if !sync_bounds { return Ok(()); }
             if let Some(view) = app.get_webview("main") {
-                view.set_bounds(tauri::Rect { position: tauri::PhysicalPosition::new(0, 0).into(), size: size.into() })?;
+                // Creation can pump resize or minimize messages. Restore stacking
+                // even if sizing the new controller must wait for the next restore.
+                let current = if replace { current_client_size(&window)? } else { Some(size) };
+                if let Some(size) = current {
+                    let target = main_bounds(size);
+                    let dirty = std::mem::take(&mut state.lock().decision.bounds_dirty);
+                    if !replace && !dirty && bounds_match(view.bounds().ok(), target) { return Ok(()); }
+                    view.set_bounds(target)?;
+                }
                 view.with_webview(move |native| {
                     let result = (|| -> windows::core::Result<()> {
                         let controller = native.controller();
@@ -319,13 +349,14 @@ mod native {
             Ok(())
         })();
         if let Err(error) = result {
+            state.lock().decision.bounds_dirty = true;
             diagnostic!("Main WebView recovery/bounds refresh failed: {error}; restore window to retry (rate limited)");
         }
     }
 }
 
 #[cfg(windows)]
-pub(crate) use native::{install, request, request_bounds_refresh, stop};
+pub(crate) use native::{install, request, resize, stop};
 
 #[cfg(test)]
 mod tests {
@@ -345,13 +376,13 @@ mod tests {
     #[test]
     fn recovery_coalesces_requests_and_shutdown_blocks_queued_work() {
         let mut s = Decision::default();
-        assert!(s.queue() && !s.queue());
+        assert!(s.queue(false) && !s.queue(false));
         s.exited(0, 42);
         s.stopped = true;
         s.plugin_exit_pid = None;
         assert!(!s.exited(s.generation, 99) && s.plugin_exit_pid.is_none());
         s.queued = false;
-        assert!(!s.queue() && !s.begin(Duration::ZERO));
+        assert!(!s.queue(false) && !s.begin(Duration::ZERO));
     }
 
     #[test]
@@ -398,15 +429,45 @@ mod tests {
     }
 
     #[test]
-    fn healthy_unchanged_bounds_short_circuit_redundant_syncs() {
+    fn width_only_drag_keeps_physical_pixels_across_mixed_display_scales() {
+        for width in [1449, 1407, 1408, 1449] {
+            let size = client_size(width, 865, false).unwrap();
+            let rect = main_bounds(size);
+            assert_eq!(rect.position, tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)));
+            for scale in [1.0, 1.25, 1.5] {
+                assert_eq!(rect.size.to_physical::<u32>(scale), size);
+            }
+        }
+    }
+
+    #[test]
+    fn settled_resize_checks_the_actual_host_even_after_returning_to_the_original_size() {
+        let target = main_bounds(tauri::PhysicalSize::new(1407, 865));
+        assert!(bounds_match(Some(target), target));
+        assert!(!bounds_match(Some(main_bounds(tauri::PhysicalSize::new(1449, 865))), target));
+        assert!(!bounds_match(Some(main_bounds(tauri::PhysicalSize::new(1759, 1081))), target));
+        let offset = tauri::Rect { position: tauri::PhysicalPosition::new(1, 0).into(), ..target };
+        assert!(!bounds_match(Some(offset), target));
+        assert!(!bounds_match(None, target));
+    }
+
+    #[test]
+    fn drag_end_forces_a_sync_even_when_a_resize_check_is_already_pending() {
         let mut s = Decision::default();
-        let sz = tauri::PhysicalSize::new(1280, 800);
-        assert!(s.should_sync_bounds(sz, false));
-        assert!(!s.should_sync_bounds(sz, false));
-        s.bounds_dirty = true;
-        assert!(s.should_sync_bounds(sz, false));
-        assert!(!s.should_sync_bounds(sz, false));
-        assert!(s.should_sync_bounds(tauri::PhysicalSize::new(1440, 900), false));
-        assert!(s.should_sync_bounds(tauri::PhysicalSize::new(1440, 900), true));
+        assert!(s.queue(false) && !s.bounds_dirty);
+        assert!(!s.queue(true) && s.bounds_dirty);
+        assert!(!s.queue(false) && s.bounds_dirty);
+    }
+
+    #[test]
+    fn live_resize_runs_while_a_refresh_is_queued_but_skips_dead_or_stopped_views() {
+        let mut s = Decision::default();
+        assert!(s.queue(false) && s.can_resize());
+        assert!(s.exited(0, 42) && !s.can_resize());
+        assert!(s.begin(Duration::ZERO) && !s.can_resize());
+        s.dead = false;
+        assert!(s.can_resize());
+        s.stopped = true;
+        assert!(!s.can_resize());
     }
 }

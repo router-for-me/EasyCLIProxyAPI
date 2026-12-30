@@ -268,8 +268,9 @@ pub fn run(
             if window.label() != "main" { return; }
             #[cfg(windows)]
             match event {
-                tauri::WindowEvent::ScaleFactorChanged { .. } => webview_recovery::request_bounds_refresh(window.app_handle()),
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true) => webview_recovery::request(window.app_handle()),
+                tauri::WindowEvent::Resized(_) => webview_recovery::resize(window, false),
+                tauri::WindowEvent::ScaleFactorChanged { .. } => webview_recovery::resize(window, true),
+                tauri::WindowEvent::Focused(true) => webview_recovery::request(window.app_handle()),
                 _ => {}
             }
             if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
