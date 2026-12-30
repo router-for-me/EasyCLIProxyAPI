@@ -132,6 +132,8 @@ cd EasyCLIProxyAPI-web-v*-Linux-amd64
 
 也可通过 Docker Compose（`deploy/`）一键部署。完整部署方式、systemd、Nginx/Caddy 反向代理及参数说明请查看 [无头 WebUI 部署指南](docs/headless-webui.md)。
 
+使用 systemd 时可直接下载 [服务模板](deploy/ecpa-web.service)。若能看到新版却没有「立即升级」，请按 [WebUI 更新权限排查](docs/headless-webui.md#webui-update-permissions) 检查安装目录权限和 `ReadWritePaths`。
+
 ---
 
 ## 支持的平台与发行包

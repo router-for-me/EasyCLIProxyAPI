@@ -159,6 +159,52 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await previewPanel.screenshot({ path: path.join(output, 'dense-panel-zh.png') });
     await preview.screenshot({ path: path.join(output, 'dense-version-page-zh.png') });
     layoutMeasurements.push({ width: 1920, locale: 'zh-CN', panelHeight: (await previewPanel.boundingBox()).height });
+    await preview.evaluate(async () => {
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, ...args) => {
+        const result = await invoke(command, ...args);
+        if (command === 'get_runtime_capabilities') return { ...result, mode: 'webui', canOpenLocalBrowser: false };
+        if (command !== 'check_app_update') return result;
+        const versions = { ...result, currentVersion: '0.3.162', latestVersion: '0.3.164' };
+        if (!window.testDirectoryIssue) return versions;
+        return { ...versions, autoUpdateSupported: false, directoryIssue: window.testDirectoryIssue, unsupportedReason: 'Raw write failure' };
+      };
+      const { loadRuntimeCapabilities } = await import('/src/services/rpc.ts');
+      // Enable the mock IPC transport while loading the server capabilities.
+      const previous = window.isTauri;
+      window.isTauri = true;
+      try { await loadRuntimeCapabilities(); } finally { window.isTauri = previous; }
+    });
+    const card = preview.locator('.app-module-card');
+    await card.getByRole('heading', { name: 'WebUI 服务端' }).waitFor();
+    const check = card.getByRole('button', { name: '检查更新', exact: true });
+    const install = card.getByRole('button', { name: '立即升级', exact: true });
+    const notice = card.locator('.app-update-permission');
+    await install.waitFor();
+    await preview.evaluate(() => { window.testDirectoryIssue = { kind: 'readOnly', path: '/opt/ecpa', platform: 'linux' }; });
+    await check.click();
+    await notice.getByText(/目录 \/opt\/ecpa 为只读/).waitFor();
+    assert.match(await notice.innerText(), /systemd.*ReadWritePaths/);
+    assert.match(await notice.getByRole('link').getAttribute('href'), /headless-webui\.md#webui-update-permissions$/);
+    assert.equal(await install.count(), 0);
+    assert.match(await previewPanel.innerText(), /仍可单独设置内核更新/);
+    assert.doesNotMatch(await previewPanel.innerText(), /Raw write failure/);
+    await card.screenshot({ path: path.join(output, 'webui-readonly-zh.png') });
+    await preview.setViewportSize({ width: 390, height: 900 });
+    await preview.evaluate(() => { window.testDirectoryIssue = { kind: 'permissionDenied', path: '/opt/ecpa/cpa-core', platform: 'linux' }; });
+    await check.click();
+    await notice.getByText(/没有 \/opt\/ecpa\/cpa-core 的写入权限/).waitFor();
+    assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await card.screenshot({ path: path.join(output, 'webui-permission-zh-mobile.png') });
+    await preview.evaluate(() => { window.testDirectoryIssue = { kind: 'permissionDenied', path: '/Applications/ECPA', platform: 'macos' }; });
+    await check.click();
+    await notice.getByText(/Applications/).waitFor();
+    assert.doesNotMatch(await notice.innerText(), /systemd/);
+    assert.equal(await notice.getByRole('link').count(), 0);
+    await preview.evaluate(() => { window.testDirectoryIssue = null; });
+    await check.click();
+    await install.waitFor();
+    assert.equal(await notice.count(), 0, 'a successful recheck clears the permission warning');
     await fs.writeFile(path.join(output, 'compact-layout-measurements.json'), JSON.stringify(layoutMeasurements, null, 2));
     console.log(`PASS: automatic update defaults, validation, next-startup-only settings, independent targets, retry, downloaded status, draft preservation, commit lock and responsive settings; port=${port}; no real kernel or external requests.`);
   } finally { await browser?.close(); await server.close(); }

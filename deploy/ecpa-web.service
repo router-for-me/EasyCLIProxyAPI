@@ -20,6 +20,8 @@ TimeoutStopSec=30
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+# ReadWritePaths does not grant filesystem permissions. User=ecpa also needs
+# write access to /opt/ecpa and /opt/ecpa/cpa-core for in-panel updates.
 ReadWritePaths=/opt/ecpa /var/lib/ecpa
 
 [Install]

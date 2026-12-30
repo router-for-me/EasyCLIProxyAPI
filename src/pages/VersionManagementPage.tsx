@@ -32,6 +32,8 @@ export type MessageType = 'info' | 'success' | 'error';
 export const APP_RELEASE_URL = 'https://github.com/router-for-me/EasyCLIProxyAPI/releases/latest';
 export const DEFAULT_VERSION_DOWNLOAD_SOURCE = 'github';
 
+const UPDATE_PERMISSIONS_GUIDE = 'https://github.com/router-for-me/EasyCLIProxyAPI/blob/main/docs/headless-webui.md#webui-update-permissions';
+
 const SOURCE_KEYS: Record<string, MessageKey> = {
   github: 'kernel.versions.source.github', gitcode: 'kernel.versions.source.gitcode',
   'gh-proxy': 'kernel.versions.source.ghProxy', 'gh-fast': 'kernel.versions.source.ghFast',
@@ -196,7 +198,13 @@ export function VersionManagementPage() {
   const showInstallNow = !external && Boolean(appUpdate?.updateAvailable && appUpdate.autoUpdateSupported);
   const appReleaseLabel = t('appUpdate.openRelease');
   const rawUnsupported = appUpdate?.unsupportedReason?.trim() || '';
-  const appUnsupportedReason = rawUnsupported ? (UNSUPPORTED_KEYS[rawUnsupported] ? t(UNSUPPORTED_KEYS[rawUnsupported]) : rawUnsupported) : null;
+  const directoryIssue = isWebUiMode && !external && appUpdate && !appUpdate.autoUpdateSupported ? appUpdate.directoryIssue : undefined;
+  const appUnsupportedReason = directoryIssue
+    ? t(directoryIssue.kind === 'readOnly' ? 'appUpdate.directory.readOnly' : 'appUpdate.directory.permissionDenied', { path: directoryIssue.path })
+    : rawUnsupported ? (UNSUPPORTED_KEYS[rawUnsupported] ? t(UNSUPPORTED_KEYS[rawUnsupported]) : rawUnsupported) : null;
+  const appUnavailableHint = external ? t('remote.autoUpdateHost')
+    : directoryIssue ? t('appUpdate.directory.autoHint')
+    : appUpdate && !appUpdate.autoUpdateSupported ? (appUnsupportedReason ?? t('appUpdate.manualFallback')) : undefined;
   const appStatusLabel = appUpdateTask.running ? t(`appUpdate.phase.${appUpdateTask.phase}` as MessageKey) : checkingApp ? t('appUpdate.phase.checking') : appUpdateError ? t(appUpdateTask.phase === 'failed' || appUpdate ? 'appUpdate.phase.failed' : 'kernel.update.failed') : appHasUpdate ? t('appUpdate.available', { version: latestAppVersion }) : appUpdate ? t('appUpdate.upToDate') : null;
   const appStatusTone = appUpdateTask.running || checkingApp ? 'info' : appUpdateError ? 'error' : !appUpdate ? 'info' : appHasUpdate ? 'update' : 'success';
   const coreStatusTone = coreRunning || checkingLatest ? 'info' : latestError ? 'error' : coreHasUpdate ? 'update' : coreInstalled && latestVersion ? 'success' : 'neutral';
@@ -259,6 +267,16 @@ export function VersionManagementPage() {
                 <div className="surface-section surface-muted version-metric-tile"><dt className="version-metric-label">{t('appUpdate.current')}</dt><dd className="version-metric-value">{currentAppVersion}</dd></div>
                 <div className={`surface-section surface-muted version-metric-tile ${appHasUpdate ? 'has-update' : ''}`}><dt className="version-metric-label">{t('appUpdate.latest')}</dt><dd className="version-metric-value">{latestAppVersion || t(checkingApp ? 'appUpdate.checking' : appUpdateError ? 'kernel.update.failed' : 'common.detecting')}</dd></div>
               </dl>
+              {directoryIssue ? (
+                <Notice tone="warn" className="app-update-permission" title={appUnsupportedReason}>
+                  <span>{t(directoryIssue.platform === 'linux' ? 'appUpdate.directory.linuxHint' : 'appUpdate.directory.hint')}</span>
+                  {directoryIssue.platform === 'linux' ? (
+                    <a href={UPDATE_PERMISSIONS_GUIDE} target="_blank" rel="noopener noreferrer">
+                      {t('appUpdate.directory.guide')} <ExternalLink size={13} aria-hidden="true" />
+                    </a>
+                  ) : null}
+                </Notice>
+              ) : null}
               {appUpdateError ? (
                 <div className="app-version-info-section">
                   <MessageNotice message={appUpdateError} />
@@ -322,7 +340,7 @@ export function VersionManagementPage() {
             </div>
           </article>
         </div>
-        <AutoUpdatePanel hostOnly={external} appUnavailableHint={external ? t('remote.autoUpdateHost') : appUpdate && !appUpdate.autoUpdateSupported ? (appUnsupportedReason ?? t('appUpdate.manualFallback')) : undefined} />
+        <AutoUpdatePanel hostOnly={external} appUnavailableHint={appUnavailableHint} />
         <AppReleaseNotes key={appUpdate?.latestVersion ?? 'pending'} info={appUpdate} checking={checkingApp} failed={Boolean(appUpdateError)} onOpenUrl={openAppRelease} />
       </section>
 

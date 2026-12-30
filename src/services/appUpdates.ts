@@ -15,6 +15,11 @@ export type AppUpdateInfo = {
   downloadFileName: string | null;
   downloadSizeBytes: number | null;
   unsupportedReason: string | null;
+  directoryIssue?: {
+    kind: 'readOnly' | 'permissionDenied';
+    path: string;
+    platform: string;
+  };
 };
 
 export type AppUpdateTask = {

@@ -132,6 +132,8 @@ cd EasyCLIProxyAPI-web-v*-Linux-amd64
 
 Docker Compose（`deploy/`）でのデプロイにも対応しています。systemd、Docker、Nginx / Caddy の設定手順は [ヘッドレス WebUI デプロイガイド（zh-CN）](docs/headless-webui.md) をご覧ください。
 
+systemd では [サービスのテンプレート](deploy/ecpa-web.service) を使用できます。新しいバージョンがあるのに「今すぐ更新」が表示されない場合は、[WebUI 更新のトラブルシューティング（中国語）](docs/headless-webui.md#webui-update-permissions) でディレクトリの権限と `ReadWritePaths` を確認してください。
+
 ---
 
 ## 対応プラットフォーム

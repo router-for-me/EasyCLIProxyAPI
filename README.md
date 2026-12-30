@@ -132,6 +132,8 @@ cd EasyCLIProxyAPI-web-v*-Linux-amd64
 
 Or deploy via Docker Compose (`deploy/`). See the [Headless WebUI Deployment Guide](docs/headless-webui.md) for systemd, Docker, Nginx/Caddy, and startup options.
 
+For systemd, start with the [service template](deploy/ecpa-web.service). If a newer version appears without **Update Now**, check directory permissions and `ReadWritePaths` in the [WebUI update troubleshooting guide (Chinese)](docs/headless-webui.md#webui-update-permissions).
+
 ---
 
 ## Supported Platforms

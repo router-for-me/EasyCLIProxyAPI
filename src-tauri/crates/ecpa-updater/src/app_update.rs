@@ -311,6 +311,7 @@ fn apply_host_update_capabilities(app: &crate::runtime::AppHandle, info: &mut Ap
         info.preserve_core_supported = false;
         info.download_url = None;
         info.download_file_name = None;
+        info.directory_issue = None;
         info.unsupported_reason = Some(HEADLESS_SELF_UPDATE_DISABLED.to_string());
     }
 }
@@ -394,10 +395,15 @@ pub(crate) async fn resolve_app_update_for_variant(
     let download_size_bytes = asset.as_ref().map(|v| v.size_bytes);
     let allow_unmarked_desktop = variant == AppUpdateVariant::Desktop && is_test_env;
     let mut manifest_error = None;
+    let mut directory_issue = None;
     let portable_support = target.map(|(_, arch)| match validate_local_portable_app_manifest_for_variant(arch, variant) {
         Ok(ok) => ok || allow_unmarked_desktop,
         Err(_) if allow_unmarked_desktop => true,
-        Err(e) => { manifest_error = Some(e); false }
+        Err(e) => {
+            manifest_error = Some(e.message);
+            directory_issue = e.issue;
+            false
+        }
     });
     let auto_update_supported = portable_support == Some(true) && asset.is_some();
     let unsupported_reason = if auto_update_supported {
@@ -429,7 +435,7 @@ pub(crate) async fn resolve_app_update_for_variant(
             auto_update_supported,
             preserve_core_supported: cfg!(any(windows, target_os = "macos")),
             download_url, download_file_name, download_size_bytes,
-            unsupported_reason,
+            unsupported_reason, directory_issue,
         },
         pending,
     ))
@@ -667,7 +673,24 @@ pub(crate) fn is_test_or_prerelease_version(version: &str) -> bool {
         || semver::Version::parse(trimmed).is_ok_and(|v| !v.pre.is_empty())
 }
 
-pub(crate) fn validate_local_portable_app_manifest_for_variant(expected_arch: &str, variant: AppUpdateVariant) -> Result<bool, String> {
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct UpdateDirectoryIssue {
+    path: String,
+    kind: &'static str,
+    platform: &'static str,
+}
+
+#[derive(Debug)]
+struct UpdateCheckError {
+    message: String,
+    issue: Option<UpdateDirectoryIssue>,
+}
+
+impl From<String> for UpdateCheckError {
+    fn from(message: String) -> Self { Self { message, issue: None } }
+}
+
+fn validate_local_portable_app_manifest_for_variant(expected_arch: &str, variant: AppUpdateVariant) -> Result<bool, UpdateCheckError> {
     let path = local_portable_app_manifest_path()?;
     if !path.is_file() { return Ok(false); }
     let manifest: PortableAppManifest = serde_json::from_str(
@@ -909,7 +932,7 @@ pub(super) fn stage_portable_file_update(
         "Application update package version or architecture mismatch"
     );
     let app_dir = current_exe.parent().ok_or("Current executable path has no parent directory")?;
-    preflight_portable_update_directory(app_dir)?;
+    preflight_portable_update_directory(app_dir).map_err(|e| e.message)?;
     let core_archive = match package.core_archive_name {
         Some(name) => name,
         #[cfg(windows)]
@@ -1757,20 +1780,76 @@ pub(crate) fn stage_current_portable_core_payload(app_dir: &Path, staging_dir: &
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-fn probe_directory_writable(dir: &Path, dir_label: &str, cleanup_label: &str) -> Result<(), String> {
-    let probe = dir.join(format!(".easycliproxy-update-write-test-{}", std::process::id()));
-    fs::write(&probe, b"update-write-test").map_err(|e| format!("{dir_label} is not writable; automatic upgrade is unavailable: {e}"))?;
-    fs::remove_file(&probe).map_err(|e| format!("Failed to clean up {cleanup_label}: {e}"))
+fn directory_write_error(dir: &Path, label: &str, error: io::Error) -> UpdateCheckError {
+    let kind = match error.kind() {
+        io::ErrorKind::ReadOnlyFilesystem => Some("readOnly"),
+        io::ErrorKind::PermissionDenied => Some("permissionDenied"),
+        _ => None,
+    };
+    UpdateCheckError {
+        message: format!("{label} is not writable ({}): {error}", dir.display()),
+        issue: kind.map(|kind| UpdateDirectoryIssue {
+            path: path_to_string(dir), kind, platform: env::consts::OS,
+        }),
+    }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub(crate) fn preflight_portable_update_directory(app_dir: &Path) -> Result<(), String> {
+fn probe_directory_writable(dir: &Path, label: &str) -> Result<(), UpdateCheckError> {
+    static NEXT_PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe = dir.join(format!(".easycliproxy-update-write-test-{}-{seq}", std::process::id()));
+    let mut file = File::create_new(&probe).map_err(|e| directory_write_error(dir, label, e))?;
+    let result = file.write_all(b"update-write-test");
+    drop(file);
+    let cleanup = fs::remove_file(&probe);
+    result.and(cleanup).map_err(|e| directory_write_error(dir, label, e))
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn preflight_portable_update_directory(app_dir: &Path) -> Result<(), UpdateCheckError> {
     ensure!(
         app_dir.join(CORE_VERSION_FILE).is_file() && app_dir.join("cpa-core").is_dir(),
-        "The current portable directory is incomplete. Download the latest full package to upgrade"
+        "The current portable directory is incomplete. Download the latest full package to upgrade".to_string()
     );
-    probe_directory_writable(app_dir, "Application directory", "application update write test")?;
-    probe_directory_writable(&app_dir.join("cpa-core"), "Bundled kernel directory", "bundled kernel update write test")
+    probe_directory_writable(app_dir, "Application directory")?;
+    probe_directory_writable(&app_dir.join("cpa-core"), "Bundled kernel directory")
+}
+
+#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn update_permission_diagnostics_preserve_path_and_distinguish_other_io_errors() {
+        let dir = Path::new("/opt/ecpa/cpa-core");
+        for (kind, code) in [
+            (io::ErrorKind::ReadOnlyFilesystem, "readOnly"),
+            (io::ErrorKind::PermissionDenied, "permissionDenied"),
+        ] {
+            let err = directory_write_error(dir, "Bundled kernel directory", kind.into());
+            assert_eq!(serde_json::to_value(err.issue.unwrap()).unwrap(), serde_json::json!({
+                "kind": code, "path": dir, "platform": env::consts::OS,
+            }));
+            assert!(err.message.contains("/opt/ecpa/cpa-core"));
+        }
+        let full = directory_write_error(dir, "Bundled kernel directory", io::ErrorKind::StorageFull.into());
+        assert!(full.issue.is_none());
+    }
+
+    #[test]
+    fn portable_checks_leave_no_files_and_do_not_report_missing_packages_as_permissions() {
+        let dir = unique_test_temp_path("webui-permissions");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(preflight_portable_update_directory(&dir).unwrap_err().issue.is_none());
+        fs::write(dir.join(CORE_VERSION_FILE), "8.1.38").unwrap();
+        let core = dir.join("cpa-core");
+        fs::create_dir(&core).unwrap();
+        preflight_portable_update_directory(&dir).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&core).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -2213,7 +2292,7 @@ pub(crate) fn macos_application_bundle_from_executable(executable: &Path) -> Res
 pub(crate) fn preflight_macos_update_directory(current_app: &Path) -> Result<(), String> {
     ensure!(current_app.is_dir(), "Current macOS application bundle does not exist");
     let parent = current_app.parent().ok_or("macOS application bundle has no parent directory")?;
-    probe_directory_writable(parent, "macOS application directory", "application update write test")
+    probe_directory_writable(parent, "macOS application directory").map_err(|e| e.message)
 }
 
 #[cfg(target_os = "macos")]

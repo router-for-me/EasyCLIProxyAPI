@@ -213,6 +213,8 @@ pub struct AppUpdateInfo {
     download_file_name: Option<String>,
     download_size_bytes: Option<u64>,
     unsupported_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory_issue: Option<UpdateDirectoryIssue>,
 }
 
 #[derive(Clone, Serialize)]

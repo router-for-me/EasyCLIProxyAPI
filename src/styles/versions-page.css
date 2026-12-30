@@ -45,6 +45,10 @@
 .version-metric-tile.has-update .version-metric-value { color: var(--color-warning-text); }
 .app-version-info-section, .core-version-picker { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--color-border-subtle); justify-content: flex-start; }
 .app-version-info-section { gap: 8px; padding-top: 10px; }
+.app-update-permission { margin-top: 12px; }
+.app-update-permission .notice-body { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.app-update-permission a { justify-self: start; color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.app-update-permission a svg { vertical-align: middle; }
 .core-version-picker { gap: 8px; }
 .core-version-picker-label {
   color: var(--color-text-secondary); font-size: var(--font-size-meta); font-weight: var(--font-weight-medium);
