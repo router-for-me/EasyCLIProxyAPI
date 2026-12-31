@@ -93,6 +93,21 @@ fn builtin_oauth_retains_aliases_when_plugin_provider_is_not_requested() {
 }
 
 #[test]
+fn oauth_start_error_identifies_busy_local_codex_callback_port() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let error = format_management_error(500, r#"{"error":"failed to start callback server"}"#);
+    let detail = oauth_start_error(error.clone(), Some(port));
+    assert!(detail.contains(&format!("port {port} is already in use")), "{detail}");
+    assert!(detail.contains("try again"));
+    assert_eq!(oauth_start_error(error.clone(), None), error);
+    let other = format_management_error(500, r#"{"error":"failed to load credentials"}"#);
+    assert_eq!(oauth_start_error(other.clone(), Some(port)), other);
+    drop(listener);
+    assert_eq!(oauth_start_error(error.clone(), Some(port)), error);
+}
+
+#[test]
 fn management_errors_include_v8_validation_details() {
     for (status, body, expected) in [
         (400, r#"{"error":"invalid_config","message":"field name not found in type config.CodexKey"}"#, "Management API error (400): invalid_config: field name not found in type config.CodexKey"),

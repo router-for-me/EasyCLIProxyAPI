@@ -261,7 +261,12 @@ pub(crate) async fn start_oauth_login(
         if browser_pref == "none" { query.push(("auto_open", "false")); }
     }
     let builder = target_request(&remote, target_revision, &gui_config_state, Method::GET, "oauth/auth-url").await?.query(&query);
-    let payload = read_management_json::<OAuthStartApiResponse>(send_management(builder, "Failed to request OAuth login URL").await?).await?;
+    // A remote kernel listens on its own host. Plugin callbacks also choose their own ports.
+    let local_codex = !plugin_request && provider_key == "codex" && target_revision.is_none()
+        && crate::remote_cpa::AGENT_ORIGIN.try_with(|_| ()).is_err();
+    let response = send_management(builder, "Failed to request OAuth login URL").await?;
+    let payload = read_management_json::<OAuthStartApiResponse>(response).await
+        .map_err(|error| oauth_start_error(error, local_codex.then_some(1455)))?;
     let mut result = normalize_oauth_start_response(payload)?;
     if plugin_request && result.url.contains("/v0/resource/plugins/") {
         result.opened = true;
@@ -273,6 +278,18 @@ pub(crate) async fn start_oauth_login(
         }
     }
     Ok(result)
+}
+
+fn oauth_start_error(error: String, local_codex_port: Option<u16>) -> String {
+    let Some(port) = local_codex_port else { return error; };
+    // The kernel omits the bind error. Check only after this specific failure, so a
+    // successful login never competes with a preflight check for the same port.
+    if error == "Management API error (500): failed to start callback server"
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+    {
+        return format!("{error}. Codex OAuth callback port {port} is already in use. Free the port and try again.");
+    }
+    error
 }
 
 fn normalize_oauth_start_response(payload: OAuthStartApiResponse) -> Result<OAuthStartResult, String> {
