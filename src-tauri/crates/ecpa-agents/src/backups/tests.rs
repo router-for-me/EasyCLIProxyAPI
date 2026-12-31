@@ -750,3 +750,28 @@ fn nested_model_options_and_third_party_providers_survive_all_updates() {
         assert!(list_backups(client.id(), &home.0).unwrap().versions.is_empty());
     }
 }
+
+#[test]
+fn antigravity_backup_history_keeps_legacy_versions_bound_to_original_files() {
+    let home = Home::new();
+    let client = AgentClient::AntigravityCli;
+    let paths = home.paths(client.id());
+    let old = legacy_antigravity_paths(&paths);
+    save(&old[0], r#"{"model":"personal"}"#);
+    let legacy = make_version(client.id(), &old, &imgs(&old));
+    write_version(&old, &legacy).unwrap();
+    home.apply(client, "gpt-one").unwrap();
+    let session = create_backup(client.id(), &home.0).unwrap();
+    assert_eq!(test_backup_count(client, &home.0), 2);
+    let selected = paths_for_backup(client.id(), &home.0, &legacy.id).unwrap();
+    assert_eq!(preview(client.id(), &selected, &legacy.id).unwrap().0.files[0].path, path_to_string(&old[0]));
+    save(&old[0], r#"{"model":"updated"}"#);
+    test_restore_backup(client, &home.0, &legacy.id);
+    assert_eq!(parsed(&old[0]), json!({"model":"personal"}));
+    assert!(!paths[1].exists());
+    test_restore_backup(client, &home.0, &session.id);
+    assert_eq!(parsed(&paths[0])["model"], "CPA - gpt-one");
+    assert_eq!(parsed(&old[0]), json!({"model":"personal"}));
+    delete_backup(client.id(), &home.0, &legacy.id).unwrap();
+    assert_eq!(test_backup_count(client, &home.0), 1);
+}

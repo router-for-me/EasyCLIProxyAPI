@@ -25,7 +25,7 @@ fn integration_managed_paths<'a>(client: &str, paths: &'a [PathBuf]) -> &'a [Pat
     if client == "deepseek-harness" && paths.len() > 2 { &paths[..2] } else { paths }
 }
 
-fn integration_state_path(client: &str, paths: &[PathBuf]) -> Result<PathBuf, String> {
+pub(super) fn integration_state_path(client: &str, paths: &[PathBuf]) -> Result<PathBuf, String> {
     let managed = integration_managed_paths(client, paths);
     let identity = sha256_bytes(&serde_json::to_vec(managed).map_err(|_| "Failed to generate access configuration marker")?);
     Ok(agent_data_directory(managed)?.join("agents").join(client).join(identity).join(AGENT_INTEGRATION_STATE_FILE))
@@ -317,6 +317,9 @@ fn commit_config_transaction(
         };
         previous.push((state_path.clone(), state_before));
         target.push((state_path, state_after));
+    }
+    if client == "antigravity-cli" && matches!(source, "update" | "template" | "clear-integration" | "restore") {
+        migrate_antigravity_settings(paths, before, &mut previous, &mut target)?;
     }
     if source == "clear-integration" {
         let state_path = agent_state_path(paths)?;

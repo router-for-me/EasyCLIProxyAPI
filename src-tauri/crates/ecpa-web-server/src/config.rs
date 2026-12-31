@@ -193,6 +193,8 @@ pub fn is_loopback_host(host: &str) -> bool {
 pub fn usage_text() -> &'static str {
     concat!(
         "EasyCLIProxyAPI Headless WebUI (ecpa-web)\n\nUSAGE:\n  ecpa-web [OPTIONS]\n\nOPTIONS:\n",
+        "  --cpa-antigravity-cli          Launch Antigravity CLI with the configured CPA models instead of starting the server\n",
+        "    [--config-dir <PATH>]        Use an alternate Antigravity CLI configuration directory\n",
         "  --host <ADDR>                  Listen IP address (default: 127.0.0.1, env: ECPA_WEB_HOST)\n",
         "  --port <PORT>                  Listen TCP port (default: 9317, env: ECPA_WEB_PORT)\n",
         "  --data-dir <PATH>              Data directory for config/DB/credentials (env: ECPA_DATA_DIR)\n",

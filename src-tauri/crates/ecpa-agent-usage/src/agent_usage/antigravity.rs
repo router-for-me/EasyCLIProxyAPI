@@ -21,7 +21,7 @@ static COVERED_STEPS_CACHE: LazyLock<Mutex<HashMap<PathBuf, CoveredStepsCacheEnt
 
 pub(super) fn discover_files(home: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = [
-        ".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-ide",
+        ".gemini/antigravity", ".gemini/antigravity-cli", ".gemini/antigravity-cli-cpa", ".gemini/antigravity-ide",
         ".gemini/antigravity-acp", ".gemini/antigravity-backup",
     ].into_iter().map(|s| home.join(s)).collect();
     let t3_home = env_path("T3CODE_HOME").unwrap_or_else(|| home.join(".t3"));

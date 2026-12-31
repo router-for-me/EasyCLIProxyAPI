@@ -150,6 +150,56 @@ const path = require('node:path');
         await page.waitForFunction(() => window.fixtureCalls.some(call => call.cmd === 'update_agent_config'));
         assert.deepEqual((await calls('update_agent_config'))[0].args.client, client);
       }
+      await open(mode + 'client=antigravity-cli');
+      assert.ok(await page.getByText('默认模型', { exact: true }).first().isVisible());
+      const note = page.getByRole('complementary', { name: '如何在终端手动启动 agy？' });
+      await note.getByText(/在项目目录新开终端.*复制 CPA 命令.*粘贴并运行/).waitFor();
+      assert.ok(await note.isVisible());
+      const shell = note.getByRole('combobox', { name: '终端类型' });
+      await shell.selectOption('powershell');
+      const block = note.locator('pre code');
+      assert.ok(await block.isVisible());
+      const script = await block.innerText();
+      assert.deepEqual(script.split('\n'), [
+        "$env:GEMINI_API_KEY = 'test••••ials'",
+        "$env:GOOGLE_GEMINI_BASE_URL = 'http://127.0.0.1:9123'",
+        'agy --no-server --app_data_dir=antigravity-cli-cpa --settings "$HOME/.gemini/antigravity-cli/cpa-settings.json"',
+      ]);
+      assert.match(await note.innerText(), /\/model/);
+      assert.doesNotMatch(await note.innerText(), /test-credentials|--cpa-antigravity-cli|\$PROFILE|function agy|Start-Process|EasyCLIProxyAPI.exe|\bcd\s|Set-Location/);
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+        document.execCommand = command => {
+          if (command !== 'copy') return false;
+          window.terminalCopy = document.activeElement.value;
+          return true;
+        };
+      });
+      await note.getByRole('button', { name: '复制 CPA 命令' }).click();
+      await note.getByText('已复制').waitFor();
+      assert.equal(await page.evaluate(() => window.terminalCopy), script.replace('test••••ials', 'test-credentials'));
+      await shell.selectOption('unix');
+      const unix = await block.innerText();
+      assert.deepEqual(unix.split('\n'), [
+        "export GEMINI_API_KEY='test••••ials'",
+        "export GOOGLE_GEMINI_BASE_URL='http://127.0.0.1:9123'",
+        script.split('\n')[2],
+      ]);
+      await note.getByRole('button', { name: '复制 CPA 命令' }).click();
+      assert.equal(await page.evaluate(() => window.terminalCopy), unix.replace('test••••ials', 'test-credentials'));
+      await page.locator('.agent-model-trigger').click();
+      await page.getByRole('option', { name: 'gpt-two' }).click();
+      await button('更新配置').click();
+      await page.waitForFunction(() => window.fixtureCalls.some(call =>
+        call.cmd === 'update_agent_config' && call.args.client === 'antigravity-cli' && call.args.model === 'gpt-two'));
+
+      await open(mode + 'client=antigravity-cli&fresh');
+      assert.equal(await note.locator('pre').count(), 0);
+      await button('一键接入').click();
+      await note.getByRole('button', { name: '复制 CPA 命令' }).waitFor();
+      assert.ok(await note.locator('pre').isVisible());
+      assert.equal(await page.getByRole('alertdialog').count(), 0);
+
       await open(mode + 'client=kimi-code');
       assert.equal(await button('重启 App').count(), 0);
 

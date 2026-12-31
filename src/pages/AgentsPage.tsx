@@ -3,6 +3,7 @@ import {
   AlertTriangle, BadgeCheck, Bot, Check, ChevronDown, FileText, Link2Off,
   LoaderCircle, MessageSquareText, SlidersHorizontal, Trash2, Users, X,
 } from 'lucide-react';
+import { AgyTerminalNote } from './AgyTerminalNote';
 import { readAgentConfigDirectories, writeAgentConfigDirectories } from '../services/agentConfigDirectories';
 import { hasDeepSeekArgumentConflict, parseAgentLaunchArguments } from '../services/agentLaunchArguments';
 import { pollWhileActive } from '../services/windowActivity';
@@ -119,7 +120,7 @@ const DESKTOP_RESTART_CLIENTS = new Set<AgentClientId>(['codex', 'opencode', 'de
 const DUAL_TARGET_CLIENTS = new Set<AgentClientId>(['codex', 'opencode', 'deepseek-harness']);
 const CLIENT_MODIFY_HINT_KEYS: Partial<Record<AgentClientId, string>> = {
   'copilot-cli': 'agents.modify.copilotCliHint', 'vscode-copilot': 'agents.modify.vscodeCopilotHint',
-  'antigravity-cli': 'agents.modify.antigravityCliHint', stepcode: 'agents.modify.stepcodeRestart',
+  stepcode: 'agents.modify.stepcodeRestart',
   workbuddy: 'agents.modify.workbuddyHint', zcode: 'agents.modify.zcodeRestart',
 };
 const HARNESS_MODES: readonly [DeepSeekHarnessLaunchMode, string][] = [
@@ -376,6 +377,16 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
   const activeDefinition = useMemo(() => agentDefinitions.find((a) => a.id === selected) ?? agentDefinitions[0], [selected]);
   const activeStatus = statusById.get(selected) ?? null;
 
+  const candidateKey = activeStatus?.currentApiKey ?? null;
+  const configuredApiKey = !selectedRemoteEndpoint() || coreApiKeys.some((e) => e.apiKey === candidateKey) ? candidateKey : null;
+  const savedApiKey = apiKeyByClient[selected];
+  const effectiveSelectedApiKey = useMemo(() => {
+    if (savedApiKey !== undefined && (coreApiKeys.some((k) => k.apiKey === savedApiKey) || savedApiKey === configuredApiKey)) return savedApiKey;
+    if (configuredApiKey && (coreApiKeys.some((k) => k.apiKey === configuredApiKey) || coreApiKeys.length === 0)) return configuredApiKey;
+    return coreApiKeys[0]?.apiKey ?? '';
+  }, [savedApiKey, configuredApiKey, coreApiKeys]);
+
+  const antigravityKey = selected === 'antigravity-cli' ? effectiveSelectedApiKey : undefined;
   const loadStatuses = useCallback(async (forceRefresh = false) => {
     const requestId = ++statusRequestRef.current;
     const next = await (forceRefresh ? agentApi.refreshAgentConfigStatuses : agentApi.getAgentConfigStatuses)({ executableOverrides: executablePaths });
@@ -391,7 +402,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
     setModelLoading(!background || agentModelsCache[client] === undefined);
     setModelError('');
     try {
-      const nextModels = await agentApi.getAgentModels({ client });
+      const nextModels = await agentApi.getAgentModels({ client, ...(client === 'antigravity-cli' && antigravityKey ? { apiKey: antigravityKey } : {}) });
       if (modelRequestRef.current !== requestId) return;
       agentModelsCache[client] = nextModels;
       setModelData({ client, models: nextModels });
@@ -406,7 +417,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
     } finally {
       if (modelRequestRef.current === requestId) setModelLoading(false);
     }
-  }, [agentModelsCache, scope]);
+  }, [agentModelsCache, antigravityKey, scope]);
 
   const refresh = useCallback(async () => {
     setLoading(true); setDetectionError('');
@@ -483,6 +494,7 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
 
   const isPiClient = selected === 'pi';
   const isDeepSeekHarnessClient = selected === 'deepseek-harness';
+  const useDefaultModelLabel = isDeepSeekHarnessClient || selected === 'antigravity-cli';
   const hasIndependentCliAndApp = DUAL_TARGET_CLIENTS.has(selected);
   const isClaudeModelMappingClient = selected === 'claude-code' || selected === 'claude-desktop';
   const nativeOauth = selected === 'codex' && Boolean(activeStatus?.codexNativeOauth);
@@ -494,15 +506,6 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
     }
     void loadPiProviderUpdateStatus();
   }, [activeStatus?.pluginInstalled, activeStatus?.pluginVersion, isPiClient, loadPiProviderUpdateStatus]);
-
-  const candidateKey = activeStatus?.currentApiKey ?? null;
-  const configuredApiKey = !selectedRemoteEndpoint() || coreApiKeys.some((e) => e.apiKey === candidateKey) ? candidateKey : null;
-  const savedApiKey = apiKeyByClient[selected];
-  const effectiveSelectedApiKey = useMemo(() => {
-    if (savedApiKey !== undefined && (coreApiKeys.some((k) => k.apiKey === savedApiKey) || savedApiKey === configuredApiKey)) return savedApiKey;
-    if (configuredApiKey && (coreApiKeys.some((k) => k.apiKey === configuredApiKey) || coreApiKeys.length === 0)) return configuredApiKey;
-    return coreApiKeys[0]?.apiKey ?? '';
-  }, [savedApiKey, configuredApiKey, coreApiKeys]);
 
   const savedSelectedModel = modelByClient[selected] ?? '';
   const selectedModelOption = findAgentModel(models, savedSelectedModel);
@@ -1082,6 +1085,11 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
     </button>
   ));
 
+  const agyNote = selected === 'antigravity-cli' ? (
+    <AgyTerminalNote directory={configDirectories[selected]} apiKey={activeStatus?.currentApiKey}
+      baseUrl={activeStatus?.currentBaseUrl} />
+  ) : null;
+
   const systemPromptSetting = selected !== 'codex' ? (
     <section className="agent-system-prompt-setting surface-section" aria-labelledby="agent-system-prompt-setting-title">
       <div className="agent-system-prompt-lead">
@@ -1292,12 +1300,13 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
                 {systemPromptSetting}
                 {selected === 'claude-desktop' ? desktopModelEditor : (
                   <div className="agent-minimal-field">
-                    <label htmlFor="embedded-agent-model">{t(isDeepSeekHarnessClient ? 'agents.harness.defaultModel' : 'agents.useModel')}</label>
+                    <label htmlFor="embedded-agent-model">{t(useDefaultModelLabel ? 'agents.harness.defaultModel' : 'agents.useModel')}</label>
                     <AgentModelPicker models={isClaudeModelMappingClient ? claudeMappingModels : models}
                       value={isClaudeModelMappingClient ? claudeModelMappingsDraft.sonnet : savedSelectedModel}
                       preserveValue={!isClaudeModelMappingClient} loading={modelLoading} error={modelError}
                       disabled={busy || !canConfigureActiveClient} onChange={selectEmbeddedModel} onRefresh={refreshModels} />
                     {toolButtons}
+                    {agyNote}
                     {!isClaudeModelMappingClient && missingModelHint ? <span className="agent-model-hint" role="status">{missingModelHint}</span> : null}
                   </div>
                 )}
@@ -1342,12 +1351,13 @@ export function AgentsPage({ embedded = false, onConfigurationApplied }: { embed
 
                 {!isClaudeModelMappingClient ? (
                   <section className="agent-core-setting-section agent-model-section surface-section">
-                    <div className="agent-section-heading"><div><strong>{t(isDeepSeekHarnessClient ? 'agents.harness.defaultModel' : 'agents.useModel')}</strong></div></div>
+                    <div className="agent-section-heading"><div><strong>{t(useDefaultModelLabel ? 'agents.harness.defaultModel' : 'agents.useModel')}</strong></div></div>
                     <AgentModelPicker models={models} value={savedSelectedModel} preserveValue loading={modelLoading} error={modelError}
                       disabled={busy || !canConfigureActiveClient} onChange={selectModel} onRefresh={refreshModels} />
                     {modelHint ? <span className="agent-model-hint agent-model-status" title={modelHint} aria-live="polite">{modelHint}</span> : null}
                     {missingModelHint ? <span className="agent-model-hint" role="status">{missingModelHint}</span> : null}
                     {isDeepSeekHarnessClient ? <p className="agent-model-hint">{t('agents.harness.defaultHint')}</p> : null}
+                    {agyNote}
                     {isDeepSeekHarnessClient ? <div className="agent-codex-options"><div className="agent-codex-tool-buttons">{toolButtons}</div></div> : null}
                     {selected === 'codex' ? (
                       <div className="agent-codex-options">

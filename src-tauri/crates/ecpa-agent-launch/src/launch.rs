@@ -102,7 +102,7 @@ pub(crate) async fn launch_agent(
 ) -> Result<(), String> {
     let terminal = normalize_agent_terminal(&gui_config_state.snapshot()?.default_terminal);
     let directories = validate_agent_config_directories(config_directories)?;
-    remote.agent_operation(target_revision, api_key, async move {
+    remote.agent_operation(target_revision, api_key.clone(), async move {
         let custom_args = parse_custom_launch_arguments(custom_arguments.as_deref())?;
         if target.as_deref() == Some("app") && !custom_args.is_empty() {
             return Err("Custom startup arguments are only supported for CLI launches".into());
@@ -113,7 +113,10 @@ pub(crate) async fn launch_agent(
             return Err("DeepSeek Harness launch options cannot be used with other clients".into());
         }
         let config = app.state::<GuiConfigState>().snapshot()?;
-        let (port, api_key) = (config.port, effective_agent_api_key(&config).to_string());
+        let key = if client == "antigravity-cli" {
+            ecpa_core::core_config::resolve_agent_api_key(&config, api_key.as_deref())
+        } else { effective_agent_api_key(&config) };
+        let (port, api_key) = (config.port, key.to_string());
         let candidate_keys: Vec<String> = config
             .api_keys
             .iter()
@@ -218,7 +221,7 @@ pub(crate) async fn launch_agent(
                                     if !status.configured { return Err("Antigravity CLI configuration does not match CPA. Apply the configuration again".into()); }
                                     let adapter = env::current_exe().map_err(|_| "Unable to locate CPA launch adapter")?;
                                     let dir = resolve_launch_directory(working_directory.as_deref(), &home)?;
-                                    let mut args = antigravity_cli_helper_arguments(&home);
+                                    let mut args = antigravity_cli_helper_arguments(&home, &require_exe()?);
                                     args.extend(custom_args);
                                     launch_cli_agent(&adapter, client.name(), &dir, &args, &[], &[], &terminal)
                                 }

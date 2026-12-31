@@ -230,9 +230,9 @@ pub(crate) async fn refresh_agent_config_statuses(
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn get_agent_models(
     remote: State<'_, RemoteCpaState>, target_revision: Option<u32>, _app: AppHandle,
-    gui_config_state: State<'_, GuiConfigState>, client: String,
+    gui_config_state: State<'_, GuiConfigState>, client: String, api_key: Option<String>,
 ) -> Result<Vec<AgentModelOption>, String> {
-    remote.agent_operation(target_revision, None, async move {
+    remote.agent_operation(target_revision, api_key.clone(), async move {
         if client.trim().eq_ignore_ascii_case(PI_AGENT_ID) {
             let config = gui_config_state.snapshot()?;
             return fetch_pi_agent_models(config.port, effective_agent_api_key(&config)).await;
@@ -240,7 +240,7 @@ pub(crate) async fn get_agent_models(
         let client = AgentClient::parse(&client)?;
         let _sync_guard = if client == AgentClient::Codex { Some(CODEX_CATALOG_SYNC_LOCK.lock().await) } else { None };
         let config = gui_config_state.snapshot()?;
-        Ok(fetch_prepared_agent_models(client, &config).await?.models)
+        Ok(prepare_models_for_key(client, &config, resolve_agent_api_key(&config, api_key.as_deref())).await?.models)
     }).await
 }
 
@@ -858,6 +858,14 @@ async fn fetch_codex_catalog_runtime_models(config: &GuiConfigFile) -> Result<Ve
     Ok(runtime)
 }
 
+pub(crate) async fn prepare_models_for_key(client: AgentClient, config: &GuiConfigFile, key: &str) -> Result<PreparedAgentModels, String> {
+    if client == AgentClient::AntigravityCli {
+        let models = fetch_agent_models(config.port, key).await?;
+        return Ok(PreparedAgentModels { models, codex_catalog: None });
+    }
+    fetch_prepared_agent_models(client, config).await
+}
+
 pub async fn fetch_prepared_agent_models(client: AgentClient, config: &GuiConfigFile) -> Result<PreparedAgentModels, String> {
     let api_key = effective_agent_api_key(config);
     if client == AgentClient::Codex {
@@ -1073,7 +1081,7 @@ async fn apply_agent_config_core(
                 }
                 validate_agent_can_enable(client, &h, port, &k, ov.as_ref())
             }).await?;
-            let prepared = fetch_prepared_agent_models(client, &config).await?;
+            let prepared = prepare_models_for_key(client, &config, &api_key).await?;
             let model = resolve_agent_configuration_model(client, &prepared.models, &args.model, args.claude_desktop_model_mappings.as_ref())?;
             let code_mappings = resolve_claude_code_model_mappings(client, &prepared.models, &model, args.claude_code_model_mappings)?;
             let desktop_mappings = resolve_claude_desktop_model_mappings(client, &prepared.models, &model, args.claude_desktop_model_mappings)?;

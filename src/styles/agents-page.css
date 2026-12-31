@@ -923,4 +923,18 @@
   .app-shell:has(.agents-page:not(.agents-page-embedded)) .agent-client-list { height: 270px; max-height: 270px; }
   .app-shell:has(.agents-page:not(.agents-page-embedded)) .agent-config-panel { height: auto; overflow: visible; }
   .app-shell:has(.agents-page:not(.agents-page-embedded)) .agent-config-scroll-region { flex: none; overflow: visible; padding-right: 0; scrollbar-gutter: auto; } }
+
+.agent-agy-note {
+  display: grid; gap: 9px; min-width: 0; padding: 10px 14px 12px;
+  border-radius: var(--radius-md); border: 1px solid var(--color-border-default);
+  background: var(--color-surface); color: var(--color-text-secondary);
+  font-size: var(--font-size-meta); line-height: 1.5; overflow-wrap: anywhere;
+}
+.agent-agy-note :is(header, strong) { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.agent-agy-note strong { margin-right: auto; color: var(--color-text-primary); }
+.agent-agy-note :is(button, select) { width: auto; min-height: 28px; height: 28px; font-size: inherit; }
+.agent-agy-note :is(p, pre) { margin: 0; }
+.agent-agy-note code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; color: var(--color-text-primary); user-select: text; }
+.agent-agy-note pre { min-width: 0; overflow-x: auto; font-size: 12px; line-height: 1.7; padding: 8px 10px; white-space: pre; background: var(--color-surface-subtle); border-radius: var(--radius-sm); }
+.agent-agy-note [role="alert"] { color: var(--color-danger-text); }
 }

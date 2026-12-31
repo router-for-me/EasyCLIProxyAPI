@@ -14,7 +14,7 @@ pub(crate) struct RestorePlan {
 
 fn local_restore_plan(client: &str, home: &Path, id: &str) -> Result<RestorePlan, String> {
     let _guard = AGENT_CONFIG_FILE_LOCK.lock().map_err(|_| "Configuration file lock is poisoned")?;
-    let paths = config_paths(client, home)?;
+    let paths = paths_for_backup(client, home, id)?;
     let (preview, before, after, version) = preview_with_version(client, &paths, id)?;
     Ok(RestorePlan { paths, local_revision: preview.revision.clone(), preview, before, after, version, core: None })
 }

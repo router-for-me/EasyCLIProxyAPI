@@ -191,6 +191,7 @@ function createAgentStatuses() {
       appVersion: id === 'claude-desktop' ? '0.12.8' : id === 'stepcode' ? '1.0.1' : null, pluginVersion: id === 'pi' ? '0.4.2' : null,
       configExists: true, configValid: true, configured, connectionState: configured ? 'configured' : 'not-configured',
       configurationSynchronized: true, currentModel: model, currentApiKey: 'mock-key-1',
+      currentBaseUrl: id === 'antigravity-cli' && configured ? 'http://127.0.0.1:8317' : undefined,
       oauthConfiguration: id === 'codex', codexNativeOauth: false, codexOpenaiProvider: false, codexRemoteCompaction: false,
       modificationEnabled: configured, modificationState: configured ? 'applied' : 'unconfigured',
       backupAvailable: true, appliedModel: model,

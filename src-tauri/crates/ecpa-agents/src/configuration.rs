@@ -472,7 +472,7 @@ pub(crate) fn build_agent_updates_with_oauth(
             ])
         }
         AgentClient::CopilotCli | AgentClient::VscodeCopilot => build_copilot_updates(client, home, &openai_base, api_key, model, models, false),
-        AgentClient::AntigravityCli => build_antigravity_updates(client, home, &root_base, api_key, model, false),
+        AgentClient::AntigravityCli => build_antigravity_updates(client, home, &root_base, api_key, model, models, false),
         AgentClient::StepCode => build_stepcode_updates(&paths, &openai_base, api_key, model, models),
         AgentClient::WorkBuddy => single_file_update(&paths[0], |b| build_workbuddy_agent_config(b, &openai_base, api_key, model, models)),
         AgentClient::ZCode => single_file_update(&paths[0], |b| build_zcode_agent_config(b, &openai_base, api_key, model, models)),

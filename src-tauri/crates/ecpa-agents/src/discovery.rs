@@ -465,6 +465,7 @@ pub fn inspect_pi_provider_status_for_keys(
         connection_state: agent_connection_state(configured, config_valid, Ok(config_file_exists || default_provider_matches)).into(),
         current_model: current_model.clone(),
         current_api_key: configured.then(|| matched_key.map(str::to_string)).flatten(),
+        current_base_url: None,
         oauth_configuration: false, codex_native_oauth: false, codex_openai_provider: false, codex_remote_compaction: false,
         modification_enabled: configured, modification_state: if configured { "applied" } else { "unconfigured" }.into(),
         backup_available: false, applied_model: current_model,
@@ -846,7 +847,8 @@ pub(crate) fn inspect_agent_config_and_executable_for_keys(
     executable_override: Option<&Path>, desktop_override: Option<&Path>,
 ) -> (AgentConfigStatus, Option<PathBuf>) {
     let paths = agent_config_paths(client, home);
-    let config_exists = paths.iter().any(|p| p.is_file());
+    let config_exists = paths.iter().any(|p| p.is_file())
+        || (client == AgentClient::AntigravityCli && paths[0].with_file_name("settings.json").is_file());
     let codex_native_state = (client == AgentClient::Codex)
         && paths.first().and_then(|p| p.parent()).and_then(|d| codex_native_oauth_state_enabled(d).ok()).unwrap_or(false);
 
@@ -1007,6 +1009,10 @@ pub(crate) fn inspect_agent_config_and_executable_for_keys(
         connection_state: agent_connection_state(configured, config_valid, connection_evidence).into(),
         current_model: current_model.clone(),
         current_api_key: configured.then_some(matched_key),
+        current_base_url: if configured && client == AgentClient::AntigravityCli {
+            parsed_files.as_deref().and_then(|files| files.get(1))
+                .and_then(|file| file.value["baseUrl"].as_str()).map(str::to_owned)
+        } else { None },
         oauth_configuration, codex_native_oauth, codex_openai_provider, codex_remote_compaction,
         modification_enabled: configured,
         modification_state: if !config_valid { "invalid" } else if configured { "applied" } else { "unconfigured" }.into(),

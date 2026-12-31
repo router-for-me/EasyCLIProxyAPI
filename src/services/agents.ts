@@ -35,7 +35,7 @@ export type AgentConfigStatus = {
   launchTargets: AgentLaunchTarget[]; version: string | null; cliVersion: string | null; appVersion: string | null;
   pluginVersion: string | null; configExists: boolean; configValid: boolean; configured: boolean;
   connectionState: 'configured' | 'not-configured' | 'needs-update' | 'invalid';
-  configurationSynchronized: boolean; currentModel: string | null; currentApiKey?: string | null;
+  configurationSynchronized: boolean; currentModel: string | null; currentApiKey?: string | null; currentBaseUrl?: string | null;
   oauthConfiguration: boolean; codexNativeOauth: boolean; codexOpenaiProvider?: boolean;
   codexRemoteCompaction?: boolean; modificationEnabled: boolean; modificationState: AgentModificationState;
   backupAvailable: boolean; appliedModel: string | null;
@@ -68,7 +68,7 @@ export const deleteAgentConfigBackup = cmdWith<{ client: string; id: string }, v
 export const createAgentConfigBackup = cmdWith<{ client: AgentClientId }, AgentConfigBackupVersion>('create_agent_config_backup');
 export const refreshAgentConfigStatuses = cmdWith<{ executableOverrides: AgentExecutablePaths }, AgentConfigStatus[]>('refresh_agent_config_statuses');
 export const getAgentConfigStatuses = cmdWith<{ executableOverrides: AgentExecutablePaths }, AgentConfigStatus[]>('get_agent_config_statuses');
-export const getAgentModels = cmdWith<{ client: AgentClientId }, ModelOption[]>('get_agent_models');
+export const getAgentModels = cmdWith<{ client: AgentClientId; apiKey?: string }, ModelOption[]>('get_agent_models');
 export const getDeepSeekHarnessProcessStatus = cmd<DeepSeekHarnessProcessStatus>('get_deepseek_harness_process_status');
 export const stopDeepSeekHarnessProcess = cmd<DeepSeekHarnessProcessStatus>('stop_deepseek_harness_process');
 export const restartDeepSeekHarnessProcess = cmd<DeepSeekHarnessProcessStatus>('restart_deepseek_harness_process');

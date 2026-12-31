@@ -19,12 +19,7 @@ impl Home {
     fn parsed(&self, path: &Path) -> Value { parse(path, read_optional_text(path).unwrap().as_deref()).unwrap() }
     fn apply(&self, model: &str) {
         let paths = self.paths();
-        let before = config_images(&paths).unwrap();
-        let updates = paths.iter().map(|p| AgentFileUpdate {
-            path: p.clone(),
-            after: build_antigravity_config(CLI, p, read_optional_text(p).unwrap().as_deref(), "http://127.0.0.1:8317", "test-key", model).unwrap(),
-        }).collect::<Vec<_>>();
-        config_updates(CLI.id(), &self.0, &before, &updates, "update", Some(model.into()), None).unwrap();
+        apply_agent_configuration(CLI, &self.0, 8317, "test-key", model, &[], None).unwrap();
         assert_eq!(inspect_antigravity_config(CLI, &paths, 8317, "test-key").unwrap(), (true, Some(model.into())));
     }
 }
@@ -35,7 +30,7 @@ impl Drop for Home {
 #[test]
 fn antigravity_cli_paths_targets_and_template() {
     let home = Home::new();
-    assert_eq!(antigravity_config_paths(CLI, &home.0), [home.0.join(".gemini/antigravity-cli/settings.json"), home.0.join(".gemini/antigravity-cli/cpa-connection.json")]);
+    assert_eq!(antigravity_config_paths(CLI, &home.0), [home.0.join(".gemini/antigravity-cli/cpa-settings.json"), home.0.join(".gemini/antigravity-cli/cpa-connection.json")]);
     let targets = agent_launch_targets(CLI, Some(Path::new("fixture")), None, false);
     assert!(targets.len() == 1 && targets[0].id == "cli" && should_probe_primary_agent_executable_version(CLI));
 
@@ -54,10 +49,13 @@ fn antigravity_updates_disable_backup_and_removal_preserve_external_settings() {
     let paths = home.paths();
     let original = json!({
         "modelProvider": "original", "colorScheme": "dark",
-        "customModelsConfig": {"customModels": {"User Model": {"modelName": "user"}, CLI_MODEL_LABEL: {"modelName": "original", "maxTokens": 123}}}
+        "customModelsConfig": {"customModels": {"User Model": {"modelName": "user"}, LEGACY_MODEL_LABEL: {"modelName": "original", "maxTokens": 123}}}
     });
     home.save(&paths[0], &original);
     home.apply("model-one");
+    let status = inspect_agent_config_with_executables(CLI, &home.0, 8317, "test-key", None, None);
+    assert_eq!(status.current_base_url.as_deref(), Some("http://127.0.0.1:8317"));
+    assert_eq!(status.current_api_key.as_deref(), Some("test-key"));
     let applied = config_images(&paths).unwrap();
     home.apply("model-one");
     assert_eq!(config_images(&paths).unwrap(), applied);
@@ -93,11 +91,18 @@ fn antigravity_updates_disable_backup_and_removal_preserve_external_settings() {
 #[test]
 fn antigravity_rejects_malformed_containers_and_managed_option_overrides() {
     for input in [json!({"customModelsConfig": []}), json!({"customModelsConfig": {"customModels": false}})] {
-        assert!(build_antigravity_config(CLI, Path::new("settings.json"), Some(&input.to_string()), "http://127.0.0.1:8317", "test-key", "model-one").is_err());
+        let home = Home::new();
+        home.save(&home.paths()[0], &input);
+        assert!(build_antigravity_updates(CLI, &home.0, "http://127.0.0.1:8317", "test-key", "model-one", &[], false).is_err());
     }
-    for option in ["--model", "--gemini_dir", "--model=other", "--gemini_dir=elsewhere"] {
+    let home = Home::new();
+    for option in ["--model", "--gemini_dir", "--model=other", "--gemini_dir=elsewhere", "--settings", "--settings=xyz", "--server",
+        "--no-server=false", "--app_data_dir=other", "--remote-agent", "-settings=other"] {
         assert!(validate_managed_antigravity_arguments(&[option.into()]).is_err());
-        assert!(antigravity_helper_command(&["cpa".into(), "--cpa-antigravity-cli".into(), "home".into(), option.into()]).unwrap_err().contains("cannot be overridden"));
+        let mut args = vec![std::ffi::OsString::from("cpa")];
+        args.extend(antigravity_cli_helper_arguments(&home.0, Path::new("agy")).into_iter().map(Into::into));
+        args.push(option.into());
+        assert!(antigravity_helper_command(&args).unwrap_err().contains("cannot be overridden"));
     }
     validate_managed_antigravity_arguments(&["--cpa-antigravity-cli".into(), "--cpa-copilot-cli".into(), "--portable-update-helper".into(), "--model-name=literal".into()]).unwrap();
     assert!(!antigravity_helper_requested(&["cpa".into(), "ordinary".into(), "--cpa-antigravity-cli".into()]));
@@ -113,15 +118,24 @@ fn antigravity_cli_helper_uses_managed_credentials_and_model() {
     #[cfg(unix)]
     fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let extra = ["--print=hello", "", "two words 日本語 $(literal); & | %PATH% !bang!", "a\"b", "C:\\Work files\\", "--verbose", "--verbose"];
-    let mut args = vec!["cpa".into(), "--cpa-antigravity-cli".into(), home.0.clone().into_os_string()];
+    let mut args = vec![std::ffi::OsString::from("cpa")];
+    args.extend(antigravity_cli_helper_arguments(&home.0, &binary).into_iter().map(Into::into));
     args.extend(extra.iter().map(|s| (*s).into()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cmd = antigravity_helper_command(&args).unwrap();
     assert_eq!(Path::new(cmd.get_program()), binary.as_path());
-    let (gdir, marg) = (format!("--gemini_dir={}", home.0.join(".gemini").display()), format!("--model={CLI_MODEL_LABEL}"));
-    let expected_args: Vec<&OsStr> = [gdir.as_str(), marg.as_str()].into_iter().chain(extra).map(OsStr::new).collect();
+    let gdir = format!("--gemini_dir={}", home.0.join(".gemini").display());
+    let session = path_to_string(&home.paths()[0]);
+    let expected_args: Vec<&OsStr> = [gdir.as_str(), "--app_data_dir=antigravity-cli-cpa", "--no-server", "--settings", &session]
+        .into_iter().chain(extra).map(OsStr::new).collect();
     assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected_args);
+    let web_args = ["cpa".into(), "--cpa-antigravity-cli".into(), home.0.clone().into_os_string(), "--config-dir".into(),
+        home.paths()[0].parent().unwrap().as_os_str().to_owned(), "-p".into(), "test".into()];
+    let web_cmd = antigravity_helper_command(&web_args).unwrap();
+    assert_eq!(web_cmd.get_program(), binary.as_os_str());
+    assert_eq!(web_cmd.get_args().take(5).collect::<Vec<_>>(), &expected_args[..5]);
     let vars: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+    assert_eq!(vars[OsStr::new("AGY_ADC_AUTH")], None);
     assert_eq!((vars[OsStr::new("GEMINI_API_KEY")], vars[OsStr::new("GOOGLE_GEMINI_BASE_URL")], vars[OsStr::new("GOOGLE_API_KEY")]),
         (Some(OsStr::new("test-key")), Some(OsStr::new("http://127.0.0.1:8317")), None));
     #[cfg(unix)]
@@ -144,4 +158,96 @@ fn antigravity_cli_helper_uses_managed_credentials_and_model() {
     fs::write(&paths[1], valid).unwrap();
     home.save(&paths[0], &json!({"modelProvider": "other"}));
     assert!(antigravity_helper_command(&args).is_err());
+}
+
+
+#[test]
+fn multi_model_catalog_syncs_defaults_aliases_and_removals_without_touching_personal_settings() {
+    let home = Home::new();
+    let paths = home.paths();
+    let personal = paths[0].with_file_name("settings.json");
+    home.save(&personal, &json!({"model": "Personal", "trustedWorkspaces": ["my-workspace"]}));
+    let original = fs::read(&personal).unwrap();
+    let models = parse_agent_model_options(&json!({"data":[
+        {"id":"first"}, {"id":"FIRST"}, {"id":"real-model", "alias":"team/alias"}, {"id":"third"}
+    ]})).unwrap();
+    apply_agent_configuration(CLI, &home.0, 8317, "test-key", "team/alias", &models, None).unwrap();
+    let mut settings = home.parsed(&paths[0]);
+    assert_eq!(settings["model"], "CPA - team/alias");
+    assert_eq!(settings["customModelsConfig"]["customModels"], json!({
+        "CPA - first": {"modelName":"first"}, "CPA - team/alias": {"modelName":"team/alias"},
+        "CPA - third": {"modelName":"third"}
+    }));
+    assert!(!settings.to_string().contains("test-key"));
+    assert_eq!(home.parsed(&paths[1])["models"], json!(["team/alias","first","third"]));
+    assert_eq!(inspect_antigravity_config(CLI, &paths, 8317, "test-key").unwrap(), (true, Some("team/alias".into())));
+    settings["customModelsConfig"]["customModels"]["CPA - first"]["modelName"] = json!("wrong");
+    home.save(&paths[0], &settings);
+    assert!(!inspect_antigravity_config(CLI, &paths, 8317, "test-key").unwrap().0);
+    apply_agent_configuration(CLI, &home.0, 8317, "test-key", "first", &models[..2], None).unwrap();
+    let updated = home.parsed(&paths[0]);
+    assert_eq!(updated["model"], "CPA - first");
+    assert_eq!(updated["customModelsConfig"]["customModels"].as_object().unwrap().len(), 2);
+    assert!(updated["customModelsConfig"]["customModels"].get("CPA - third").is_none());
+    assert_eq!(fs::read(&personal).unwrap(), original);
+    clear_agent_managed_configuration(CLI, &home.0, 8317).unwrap();
+    assert_eq!(fs::read(personal).unwrap(), original);
+}
+
+#[test]
+fn legacy_migration_restores_original_provider_and_preserves_user_edits() {
+    for clear in [false, true] {
+        let home = Home::new();
+        let paths = home.paths();
+        let old = [paths[0].with_file_name("settings.json"), paths[1].clone()];
+        let mut original = json!({"modelProvider":"gemini","model":"Personal","colorScheme":"dark",
+            "customModelsConfig":{"customModels":{LEGACY_MODEL_LABEL:{"modelName":"previous"}}}});
+        home.save(&old[0], &original);
+        let before = config_images(&old).unwrap();
+        let mut legacy = original.clone();
+        legacy["customModelsConfig"]["customModels"][LEGACY_MODEL_LABEL]["modelName"] = json!("old");
+        let conn = json!({"provider":MANAGED_AGENT_PROVIDER_ID, "model":"old","baseUrl":"http://127.0.0.1:8317","apiKey":"test-key"});
+        let after = vec![(old[0].clone(), Some(legacy.to_string().into_bytes())), (old[1].clone(), Some(conn.to_string().into_bytes()))];
+        commit_config(CLI.id(), &old, &before, &after, "update", Some("old".into())).unwrap();
+        legacy["colorScheme"] = json!("light");
+        home.save(&old[0], &legacy);
+        assert!(!inspect_antigravity_config(CLI, &paths, 8317, "test-key").unwrap().0);
+        if !clear { home.apply("new"); }
+        original["colorScheme"] = json!("light");
+        assert_eq!(home.parsed(&old[0]), if clear { legacy } else { original.clone() });
+        clear_agent_managed_configuration(CLI, &home.0, 8317).unwrap();
+        assert_eq!(home.parsed(&old[0]), original);
+        assert!(!paths[0].exists() && !paths[1].exists());
+    }
+}
+
+#[test]
+fn legacy_without_snapshot_only_removes_matching_fields() {
+    for id in ["old", "user-changed"] {
+        let home = Home::new();
+        let paths = home.paths();
+        let personal = paths[0].with_file_name("settings.json");
+        let value = json!({"modelProvider":"gemini","model":"personal",
+            "customModelsConfig":{"customModels":{LEGACY_MODEL_LABEL:{"modelName":id}}}});
+        home.save(&personal, &value);
+        home.save(&paths[1], &json!({"provider":MANAGED_AGENT_PROVIDER_ID, "model":"old"}));
+        home.apply("new");
+        assert_eq!(home.parsed(&personal), if id == "old" { json!({"model":"personal"}) } else { value });
+    }
+}
+
+#[test]
+fn helper_uses_configured_directory_and_executable_outside_detection_scope() {
+    let home = Home::new();
+    let dir = home.0.join("custom config");
+    let binary = home.0.join("custom agy");
+    fs::write(&binary, []).unwrap();
+    let mut args = vec![std::ffi::OsString::from("cpa")];
+    AGENT_CONFIG_DIRECTORIES.sync_scope([(CLI.id().to_string(), path_to_string(&dir))].into(), || {
+        home.apply("abc");
+        args.extend(antigravity_cli_helper_arguments(&home.0, &binary).into_iter().map(Into::into));
+    });
+    let command = antigravity_helper_command(&args).unwrap();
+    assert_eq!(command.get_program(), binary.as_os_str());
+    assert_eq!(command.get_args().last(), Some(dir.join(SESSION_FILE).as_os_str()));
 }

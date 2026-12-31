@@ -201,11 +201,20 @@ pub(crate) fn create_backup(client: &str, home: &Path) -> Result<BackupSummary, 
 
 pub(crate) fn list_backups(client: &str, home: &Path) -> Result<BackupList, String> {
     let paths = config_paths(client, home)?;
-    let dir = backup_directory(client, &paths)?;
+    let mut versions = backup_versions_for_paths(client, &paths)?;
+    if client == "antigravity-cli" {
+        versions.extend(backup_versions_for_paths(client, &legacy_antigravity_paths(&paths))?);
+    }
+    versions.sort_by(|a, b| b.id.cmp(&a.id));
+    Ok(BackupList { versions })
+}
+
+fn backup_versions_for_paths(client: &str, paths: &[PathBuf]) -> Result<Vec<BackupSummary>, String> {
+    let dir = backup_directory(client, paths)?;
     validate_config_path(&dir.join(".path-check"))?;
     let entries = match fs::read_dir(&dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BackupList { versions: Vec::new() }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err("Failed to read manual backup directory".into()),
     };
     let mut versions = Vec::new();
@@ -213,15 +222,24 @@ pub(crate) fn list_backups(client: &str, home: &Path) -> Result<BackupList, Stri
         let path = entry.map_err(|_| "Failed to read manual backup directory")?.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
         if let Some(id) = path.file_stem().and_then(|v| v.to_str()).filter(|id| valid_version_id(id)) {
-            versions.push(backup_summary(client, &paths, id)?);
+            versions.push(backup_summary(client, paths, id)?);
         }
     }
-    versions.sort_by(|a, b| b.id.cmp(&a.id));
-    Ok(BackupList { versions })
+    Ok(versions)
+}
+
+// Backups are grouped by their exact paths. Keep the original file group for older snapshots.
+fn paths_for_backup(client: &str, home: &Path, id: &str) -> Result<Vec<PathBuf>, String> {
+    let paths = config_paths(client, home)?;
+    if client == "antigravity-cli" && !version_path(client, &paths, id)?.is_file() {
+        let legacy = legacy_antigravity_paths(&paths);
+        if version_path(client, &legacy, id)?.is_file() { return Ok(legacy); }
+    }
+    Ok(paths)
 }
 
 pub(crate) fn delete_backup(client: &str, home: &Path, id: &str) -> Result<(), String> {
-    let paths = config_paths(client, home)?;
+    let paths = paths_for_backup(client, home, id)?;
     let path = version_path(client, &paths, id)?;
     validate_config_path(&path.parent().ok_or("Invalid backup directory")?.join(".path-check"))?;
     fs::remove_file(&path).map_err(|_| "Failed to delete manual backup. Refresh the list and try again".into())
@@ -364,7 +382,7 @@ fn preview(client: &str, paths: &[PathBuf], id: &str) -> Result<(BackupPreview, 
 
 #[cfg(test)]
 pub(crate) fn test_restore_backup(client: AgentClient, home: &Path, id: &str) {
-    let paths = config_paths(client.id(), home).unwrap();
+    let paths = paths_for_backup(client.id(), home, id).unwrap();
     let (_, before, after, version) = preview_with_version(client.id(), &paths, id).unwrap();
     commit_config_with_mappings(client.id(), &paths, &before, &after, "restore", None, version.mappings).unwrap();
 }

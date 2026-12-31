@@ -197,7 +197,7 @@ pub(crate) fn build_agent_template_updates(request: AgentDefaultConfiguration<'_
         return build_copilot_updates(client, home, &format!("{origin}/v1"), api_key, model, models, true);
     }
     if client == AgentClient::AntigravityCli {
-        return build_antigravity_updates(client, home, &origin, api_key, model, true);
+        return build_antigravity_updates(client, home, &origin, api_key, model, models, true);
     }
     let paths = agent_config_paths(client, home);
     let contents = if client == AgentClient::DeepSeekHarness && paths.first().is_some_and(|p| is_cordis_patch_path(p)) {
