@@ -26,6 +26,7 @@ import { Select } from '../components/Select';
 import { ResourceSkeleton } from '../components/Skeleton';
 import { Switch } from '../components/Switch';
 import { AdvancedSettingsGroup } from '../components/api-access/AdvancedSettingsGroup';
+import { ZaiLegacyNotice } from '../components/api-access/ZaiLegacyNotice';
 import { ProviderSponsorSection } from '../components/api-access/ProviderSponsorSection';
 import { getCurrentLocale, translate, useI18n } from '../i18n';
 import { providerText } from '../i18n/providerTemplate';
@@ -38,7 +39,8 @@ import { appendProviderEntry, locateProviderEntry, providerEntries, removeProvid
 import { deepEqual, effectiveProviderKey, providerGroupKeys, providerGroupStatus, providerKeyDraft, providerKeyIsDisabled, serializeProviderKey, validateProviderGroupKeys, validateProviderTemplateRecord, type ProviderKeyDraft } from '../services/providerGroups';
 import { cancelHealthProbes, checkProviderModelHealth, checkProviderModelsHealth, createHealthProbeGroup, mergeProviderHealthModels, PROVIDER_HEALTH_TIMEOUT_MS, raceWithAbortAndTimeout, type ProviderHealthCheckOptions, type ProviderModelHealthResult } from '../services/providerHealthCheck';
 import { normalizeProviderProxyUrl } from '../services/providerProxy';
-import { isZaiCodingPlanRecord, ZAI_CODING_PLAN_BASE_URL } from '../services/zaiQuota';
+import { isZaiCodingPlanRecord } from '../services/zaiQuota';
+import { isZaiResponsesBaseUrl, renameZaiModel, withZaiReasoning, ZAI_RESPONSES_BASE_URL, ZAI_RESPONSES_BASE_URL_CN } from '../services/zaiCodingPlan';
 import '../styles/api-access-page.css';
 import '../styles/providers-shared.css';
 import '../styles/responsive-providers.css';
@@ -75,7 +77,7 @@ const setOrDel = (obj: Record<string, unknown>, key: string, value: unknown, kee
 const providerDefinitions: ProviderDefinition[] = ([
   ['codex-api-key', 'codex-api-key', 'apiAccess.provider.codex', codexIcon],
   ['openai-compatibility', 'openai-compatibility', 'aliases.source.openAiCompatible', openaiIcon, true],
-  ['zai', 'openai-compatibility', 'apiAccess.provider.zai', zaiIcon, true],
+  ['zai', 'codex-api-key', 'apiAccess.provider.zai', zaiIcon],
   ['deepseek', 'codex-api-key', 'apiAccess.provider.deepseek', deepseekIcon],
   ['claude-api-key', 'claude-api-key', 'apiAccess.provider.claude', claudeIcon],
   ['gemini-api-key', 'gemini-api-key', 'apiAccess.provider.gemini', geminiIcon],
@@ -87,6 +89,11 @@ const providerDefinitions: ProviderDefinition[] = ([
 
 const DEF_BY_ID = new Map(providerDefinitions.map((d) => [d.id, d]));
 const definitionFor = (category: ProviderCategory) => DEF_BY_ID.get(category) ?? providerDefinitions[0];
+// The category spans two protocols. Existing entries always keep their original storage and editor.
+export const providerEditorDefinition = (category: ProviderCategory, section?: ProviderSection) => {
+  const def = definitionFor(category);
+  return category === 'zai' && section === 'openai-compatibility' ? { ...def, section, openAi: true } : def;
+};
 const providerLabel = (def: ProviderDefinition) => def.label ?? translate(getCurrentLocale(), def.labelKey);
 export const providerSectionOrder = providerDefinitions.map((d) => d.id);
 const providerLoadDefinitions = providerDefinitions.filter((d, i, arr) => arr.findIndex((x) => x.section === d.section) === i);
@@ -107,12 +114,17 @@ const emptyRecords = (): Record<ProviderSection, Record<string, unknown>[]> => (
 const isDeepSeekRecord = (record: Record<string, unknown>) =>
   readString(record, 'name').trim().toLowerCase().includes('deepseek') || /^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(readString(record, 'base-url', 'baseUrl').trim());
 
+const recordCategory = (section: ProviderSection, record: Record<string, unknown>, group = record): ProviderCategory => {
+  if (section === 'codex-api-key') {
+    if (isZaiResponsesBaseUrl(readString(record, 'base-url', 'baseUrl', 'base_url'))) return 'zai';
+    if (isDeepSeekRecord(record) || isDeepSeekRecord(group)) return 'deepseek';
+  }
+  if (section === 'openai-compatibility' && isZaiCodingPlanRecord(record)) return 'zai';
+  return section;
+};
+
 export const providerCategoryMatchesRecord = (category: ProviderCategory, record: Record<string, unknown>, section: ProviderSection = definitionFor(category).section) =>
-  category === 'deepseek' ? section === 'codex-api-key' && isDeepSeekRecord(record)
-    : category === 'codex-api-key' ? section === 'codex-api-key' && !isDeepSeekRecord(record)
-    : category === 'zai' ? section === 'openai-compatibility' && isZaiCodingPlanRecord(record)
-    : category === 'openai-compatibility' ? section === 'openai-compatibility' && !isZaiCodingPlanRecord(record)
-    : true;
+  recordCategory(section, record) === category;
 
 export const sectionRecordsFromConfig = (payload: unknown, section: ProviderSection) =>
   isRecord(payload) && Array.isArray(payload[section]) ? payload[section].filter(isRecord) : [];
@@ -140,18 +152,17 @@ const rowFromRecord = (section: ProviderSection, record: Record<string, unknown>
     models: Array.isArray(record.models) ? record.models.flatMap((m) => modelsFromRecord([m], true)) : modelsFromRecord(record.models, true),
     disabled: grouped ? providerGroupStatus(record) === 'disabled' : providerKeyIsDisabled(record, record),
     priority: record.priority == null ? null : readNumber(record, 'priority'),
-    authIndex: entry ? readString(entry, 'auth-index', 'authIndex') : readString(record, 'auth-index', 'authIndex'),
+    authIndex: readString(entry ?? record, 'auth-index', 'authIndex', 'auth_index'),
     remark: '',
   };
 };
 
 export const providerRowsFromGroups = (section: ProviderSection, groups: Record<string, unknown>[]): ProviderRow[] =>
   providerEntries(section, groups).map(({ record, source }, index) => {
-    const deepSeek = section === 'codex-api-key' && (isDeepSeekRecord(record) || isDeepSeekRecord(source.group));
-    const zai = section === 'openai-compatibility' && (isZaiCodingPlanRecord(record) || isZaiCodingPlanRecord(source.group));
+    const category = recordCategory(section, record, source.group);
     const row = rowFromRecord(section, record, index);
     const key = source.keyIndex !== undefined && Array.isArray(source.group.keys) ? source.group.keys[source.keyIndex] : undefined;
-    return { ...row, source, category: deepSeek ? 'deepseek' : zai ? 'zai' : section, name: deepSeek ? 'DeepSeek' : row.name, disabled: isRecord(key) ? providerKeyIsDisabled(source.group, key) : row.disabled };
+    return { ...row, source, category, name: category === 'deepseek' ? 'DeepSeek' : category === 'zai' && section === 'codex-api-key' ? 'z.ai' : row.name, disabled: isRecord(key) ? providerKeyIsDisabled(source.group, key) : row.disabled };
   });
 
 export { apiAccessRemarkLocatorFromRecord, providerRemarkIdentity, stripResponseFields } from '../services/apiAccessRemarks';
@@ -325,17 +336,21 @@ const emptyProviderDraft = (): ProviderDraft => ({
 
 export const createProviderDraft = (category: ProviderCategory): ProviderDraft => {
   const draft = emptyProviderDraft();
-  if (category === 'openai-compatibility' || category === 'zai') return { ...draft, ...(category === 'zai' ? { name: 'z.ai', baseUrl: ZAI_CODING_PLAN_BASE_URL } : {}), thinkingLevels: [], thinkingLevelsEdited: false };
+  if (category === 'zai') return { ...draft, name: 'z.ai', baseUrl: ZAI_RESPONSES_BASE_URL };
+  if (category === 'openai-compatibility') return { ...draft, thinkingLevels: [], thinkingLevelsEdited: false };
   return category === 'deepseek' ? { ...draft, name: 'DeepSeek', remark: '', baseUrl: DEEPSEEK_BASE_URL } : draft;
 };
 
 export const applyProviderRemarkIdentity = (category: ProviderCategory, draft: ProviderDraft): ProviderDraft =>
   draft.groupKeys ? draft
     : category === 'deepseek' ? { ...draft, name: draft.name.trim() || 'DeepSeek' }
-    : category === 'zai' ? { ...draft, name: draft.name.trim() || 'z.ai', baseUrl: draft.baseUrl.trim() || ZAI_CODING_PLAN_BASE_URL }
+    : category === 'zai' ? { ...draft, name: draft.name.trim() || 'z.ai', baseUrl: draft.baseUrl.trim() || ZAI_RESPONSES_BASE_URL }
     : definitionFor(category).openAi ? { ...draft, name: draft.remark.trim() } : draft;
 
 export const applyProviderPreset = (category: ProviderCategory, draft: ProviderDraft): ProviderDraft => {
+  if ((category === 'zai' || category === 'codex-api-key') && !draft.groupKeys && isZaiResponsesBaseUrl(draft.baseUrl)) {
+    return { ...draft, models: draft.models.map((model) => withZaiReasoning(model)) };
+  }
   if (!definitionFor(category).openAi || draft.thinkingLevels === undefined || draft.thinkingLevelsEdited === false) return draft;
   const levels = draft.thinkingLevels;
   return {
@@ -571,7 +586,11 @@ const ProviderRowBody = memo(function ProviderRowBody({ row, busy, badge, onHeal
   return (
     <>
       <div className="provider-row-main">
-        <div className="provider-row-title"><strong title={displayName}>{displayName}</strong>{badge}</div>
+        <div className="provider-row-title">
+          <strong title={displayName}>{displayName}</strong>
+          {row.category === 'zai' ? <span className="state-pill">{t(row.section === 'codex-api-key' ? 'apiAccess.zai.responses' : 'apiAccess.zai.chat')}</span> : null}
+          {badge}
+        </div>
         <span className="provider-row-url" title={row.baseUrl || undefined}>{row.baseUrl || t('apiAccess.defaultUrl')}</span>
         <div className="provider-row-meta">
           <code title={t('apiAccess.keys.count', { count: row.apiKeys.length })}>{row.apiKeys.length > 1 ? t('apiAccess.keys.summary', { key: maskSecret(row.apiKey), count: row.apiKeys.length }) : maskSecret(row.apiKey)}</code>
@@ -659,9 +678,10 @@ export function ApiAccessPage() {
     return () => { disposed = true; };
   }, [baseRows]);
 
-  const { rows, crossCategoryRows, categoryCounts } = useMemo(() => {
+  const { rows, crossCategoryRows, categoryCounts, sectionCounts } = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const counts = new Map<ProviderCategory, number>();
+    const sectionCounts = new Map<ProviderSection, number>();
     const active: DecoratedProviderRow[] = [], cross: DecoratedProviderRow[] = [];
     for (const row of baseRows) {
       const remark = apiAccessRemarks[row.remarkIdentity] ?? '';
@@ -669,10 +689,12 @@ export function ApiAccessPage() {
       if (q && !decorated.searchBase.includes(q) && !remark.toLowerCase().includes(q)) continue;
       const cat = decorated.category ?? decorated.section;
       counts.set(cat, (counts.get(cat) ?? 0) + 1);
-      if (cat === activeCategory) active.push(decorated);
-      else if (q) cross.push(decorated);
+      if (cat === activeCategory) {
+        active.push(decorated);
+        sectionCounts.set(row.section, (sectionCounts.get(row.section) ?? 0) + 1);
+      } else if (q) cross.push(decorated);
     }
-    return { rows: active, crossCategoryRows: cross, categoryCounts: counts };
+    return { rows: active, crossCategoryRows: cross, categoryCounts: counts, sectionCounts };
   }, [baseRows, apiAccessRemarks, filter, activeCategory]);
 
   const openCreate = () => {
@@ -708,9 +730,9 @@ export function ApiAccessPage() {
 
   const saveProvider = async (nextDraft: ProviderDraft): Promise<ProviderSaveResult> => {
     const targetCategory = editingRow?.category ?? dialogCategory;
-    const def = definitionFor(targetCategory);
+    const def = providerEditorDefinition(targetCategory, editingRow?.section);
     const targetSection = def.section;
-    const prepared = applyProviderRemarkIdentity(targetCategory, applyProviderPreset(targetCategory, nextDraft));
+    const prepared = applyProviderRemarkIdentity(targetCategory, nextDraft);
     const preparedForSave = { ...prepared, models: prepared.models.filter((m) => m.name.trim()) };
     const baseUrlRequired = def.openAi || def.section === 'codex-api-key';
     const parsedApiKeys = def.openAi ? (prepared.groupKeys ?? []).map(({ value }) => readString(value, 'api-key').trim()) : parseProviderApiKeys(prepared.apiKey);
@@ -718,12 +740,14 @@ export function ApiAccessPage() {
     const invalidKey = validateProviderGroupKeys(prepared.groupKeys ?? []);
     if (invalidKey) return { saved: false, target: 'form', error: t('apiAccess.groups.invalidKey', { field: invalidKey }) };
     if ((!def.openAi && parsedApiKeys.length !== 1) || (baseUrlRequired && !prepared.baseUrl.trim())) return { saved: false, target: 'form', error: t(def.openAi ? 'apiAccess.error.requiredAll' : baseUrlRequired ? 'apiAccess.error.requiredBaseKey' : 'apiAccess.error.requiredKey') };
-    if (targetCategory === 'deepseek' && preparedForSave.models.length === 0) return { saved: false, target: 'models', error: t('apiAccess.error.modelsRequired') };
+    if ((targetCategory === 'deepseek' || (targetCategory === 'zai' && !def.openAi)) && preparedForSave.models.length === 0) return { saved: false, target: 'models', error: t('apiAccess.error.modelsRequired') };
     if (Array.from(prepared.remark.trim()).length > 80 || /[\u0000-\u001f\u007f]/.test(prepared.remark)) return { saved: false, target: 'form', error: t('apiAccess.error.remarkInvalid') };
 
     let baseUrl = prepared.baseUrl.trim(), proxyUrl = prepared.proxyUrl ?? '', providerHeaders: Record<string, string> = {};
     try {
       if (baseUrl) baseUrl = normalizeBaseUrl(baseUrl);
+      if (targetCategory === 'zai' && !def.openAi && !isZaiResponsesBaseUrl(baseUrl)) throw new Error(t('apiAccess.zai.responsesBase'));
+      if (targetCategory === 'zai' && def.openAi && isZaiResponsesBaseUrl(baseUrl)) throw new Error(t('apiAccess.zai.newConnectionRequired'));
       if (prepared.proxyUrlEdited !== false) { try { proxyUrl = normalizeProviderProxyUrl(proxyUrl); } catch { throw new Error(t('apiAccess.error.proxyUrlInvalid')); } }
       if (baseUrlRequired && !baseUrl) throw new Error(t('apiAccess.error.baseRequired', { provider: providerLabel(def) }));
       providerHeaders = parseProviderHeaders(prepared.headersText ?? '');
@@ -731,7 +755,7 @@ export function ApiAccessPage() {
 
     setBusy(true); setError('');
     try {
-      let draftToSave: ProviderDraft = { ...preparedForSave, baseUrl, proxyUrl };
+      let draftToSave = applyProviderPreset(targetCategory, { ...preparedForSave, baseUrl, proxyUrl });
       if (def.openAi && targetCategory !== 'deepseek' && !editingRow && draftToSave.models.length === 0) {
         try {
           const fetched = await fetchModels('openai', baseUrl, parsedApiKeys[0] ?? '', undefined,
@@ -747,7 +771,9 @@ export function ApiAccessPage() {
       const currentEntries = providerRowsFromGroups(targetSection, current);
       const targetIdx = location ? currentEntries.findIndex((r) => r.source?.groupIndex === location.groupIndex && r.source?.keyIndex === location.keyIndex) : -1;
       if (hasDuplicateProviderRecord(targetSection, currentEntries.map((r) => r.record), [savedRecord], targetIdx)) throw new Error(t('apiAccess.error.duplicate'));
-      const nextList = editingRow?.source ? updateProviderEntry(current, editingRow.source, editingRow.record, savedRecord) : appendProviderEntry(current, targetCategory === 'deepseek' ? 'deepseek' : targetSection, savedRecord);
+      const nextList = editingRow?.source
+        ? updateProviderEntry(current, editingRow.source, editingRow.record, savedRecord)
+        : appendProviderEntry(current, targetCategory, savedRecord);
       await providerGroupsApi.put(targetSection, nextList.map(stripResponseFields));
       const detached = location && nextList.length > current.length;
       const savedGroupIdx = location ? location.groupIndex + (detached ? 1 : 0) : nextList.length - 1;
@@ -813,8 +839,8 @@ export function ApiAccessPage() {
       if (!row.source) throw new Error(t('apiAccess.error.stale'));
       const next = updateProviderEntry(latest, row.source, row.record, providerRecordWithDisabledState(row.section, row.record, !row.disabled));
       await providerGroupsApi.put(row.section, next);
-      await persistEntryRemarks(row.section, latest, next);
-      await loadProviders(false);
+      try { await persistEntryRemarks(row.section, latest, next); }
+      finally { await loadProviders(false); }
     } catch (err) { setNotice(requestErrorMessage(err), 'error'); } finally { setBusy(false); }
   };
 
@@ -822,7 +848,7 @@ export function ApiAccessPage() {
     if (source.section !== target.section || source.index === target.index) return;
     await mutateSection(source.section, (latest) => {
       if (!source.source || !target.source) throw new Error(t('apiAccess.error.stale'));
-      return reorderProviderEntries(latest, source.section, source.source, target.source, rows.map((r) => r.source!));
+      return reorderProviderEntries(latest, source.section, source.source, target.source, rows.filter((r) => r.section === source.section).map((r) => r.source!));
     }, { reloadOnError: true });
   };
 
@@ -859,7 +885,7 @@ export function ApiAccessPage() {
           <div className="management-panel-heading">
             <div>
               <h2 title={providerLabel(activeDefinition)}>{providerLabel(activeDefinition)}</h2>
-              <span>{t(activeDefinition.openAi ? 'apiAccess.entries.summaryProviders' : 'apiAccess.entries.summaryKeys', { count: rows.length })}</span>
+              <span>{t(activeDefinition.openAi || activeCategory === 'zai' ? 'apiAccess.entries.summaryProviders' : 'apiAccess.entries.summaryKeys', { count: rows.length })}</span>
             </div>
             <SearchInput containerClassName="management-toolbar compact-toolbar api-access-search" value={filter} onChange={setFilter} placeholder={t('apiAccess.search')} aria-label={t('apiAccess.search')} clearLabel={t('common.clear')} />
             <div className="api-access-heading-tools">
@@ -885,7 +911,7 @@ export function ApiAccessPage() {
                       {rows.map((row) => {
                         const dragId = providerDragId(row);
                         return (
-                          <SortableProviderRow key={dragId} row={row} disabled={busy || rows.length < 2} dragLabel={t('apiAccess.dragHandle', { remark: row.remark || row.name })} isDragOver={dragOverId === dragId}>
+                          <SortableProviderRow key={dragId} row={row} disabled={busy || (sectionCounts.get(row.section) ?? 0) < 2} dragLabel={t('apiAccess.dragHandle', { remark: row.remark || row.name })} isDragOver={dragOverId === dragId}>
                             <ProviderRowBody row={row} {...rowHandlers} badge={Array.isArray(row.record.keys) && providerGroupStatus(row.record) === 'partial' ? <span className="state-pill">{t('apiAccess.groups.partial')}</span> : null} />
                           </SortableProviderRow>
                         );
@@ -920,6 +946,7 @@ export function ApiAccessPage() {
       </div>
 
       <ProviderSponsorSection />
+      <ZaiLegacyNotice groups={records['openai-compatibility']} />
 
       {dialogOpen ? <ApiProviderDialog activeCategory={editingRow?.category ?? dialogCategory} editingRow={editingRow} initialDraft={dialogDraft} busy={busy} onClose={() => setDialogOpen(false)} onSave={saveProvider} /> : null}
       {healthDialogRow ? (
@@ -980,7 +1007,7 @@ function ProviderHealthDialog({ row: baseRow, onClose, onModelToggle }: { row: P
     const key = groupKeys[selectedKeyIdx];
     if (!key) return baseRow;
     const record = effectiveProviderKey(baseRow.record, key);
-    return { ...baseRow, record, apiKey: readString(key, 'api-key'), apiKeys: [readString(key, 'api-key')], authIndex: readString(key, 'auth-index', 'authIndex'), models: modelsFromRecord(record.models) };
+    return { ...baseRow, record, apiKey: readString(key, 'api-key'), apiKeys: [readString(key, 'api-key')], authIndex: readString(key, 'auth-index', 'authIndex', 'auth_index'), models: modelsFromRecord(record.models) };
   }, [baseRow, groupKeys, selectedKeyIdx]);
 
   const configuredModelsKey = useMemo(
@@ -1180,12 +1207,16 @@ function TagListInput({ className, title, description, placeholder, inputAriaLab
   );
 }
 
+const modelFields = (model: ModelOption) => model.config ?? (model.thinking ? { thinking: model.thinking } : {});
+
 export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, busy, onClose, onSave }: {
   activeCategory: ProviderCategory; editingRow: ProviderRow | null; initialDraft: ProviderDraft;
   busy: boolean; onClose: () => void; onSave: (draft: ProviderDraft) => Promise<ProviderSaveResult>;
 }) {
   const { t } = useI18n();
-  const def = definitionFor(activeCategory);
+  const def = providerEditorDefinition(activeCategory, editingRow?.section);
+  const zaiResponses = activeCategory === 'zai' && !def.openAi;
+  const requiresModels = activeCategory === 'deepseek' || zaiResponses;
   const activeSection = def.section;
   const [draft, setDraft] = useState<ProviderDraft>(initialDraft);
   const grouped = Boolean(draft.groupKeys);
@@ -1234,13 +1265,16 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
     const reqId = ++discoveryReqRef.current;
     setModelLoading(true); setModelError('');
     try {
+      if (zaiResponses && !isZaiResponsesBaseUrl(normalizeBaseUrl(draft.baseUrl))) throw new Error(t('apiAccess.zai.responsesBase'));
       const provider: ModelProvider = activeCategory === 'deepseek' ? 'deepseek' : providerModelType(def.section);
       const selectedKey = draft.groupKeys?.find((k) => k.id === discoveryKeyId) ?? draft.groupKeys?.[0];
       const conn = selectedKey ? providerDraftConnection(draft, selectedKey) : null;
       const apiKey = conn ? readString(conn, 'api-key') : draft.apiKey.split(/\r?\n/).map((v) => v.trim()).find(Boolean) ?? '';
-      const fetched = await fetchModels(provider, draft.baseUrl, apiKey, conn ? readString(selectedKey!.value, 'auth-index', 'authIndex') || undefined : editingRow?.authIndex, conn ? providerHeadersFromRecord(conn) : parseProviderHeaders(draft.headersText ?? ''), undefined, conn ? readString(conn, 'proxy-url') : draft.proxyUrl);
+      const fetched = await fetchModels(provider, draft.baseUrl, apiKey, conn ? readString(selectedKey!.value, 'auth-index', 'authIndex', 'auth_index') || undefined : editingRow?.authIndex, conn ? providerHeadersFromRecord(conn) : parseProviderHeaders(draft.headersText ?? ''), undefined, conn ? readString(conn, 'proxy-url') : draft.proxyUrl);
       if (reqId !== discoveryReqRef.current) return;
-      const models = mergeModelOptions(applyProviderPreset(activeCategory, { ...draft, models: fetched }).models);
+      const models = mergeModelOptions(zaiResponses
+        ? fetched.map((model) => withZaiReasoning(model, true))
+        : applyProviderPreset(activeCategory, { ...draft, models: fetched }).models);
       const init = discoveryInitRef.current;
       setDiscoveredModels(models);
       setSelectedModelNames((cur) => (init ? reconcileModelSelection(models, draft.models, cur, 'refresh') : modelSelectionForDiscovery(draft.models, models, draft.excludedModelsText ?? '')));
@@ -1291,8 +1325,11 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
   };
 
   const hasExclusions = activeSection !== 'openai-compatibility' && Boolean(draft.excludedModelsText?.trim());
-  const modelSummaryTitle = configuredModels.length ? t('apiAccess.models.selected', { count: configuredModels.length }) : activeCategory === 'deepseek' ? t('apiAccess.models.selectionRequired') : hasExclusions ? t('apiAccess.models.restricted') : t(activeSection === 'openai-compatibility' ? 'apiAccess.models.autoAll' : 'apiAccess.models.upstreamDefault');
-  const modelSummaryDetail = configuredModels.length ? configuredModels.slice(0, 3).map((m) => m.name).join('、') : activeCategory === 'deepseek' ? t('apiAccess.models.selectionRequiredHint') : hasExclusions ? t('apiAccess.models.hiddenHint') : t(activeSection === 'openai-compatibility' ? 'apiAccess.models.autoHint' : 'apiAccess.models.allHint');
+  const basePlaceholder = activeCategory === 'zai'
+    ? zaiResponses ? 'apiAccess.zai.responsesBase' : 'apiAccess.zai.basePlaceholder'
+    : activeSection === 'codex-api-key' || activeSection === 'openai-compatibility' ? 'apiAccess.baseRequiredPlaceholder' : 'apiAccess.baseOptionalPlaceholder';
+  const modelSummaryTitle = configuredModels.length ? t('apiAccess.models.selected', { count: configuredModels.length }) : requiresModels ? t('apiAccess.models.selectionRequired') : hasExclusions ? t('apiAccess.models.restricted') : t(activeSection === 'openai-compatibility' ? 'apiAccess.models.autoAll' : 'apiAccess.models.upstreamDefault');
+  const modelSummaryDetail = configuredModels.length ? configuredModels.slice(0, 3).map((m) => m.name).join('、') : requiresModels ? t('apiAccess.models.selectionRequiredHint') : hasExclusions ? t('apiAccess.models.hiddenHint') : t(activeSection === 'openai-compatibility' ? 'apiAccess.models.autoHint' : 'apiAccess.models.allHint');
 
   return (
     <>
@@ -1307,8 +1344,12 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
           <div className="provider-dialog-basic-grid">
             {def.openAi ? <label><span>{t('apiAccess.entries.name')}</span><input autoFocus value={draft.name} maxLength={80} onChange={(e) => updateText('name', e.currentTarget.value)} placeholder={t('apiAccess.entries.namePlaceholder')} /></label> : null}
             <label><span>{t('apiAccess.field.remark')}</span><input value={draft.remark} maxLength={80} onChange={(e) => updateText('remark', e.currentTarget.value)} placeholder={t('apiAccess.remarkPlaceholder')} /></label>
-            <label><span>{t('apiAccess.field.baseUrl')}</span><input value={draft.baseUrl} onChange={(e) => updateText('baseUrl', e.currentTarget.value)} placeholder={t(activeCategory === 'zai' ? 'apiAccess.zai.basePlaceholder' : activeSection === 'codex-api-key' || activeSection === 'openai-compatibility' ? 'apiAccess.baseRequiredPlaceholder' : 'apiAccess.baseOptionalPlaceholder')} /></label>
+            <label><span>{t('apiAccess.field.baseUrl')}</span><input value={draft.baseUrl} list={zaiResponses ? 'zai-responses-endpoints' : undefined} onChange={(e) => updateText('baseUrl', e.currentTarget.value)} placeholder={t(basePlaceholder)} /></label>
           </div>
+          {zaiResponses ? <>
+            <datalist id="zai-responses-endpoints"><option value={ZAI_RESPONSES_BASE_URL} /><option value={ZAI_RESPONSES_BASE_URL_CN} /></datalist>
+            <small className="provider-group-hint">{t('apiAccess.zai.responsesBase')}</small>
+          </> : null}
           {!def.openAi ? (
             <div className="provider-dialog-secret">
               <label><span>{t('apiAccess.field.key')}</span><input autoFocus type={keyVisible ? 'text' : 'password'} autoComplete="off" spellCheck={false} value={draft.apiKey} onChange={(e) => updateText('apiKey', e.currentTarget.value)} placeholder="sk-..." /></label>
@@ -1336,11 +1377,15 @@ export function ApiProviderDialog({ activeCategory, editingRow, initialDraft, bu
             {draft.models.map((model, idx) => (
               <div className="provider-model-config" key={modelKeys[idx] ?? idx}>
                 <div className="model-config-entry">
-                  <input value={model.name} onChange={(e) => { const name = e.currentTarget.value; updateModels((ms) => ms.map((m, i) => (i === idx ? { ...m, name } : m))); }} placeholder={t('apiAccess.models.namePlaceholder')} aria-label={t('apiAccess.models.namePlaceholder')} disabled={busy} />
+                  <input value={model.name} onChange={(e) => {
+                    const name = e.currentTarget.value;
+                    const useZai = activeSection === 'codex-api-key' && isZaiResponsesBaseUrl(draft.baseUrl);
+                    updateModels((ms) => ms.map((m, i) => i !== idx ? m : useZai ? renameZaiModel(m, name) : { ...m, name }));
+                  }} placeholder={t('apiAccess.models.namePlaceholder')} aria-label={t('apiAccess.models.namePlaceholder')} disabled={busy} />
                   <input value={model.alias ?? ''} onChange={(e) => { const alias = e.currentTarget.value; updateModels((ms) => ms.map((m, i) => (i === idx ? { ...m, alias } : m))); }} placeholder={t('apiAccess.models.aliasPlaceholder')} aria-label={t('apiAccess.models.aliasPlaceholder')} disabled={busy} />
                   <button type="button" className="icon-button quiet danger small-button" onClick={() => { updateModels((ms) => ms.filter((_, i) => i !== idx)); setModelKeys((ks) => ks.filter((_, i) => i !== idx)); }} disabled={busy} title={t('apiAccess.models.remove')} aria-label={t('apiAccess.models.remove')}><Trash2 size={14} /></button>
                 </div>
-                <ProviderModelFields section={activeSection} value={model.config ?? { ...(model.thinking ? { thinking: model.thinking } : {}) }} onChange={(config) => updateModels((ms) => ms.map((m, i) => (i === idx ? { ...m, config, thinking: isRecord(config.thinking) ? config.thinking : undefined } : m)))} />
+                <ProviderModelFields section={activeSection} value={modelFields(zaiResponses ? withZaiReasoning(model) : model)} onChange={(config) => updateModels((ms) => ms.map((m, i) => (i === idx ? { ...m, config, thinking: isRecord(config.thinking) ? config.thinking : undefined } : m)))} />
               </div>
             ))}
             <button type="button" className="secondary-button compact-button model-config-add" onClick={() => { updateModels((ms) => [...ms, { name: '', alias: '' }]); setModelKeys((ks) => [...ks, nextModelKeyRef.current++]); }} disabled={busy}><Plus size={14} />{t('apiAccess.models.add')}</button>

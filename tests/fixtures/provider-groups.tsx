@@ -12,12 +12,14 @@ import {
 import '../../src/styles/index.css';
 
 const query = new URLSearchParams(location.search);
+const zaiScenario = query.get('scenario') === 'zai';
 const denseLayout = query.get('layout') === 'dense';
 const remarkScenario = query.get('scenario') === 'remarks';
 const remarkStorageKey = 'provider-groups-fixture-remarks';
 localStorage.setItem('easy-cli-proxy-api.locale', query.get('locale') ?? 'en');
-const fixture = window as typeof window & { groupFixture: { groups: Record<string, unknown>[], openaiGroups: Record<string, unknown>[], writes: unknown[], probes: unknown[] } };
+const fixture = window as typeof window & { groupFixture: { compatibilityReads: number; groups: Record<string, unknown>[], openaiGroups: Record<string, unknown>[], writes: unknown[], probes: unknown[] } };
 fixture.groupFixture = {
+  compatibilityReads: 0,
   groups: denseLayout ? [
     {
       name: 'Mock Atlas primary', 'base-url': 'https://atlas.example.test/v1', priority: 10,
@@ -45,7 +47,11 @@ fixture.groupFixture = {
     keys: [{ 'api-key': 'key-inherited', weight: 2, priority: null },
       { 'api-key': 'key-overridden', weight: 5, priority: 0, 'proxy-url': 'direct', headers: { 'X-Key': 'second' }, models: [{ name: 'private-model' }], 'excluded-models': [], 'disable-cooling': false }],
   }, { name: 'Backup gateway', 'base-url': 'https://backup.example.test/v1', models: [{ name: 'backup-model' }], keys: [{ 'api-key': 'backup-key' }] }],
-  openaiGroups: [], writes: [], probes: [],
+  openaiGroups: zaiScenario ? [{
+    name: 'Legacy coding', 'base-url': 'https://open.bigmodel.cn/api/coding/paas/v4',
+    keys: [{ 'api-key': 'legacy-1' }, { 'api-key': 'legacy-2', weight: 3 }],
+    models: [{ name: 'glm-5.3', alias: 'original', thinking: { levels: ['high'] } }],
+  }] : [], writes: [], probes: [],
 };
 const denseRemarks = [
   'Fictional layout fixture · 三个测试密钥',
@@ -84,10 +90,15 @@ const resolveRemark = (section: ProviderSection, locator: ApiAccessRemarkLocator
   return null;
 };
 mockIPC((cmd, args: any) => {
+  if (cmd === 'remote_core_settings') {
+    cmd = args.operation;
+    args = args.args;
+  }
   if (cmd === 'set_app_locale') return null;
   if (cmd === 'resolve_api_access_remarks') return args.queries.map((item: ApiAccessRemarkLocator & { providerSection: ProviderSection }) =>
     resolveRemark(item.providerSection, item));
   if (cmd === 'save_api_access_remark') {
+    if (zaiScenario && query.has('failRemarkSave')) throw new Error('Mock remark save failed');
     const update = args.update as { providerSection: ProviderSection; previousRecords: ApiAccessRemarkLocator[]; records: ApiAccessRemarkLocator[]; allRecords: ApiAccessRemarkLocator[]; remark: string };
     const identity = (record: ApiAccessRemarkLocator) => providerRemarkIdentity(update.providerSection, record);
     const allRecords = new Set(update.allRecords.map(identity));
@@ -107,11 +118,15 @@ mockIPC((cmd, args: any) => {
   const request = args.request;
   if (request.path === '/requests/api-call') {
     fixture.groupFixture.probes.push(request.body);
+    if (zaiScenario) return { status_code: 200, body: { data: [{ id: 'glm-5.4' }] } };
     return { status_code: 200, body: { data: [{ id: 'gpt-original' }, { id: 'new-discovered' }] } };
   }
   if (request.method === 'GET') {
     if (request.path === '/config/api-keys/codex') return structuredClone(fixture.groupFixture.groups);
-    if (request.path === '/config/api-keys/openai-compatibility') return structuredClone(fixture.groupFixture.openaiGroups);
+    if (request.path === '/config/api-keys/openai-compatibility') {
+      fixture.groupFixture.compatibilityReads++;
+      return structuredClone(fixture.groupFixture.openaiGroups);
+    }
     return [];
   }
   if (!['/config/api-keys/codex', '/config/api-keys/openai-compatibility'].includes(request.path) || request.method !== 'PUT') throw new Error('Unexpected mutation');
@@ -121,4 +136,11 @@ mockIPC((cmd, args: any) => {
   persistRemarkScenario();
   return { status: 'ok' };
 });
-createRoot(document.getElementById('root')!).render(<I18nProvider><div className="app-shell"><aside className="sidebar" /><div className="workspace"><main className="content"><ApiAccessPage /></main></div></div></I18nProvider>);
+function Fixture() {
+  const [open, setOpen] = React.useState(!zaiScenario);
+  return <div className="app-shell">
+    <aside className="sidebar">{zaiScenario && <button onClick={() => setOpen(!open)}>Toggle API Access</button>}</aside>
+    <div className="workspace"><main className="content">{open && <ApiAccessPage />}</main></div>
+  </div>;
+}
+createRoot(document.getElementById('root')!).render(<I18nProvider><Fixture /></I18nProvider>);

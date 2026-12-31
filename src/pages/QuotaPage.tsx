@@ -142,8 +142,15 @@ export function QuotaPage() {
       const listed = dedupeAuthFiles(responseList(payload, 'files'));
       observeCredentialSignIn(listed);
       setAllCredentials(listed);
-      const listedIndexes = new Set(listed.map((f) => normalizeAuthIndex(f.auth_index ?? f.authIndex)).filter(Boolean));
-      const allFiles = sortAuthFilesByPriority([...listed, ...zaiFiles.filter((f) => { const idx = normalizeAuthIndex(f.auth_index); return idx && !listedIndexes.has(idx); })]);
+      const zaiByIndex = new Map(zaiFiles.map((file) => [normalizeAuthIndex(file.auth_index), file]));
+      const merged = listed.map((file) => {
+        const index = normalizeAuthIndex(file.auth_index ?? file.authIndex);
+        const configured = zaiByIndex.get(index);
+        if (!configured) return file;
+        zaiByIndex.delete(index);
+        return configured.source === 'config:codex' ? { ...file, ...configured } : file;
+      });
+      const allFiles = sortAuthFilesByPriority([...merged, ...zaiByIndex.values()]);
       const nextFiles = allFiles.filter((f) => !readBoolean(f, 'disabled') && quotaProviderForFile(f));
       setFiles(nextFiles);
       setFilesLoadedAtMs(Date.now());

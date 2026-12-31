@@ -86,7 +86,9 @@ export function InlineNotice({
   );
 }
 
-export function FloatingNotice(props: InlineNoticeProps) {
+type FloatingNoticeProps = InlineNoticeProps & { onDismissStart?: () => void };
+
+export function FloatingNotice(props: FloatingNoticeProps) {
   const { t } = useI18n();
   const { notice, revision } = props;
   if (!notice) return null;
@@ -96,7 +98,7 @@ export function FloatingNotice(props: InlineNoticeProps) {
   return <FloatingNoticeInstance key={instanceKey} {...props} notice={notice} />;
 }
 
-function FloatingNoticeInstance({ notice, duration, action, onDismiss, className }: InlineNoticeProps & { notice: AppNotice }) {
+function FloatingNoticeInstance({ notice, duration, action, onDismissStart, onDismiss, className }: FloatingNoticeProps & { notice: AppNotice }) {
   const [dismissed, setDismissed] = useState(false);
   const [closing, setClosing] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -121,9 +123,10 @@ function FloatingNoticeInstance({ notice, duration, action, onDismiss, className
     dismissRef.current?.();
   }, []);
   const dismiss = useCallback(() => {
+    onDismissStart?.();
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) finishDismiss();
     else setClosing(true);
-  }, [finishDismiss]);
+  }, [finishDismiss, onDismissStart]);
   useEffect(() => {
     if (!closing) return;
     const timer = window.setTimeout(finishDismiss, 160);

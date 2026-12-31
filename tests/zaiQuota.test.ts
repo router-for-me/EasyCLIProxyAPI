@@ -4,6 +4,7 @@ import { managementApi } from '../src/services/managementApi';
 import { updateQuotaCache } from '../src/services/quotaCache';
 import { loadQuota, providerForFile, quotaRowsFor } from '../src/services/quotaService';
 import {
+  isLegacyZaiCodingPlan,
   loadZaiCodingPlanFiles,
   zaiCodingPlanFilesFromGroups,
   zaiMonitorOrigin,
@@ -84,6 +85,24 @@ describe('z.ai Coding Plan quota', () => {
     expect(providerForFile({ provider: 'openai-compatible-relay', base_url: 'https://api.z.ai/api/coding/paas/v4' })).toBe('zai');
     expect(providerForFile({ provider: 'claude', base_url: 'https://api.z.ai/api/anthropic' })).toBe('claude');
     expect(providerForFile({ provider: 'codex' })).toBe('codex');
+    expect(providerForFile({ provider: 'codex', base_url: 'https://api.z.ai/api/v1' })).toBe('zai');
+    expect(providerForFile({ provider: 'codex', base_url: 'https://api.z.ai.attacker.test/api/v1' })).toBe('codex');
+  });
+
+  it('only reminds users with legacy coding endpoints', () => {
+    const group = { 'base-url': ZAI_CODING_PLAN_BASE_URL };
+    const key = { 'api-key': 'test' };
+    expect(isLegacyZaiCodingPlan({ ...group, ...key })).toBe(true);
+    expect(isLegacyZaiCodingPlan({ ...group, 'api-key-entries': [{ ...key, disabled: true }, key] })).toBe(true);
+    expect(isLegacyZaiCodingPlan({ keys: [{ base_url: ZAI_CODING_PLAN_BASE_URL_CN + '/', auth_index: 'redacted' }] })).toBe(true);
+    expect(isLegacyZaiCodingPlan(group)).toBe(false);
+    expect(isLegacyZaiCodingPlan({ ...group, disabled: true, keys: [key] })).toBe(false);
+    for (const keys of [[], [{}], [{ 'api-key': '  ' }], [{ ...key, disabled: true }], [{ ...key, 'excluded-models': ['*'] }]]) {
+      expect(isLegacyZaiCodingPlan({ ...group, keys })).toBe(false);
+    }
+    for (const base of ['https://api.z.ai/api/v1', 'https://api.z.ai/api/paas/v4', 'https://api.z.ai.attacker.test/api/coding/paas/v4', 'broken']) {
+      expect(isLegacyZaiCodingPlan({ 'base-url': base, keys: [key] })).toBe(false);
+    }
   });
 
   it('orders 5-hour, weekly, then MCP tool usage and prefers real counts', () => {
@@ -159,14 +178,19 @@ describe('z.ai Coding Plan quota', () => {
           keys: [{ 'api-key': 'claude', auth_index: 'a1' }],
         },
       ],
-      codex: [{ name: 'ignored', 'base-url': 'https://api.z.ai/api/coding/paas/v4', keys: [{ auth_index: 'nope' }] }],
+      codex: [
+        { name: 'new', 'base-url': 'https://open.bigmodel.cn/api/v1/', keys: [{ 'api-key': 'new-secret', auth_index: 'new-key' }, { auth_index: 'off', 'excluded-models': ['*'] }] },
+        { name: 'ignored', 'base-url': 'https://api.z.ai/api/coding/paas/v4', keys: [{ auth_index: 'nope' }] },
+      ],
     });
     expect(files.map((file) => [file.name, file.auth_index, file.base_url])).toEqual([
       ['z.ai', 'g1', 'https://api.z.ai'],
       ['glm-cn', 'c1', 'https://open.bigmodel.cn'],
+      ['new', 'new-key', 'https://open.bigmodel.cn'],
     ]);
     expect(JSON.stringify(files)).not.toContain('global-key');
     expect(JSON.stringify(files)).not.toContain('cn-key');
+    expect(JSON.stringify(files)).not.toContain('new-secret');
   });
 
   it('queries the monitor and subscription endpoints on the credential host', async () => {

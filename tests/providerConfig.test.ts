@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'bun:test';
+import { renameZaiModel, withZaiReasoning, ZAI_RESPONSES_BASE_URL, ZAI_RESPONSES_BASE_URL_CN } from '../src/services/zaiCodingPlan';
 import { ZAI_CODING_PLAN_BASE_URL, ZAI_CODING_PLAN_BASE_URL_CN } from '../src/services/zaiQuota';
 import {
   apiAccessRemarkLocatorFromRecord,
   applyProviderRemarkIdentity,
   applyProviderPreset,
   buildProviderRecord,
+  buildProviderKeyRecord,
+  buildProviderGroupRecord,
+  providerDraftFromRecord,
+  providerEditorDefinition,
   createProviderDraft,
   hasDuplicateProviderRecord,
   DEEPSEEK_BASE_URL,
@@ -400,10 +405,21 @@ describe('API 接入配置合并', () => {
     expect(providerCategoryMatchesRecord('openai-compatibility', legacyRecord, 'openai-compatibility')).toBe(true);
   });
 
-  it('z.ai Coding Plan 预填国际编码接口，并按主机从 OpenAI 兼容列表中分开', () => {
+  it('z.ai Coding Plan 默认走 Codex，旧接入继续使用原来的分组表单', () => {
     const draft = applyProviderRemarkIdentity('zai', createProviderDraft('zai'));
     expect(draft.name).toBe('z.ai');
-    expect(draft.baseUrl).toBe(ZAI_CODING_PLAN_BASE_URL);
+    expect(draft.baseUrl).toBe('https://api.z.ai/api/v1');
+    expect(providerEditorDefinition('zai')).toMatchObject({ section: 'codex-api-key', openAi: false });
+    expect(providerEditorDefinition('zai', 'openai-compatibility')).toMatchObject({ section: 'openai-compatibility', openAi: true });
+    const old = { name: 'old', 'base-url': ZAI_CODING_PLAN_BASE_URL, keys: [{ 'api-key': 'one' }, { 'api-key': 'two', priority: 3 }], models: [{ name: 'glm-5.4', alias: 'old', thinking: { levels: ['high'] } }] };
+    const oldDraft = applyProviderPreset('zai', providerDraftFromRecord('openai-compatibility', old));
+    expect(buildProviderGroupRecord('openai-compatibility', oldDraft, old)).toEqual(old);
+    for (const base of [ZAI_RESPONSES_BASE_URL, ZAI_RESPONSES_BASE_URL_CN + '/']) {
+      const group = { name: 'zai-1', 'base-url': base, keys: [{ 'api-key': 'new', auth_index: 'index-new' }] };
+      expect(providerCategoryMatchesRecord('zai', group, 'codex-api-key')).toBe(true);
+      expect(providerCategoryMatchesRecord('codex-api-key', group, 'codex-api-key')).toBe(false);
+      expect(providerRowsFromGroups('codex-api-key', [group])[0]).toMatchObject({ section: 'codex-api-key', category: 'zai', name: 'z.ai', authIndex: 'index-new' });
+    }
     const global = { name: 'z.ai', 'base-url': ZAI_CODING_PLAN_BASE_URL };
     const mainland = { name: 'glm-cn', 'base-url': `${ZAI_CODING_PLAN_BASE_URL_CN}/` };
     const other = { name: 'relay', 'base-url': 'https://relay.example/v1' };
@@ -411,9 +427,33 @@ describe('API 接入配置合并', () => {
     expect(providerCategoryMatchesRecord('openai-compatibility', global, 'openai-compatibility')).toBe(false);
     expect(providerCategoryMatchesRecord('zai', mainland, 'openai-compatibility')).toBe(true);
     expect(providerCategoryMatchesRecord('zai', other, 'openai-compatibility')).toBe(false);
+    expect(providerCategoryMatchesRecord('zai', { 'base-url': 'https://api.z.ai/api/paas/v4' }, 'openai-compatibility')).toBe(false);
     expect(providerCategoryMatchesRecord('openai-compatibility', other, 'openai-compatibility')).toBe(true);
     expect(providerRowsFromGroups('openai-compatibility', [global, other]).map((row) => row.category))
       .toEqual(['zai', 'openai-compatibility']);
+  });
+
+  it('z.ai 按上游模型名声明七档，保留用户配置和其他模型', () => {
+    const names = ['GLM-5.2', 'glm-5.3', 'GLM-5.3-FLASH', 'glm-5.3-flashx', 'glm-5.4'];
+    const other = [{ name: 'glm-5.1', alias: 'glm-5.4' }, { name: 'glm-5.3-flashx-legal' }, { name: 'glm-5.4', thinking: { levels: ['low', 'max'] } }];
+    const draft = applyProviderPreset('zai', {
+      ...createProviderDraft('zai'), apiKey: 'test',
+      models: [...names.map((name) => ({ name, alias: 'user-' + name })), ...other],
+    });
+    const result = buildProviderKeyRecord('codex-api-key', draft);
+    const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    expect(result.models).toEqual([...names.map((name) => ({ name, alias: 'user-' + name, thinking: { levels } })), ...other]);
+    expect(applyProviderPreset('zai', { ...draft, baseUrl: ZAI_CODING_PLAN_BASE_URL, models: [{ name: 'glm-5.4' }] }).models).toEqual([{ name: 'glm-5.4' }]);
+  });
+
+  it('z.ai 更改模型名时只移除自动预设，保留其他模型参数和自定义等级', () => {
+    const auto = withZaiReasoning({ name: 'glm-5.4', config: { 'max-context-length': 12345 } });
+    const renamed = renameZaiModel(auto, 'glm-5.1');
+    expect(renamed).toEqual({ name: 'glm-5.1', config: { 'max-context-length': 12345 } });
+    expect(renameZaiModel(renamed, 'glm-5.4')).toEqual(auto);
+    const custom = { name: 'glm-5.4', thinking: { levels: ['low', 'max'] } };
+    expect(renameZaiModel(custom, 'glm-5.1')).toEqual({ ...custom, name: 'glm-5.1' });
+    expect(renameZaiModel({ ...auto, thinking: { ...auto.thinking, min: 128 } }, 'glm-5.1').thinking).toEqual({ min: 128 });
   });
 
   it('OpenAI 兼容接入把选定思考等级写入全部开放模型', () => {

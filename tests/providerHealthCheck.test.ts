@@ -187,6 +187,16 @@ describe('API 接入健康检测', () => {
     ]);
   });
 
+  it('z.ai Codex uses Responses for inference and only falls back on the same host for discovery', () => {
+    for (const host of ['api.z.ai', 'open.bigmodel.cn']) {
+      const base = `https://${host}/api/v1`;
+      const probe = buildProviderHealthProbe('codex', base, 'glm-5.4', 'test');
+      expect(probe.url).toBe(`${base}/responses`);
+      expect(probe.protocol).toBe('openai-responses');
+      expect(modelEndpointCandidates('codex', base)).toEqual([`${base}/models`, `https://${host}/api/coding/paas/v4/models`]);
+    }
+  });
+
   it('把不含版本号的中转地址视为完整 API 路径前缀', () => {
     const baseUrl = 'https://relay.example/custom/openai';
     const probe = buildProviderHealthProbe(

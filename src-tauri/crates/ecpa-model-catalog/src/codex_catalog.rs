@@ -29,6 +29,7 @@ pub struct CodexRuntimeModel {
     input_modalities: Option<Vec<String>>,
     default_reasoning_level: Option<String>,
     reasoning_levels: Option<Vec<String>>,
+    zai_reasoning_levels: Option<Vec<String>>,
     pub speed_tiers: Option<SpeedTiers>,
     hidden: bool,
 }
@@ -204,6 +205,7 @@ fn parse_models_slice(values: &[Value], public_mode: bool) -> Result<Vec<CodexRu
             input_modalities: input_modalities.clone(),
             default_reasoning_level: default_reasoning_level.clone(),
             reasoning_levels: reasoning_levels.clone(),
+            zai_reasoning_levels: None,
             speed_tiers: speed_tiers.clone(),
             hidden,
         };
@@ -457,6 +459,9 @@ fn prepare_catalog_with_customizations(
             disable_fallback_capabilities(&mut value);
             (value, None)
         };
+        if let Some(levels) = &runtime.zai_reasoning_levels {
+            runtime_context::apply_zai_reasoning(&mut value, levels, runtime.default_reasoning_level.as_deref());
+        }
         if let Some(tiers) = runtime.speed_tiers.as_ref().filter(|tiers| !tiers.is_empty()) {
             tiers.apply(&mut value);
         }

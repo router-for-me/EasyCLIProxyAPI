@@ -18,8 +18,9 @@ export function deepEqual(left: unknown, right: unknown): boolean {
 export const providerGroupKeys = (group: Record<string, unknown>): Record<string, unknown>[] =>
   Array.isArray(group.keys) ? group.keys.filter(isRecord) : [];
 
+let nextProviderKeyId = 0;
 export const providerKeyDraft = (value: Record<string, unknown> = {}): ProviderKeyDraft => ({
-  id: crypto.randomUUID(),
+  id: `provider-key-${++nextProviderKeyId}`,
   value: structuredClone(value),
 });
 

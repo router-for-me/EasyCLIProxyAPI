@@ -26,6 +26,7 @@ import { quotaResetFor, quotaResetInstant } from './quotaTime';
 import { parseKimiPlanName, parseKimiQuotaUrl } from './kimiQuota';
 import { parseCopilotQuotaPayload, type CopilotQuotaData } from './copilotQuota';
 import { parseMetaQuotaPayload, type MetaQuotaData } from './metaQuota';
+import { isZaiResponsesBaseUrl } from './zaiCodingPlan';
 import { callZaiQuota, isZaiProviderAlias, zaiMonitorOrigin, zaiQuotaRows } from './zaiQuota';
 import { formatCachedDate, formatCachedNumber } from './intlCache';
 import { getCurrentLocale, translate, type AppLocale } from '../i18n';
@@ -171,7 +172,7 @@ const PROVIDER_ALIASES: Record<string, QuotaProvider> = {
 
 export const providerForFile = (file: AuthFile): QuotaProvider | null => {
   const value = readString(file, 'provider', 'type', 'account_type').toLowerCase().replace(/_/g, '-');
-  if (isZaiProviderAlias(value)) return 'zai';
+  if (isZaiProviderAlias(value) || (value === 'codex' && isZaiResponsesBaseUrl(readString(file, 'base_url', 'base-url', 'baseUrl')))) return 'zai';
   return PROVIDER_ALIASES[value] ?? (zaiMonitorOrigin(readString(file, 'base_url', 'base-url', 'baseUrl')) ? 'zai' : null);
 };
 

@@ -14,6 +14,7 @@ import { managementApi, providerGroupsApi, readString, responseList } from '../s
 import { appendNativeProviderGroup } from '../services/providerGroups';
 import { providerRowsFromGroups, type ProviderSection } from './ApiAccessPage';
 import { DEEPSEEK_BASE_URL, fetchModels, mergeModelOptions, normalizeBaseUrl, reconcileModelSelection, type ModelOption, type ModelProvider } from '../services/modelService';
+import { ZAI_RESPONSES_BASE_URL, isZaiResponsesBaseUrl, withZaiReasoning } from '../services/zaiCodingPlan';
 import { normalizeProviderProxyUrl } from '../services/providerProxy';
 import { normalizeOAuthProvider } from '../services/authFiles';
 import { type ThemePreference } from '../theme';
@@ -31,6 +32,7 @@ import devinIcon from '../assets/icons/devin.svg';
 import copilotIcon from '../assets/icons/copilot.svg';
 import metaIcon from '../assets/icons/meta.svg';
 import openaiIcon from '../assets/icons/openai-light.svg';
+import zaiIcon from '../assets/icons/zai.svg';
 import deepseekIcon from '../assets/icons/deepseek.svg';
 import geminiIcon from '../assets/icons/gemini.svg';
 import vertexIcon from '../assets/icons/vertex.svg';
@@ -43,7 +45,7 @@ import '../styles/responsive-settings.css';
 type AuthMethod = 'oauth' | 'api';
 type SetupStep = 1 | 2;
 type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'copilot' | 'meta';
-type ApiSection = 'openai-compatibility' | 'deepseek' | 'claude' | 'gemini' | 'codex' | 'interactions' | 'vertex' | 'xai' | 'meta';
+type ApiSection = 'openai-compatibility' | 'zai' | 'deepseek' | 'claude' | 'gemini' | 'codex' | 'interactions' | 'vertex' | 'xai' | 'meta';
 type ApiManagementSection = 'openai-compatibility' | 'claude-api-key' | 'codex-api-key' | 'gemini-api-key' | 'interactions-api-key' | 'vertex-api-key' | 'xai-api-key' | 'meta-api-key';
 
 const OAUTH_PROVIDERS: ReadonlyArray<{ id: OAuthProviderId; name: string; icon: string; descriptionKey: MessageKey; monochrome?: boolean }> = [
@@ -62,6 +64,7 @@ const API_SECTION_OPTIONS: ReadonlyArray<{ id: ApiSection; managementSection: Ap
   { id: 'claude', managementSection: 'claude-api-key', nameKey: 'easyMode.api.platformName.claude', provider: 'claude', defaultBaseUrl: '', icon: claudeIcon },
   { id: 'codex', managementSection: 'codex-api-key', nameKey: 'easyMode.api.platformName.codex', provider: 'codex', defaultBaseUrl: '', icon: codexIcon },
   { id: 'gemini', managementSection: 'gemini-api-key', nameKey: 'easyMode.api.platformName.gemini', provider: 'gemini', defaultBaseUrl: '', icon: geminiIcon },
+  { id: 'zai', managementSection: 'codex-api-key', nameKey: 'apiAccess.provider.zai', provider: 'codex', defaultBaseUrl: ZAI_RESPONSES_BASE_URL, icon: zaiIcon },
   { id: 'deepseek', managementSection: 'codex-api-key', nameKey: 'easyMode.api.platformName.deepseek', provider: 'deepseek', defaultBaseUrl: DEEPSEEK_BASE_URL, icon: deepseekIcon },
   { id: 'interactions', managementSection: 'interactions-api-key', nameKey: 'easyMode.api.platformName.gemini', name: 'Gemini Interactions', provider: 'interactions', defaultBaseUrl: 'https://generativelanguage.googleapis.com', icon: geminiIcon },
   { id: 'vertex', managementSection: 'vertex-api-key', nameKey: 'easyMode.api.platformName.gemini', name: 'Vertex AI', provider: 'vertex', defaultBaseUrl: 'https://aiplatform.googleapis.com', icon: vertexIcon },
@@ -70,7 +73,7 @@ const API_SECTION_OPTIONS: ReadonlyArray<{ id: ApiSection; managementSection: Ap
 ];
 
 const API_MANAGEMENT_SECTIONS = [...new Set(API_SECTION_OPTIONS.map((o) => o.managementSection))];
-const EMPTY_API_COUNTS: Record<ApiSection, number> = { interactions: 0, vertex: 0, xai: 0, meta: 0, 'openai-compatibility': 0, deepseek: 0, claude: 0, gemini: 0, codex: 0 };
+const EMPTY_API_COUNTS: Record<ApiSection, number> = { interactions: 0, vertex: 0, xai: 0, meta: 0, 'openai-compatibility': 0, deepseek: 0, zai: 0, claude: 0, gemini: 0, codex: 0 };
 
 type ApiFormState = { section: ApiSection; baseUrl: string; proxyUrl: string; apiKey: string; remark: string; testing: boolean; testedModels: ModelOption[]; selectedModels: ModelOption[]; modelsReady: boolean; error: NoticeMessage; saving: boolean };
 const INITIAL_API_FORM: ApiFormState = { section: 'openai-compatibility', baseUrl: '', proxyUrl: '', apiKey: '', remark: '', testing: false, testedModels: [], selectedModels: [], modelsReady: false, error: '', saving: false };
@@ -141,7 +144,8 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
       for (const option of API_SECTION_OPTIONS) {
         const groupIds = new Set<number | undefined>();
         for (const row of rowsBySection[option.managementSection]) {
-          if (option.id === 'deepseek' ? row.category === 'deepseek' : option.id === 'codex' ? row.category !== 'deepseek' : true) groupIds.add(row.source?.groupIndex);
+          if (option.managementSection === 'codex-api-key' && row.category !== (option.id === 'codex' ? 'codex-api-key' : option.id)) continue;
+          groupIds.add(row.source?.groupIndex);
         }
         counts[option.id] = groupIds.size;
       }
@@ -194,6 +198,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
   const connectedSourceCount = totalLoggedInOAuth + totalApiProviders;
   const hasConnectedSource = connectedSourceCount > 0;
   const guideConnectedSourceCount = Math.max(connectedSourceCount, guide.oauthCompleted || guide.apiSaved ? 1 : 0);
+  const requiresFreshModels = api.section === 'deepseek' || api.section === 'zai';
   const apiTestError = typeof api.error === 'string' ? api.error : t(api.error.key, api.error.variables);
 
   const handleAuthMethodSelect = (method: AuthMethod) => { setAuthMethod(method); if (guide.active && guide.step === 1) patchGuide({ choice: method }); };
@@ -275,6 +280,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
     patchApi({ testing: true, error: '' }); patchGuide({ apiSaved: false });
     const providerType = API_SECTION_OPTIONS.find((o) => o.id === api.section)?.provider ?? 'openai';
     try {
+      if (api.section === 'zai' && !isZaiResponsesBaseUrl(normalizeBaseUrl(api.baseUrl))) throw new Error(t('apiAccess.zai.responsesBase'));
       const models = await fetchModels(providerType, api.baseUrl.trim(), api.apiKey.trim(), undefined, {}, 10000, proxyUrl || undefined);
       if (reqId !== apiTestReqRef.current) return;
       if (models.length > 0) {
@@ -301,7 +307,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
   const handleSaveApi = async () => {
     if (!api.baseUrl.trim()) { patchApi({ error: { key: 'easyMode.api.baseUrlRequired' } }); return; }
     if (!api.apiKey.trim()) { patchApi({ error: { key: 'easyMode.api.apiKeyRequired' } }); return; }
-    if (api.section === 'deepseek' && !api.modelsReady) { patchApi({ error: { key: 'easyMode.api.fetchListFirst' } }); return; }
+    if (requiresFreshModels && !api.modelsReady) { patchApi({ error: { key: 'easyMode.api.fetchListFirst' } }); return; }
     if (api.selectedModels.length === 0) { patchApi({ error: { key: 'easyMode.api.modelRequired' } }); return; }
     if (guide.active && guide.step === 2 && authMethod === 'api' && !guide.apiModelsFetched) { patchApi({ error: { key: 'easyMode.api.fetchListFirst' } }); return; }
     let proxyUrl: string;
@@ -311,11 +317,16 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
     try {
       const managementSection = API_SECTION_OPTIONS.find((o) => o.id === api.section)?.managementSection ?? 'openai-compatibility';
       const list = await providerGroupsApi.get(managementSection);
+      const baseUrl = normalizeBaseUrl(api.baseUrl);
+      const zaiResponses = managementSection === 'codex-api-key' && isZaiResponsesBaseUrl(baseUrl);
       const newEntry = {
         name: api.remark.trim() || (api.section === 'deepseek' ? 'DeepSeek' : api.section),
-        'base-url': normalizeBaseUrl(api.baseUrl.trim()),
+        'base-url': baseUrl,
         keys: [{ 'api-key': api.apiKey.trim(), ...(proxyUrl ? { 'proxy-url': proxyUrl } : {}) }],
-        models: api.selectedModels.map((m) => ({ name: m.name.trim() })),
+        models: api.selectedModels.map(({ name }) => {
+          const model = { name: name.trim() };
+          return zaiResponses ? withZaiReasoning(model) : model;
+        }),
       };
       await providerGroupsApi.put(managementSection, appendNativeProviderGroup(list, newEntry));
       showApiNotice({ key: 'easyMode.notice.apiSaveSuccess' });
@@ -569,6 +580,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
                   {renderApiField(t('easyMode.api.baseUrl'), api.baseUrl, (baseUrl) => { ++apiTestReqRef.current; patchApi({ baseUrl, modelsReady: false, testing: false }); patchGuide({ apiModelsFetched: false, apiSaved: false }); }, 'https://...')}
                   {renderApiField(t('easyMode.api.apiKey'), api.apiKey, (apiKey) => { ++apiTestReqRef.current; patchApi({ apiKey, modelsReady: false, testing: false }); patchGuide({ apiModelsFetched: false, apiSaved: false }); }, 'sk-...', 'password')}
                 </div>
+                {api.section === 'zai' ? <small className="provider-group-hint">{t('apiAccess.zai.responsesBase')}</small> : null}
                 {renderApiField(t('apiAccess.field.proxyUrl'), api.proxyUrl, (proxyUrl) => { ++apiTestReqRef.current; patchApi({ proxyUrl, testing: false }); patchGuide({ apiSaved: false }); }, 'socks5://127.0.0.1:1080')}
                 <div className="simple-mode-api-model-card">
                   {api.testedModels.length === 0 ? (
@@ -586,7 +598,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
                         </button>
                       </div>
                       <div className="simple-mode-api-model-selection">
-                        <div className="simple-mode-api-model-selection-heading"><span>{api.section === 'deepseek' && !api.modelsReady ? t('easyMode.api.modelListStale') : t('easyMode.api.modelListHint')}</span></div>
+                        <div className="simple-mode-api-model-selection-heading"><span>{requiresFreshModels && !api.modelsReady ? t('easyMode.api.modelListStale') : t('easyMode.api.modelListHint')}</span></div>
                         <div className="simple-mode-api-model-options">
                           {api.testedModels.map((model) => {
                             const selected = selectedModelKeys.has(model.name.trim().toLowerCase());
@@ -600,7 +612,7 @@ export function EasyModePage({ onExit, theme, setTheme, locale, setLocale }: {
                         </div>
                       </div>
                       <div className="simple-mode-api-actions">
-                        <button type="button" className="primary-button" disabled={coreNotReady || api.saving || !api.baseUrl.trim() || !api.apiKey.trim() || api.selectedModels.length === 0 || (api.section === 'deepseek' && !api.modelsReady)} onClick={() => void handleSaveApi()}>
+                        <button type="button" className="primary-button" disabled={coreNotReady || api.saving || !api.baseUrl.trim() || !api.apiKey.trim() || api.selectedModels.length === 0 || (requiresFreshModels && !api.modelsReady)} onClick={() => void handleSaveApi()}>
                           {t('easyMode.api.saveAndConnect')}
                         </button>
                       </div>

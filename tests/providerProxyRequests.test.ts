@@ -46,6 +46,19 @@ describe('provider request proxy routing', () => {
     });
   }
 
+  it('tries the same-host Coding Plan catalog when Responses returns an empty list', async () => {
+    const calls: Record<string, any>[] = [];
+    mockIPC((_command, args) => {
+      calls.push((args?.request as Record<string, any>).body);
+      return { status_code: 200, body: { data: calls.length === 1 ? [] : [{ id: 'glm-5.4' }] } };
+    });
+    expect(await fetchModels('codex', 'https://open.bigmodel.cn/api/v1', 'test-key')).toEqual([{ name: 'glm-5.4' }]);
+    expect(calls.map(call => call.url)).toEqual([
+      'https://open.bigmodel.cn/api/v1/models', 'https://open.bigmodel.cn/api/coding/paas/v4/models',
+    ]);
+    expect(calls.every(call => call.header.Authorization === 'Bearer test-key')).toBe(true);
+  });
+
   it('accepts an explicit empty authenticated catalog without falling back to a public catalog', async () => {
     let calls = 0;
     mockIPC(() => {

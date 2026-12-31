@@ -1,3 +1,4 @@
+import { isZaiResponsesBaseUrl } from './zaiCodingPlan';
 import { captureQuotaCacheGeneration } from './quotaCache';
 import { apiCallErrorMessage, isRecord, managementApi, normalizeAuthIndex, readString } from './managementApi';
 import { providerKeyIsDisabled } from './providerGroups';
@@ -12,7 +13,7 @@ export const ZAI_CODING_PLAN_BASE_URL_CN = 'https://open.bigmodel.cn/api/coding/
 const ZAI_DEFAULT_ORIGIN = 'https://api.z.ai';
 const ZAI_QUOTA_PATH = '/api/monitor/usage/quota/limit';
 const ZAI_SUBSCRIPTION_PATH = '/api/biz/subscription/list';
-const CONFIG_FAMILIES = ['openai-compatibility', 'claude'] as const;
+const CONFIG_FAMILIES = ['openai-compatibility', 'claude', 'codex'] as const;
 
 const zaiText = (key: Parameters<typeof translate>[1], variables?: Parameters<typeof translate>[2], locale: AppLocale = getCurrentLocale()) =>
   translate(locale, key, variables);
@@ -40,9 +41,26 @@ const groupKeys = (group: Record<string, unknown>): Record<string, unknown>[] =>
   return [];
 };
 
+const isLegacyCodingUrl = (base: string) => zaiMonitorOrigin(base) !== null
+  && /^\/api\/coding\/paas\/v4\/*$/i.test(new URL(base).pathname);
+
 export const isZaiCodingPlanRecord = (record: Record<string, unknown>): boolean =>
-  Boolean(zaiMonitorOrigin(readString(record, 'base-url', 'baseUrl', 'base_url')))
-  || groupKeys(record).some((key) => Boolean(zaiMonitorOrigin(readString(key, 'base-url', 'baseUrl', 'base_url'))));
+  isLegacyCodingUrl(readString(record, 'base-url', 'baseUrl', 'base_url'))
+  || groupKeys(record).some((key) => isLegacyCodingUrl(readString(key, 'base-url', 'baseUrl', 'base_url')));
+
+export function isLegacyZaiCodingPlan(record: Record<string, unknown>): boolean {
+  const groupBase = readString(record, 'base-url', 'baseUrl', 'base_url');
+  const grouped = Array.isArray(record.keys) || Array.isArray(record['api-key-entries']);
+  return (grouped ? groupKeys(record) : [record]).some((entry) => {
+    const key = entry['api-key'] ?? entry.apiKey ?? entry.api_key;
+    const hasKey = key == null
+      ? normalizeAuthIndex(entry['auth-index'] ?? entry.authIndex ?? entry.auth_index)
+      : typeof key === 'string' && key.trim();
+    if (!hasKey || providerKeyIsDisabled(record, entry)) return false;
+    const base = readString(entry, 'base-url', 'baseUrl', 'base_url') || groupBase;
+    return isLegacyCodingUrl(base);
+  });
+}
 
 const num = (v: unknown): number | null => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -193,13 +211,15 @@ export function zaiCodingPlanFilesFromGroups(groupsByFamily: Record<string, unkn
     if (!Array.isArray(groups)) continue;
     for (const group of groups) {
       if (!isRecord(group) || group.disabled === true) continue;
-      const groupOrigin = zaiMonitorOrigin(readString(group, 'base-url', 'baseUrl', 'base_url'));
+      const groupBase = readString(group, 'base-url', 'baseUrl', 'base_url');
       const keys = groupKeys(group);
       const entries = keys.length ? keys : [group];
       const matched = entries.flatMap((key) => {
         const keyBase = readString(key, 'base-url', 'baseUrl', 'base_url');
-        const origin = keyBase ? zaiMonitorOrigin(keyBase) : groupOrigin;
-        if (!origin || (key !== group && providerKeyIsDisabled(group, key))) return [];
+        const base = keyBase || groupBase;
+        if (family === 'codex' && !isZaiResponsesBaseUrl(base)) return [];
+        const origin = zaiMonitorOrigin(base);
+        if (!origin || providerKeyIsDisabled(group, key)) return [];
         const authIndex = normalizeAuthIndex(key.auth_index ?? key.authIndex ?? key['auth-index']);
         return authIndex ? [{ origin, authIndex }] : [];
       });

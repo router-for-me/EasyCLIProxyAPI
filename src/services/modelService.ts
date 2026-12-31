@@ -1,5 +1,6 @@
 import { apiCallErrorMessage, isRecord, managementApi, readString } from './managementApi';
 import { getCurrentLocale, translate } from '../i18n';
+import { isZaiResponsesBaseUrl } from './zaiCodingPlan';
 import { normalizeThinkingConfig } from './providerModels';
 
 const modelText = (key: Parameters<typeof translate>[1]) => translate(getCurrentLocale(), key);
@@ -136,6 +137,9 @@ export const modelEndpointCandidates = (provider: ModelProvider, baseUrl: string
   if (provider === 'vertex') return [`${withoutVersion}/v1/publishers/google/models`, `${base}/models`, `${withoutVersion}/v1/models`];
   if (provider === 'claude') return [`${withoutVersion}/v1/models`];
   if (provider === 'deepseek') return [`${base}/models`];
+  if (provider === 'codex' && isZaiResponsesBaseUrl(base)) {
+    return [`${base}/models`, `${new URL(base).origin}/api/coding/paas/v4/models`];
+  }
   return [/\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`];
 };
 
@@ -268,7 +272,9 @@ export async function fetchModels(
   let lastError: unknown;
   for (const url of candidates) {
     try {
-      return await listModels(url, true);
+      const models = await listModels(url, true);
+      if (!models.length && provider === 'codex' && isZaiResponsesBaseUrl(normalized) && url === candidates[0]) continue;
+      return models;
     } catch (error) {
       signal?.throwIfAborted();
       lastError = error;
