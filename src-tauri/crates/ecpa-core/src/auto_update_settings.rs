@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, env, path::{Path, PathBuf}, sync::Arc};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio_util::sync::CancellationToken;
 
 /// Persisted automatic-update configuration stored inside `config.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,13 +49,56 @@ pub fn write_auto_update_settings(root: &mut toml_edit::Table, settings: &AutoUp
     Ok(())
 }
 
-/// Shared mutual-exclusion lock coordinating manual core installs and automatic updates.
+const UPDATE_BUSY: &str = "Another update is in progress";
+
+/// The operation guard covers all file access, including cancellation cleanup.
+/// The download gate reserves the next operation for a manual request during cleanup.
 #[derive(Clone, Default)]
-pub struct AutoUpdateOperationLock { operation: Arc<tokio::sync::Mutex<()>> }
+pub struct AutoUpdateOperationLock {
+    operation: Arc<Mutex<()>>,
+    download: Arc<Mutex<Option<CancellationToken>>>,
+}
 
 impl AutoUpdateOperationLock {
-    pub fn try_operation(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
-        self.operation.clone().try_lock_owned().map_err(|_| "Another update is in progress".into())
+    pub fn try_operation(&self) -> Result<OwnedMutexGuard<()>, String> {
+        self.try_start(None)
+    }
+
+    pub fn try_download(&self, token: CancellationToken) -> Result<OwnedMutexGuard<()>, String> {
+        self.try_start(Some(token))
+    }
+
+    fn try_start(&self, token: Option<CancellationToken>) -> Result<OwnedMutexGuard<()>, String> {
+        let mut download = self.download.try_lock().map_err(|_| UPDATE_BUSY)?;
+        let guard = self.operation.clone().try_lock_owned().map_err(|_| UPDATE_BUSY)?;
+        *download = token;
+        Ok(guard)
+    }
+
+    pub async fn manual_operation(&self) -> Result<OwnedMutexGuard<()>, String> {
+        let mut download = self.download.lock().await;
+        if let Ok(guard) = self.operation.clone().try_lock_owned() {
+            *download = None;
+            return Ok(guard);
+        }
+        let token = download.as_ref().ok_or(UPDATE_BUSY)?;
+        token.cancel();
+        let guard = self.operation.clone().lock_owned().await;
+        *download = None;
+        Ok(guard)
+    }
+
+    /// Called with the operation guard held, before committing an automatic install.
+    pub async fn begin_install(&self, token: &CancellationToken) -> Result<(), String> {
+        // A manual request may hold the gate until this download has exited.
+        tokio::select! {
+            biased;
+            _ = token.cancelled() => Err("Automatic update canceled".into()),
+            mut download = self.download.lock() => {
+                *download = None;
+                Ok(())
+            }
+        }
     }
 }
 

@@ -27,6 +27,7 @@ pub(crate) struct Status {
 #[derive(Default)]
 struct Control {
     status: Status,
+    before_download: Option<Status>,
     download: Option<CancellationToken>,
 }
 
@@ -47,8 +48,53 @@ impl AutoUpdateState {
     fn control(&self) -> Result<std::sync::MutexGuard<'_, Control>, String> {
         self.control.lock().map_err(|_| "Automatic update state lock is poisoned".into())
     }
+    // Both manual core installers call this while still holding the update lock.
+    pub(crate) fn manual_core_installed(&self, base: &Path) -> Result<(), String> {
+        if let Err(error) = PreparedUpdate::discard_core_at(base) {
+            self.report("failed", "core", "", Some(error.clone()));
+            return Err(error);
+        }
+        let mut control = self.control()?;
+        if control.status.target == Some("core") && control.status.phase == "waiting-startup" {
+            control.status = Status::default();
+        }
+        Ok(())
+    }
+    fn store_prepared(&self, base: &Path, prepared: &PreparedUpdate, token: &CancellationToken) -> Result<(), String> {
+        let target = prepared.target();
+        let previous = PreparedUpdate::load_at(base, target).ok().flatten();
+        if token.is_cancelled() {
+            prepared.cleanup_payload_at(base);
+            return Err("Automatic update canceled".into());
+        }
+        if let Err(error) = prepared.save_at(base) {
+            prepared.cleanup_payload_at(base);
+            return Err(error);
+        }
+        // Once the record is durable, cancellation must not restore a superseded queue.
+        // A settings change may already have reset the status during the write.
+        if let Ok(mut control) = self.control() {
+            if control.status.phase == "downloading" && control.status.target == Some(target) {
+                control.status.phase = "waiting-startup";
+                control.status.version = Some(prepared.version.clone());
+                control.before_download = None;
+            }
+        }
+        if let Some(previous) = previous { previous.cleanup_payload_at(base); }
+        Ok(())
+    }
+    fn finish_download(&self, token: &CancellationToken) {
+        if let Ok(mut control) = self.control() {
+            control.download = None;
+            let previous = control.before_download.take();
+            if token.is_cancelled() && control.status.phase == "downloading" {
+                control.status = previous.unwrap_or_default();
+            }
+        }
+    }
     fn report(&self, phase: &'static str, target: &'static str, version: &str, error: Option<String>) {
         if let Ok(mut control) = self.control() {
+            control.before_download = (phase == "downloading").then(|| control.status.clone());
             control.status = Status {
                 phase, target: Some(target), version: (!version.is_empty()).then(|| version.into()),
                 error, ..Status::default()
@@ -88,6 +134,7 @@ pub(crate) fn set_auto_update_settings(
     app.state::<GuiConfigState>().update(|config| { config.auto_update = settings; Ok(()) })?;
     if let Some(token) = &control.download { token.cancel(); }
     control.status = Status::default();
+    control.before_download = None;
     drop(control);
     state.wake.notify_one();
     get_auto_update_status(app.clone())
@@ -155,16 +202,6 @@ fn matching_download(
     Ok(())
 }
 
-fn store_prepared(prepared: &PreparedUpdate) -> Result<(), String> {
-    let previous = PreparedUpdate::load(prepared.target()).ok().flatten();
-    if let Err(error) = prepared.save() {
-        prepared.cleanup_payload();
-        return Err(error);
-    }
-    if let Some(previous) = previous { previous.cleanup_payload(); }
-    Ok(())
-}
-
 pub(crate) fn cache_application(
     app: &crate::runtime::AppHandle,
     descriptor: &app_update::UpdateDescriptor,
@@ -172,7 +209,7 @@ pub(crate) fn cache_application(
     token: &CancellationToken,
 ) -> Result<(), String> {
     matching_download(app, config, token, "app")?;
-    store_prepared(&prepared::capture_app(config, descriptor)?)
+    app.state::<AutoUpdateState>().store_prepared(&core_base_dir()?, &prepared::capture_app(config, descriptor)?, token)
 }
 
 fn target_newer(target: &str, current: &str, candidate: &str) -> bool {
@@ -191,6 +228,7 @@ fn present_cache(target: &str, config: &GuiConfigFile, current: Option<&str>) ->
     if let Some(cached) = cached {
         if cached.matches(config)
             && current.is_some_and(|v| target_newer(target, v, &cached.version))
+            && (target != "core" || cached.matches_installed_core(&core_install_dir()?))
         {
             return Ok(Some(cached));
         }
@@ -253,6 +291,7 @@ async fn install_cached_target(
         cached.discard()?;
         return Err(error);
     }
+    if let Some(token) = download { state.operation.begin_install(token).await?; }
     {
         let mut control = state.control()?;
         let token = download.cloned().unwrap_or_default();
@@ -332,8 +371,10 @@ async fn download_target(
         let result = async {
             let staged = core_runtime::prepare_core_automatically(app.clone(), client, release, source, token.clone()).await?;
             matching_download(app, config, token, target)?;
-            let cfg = config.clone();
-            tokio::task::spawn_blocking(move || store_prepared(&prepared::capture_core(&cfg, staged)?))
+            let (cfg, token, app) = (config.clone(), token.clone(), app.clone());
+            tokio::task::spawn_blocking(move || {
+                app.state::<AutoUpdateState>().store_prepared(&core_base_dir()?, &prepared::capture_core(&cfg, staged)?, &token)
+            })
                 .await
                 .ctx("Failed to cache core update")?
         }.await;
@@ -350,15 +391,18 @@ async fn download_target(
         state.report("downloading", target, version, None);
         let updates = app.state::<AppUpdateState>();
         let preserve_core = PRESERVE_CORE;
-        updates.start(token.clone())?;
-        updates.update_task(|t| { t.automatic = true; t.preserve_core = preserve_core; });
+        updates.start(token.clone(), true, preserve_core)?;
         let result = async {
             updates.start_download(&pending)?;
             app_update::download_and_stage_portable_app_update(
                 app, &pending, token, &config.proxy_url, source, preserve_core, Some(config),
             ).await
         }.await;
-        updates.finish(if result.is_ok() { "downloaded" } else { "failed" }, result.as_ref().err().cloned());
+        if result.is_err() && token.is_cancelled() {
+            updates.finish("cancelled", None);
+        } else {
+            updates.finish(if result.is_ok() { "downloaded" } else { "failed" }, result.as_ref().err().cloned());
+        }
         result?;
     }
     Ok(Some(version.clone()))
@@ -368,9 +412,9 @@ pub(crate) async fn run(app: crate::runtime::AppHandle) {
     let state = app.state::<AutoUpdateState>();
     loop {
         if app.state::<CoreProcessState>().is_shutting_down() { return; }
-        let delay = if let Ok(_operation) = state.try_operation() {
+        let token = CancellationToken::new();
+        let delay = if let Ok(_operation) = state.operation.try_download(token.clone()) {
             if let Ok(config) = app.state::<GuiConfigState>().snapshot() {
-                let token = CancellationToken::new();
                 {
                     let Ok(mut control) = state.control() else { return; };
                     control.download = Some(token.clone());
@@ -407,7 +451,7 @@ pub(crate) async fn run(app: crate::runtime::AppHandle) {
                         }
                     }
                 }
-                if let Ok(mut control) = state.control() { control.download = None; }
+                state.finish_download(&token);
             }
             CHECK_INTERVAL
         } else {

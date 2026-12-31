@@ -740,13 +740,13 @@ fn portable_update_state_supports_cancellation_and_snapshot_recovery() {
     };
     state.set_available(AppUpdateTask { phase: "available".into(), target_version: Some("1.2.3".into()), ..Default::default() });
     let token = CancellationToken::new();
-    state.start(token.clone()).unwrap();
+    state.start(token.clone(), false, false).unwrap();
     assert_eq!(state.snapshot().phase, "checking");
-    assert!(state.start(CancellationToken::new()).is_err());
+    assert!(state.start(CancellationToken::new(), false, false).is_err());
     state.start_download(&pending).unwrap();
     let rec = state.snapshot();
     assert!(rec.running && rec.cancellable && rec.phase == "downloading");
-    state.cancel();
+    state.cancel().unwrap();
     assert!(token.is_cancelled());
     let fin = state.finish("cancelled", Some("cancelled".into()));
     assert!(!fin.running && !fin.cancellable && state.snapshot().phase == "cancelled");
@@ -777,7 +777,7 @@ async fn installing_refreshes_an_old_offer_and_bypasses_cached_manifest_response
     let state = AppUpdateState::default();
     state.set_available(AppUpdateTask { phase: "available".into(), target_version: Some("v0.3.2".into()), total_bytes: Some(1), ..Default::default() });
     let token = CancellationToken::new();
-    state.start(token.clone()).unwrap();
+    state.start(token.clone(), false, false).unwrap();
     let pending = refresh_app_update_for_install(&state, &token, async {
         let m = fetch_portable_update_manifest_url(&client, &url).await?;
         let (key, arch) = portable_update_target().unwrap();
@@ -798,7 +798,7 @@ async fn failed_or_cancelled_refresh_never_downloads_the_previous_offer() {
     let state = AppUpdateState::default();
     state.set_available(AppUpdateTask { phase: "available".into(), target_version: Some("v0.3.2".into()), ..Default::default() });
     let token = CancellationToken::new();
-    state.start(token.clone()).unwrap();
+    state.start(token.clone(), false, false).unwrap();
     let res = refresh_app_update_for_install(&state, &token, async { Err("version check failed".into()) }).await;
     assert_eq!(res.err().as_deref(), Some("version check failed"));
     assert_eq!(state.snapshot().phase, "checking");
@@ -806,10 +806,10 @@ async fn failed_or_cancelled_refresh_never_downloads_the_previous_offer() {
     state.finish("failed", None);
 
     let token = CancellationToken::new();
-    state.start(token.clone()).unwrap();
+    state.start(token.clone(), false, false).unwrap();
     let (res, _) = tokio::join!(
         refresh_app_update_for_install(&state, &token, std::future::pending::<Result<PendingAppUpdate, String>>()),
-        async { state.cancel(); }
+        async { state.cancel().unwrap(); }
     );
     assert_eq!(res.err().as_deref(), Some("Application update download canceled"));
     assert!(state.snapshot().target_version.is_none());
@@ -1197,9 +1197,8 @@ fn update_runtime_ack_is_bound_to_live_gui_pid_and_target_version() {
 #[test]
 fn app_update_preservation_is_per_attempt_and_survives_download_refresh() {
     let state = AppUpdateState::default();
-    state.start(CancellationToken::new()).unwrap();
-    assert!(!state.snapshot().preserve_core);
-    state.update_task(|t| t.preserve_core = true);
+    state.start(CancellationToken::new(), false, true).unwrap();
+    assert!(state.snapshot().preserve_core);
     let pending = PendingAppUpdate {
         version: "v1.2.3".into(),
         asset: PortableUpdateAsset { url: "https://example.test/app.zip".into(), fallback_urls: Vec::new(), sha256: "0".repeat(64), size_bytes: 100 },
@@ -1208,7 +1207,7 @@ fn app_update_preservation_is_per_attempt_and_survives_download_refresh() {
     state.start_download(&pending).unwrap();
     assert!(state.snapshot().preserve_core);
     state.finish("cancelled", None);
-    state.start(CancellationToken::new()).unwrap();
+    state.start(CancellationToken::new(), false, false).unwrap();
     assert!(!state.snapshot().preserve_core);
 }
 

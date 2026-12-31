@@ -53,8 +53,8 @@ export const checkAppUpdate = (): Promise<AppUpdateInfo> =>
 export const getAppUpdateTask = (): Promise<AppUpdateTask> =>
   invoke<AppUpdateTask>('get_app_update_task');
 
-export const startAppUpdate = (preserveCore: boolean, expectedVersion: string): Promise<void> =>
-  invoke<void>('start_app_update', { preserveCore, expectedVersion });
+export const startAppUpdate = (preserveCore: boolean, expectedVersion: string): Promise<AppUpdateTask | null> =>
+  invoke<AppUpdateTask | null>('start_app_update', { preserveCore, expectedVersion });
 
 export const cancelAppUpdate = (): Promise<void> =>
   invoke<void>('cancel_app_update');

@@ -57,13 +57,16 @@ const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
 
 export function AppUpdateProvider({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
   const [info, setInfo] = useState<AppUpdateInfo | null>(null);
-  const [task, setTask] = useState<AppUpdateTask>(idleTask);
+  const [reportedTask, setReportedTask] = useState<AppUpdateTask>(idleTask);
+  const [startingTask, setStartingTask] = useState<AppUpdateTask | null>(null);
+  const task = reportedTask.running ? reportedTask : startingTask ?? reportedTask;
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [installOffer, setInstallOffer] = useState<AppUpdateInfo | null>(null);
   const confirmOpen = installOffer !== null;
   const startupCheckStarted = useRef(false);
   const checkSequence = useRef(0);
+  const taskRevision = useRef(0);
 
   const reset = useCallback(() => {
     checkSequence.current += 1;
@@ -71,7 +74,7 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     setError('');
     setChecking(false);
     setInstallOffer(null);
-    setTask((current) => (current.running ? current : idleTask));
+    setReportedTask((current) => (current.running ? current : idleTask));
   }, []);
 
   const check = useCallback(async () => {
@@ -82,7 +85,7 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
       const result = await checkAppUpdate();
       if (sequence !== checkSequence.current) return;
       setInfo(result);
-      setTask((current) => (
+      setReportedTask((current) => (
         current.running
           ? current
           : {
@@ -95,7 +98,7 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     } catch (nextError) {
       if (sequence !== checkSequence.current) return;
       setInfo(null);
-      setTask((current) => (
+      setReportedTask((current) => (
         current.running
           ? current
           : {
@@ -119,15 +122,18 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     let disposed = false;
     let stopListening: (() => void) | undefined;
 
+    const revision = taskRevision.current;
     void getAppUpdateTask()
       .then((current) => {
-        if (!disposed) setTask(current);
+        if (!disposed && revision === taskRevision.current) setReportedTask(current);
       })
       .catch(() => undefined);
 
     void onAppUpdateProgress((event) => {
       if (disposed) return;
-      setTask(event.payload);
+      taskRevision.current += 1;
+      setStartingTask(null);
+      setReportedTask(event.payload);
       if (event.payload.phase === 'failed') {
         setError(event.payload.message || translate(getCurrentLocale(), 'appUpdate.phase.failed'));
       } else if (event.payload.phase !== 'cancelled') {
@@ -194,10 +200,24 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     setInstallOffer(null);
     if (!installOffer?.updateAvailable || !installOffer.autoUpdateSupported) return;
     setError('');
+    const revision = ++taskRevision.current;
+    const pending: AppUpdateTask = {
+      ...idleTask, running: true, phase: 'checking', preserveCore, targetVersion: installOffer.latestVersion,
+    };
+    setStartingTask(pending);
     try {
-      await startAppUpdate(preserveCore, installOffer.latestVersion);
+      const started = await startAppUpdate(preserveCore, installOffer.latestVersion);
+      // Progress events and the command response travel independently in the WebUI.
+      if (revision !== taskRevision.current) return;
+      const snapshot = started ?? await getAppUpdateTask();
+      if (revision !== taskRevision.current) return;
+      setReportedTask(snapshot.phase === 'idle' || snapshot.phase === 'available'
+        ? { ...pending, cancellable: true } : snapshot);
+      if (snapshot.phase === 'failed') setError(snapshot.message || translate(getCurrentLocale(), 'appUpdate.phase.failed'));
     } catch (nextError) {
-      setError(String(nextError));
+      if (revision === taskRevision.current) setError(String(nextError));
+    } finally {
+      if (revision === taskRevision.current) setStartingTask(null);
     }
   }, [installOffer]);
 

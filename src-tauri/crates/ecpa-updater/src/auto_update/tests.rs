@@ -76,6 +76,71 @@ fn manual_and_automatic_updates_share_one_operation_slot() {
     assert!(state.try_operation().is_ok());
 }
 
+#[tokio::test]
+async fn manual_update_cancels_background_work_and_waits_for_cleanup() {
+    let shared = AutoUpdateOperationLock::default();
+    let state = AutoUpdateState::with_operation_lock(shared.clone());
+    for target in TARGETS {
+        let token = CancellationToken::new();
+        let background = state.operation.try_download(token.clone()).unwrap();
+        state.control().unwrap().download = Some(token.clone());
+        state.report("downloading", target, "1.2.3", None);
+
+        let manual = shared.manual_operation();
+        tokio::pin!(manual);
+        assert!(futures_util::poll!(&mut manual).is_pending());
+        assert!(token.is_cancelled());
+        assert!(state.operation.begin_install(&token).await.is_err());
+        assert!(metadata::<()>(&token, std::future::pending()).await.is_err());
+
+        state.finish_download(&token);
+        assert!(state.control().unwrap().status.phase.is_empty());
+        assert!(futures_util::poll!(&mut manual).is_pending());
+        drop(background);
+        assert!(state.operation.try_download(CancellationToken::new()).is_err());
+        let installed = manual.await.unwrap();
+        assert!(shared.manual_operation().await.is_err());
+        assert!(state.try_operation().is_err());
+        drop(installed);
+    }
+}
+
+#[tokio::test]
+async fn manual_update_cannot_cancel_an_install_or_a_second_manual_update() {
+    let shared = AutoUpdateOperationLock::default();
+    let token = CancellationToken::new();
+    let background = shared.try_download(token.clone()).unwrap();
+    shared.begin_install(&token).await.unwrap();
+    assert!(shared.manual_operation().await.is_err());
+    assert!(!token.is_cancelled());
+    drop(background);
+
+    let manual = shared.manual_operation().await.unwrap();
+    assert!(shared.manual_operation().await.is_err());
+    assert!(shared.try_download(CancellationToken::new()).is_err());
+    drop(manual);
+    assert!(shared.try_download(CancellationToken::new()).is_ok());
+}
+
+#[tokio::test]
+async fn dropping_a_manual_request_during_cleanup_releases_its_reservation() {
+    let shared = AutoUpdateOperationLock::default();
+    let token = CancellationToken::new();
+    let background = shared.try_download(token.clone()).unwrap();
+    {
+        let manual = shared.manual_operation();
+        tokio::pin!(manual);
+        assert!(futures_util::poll!(&mut manual).is_pending());
+    }
+    assert!(token.is_cancelled());
+    assert!(shared.begin_install(&token).await.is_err());
+    drop(background);
+    let startup = shared.try_operation().unwrap();
+    assert!(shared.manual_operation().await.is_err());
+    drop(startup);
+    assert!(shared.manual_operation().await.is_ok());
+}
+
 fn prepared_core(root: &Path, config: &GuiConfigFile) -> PreparedUpdate {
     let staging = root.join("payloads/core-test");
     fs::create_dir_all(&staging).unwrap();
@@ -87,11 +152,144 @@ fn prepared_core(root: &Path, config: &GuiConfigFile) -> PreparedUpdate {
         executable: env::current_exe().unwrap(),
         payload: Payload::Core {
             staging_dir: staging,
+            manual_install_id: None,
             binary_relative_path: core_binary_name().into(),
             asset_name: "test.zip".into(),
             binary_sha256: sha256_file(&binary).unwrap(),
         },
     }
+}
+
+fn staged_test_core(root: &Path, name: &str) -> PreparedUpdate {
+    let mut cached = prepared_core(root, &GuiConfigFile::default());
+    let dir = root.join("automatic-update-payloads");
+    fs::create_dir_all(&dir).unwrap();
+    let Payload::Core { staging_dir, .. } = &mut cached.payload else { unreachable!() };
+    fs::rename(&*staging_dir, dir.join(name)).unwrap();
+    *staging_dir = dir.join(name);
+    cached
+}
+
+#[tokio::test]
+async fn manual_takeover_preserves_exactly_the_last_published_queue() {
+    for cancel_before_save in [true, false] {
+        let root = unique_test_temp_path("automatic-update-publication");
+        let state = AutoUpdateState::default();
+        let token = CancellationToken::new();
+        let background = state.operation.try_download(token.clone()).unwrap();
+        state.control().unwrap().download = Some(token.clone());
+        let mut previous = staged_test_core(&root, "previous");
+        previous.version = "8.0.98".into();
+        previous.save_at(&root).unwrap();
+        state.report("waiting-startup", "core", &previous.version, None);
+        let next = staged_test_core(&root, "next");
+        state.report("downloading", "core", &next.version, None);
+        if !cancel_before_save { state.store_prepared(&root, &next, &token).unwrap(); }
+
+        let manual = state.operation.manual_operation();
+        tokio::pin!(manual);
+        assert!(futures_util::poll!(&mut manual).is_pending());
+        assert!(token.is_cancelled());
+        if cancel_before_save { assert!(state.store_prepared(&root, &next, &token).is_err()); }
+        state.finish_download(&token);
+        drop(background);
+        let _guard = manual.await.unwrap();
+
+        let loaded = PreparedUpdate::load_at(&root, "core").unwrap().unwrap();
+        let status = state.control().unwrap().status.clone();
+        assert_eq!(loaded.version, if cancel_before_save { "8.0.98" } else { "8.0.99" });
+        assert_eq!(status.phase, "waiting-startup");
+        assert_eq!(status.target, Some("core"));
+        assert_eq!(status.version.as_ref(), Some(&loaded.version));
+        let payloads = root.join("automatic-update-payloads");
+        loaded.validate_files_at(&env::current_exe().unwrap(), &payloads).unwrap();
+        assert_eq!(fs::read_dir(&payloads).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn stale_core_queue_is_rejected_even_when_its_record_survives_manual_install() {
+    let root = unique_test_temp_path("old-core-queue");
+    let install = root.join("cpa-core");
+    fs::create_dir_all(&install).unwrap();
+    let meta = install.join("cpa-gui-meta.json");
+    fs::write(&meta, r#"{"version":"8.0.90","assetName":"core.zip","installedAtUnix":1}"#).unwrap();
+    let mut cached = staged_test_core(&root, "legacy");
+    cached.save_at(&root).unwrap();
+    let legacy = PreparedUpdate::load_at(&root, "core").unwrap().unwrap();
+    assert!(legacy.matches_installed_core(&install));
+    fs::write(&meta, r#"{"version":"8.0.89","assetName":"core.zip","installedAtUnix":2,"manualInstallId":"first"}"#).unwrap();
+    assert!(!legacy.matches_installed_core(&install));
+    if let Payload::Core { manual_install_id, .. } = &mut cached.payload {
+        *manual_install_id = Some("first".into());
+    }
+    cached.save_at(&root).unwrap();
+    let current = PreparedUpdate::load_at(&root, "core").unwrap().unwrap();
+    assert!(current.matches_installed_core(&install));
+    fs::write(&meta, r#"{"version":"8.0.89","assetName":"core.zip","installedAtUnix":2,"manualInstallId":"second"}"#).unwrap();
+    assert!(!current.matches_installed_core(&install));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failed_queue_cleanup_is_visible_and_preserves_unrelated_files() {
+    let state = AutoUpdateState::default();
+    let root = unique_test_temp_path("queue-cleanup-error");
+    fs::create_dir_all(root.join("automatic-update-core.json")).unwrap();
+    fs::write(root.join("automatic-update-app.json"), "untouched").unwrap();
+    let error = state.manual_core_installed(&root).unwrap_err();
+    let status = state.control().unwrap().status.clone();
+    assert_eq!(status.phase, "failed");
+    assert_eq!(status.error, Some(error));
+    let record = root.join("automatic-update-core.json");
+    fs::remove_dir(&record).unwrap();
+    fs::write(&record, b"{truncated").unwrap();
+    assert!(state.manual_core_installed(&root).unwrap_err().contains("Invalid prepared update"));
+    assert!(!record.exists());
+    assert_eq!(fs::read_to_string(root.join("automatic-update-app.json")).unwrap(), "untouched");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manual_core_install_clears_only_the_queued_core_and_its_status() {
+    let state = AutoUpdateState::default();
+    let root = unique_test_temp_path("manual-core-supersedes-automatic");
+    let cached = staged_test_core(&root, "core-test");
+    let dir = root.join("automatic-update-payloads");
+    cached.save_at(&root).unwrap();
+    let app_record = root.join("automatic-update-app.json");
+    fs::write(&app_record, "untouched").unwrap();
+    state.report("waiting-startup", "core", &cached.version, None);
+    state.report("downloading", "app", "1.2.3", None);
+    let token = CancellationToken::new();
+    token.cancel();
+    state.finish_download(&token);
+    assert_eq!(state.control().unwrap().status.target, Some("core"));
+    state.manual_core_installed(&root).unwrap();
+    assert!(PreparedUpdate::load_at(&root, "core").unwrap().is_none());
+    assert!(!dir.join("core-test").exists());
+    assert!(state.control().unwrap().status.phase.is_empty());
+    state.report("waiting-startup", "app", "1.2.3", None);
+    state.manual_core_installed(&root).unwrap();
+    assert_eq!(state.control().unwrap().status.target, Some("app"));
+    assert_eq!(fs::read_to_string(app_record).unwrap(), "untouched");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automatic_app_checks_are_hidden_from_the_first_snapshot() {
+    let app = AppHandle::mock();
+    app.manage(AppUpdateState::default());
+    let updates = app.state::<AppUpdateState>();
+    let token = CancellationToken::new();
+    updates.start(token.clone(), true, true).unwrap();
+    assert!(!get_app_update_task(updates.clone()).running);
+    assert!(cancel_app_update(updates.clone()).is_err());
+    assert!(!token.is_cancelled());
+    updates.finish("cancelled", None);
+    updates.start(CancellationToken::new(), false, false).unwrap();
+    assert!(get_app_update_task(updates).running);
 }
 
 #[test]

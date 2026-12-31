@@ -38,6 +38,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       window.autoUpdateTest = { calls: [], override: null, appUnsupported: false };
       window.__TAURI_INTERNALS__.invoke = async (command, args, options) => {
         window.autoUpdateTest.calls.push({ command, args });
+        if (command === 'start_app_update') {
+          window.autoUpdateTest.sendProgress = () => invoke(command, args, options);
+          await new Promise(resolve => { window.autoUpdateTest.finishCleanup = resolve; });
+          return {
+            running: true, cancellable: true, phase: 'checking', targetVersion: null,
+            downloadedBytes: 0, totalBytes: null, percent: null, message: null,
+          };
+        }
         const result = await invoke(command, args, options);
         if (command === 'get_auto_update_status' && window.autoUpdateTest.override) return { ...result, ...window.autoUpdateTest.override };
         if (command === 'check_app_update' && window.autoUpdateTest.appUnsupported) {
@@ -128,6 +136,41 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await page.evaluate(() => window.autoUpdateTest.calls.filter(call => call.command === 'get_auto_update_status').length), readsBefore, 'leaving version management stops polling');
     const calls = await page.evaluate(() => window.autoUpdateTest.calls.map(call => call.command));
     assert(!calls.some(command => /^(start_core|install_core|start_app_update)/.test(command)));
+    await page.evaluate(() => {
+      window.autoUpdateTest.appUnsupported = false;
+      window.autoUpdateTest.override = {
+        settings: { enabled: true, updateApp: true, updateCore: true },
+        phase: 'downloading', target: 'core', version: '8.1.41',
+      };
+      window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'versions' }));
+    });
+    await panel.getByText('Downloading and verifying the update').waitFor();
+    await page.locator('.app-module-card').getByRole('button', { name: 'Update Now', exact: true }).click();
+    const dialog = page.locator('.app-update-dialog');
+    await dialog.getByRole('button', { name: 'Update Now', exact: true }).click();
+    await page.waitForFunction(() => Boolean(window.autoUpdateTest.finishCleanup), null, { polling: 50 });
+    await dialog.locator('.install-dialog-phase').waitFor({ timeout: 3000 });
+    assert.equal(await dialog.getByRole('checkbox').count(), 0, 'no second confirmation during cleanup');
+    await page.evaluate(() => window.autoUpdateTest.finishCleanup());
+    await dialog.getByRole('button', { name: 'Cancel Download', exact: true }).waitFor();
+    assert.equal(await page.locator('.app-module-card').getByRole('button', { name: 'Update Now', exact: true }).isDisabled(), true);
+    await page.evaluate(() => window.autoUpdateTest.sendProgress());
+    await dialog.getByText('Browser Mock is downloading an update').waitFor();
+    await dialog.getByRole('button', { name: 'Cancel Download', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.autoUpdateTest.calls.filter(c => c.command === 'start_app_update').length), 1);
+    // A late start response must not reopen a task that has already been cancelled.
+    await page.evaluate(() => { window.autoUpdateTest.finishCleanup = null; });
+    await page.locator('.app-module-card').getByRole('button', { name: 'Update Now', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Update Now', exact: true }).click();
+    await page.waitForFunction(() => Boolean(window.autoUpdateTest.finishCleanup), null, { polling: 50 });
+    await page.evaluate(() => window.autoUpdateTest.sendProgress());
+    await dialog.getByRole('button', { name: 'Cancel Download', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.evaluate(() => window.autoUpdateTest.finishCleanup());
+    await page.clock.fastForward(100);
+    assert.equal(await dialog.isVisible(), false);
+    assert.equal(await page.locator('.app-module-card').getByRole('button', { name: 'Update Now', exact: true }).isEnabled(), true);
     assert.deepEqual(errors, []); assert.deepEqual(external, []);
     const preview = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     await preview.route('**/*', route => route.request().url().startsWith(`${base}/`) ? route.continue() : route.abort());

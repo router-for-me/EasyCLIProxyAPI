@@ -1,6 +1,28 @@
 use super::support::*;
 use super::*;
 
+#[tokio::test]
+async fn cancel_manual_core_update_while_background_cleanup_is_pending() {
+    let app = AppHandle::mock();
+    let shared = AutoUpdateOperationLock::default();
+    let token = CancellationToken::new();
+    let background = shared.try_download(token.clone()).unwrap();
+    app.manage(shared.clone());
+    app.manage(CoreDownloadState::default());
+    let state = app.state::<CoreDownloadState>();
+    let install = tokio::spawn(install_core_version(app.clone(), Some("8.1.41".into())));
+    tokio::time::timeout(Duration::from_secs(2), token.cancelled()).await.unwrap();
+    assert!(state.snapshot().running && state.snapshot().cancellable);
+    cancel_core_install(state.clone());
+    let result = tokio::time::timeout(Duration::from_secs(2), install).await.unwrap().unwrap();
+    assert!(result.err().unwrap().contains("canceled"));
+    assert!(!state.snapshot().running);
+    assert_eq!(state.snapshot().phase, "Canceled");
+    assert!(shared.try_operation().is_err());
+    drop(background);
+    assert!(shared.manual_operation().await.is_ok());
+}
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -38,7 +60,7 @@ fn write_bin(dir: &Path, bytes: &[u8]) -> PathBuf {
 fn read_bin(dir: &Path) -> Vec<u8> { fs::read(dir.join(core_binary_name())).unwrap() }
 fn assert_files(root: &Path, files: &[(&str, &[u8])]) { for &(rel, expected) in files { assert_eq!(fs::read(root.join(rel)).unwrap(), expected); } }
 fn write_meta(dir: &Path, version: &str) {
-    write_core_metadata(dir, &CoreMetadata { version: version.into(), asset_name: format!("{version}.tar.gz"), installed_at_unix: 1 }).unwrap();
+    write_core_metadata(dir, &CoreMetadata { version: version.into(), asset_name: format!("{version}.tar.gz"), installed_at_unix: 1, manual_install_id: None }).unwrap();
 }
 fn parse_yaml(raw: &str) -> serde_norway::Value { serde_norway::from_str(raw).unwrap() }
 fn migrate_v8(tpl: &str, legacy: &str) -> serde_norway::Value { parse_yaml(&migrate_legacy_core_config_to_v8(tpl, legacy).unwrap()) }
@@ -471,6 +493,47 @@ fn tracked_core_stays_running_when_a_management_port_probe_misses() { assert_tra
 fn tracked_core_is_ready_when_its_management_port_accepts_connections() {
     let (_l, addr) = bind_loopback();
     assert_tracked_status(addr.port(), true);
+}
+
+#[test]
+fn manual_commit_clears_the_queue_even_when_bundled_restart_fails() {
+    struct Queue(PathBuf);
+    impl crate::runtime::UpdaterHooks for Queue {
+        fn manual_core_installed(&self, _: &AppHandle) -> Result<(), String> {
+            fs::remove_file(&self.0).map_err(|e| e.to_string())
+        }
+    }
+    let root = TempDir::new("manual-core-commit");
+    let (installed, staging, _) = root.core_dirs();
+    let queue = root.join("queued-core");
+    fs::write(&queue, b"older selection").unwrap();
+    let app = AppHandle::mock();
+    app.manage(crate::runtime::RegisteredUpdaterHooks(std::sync::Arc::new(Queue(queue.clone()))));
+    CoreInstallSource::Automatic.committed(&app, &installed, None).unwrap();
+    assert!(queue.exists());
+
+    write_installed_metadata(&staging, "8.0.80".into(), "core.zip".into(), CoreInstallSource::Manual).unwrap();
+    overlay_install_dir(&installed, &staging).unwrap();
+    assert!(read_core_metadata(&installed).unwrap().manual_install_id.is_some());
+    let committed = CoreInstallSource::Manual.committed(&app, &installed, Some("8.0.80"));
+    let error = combine_install_and_restart_results(committed, Err("port busy".into())).unwrap_err();
+    assert!(error.contains("port busy"));
+    assert!(!queue.exists());
+    let error = CoreInstallSource::Manual.committed(&app, &installed, Some("8.0.81")).unwrap_err();
+    assert!(error.contains("failed to clear the queued automatic kernel update"));
+    assert_eq!(fs::read_to_string(installed.join("cpa-gui-bundled-core-handled.txt")).unwrap(), "8.0.81");
+}
+
+#[test]
+fn failed_manual_swap_restores_the_previous_install_identity() {
+    let (_root, installed, staging, rollback) = setup_rollback("manual-core-identity", b"old", b"new");
+    write_meta(&installed, "8.0.90");
+    write_installed_metadata(&staging, "8.0.89".into(), "core.zip".into(), CoreInstallSource::Manual).unwrap();
+    let outcome = apply_staged_core_with_rollback(&installed, &staging, &rollback, || Err("port busy".into()));
+    assert!(outcome.is_err());
+    let previous = read_core_metadata(&installed).unwrap();
+    assert_eq!(previous.version, "8.0.90");
+    assert_eq!(previous.manual_install_id, None);
 }
 
 #[test]

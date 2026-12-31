@@ -28,13 +28,20 @@ async fn run_blocking<T: Send + 'static>(
 
 async fn run_locked_install(
     app: AppHandle,
+    cancel: CancellationToken,
     err_prefix: &str,
     work: impl FnOnce(&AppHandle) -> Result<CoreInstallResult, String> + Send + 'static,
 ) -> Result<CoreInstallResult, String> {
-    let update_op = app.state::<AutoUpdateOperationLock>().try_operation()?;
+    let operations = app.state::<AutoUpdateOperationLock>();
+    let update_op = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Download canceled".into()),
+        guard = operations.manual_operation() => guard?,
+    };
     run_blocking(err_prefix, move || {
         let _update_op = update_op;
         let _guard = lock_core_operation(app.state::<CoreProcessState>().inner())?;
+        ensure_not_cancelled(&cancel, None)?;
         work(&app)
     })
     .await
@@ -328,14 +335,33 @@ fn finish_core_download(app: &AppHandle, state: &CoreDownloadState, result: Resu
     result
 }
 
-fn run_bundled_core_install(app: &AppHandle, info: &BundledCoreInfo, archive_path: &Path) -> Result<CoreInstallResult, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoreInstallSource { Manual, Automatic }
+
+impl CoreInstallSource {
+    // Both actions must run after a successful swap, even if either one fails.
+    pub(crate) fn committed(self, app: &AppHandle, dir: &Path, bundled_version: Option<&str>) -> Result<(), String> {
+        let cleanup = if self == Self::Manual {
+            app.try_state::<crate::runtime::RegisteredUpdaterHooks>()
+                .map_or(Ok(()), |hooks| hooks.0.manual_core_installed(app))
+                .ctx("Kernel installed, but failed to clear the queued automatic kernel update")
+        } else { Ok(()) };
+        let marked = bundled_version.map_or(Ok(()), |version| mark_bundled_core_version_handled(dir, version));
+        match (cleanup, marked) {
+            (Err(cleanup), Err(mark)) => Err(format!("{cleanup}. {mark}")),
+            (cleanup, marked) => cleanup.and(marked),
+        }
+    }
+}
+
+fn run_bundled_core_install(app: &AppHandle, info: &BundledCoreInfo, archive_path: &Path, source: CoreInstallSource) -> Result<CoreInstallResult, String> {
     let (state, process_state, gui_config_state) =
         (app.state::<CoreDownloadState>(), app.state::<CoreProcessState>(), app.state::<GuiConfigState>());
     state.start(CancellationToken::new(), Some(info.version.clone()))?;
     let result = (|| {
         let config = gui_config_state.snapshot()?;
         let was_running = pause_core_for_install(app, process_state.inner(), &config)?;
-        let install_result = install_bundled_core_inner(app, state.inner(), info, archive_path);
+        let install_result = install_bundled_core_inner(app, state.inner(), info, archive_path, source);
         let restart_result = if should_restore_core_after_install(was_running, &config, process_state.is_shutting_down()) {
             start_core_process_inner(process_state.inner(), &config)
                 .and_then(|()| gui_config_state.set_run_on_startup(true).map(|_| ()))
@@ -355,10 +381,10 @@ pub(crate) fn detect_bundled_core() -> Result<Option<BundledCoreInfo>, String> {
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn install_bundled_core(app: AppHandle) -> Result<CoreInstallResult, String> {
-    run_locked_install(app, "Offline kernel installation background task failed", |app| {
+    run_locked_install(app, CancellationToken::new(), "Offline kernel installation background task failed", |app| {
         let (info, archive_path) = bundled_core_archive()?
             .ok_or_else(|| "This distribution has no bundled kernel matching the system architecture".to_string())?;
-        run_bundled_core_install(app, &info, &archive_path)
+        run_bundled_core_install(app, &info, &archive_path, CoreInstallSource::Manual)
     })
     .await
 }
@@ -411,7 +437,7 @@ pub(crate) fn auto_install_bundled_core_if_needed(app: &AppHandle, preserve_core
         remember_bundled_core_when_up_to_date(&install_dir, &info.version)?;
         return Ok(false);
     }
-    run_bundled_core_install(app, &info, &archive_path)?;
+    run_bundled_core_install(app, &info, &archive_path, CoreInstallSource::Automatic)?;
     Ok(true)
 }
 
@@ -431,21 +457,26 @@ pub struct StagedCoreInstall {
 
 #[ecpa_macros::ecpa_command]
 pub(crate) async fn install_core_version(app: AppHandle, version: Option<String>) -> Result<CoreInstallResult, String> {
-    run_locked_install(app, "Kernel installation background task failed", move |app| {
+    let token = CancellationToken::new();
+    app.state::<CoreDownloadState>().start(token.clone(), version.clone())?;
+    // Keep the task and its completion event alive if the requesting WebUI disconnects.
+    async_runtime::spawn(async move {
         let state = app.state::<CoreDownloadState>();
-        let config = app.state::<GuiConfigState>().snapshot()?;
-        archive_previous_core_rollback(&core_work_dir("cpa-core.rollback")?)?;
-        let token = CancellationToken::new();
-        state.start(token.clone(), version.clone())?;
-        // Stage download, SHA-256 verification, and extraction BEFORE stopping the running core.
-        let staged = async_runtime::block_on(stage_core_version_inner(
-            app, state.inner(), token, version, &config.proxy_url,
-            config.selected_download_candidate(), config.custom_download_mirrors.clone(),
-        ));
-        let result = staged.and_then(|staged| install_staged_core(app, staged, &config));
-        finish_core_download(app, state.inner(), result)
-    })
-    .await
+        let result = run_locked_install(app.clone(), token.clone(), "Kernel installation background task failed", move |app| {
+            let config = app.state::<GuiConfigState>().snapshot()?;
+            archive_previous_core_rollback(&core_work_dir("cpa-core.rollback")?)?;
+            let staged = async_runtime::block_on(stage_core_version_inner(
+                app, app.state::<CoreDownloadState>().inner(), token, version, &config.proxy_url,
+                config.selected_download_candidate(), config.custom_download_mirrors.clone(),
+            ));
+            let result = staged.and_then(|staged| install_staged_core(app, staged, &config, CoreInstallSource::Manual));
+            // Never clean shared directories on cancellation before the lock was acquired.
+            if result.is_err() { let _ = cleanup_core_work_dirs(); }
+            result
+        }).await;
+        state.finish(&app, result.clone());
+        result
+    }).await.ctx("Kernel installation task failed")?
 }
 
 fn start_and_persist_core(process_state: &CoreProcessState, gui_config_state: &GuiConfigState, config: &GuiConfigFile) -> Result<(), String> {
@@ -466,7 +497,7 @@ fn make_core_install_result(version: String, asset_name: String, install_dir: &P
     }
 }
 
-pub(crate) fn install_staged_core(app: &AppHandle, staged: StagedCoreInstall, config: &GuiConfigFile) -> Result<CoreInstallResult, String> {
+fn install_staged_core(app: &AppHandle, staged: StagedCoreInstall, config: &GuiConfigFile, source: CoreInstallSource) -> Result<CoreInstallResult, String> {
     let (process_state, gui_config_state) = (app.state::<CoreProcessState>(), app.state::<GuiConfigState>());
     let rollback_dir = core_work_dir("cpa-core.rollback")?;
     // Refresh installed config before pausing so edits made while staged survive.
@@ -486,9 +517,8 @@ pub(crate) fn install_staged_core(app: &AppHandle, staged: StagedCoreInstall, co
     };
     emit_current_core_status(app, process_state.inner(), config.port);
     swap.and_then(|()| {
-        if let Ok(Some(bundled)) = detect_bundled_core() {
-            mark_bundled_core_version_handled(&staged.install_dir, &bundled.version)?;
-        }
+        let bundled = detect_bundled_core().ok().flatten();
+        source.committed(app, &staged.install_dir, bundled.as_ref().map(|info| info.version.as_str()))?;
         Ok(make_core_install_result(staged.version, staged.asset_name, &staged.install_dir, &staged.binary_relative_path))
     })
 }
@@ -502,7 +532,7 @@ pub async fn prepare_core_automatically(
 ) -> Result<StagedCoreInstall, String> {
     run_blocking("Automatic core preparation failed", move || {
         let state = CoreDownloadState::silent();
-        async_runtime::block_on(stage_core_release(&app, &state, &client, &release, &source, &token))
+        async_runtime::block_on(stage_core_release(&app, &state, &client, &release, &source, &token, CoreInstallSource::Automatic))
     })
     .await
 }
@@ -515,7 +545,7 @@ pub async fn install_prepared_core(app: AppHandle, staged: StagedCoreInstall) ->
         if !is_semver_newer(&current, &staged.version) { return Err("The prepared core update is no longer newer".into()); }
         archive_previous_core_rollback(&core_work_dir("cpa-core.rollback")?)?;
         let config = app.state::<GuiConfigState>().snapshot()?;
-        install_staged_core(&app, staged, &config).map(|_| ())
+        install_staged_core(&app, staged, &config, CoreInstallSource::Automatic).map(|_| ())
     })
     .await
 }
@@ -625,7 +655,7 @@ pub(crate) async fn stage_core_version_inner(
     let client = http_client(proxy_url, &custom_mirrors)?;
     state.progress(window, "Check version", 0, None, true);
     let (release, resolved_source) = fetch_release_cancelable(&client, version.as_deref(), &token, download_source).await?;
-    stage_core_release(window, state, &client, &release, &resolved_source, &token).await
+    stage_core_release(window, state, &client, &release, &resolved_source, &token, CoreInstallSource::Manual).await
 }
 
 fn extract_core_archive(archive_kind: &str, archive_path: &Path, staging_dir: &Path) -> Result<(), String> {
@@ -642,8 +672,12 @@ fn find_non_empty_core_binary(dir: &Path, missing: &str, stat_err: &str, empty: 
     Ok(binary)
 }
 
-fn write_installed_metadata(dir: &Path, version: String, asset_name: String) -> Result<(), String> {
-    write_core_metadata(dir, &CoreMetadata { version, asset_name, installed_at_unix: unix_now() })
+pub(crate) fn write_installed_metadata(dir: &Path, version: String, asset_name: String, source: CoreInstallSource) -> Result<(), String> {
+    // This identity rolls back with the binary and invalidates older queues even if deletion fails.
+    let manual_install_id = (source == CoreInstallSource::Manual).then(|| {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string()
+    });
+    write_core_metadata(dir, &CoreMetadata { version, asset_name, installed_at_unix: unix_now(), manual_install_id })
 }
 
 async fn stage_core_release(
@@ -653,6 +687,7 @@ async fn stage_core_release(
     release: &GithubRelease,
     source: &VersionDownloadCandidate,
     token: &CancellationToken,
+    install_source: CoreInstallSource,
 ) -> Result<StagedCoreInstall, String> {
     let platform = current_core_platform()?;
     let asset = select_release_asset(release, &platform)?;
@@ -679,12 +714,12 @@ async fn stage_core_release(
     )?;
     let binary_relative_path = binary.strip_prefix(&staging_dir).ctx("Failed to calculate relative path of kernel binary")?.to_path_buf();
     let version = normalize_version(&release.tag_name);
-    write_installed_metadata(&staging_dir, version.clone(), asset.name.clone())?;
+    write_installed_metadata(&staging_dir, version.clone(), asset.name.clone(), install_source)?;
     let _ = fs::remove_dir_all(&download_dir);
     Ok(StagedCoreInstall { version, asset_name: asset.name.clone(), install_dir, staging_dir, binary_relative_path })
 }
 
-pub(crate) fn install_bundled_core_inner(window: &AppHandle, state: &CoreDownloadState, info: &BundledCoreInfo, archive_path: &Path) -> Result<CoreInstallResult, String> {
+fn install_bundled_core_inner(window: &AppHandle, state: &CoreDownloadState, info: &BundledCoreInfo, archive_path: &Path, source: CoreInstallSource) -> Result<CoreInstallResult, String> {
     let platform = current_core_platform()?;
     let (install_dir, staging_dir) = (core_install_dir()?, core_work_dir("cpa-core.staging")?);
     if current_core_status(None, None)?.running {
@@ -702,9 +737,9 @@ pub(crate) fn install_bundled_core_inner(window: &AppHandle, state: &CoreDownloa
     migrate_core_config_for_update(&install_dir, &staging_dir)?;
     preserve_bundled_core_assets(&install_dir, &staging_dir)?;
     preserve_selected_bundled_core_asset(archive_path, &staging_dir)?;
-    write_installed_metadata(&staging_dir, info.version.clone(), info.asset_name.clone())?;
+    write_installed_metadata(&staging_dir, info.version.clone(), info.asset_name.clone(), source)?;
     overlay_install_dir(&install_dir, &staging_dir)?;
-    mark_bundled_core_version_handled(&install_dir, &info.version)?;
+    source.committed(window, &install_dir, Some(&info.version))?;
     Ok(make_core_install_result(info.version.clone(), info.asset_name.clone(), &install_dir, &binary_rel))
 }
 

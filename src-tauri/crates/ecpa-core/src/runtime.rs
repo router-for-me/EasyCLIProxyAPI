@@ -45,6 +45,7 @@ pub trait RankingHooks: Send + Sync + 'static {
 }
 
 pub trait UpdaterHooks: Send + Sync + 'static {
+    fn manual_core_installed(&self, _app: &AppHandle) -> Result<(), String> { Ok(()) }
     fn startup(&self, _app: &AppHandle) -> bool { false }
     fn acknowledge_runtime(&self, _ack_path: &Path, _process_state: &crate::CoreProcessState, _config: &crate::GuiConfigFile, _core_expected: bool) -> Result<(), String> { Ok(()) }
     fn finalize_in_place_update(&self, _app: &AppHandle, _descriptor_path: &Path, _process_state: &crate::CoreProcessState, _config: &crate::GuiConfigFile, _core_expected: bool) -> Result<(), String> { Ok(()) }

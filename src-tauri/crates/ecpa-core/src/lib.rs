@@ -1136,6 +1136,8 @@ pub struct CoreMetadata {
     pub version: String,
     pub asset_name: String,
     pub installed_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_install_id: Option<String>,
 }
 
 struct DownloadedArchive {

@@ -1121,7 +1121,7 @@ export function createBrowserMockRuntime(
       case 'start_app_update':
         if (payload.preserveCore && !state.appUpdateInfo.preserveCoreSupported) throw new Error('Preserving the core is unsupported');
         Object.assign(state.appUpdateTask, { running: true, cancellable: true, phase: 'downloading', preserveCore: payload.preserveCore === true, targetVersion: typeof payload.expectedVersion === 'string' ? payload.expectedVersion : state.appUpdateInfo.latestVersion, downloadedBytes: 18 * 1024 * 1024, totalBytes: state.appUpdateInfo.downloadSizeBytes, percent: 38, message: 'Browser Mock is downloading an update' });
-        emit('app-update-progress', state.appUpdateTask); return null;
+        emit('app-update-progress', state.appUpdateTask); return clone(state.appUpdateTask);
       case 'cancel_app_update': Object.assign(state.appUpdateTask, { running: false, cancellable: false, phase: 'cancelled', message: 'Browser Mock update canceled' }); emit('app-update-progress', state.appUpdateTask); return null;
       case 'check_latest_core': return clone(state.coreLatest);
       case 'list_core_versions': return clone(state.coreVersions);

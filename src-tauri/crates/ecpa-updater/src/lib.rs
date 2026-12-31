@@ -146,11 +146,13 @@ impl AppUpdateState {
         }
     }
 
-    fn start(&self, token: CancellationToken) -> Result<(), String> {
+    fn start(&self, token: CancellationToken, automatic: bool, preserve_core: bool) -> Result<(), String> {
         let mut inner = self.lock_inner()?;
         ensure!(!inner.task.running, "An application update task is already running");
         inner.token = Some(token);
-        inner.task = AppUpdateTask { running: true, cancellable: true, phase: "checking".into(), ..Default::default() };
+        inner.task = AppUpdateTask {
+            running: true, cancellable: true, phase: "checking".into(), automatic, preserve_core, ..Default::default()
+        };
         Ok(())
     }
 
@@ -190,10 +192,12 @@ impl AppUpdateState {
         inner.task.clone()
     }
 
-    fn cancel(&self) {
-        if let Ok(inner) = self.inner.lock() {
-            if let Some(token) = &inner.token { token.cancel(); }
-        }
+    fn cancel(&self) -> Result<(), String> {
+        let inner = self.lock_inner()?;
+        ensure!(inner.task.running && !inner.task.automatic && inner.task.cancellable,
+            "The current application update stage cannot be canceled");
+        if let Some(token) = &inner.token { token.cancel(); }
+        Ok(())
     }
 }
 
@@ -379,6 +383,9 @@ struct MacosUpdateDescriptor {
 struct UpdaterLifecycleHooks;
 
 impl runtime::UpdaterHooks for UpdaterLifecycleHooks {
+    fn manual_core_installed(&self, app: &AppHandle) -> Result<(), String> {
+        app.state::<AutoUpdateState>().manual_core_installed(&core_base_dir()?)
+    }
     fn startup(&self, app: &AppHandle) -> bool {
         runtime::async_runtime::block_on(auto_update::startup(app))
     }

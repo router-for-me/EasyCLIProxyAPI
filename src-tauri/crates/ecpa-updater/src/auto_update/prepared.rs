@@ -14,7 +14,11 @@ pub(super) struct PreparedUpdate {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(super) enum Payload {
     App { descriptor: Box<app_update::UpdateDescriptor>, files: Vec<CheckedFile> },
-    Core { staging_dir: PathBuf, binary_relative_path: PathBuf, asset_name: String, binary_sha256: String },
+    Core {
+        staging_dir: PathBuf, binary_relative_path: PathBuf, asset_name: String, binary_sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manual_install_id: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,8 +43,10 @@ fn record_path(base: &Path, target: &str) -> Result<PathBuf, String> {
     Ok(base.join(format!("automatic-update-{target}.json")))
 }
 
+const CORE_PAYLOADS: &str = "automatic-update-payloads";
+
 pub(super) fn core_cache_root() -> Result<PathBuf, String> {
-    Ok(core_base_dir()?.join("automatic-update-payloads"))
+    Ok(core_base_dir()?.join(CORE_PAYLOADS))
 }
 
 impl PreparedUpdate {
@@ -49,6 +55,10 @@ impl PreparedUpdate {
     }
     pub fn matches(&self, config: &GuiConfigFile) -> bool {
         self.origin == origin(config, self.target()) && config.auto_update.includes(self.target())
+    }
+    pub fn matches_installed_core(&self, dir: &Path) -> bool {
+        let Payload::Core { manual_install_id, .. } = &self.payload else { return false };
+        read_core_metadata(dir).is_some_and(|installed| installed.manual_install_id == *manual_install_id)
     }
     pub fn load(target: &str) -> Result<Option<Self>, String> { Self::load_at(&core_base_dir()?, target) }
     pub fn load_at(base: &Path, target: &str) -> Result<Option<Self>, String> {
@@ -65,7 +75,6 @@ impl PreparedUpdate {
             Err(e) => Err(format!("Cannot read prepared update: {e}")),
         }
     }
-    pub fn save(&self) -> Result<(), String> { self.save_at(&core_base_dir()?) }
     pub fn save_at(&self, base: &Path) -> Result<(), String> {
         write_bytes_atomically(&record_path(base, self.target())?, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
     }
@@ -111,16 +120,29 @@ impl PreparedUpdate {
         self.cleanup_payload();
         Ok(())
     }
+    pub fn discard_core_at(base: &Path) -> Result<(), String> {
+        let cached = Self::load_at(base, "core");
+        Self::remove_record_at(base, "core")?;
+        if let Some(cached) = cached? { cached.remove_core_payload_at(base)?; }
+        Ok(())
+    }
     pub fn cleanup_payload(&self) {
+        if let Ok(base) = core_base_dir() { self.cleanup_payload_at(&base); }
+    }
+    fn remove_core_payload_at(&self, base: &Path) -> Result<(), String> {
+        let Payload::Core { staging_dir, .. } = &self.payload else { return Ok(()) };
+        let path = match fs::canonicalize(staging_dir) {
+            Ok(path) => path,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("Cannot locate queued kernel files: {e}")),
+        };
+        let root = fs::canonicalize(base.join(CORE_PAYLOADS)).ctx("Cannot locate the kernel update cache")?;
+        ensure!(path.parent() == Some(root.as_path()), "Prepared core path is out of bounds");
+        fs::remove_dir_all(path).ctx("Cannot remove queued kernel files")
+    }
+    pub(super) fn cleanup_payload_at(&self, base: &Path) {
         match &self.payload {
-            Payload::Core { staging_dir, .. } => {
-                if let (Ok(root), Ok(path)) = (
-                    core_cache_root().and_then(|r| fs::canonicalize(r).map_err(|e| e.to_string())),
-                    fs::canonicalize(staging_dir),
-                ) {
-                    if path.parent() == Some(root.as_path()) { let _ = fs::remove_dir_all(path); }
-                }
-            }
+            Payload::Core { .. } => { let _ = self.remove_core_payload_at(base); }
             Payload::App { descriptor, .. } => {
                 if portable_update_ack_argument().is_none()
                     && ecpa_core::in_place_update_finalize_argument().is_none()
@@ -132,7 +154,10 @@ impl PreparedUpdate {
         }
     }
     pub fn remove_record(target: &str) -> Result<(), String> {
-        match fs::remove_file(record_path(&core_base_dir()?, target)?) {
+        Self::remove_record_at(&core_base_dir()?, target)
+    }
+    fn remove_record_at(base: &Path, target: &str) -> Result<(), String> {
+        match fs::remove_file(record_path(base, target)?) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("Cannot remove prepared update record: {e}")),
@@ -167,6 +192,8 @@ pub(super) fn capture_core(
     config: &GuiConfigFile,
     staged: core_runtime::StagedCoreInstall,
 ) -> Result<PreparedUpdate, String> {
+    let manual_install_id = read_core_metadata(&staged.install_dir)
+        .ok_or("Cannot identify the installed kernel while caching an update")?.manual_install_id;
     let root = core_cache_root()?;
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
@@ -184,6 +211,7 @@ pub(super) fn capture_core(
         executable: env::current_exe().map_err(|e| e.to_string())?,
         payload: Payload::Core {
             staging_dir: destination,
+            manual_install_id,
             binary_relative_path: staged.binary_relative_path,
             asset_name: staged.asset_name,
             binary_sha256,

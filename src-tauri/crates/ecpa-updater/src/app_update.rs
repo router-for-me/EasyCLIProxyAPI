@@ -725,10 +725,7 @@ pub(crate) fn get_app_update_task(state: crate::runtime::State<'_, AppUpdateStat
 
 #[ecpa_macros::ecpa_command]
 pub(crate) fn cancel_app_update(state: crate::runtime::State<'_, AppUpdateState>) -> Result<(), String> {
-    let task = state.snapshot();
-    ensure!(task.running && task.cancellable, "The current application update stage cannot be canceled");
-    state.cancel();
-    Ok(())
+    state.cancel()
 }
 
 #[ecpa_macros::ecpa_command]
@@ -737,16 +734,16 @@ pub(crate) async fn start_app_update(
     state: crate::runtime::State<'_, AppUpdateState>,
     preserve_core: Option<bool>,
     expected_version: String,
-) -> Result<(), String> {
+) -> Result<AppUpdateTask, String> {
     ensure!(app.capabilities().can_self_update, HEADLESS_SELF_UPDATE_DISABLED);
     let preserve_core = preserve_core.unwrap_or(false);
-    let update_operation = app.state::<auto_update::AutoUpdateState>().try_operation()?;
     ensure!(!preserve_core || cfg!(any(windows, target_os = "macos")), "Updating without restarting the kernel is not supported on this platform");
     ensure!(portable_update_platform_key().is_some(), "The current platform does not support in-app automatic upgrades");
+    let update_operation = app.state::<AutoUpdateOperationLock>().manual_operation().await?;
     let token = CancellationToken::new();
-    state.start(token.clone())?;
-    state.update_task(|t| t.preserve_core = preserve_core);
-    let _ = app.emit(APP_UPDATE_PROGRESS_EVENT, state.snapshot());
+    state.start(token.clone(), false, preserve_core)?;
+    let started = state.snapshot();
+    let _ = app.emit(APP_UPDATE_PROGRESS_EVENT, started.clone());
     let update_app = app.clone();
     crate::runtime::async_runtime::spawn(async move {
         let _update_operation = update_operation;
@@ -780,7 +777,7 @@ pub(crate) async fn start_app_update(
             let _ = update_app.emit(APP_UPDATE_PROGRESS_EVENT, task);
         }
     });
-    Ok(())
+    Ok(started)
 }
 
 pub(crate) async fn refresh_app_update_for_install<F>(
@@ -1489,11 +1486,16 @@ async fn download_portable_update_archive(
     let mirrors: Vec<String> = download_source.custom_url.clone().into_iter().collect();
     update_app_task(app, |t| { t.downloaded_bytes = 0; t.percent = Some(0.0); });
 
-    let response = send_release_get(&client, &url, &mirrors, Some(Duration::from_secs(15 * 60)), |req, _| {
+    let request = send_release_get(&client, &url, &mirrors, Some(Duration::from_secs(15 * 60)), |req, _| {
         req.header(reqwest::header::ACCEPT, "application/octet-stream")
             .header(reqwest::header::USER_AGENT, app_user_agent())
-    })
-    .await.map_err(|e| format!("Failed to download application update: {}", update_request_error(e)))?
+    });
+    let response = tokio::select! {
+        biased;
+        _ = token.cancelled() => return Err("Application update download canceled".into()),
+        response = request => response,
+    }
+    .map_err(|e| format!("Failed to download application update: {}", update_request_error(e)))?
     .error_for_status().map_err(|e| format!("Failed to download application update: {}", update_request_error(e)))?;
 
     let mut stream = response.bytes_stream();
